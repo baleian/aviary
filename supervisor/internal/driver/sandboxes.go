@@ -99,15 +99,29 @@ func (d *Driver) evacuate(ctx context.Context) {
 		slog.ErrorContext(ctx, "list the atespaces of spaces", "error", err)
 		return
 	}
-	names, err := d.sandboxes.Draining(ctx, atespaces)
+	assignments, err := d.sandboxes.Draining(ctx, atespaces)
 	if err != nil {
 		slog.ErrorContext(ctx, "list sandboxes of workers that go away", "error", err)
 		return
 	}
-	for _, name := range names {
-		if err := d.sandboxes.Suspend(ctx, name, true); err != nil && !errors.Is(err, sandbox.ErrNotFound) {
+	for _, assignment := range assignments {
+		name := assignment.Name
+		current, err := d.lookupActor(ctx, name, assignment.UID)
+		if err != nil || current.Worker != assignment.Worker || current.State != sandbox.Running {
+			continue
+		}
+		seen, err := d.sandboxes.Suspend(ctx, name, true)
+		if errors.Is(err, sandbox.ErrNotFound) {
+			continue
+		}
+		if err != nil {
 			slog.ErrorContext(ctx, "put to sleep a sandbox whose worker goes away", "sandbox", name, "error", err)
 			continue
+		}
+		if id, err := uuid.Parse(current.Session); err == nil {
+			if err := d.recordSandbox(ctx, id, assignment.UID, seen); err != nil {
+				slog.ErrorContext(ctx, "record evacuated sandbox", "sandbox", name, "error", err)
+			}
 		}
 		slog.InfoContext(ctx, "sandbox put to sleep, since its worker goes away", "sandbox", name)
 	}
@@ -170,12 +184,12 @@ func (d *Driver) recover(ctx context.Context, session store.Session, made sandbo
 	if len(last) > 0 && last[0].EndedAt == nil {
 		return
 	}
-	if err := d.sandboxes.Revert(ctx, made.Name); err != nil {
-		slog.ErrorContext(ctx, "revert crashed sandbox", "session", session.ID, "sandbox", made.Name, "error", err)
+	seen, err := d.lookupActor(ctx, made.Name, session.SandboxUID)
+	if err != nil || seen.State != sandbox.Crashed || seen.Version != made.Version {
 		return
 	}
-	if err := d.store.SetSandboxState(ctx, session.ID, session.SandboxUID, store.SandboxAsleep); err != nil {
-		slog.ErrorContext(ctx, "record sandbox state", "session", session.ID, "sandbox", made.Name, "error", err)
+	if err := d.halt(ctx, session.ID, made.Name, session.SandboxUID); err != nil {
+		slog.ErrorContext(ctx, "revert crashed sandbox", "session", session.ID, "sandbox", made.Name, "error", err)
 		return
 	}
 	slog.WarnContext(ctx, "crashed sandbox reverted to its last snapshot", "session", session.ID, "sandbox", made.Name, "crash", made.Message)
@@ -206,7 +220,7 @@ func (d *Driver) lose(ctx context.Context, session store.Session) {
 	case seen.State != sandbox.Lost && seen.UID == session.SandboxUID:
 		return
 	}
-	if err := d.store.SetSandboxState(ctx, session.ID, session.SandboxUID, store.SandboxLost); err != nil {
+	if err := d.store.LoseSandbox(ctx, session.ID, session.SandboxUID); err != nil {
 		slog.ErrorContext(ctx, "record sandbox state", "session", session.ID, "sandbox", session.Sandbox, "error", err)
 		return
 	}
@@ -246,32 +260,63 @@ func (d *Driver) lull(ctx context.Context) {
 		switch err := d.suspend(ctx, each.SessionID, each.Sandbox, each.SandboxUID); {
 		case err == nil:
 			slog.InfoContext(ctx, "idle sandbox put to sleep", "session", each.SessionID, "sandbox", each.Sandbox, "idle", each.Idle.String())
-		case !errors.Is(err, sandbox.ErrNotFound):
+		case !errors.Is(err, sandbox.ErrNotFound) && !errors.Is(err, errNotIdle):
 			slog.ErrorContext(ctx, "put idle sandbox to sleep", "session", each.SessionID, "sandbox", each.Sandbox, "error", err)
 		}
 	}
 }
 
-// suspend puts the session's sandbox to sleep, and records that it is
-// asleep.
+var errNotIdle = errors.New("sandbox is no longer idle")
+
+// Reserve only voluntary sleep. A worker evacuation or a forced stop
+// must still be able to interrupt a workspace.
 func (d *Driver) suspend(ctx context.Context, sessionID uuid.UUID, name, uid string) error {
-	if _, err := d.lookupActor(ctx, name, uid); err != nil {
+	lease := max(storeTimeout, d.lease())
+	sleep, cancel := context.WithTimeout(ctx, lease)
+	defer cancel()
+	until, err := d.store.BeginSandboxSleep(sleep, sessionID, uid, lease)
+	if err != nil {
 		return err
 	}
-	if err := d.sandboxes.Suspend(ctx, name, false); err != nil {
+	if until.IsZero() {
+		return errNotIdle
+	}
+	defer func() {
+		release, done := context.WithTimeout(context.WithoutCancel(ctx), storeTimeout)
+		defer done()
+		if err := d.store.EndSandboxSleep(release, sessionID, uid, until); err != nil {
+			slog.ErrorContext(ctx, "release sandbox sleep reservation", "sandbox", name, "error", err)
+		}
+	}()
+	if _, err := d.lookupActor(sleep, name, uid); err != nil {
 		return err
 	}
-	return d.store.SetSandboxState(ctx, sessionID, uid, store.SandboxAsleep)
+	seen, err := d.sandboxes.Suspend(sleep, name, false)
+	if err != nil {
+		return err
+	}
+	return d.recordSandbox(sleep, sessionID, uid, seen)
 }
 
-// halt stops what runs in the session's sandbox by reverting it to its last
-// snapshot, and records that it is asleep: what the sandbox did since is
-// lost.
 func (d *Driver) halt(ctx context.Context, sessionID uuid.UUID, name, uid string) error {
-	if err := d.sandboxes.Revert(ctx, name); err != nil {
+	seen, err := d.sandboxes.Revert(ctx, name)
+	if err != nil {
 		return err
 	}
-	return d.store.SetSandboxState(ctx, sessionID, uid, store.SandboxAsleep)
+	return d.recordSandbox(ctx, sessionID, uid, seen)
+}
+
+// The result belongs to the actor that Substrate operated on, which
+// may have replaced the actor seen before the RPC.
+func (d *Driver) recordSandbox(ctx context.Context, sessionID uuid.UUID, uid string, seen sandbox.Sandbox) error {
+	if seen.UID != uid || uid == "" {
+		return errActorChanged
+	}
+	state := stateOf(seen)
+	if state == "" {
+		return sandbox.ErrOperating
+	}
+	return d.store.SetSandboxState(ctx, sessionID, uid, seen.Version, state)
 }
 
 // stateOf returns whether the sandbox, as it was read, is awake or asleep, or
@@ -286,27 +331,27 @@ func stateOf(seen sandbox.Sandbox) string {
 	return ""
 }
 
-// correct records the state of the session's sandbox if the session records
-// another, as after something else has put the sandbox to sleep or woken it.
+// When the listing disagrees with the session, recheck the actor. The
+// version check at write time also covers changes after this last read.
 func (d *Driver) correct(ctx context.Context, session store.Session, made sandbox.Sandbox) {
-	if state := stateOf(made); state == "" || state == session.SandboxState {
+	if made.Version <= session.SandboxVersion || stateOf(made) == "" || session.SandboxState == store.SandboxLost {
 		return
 	}
-	// The session may record what happened after made was read.
-	seen, err := d.sandboxes.Sandbox(ctx, made.Name)
-	if err != nil {
-		if !errors.Is(err, sandbox.ErrNotFound) {
-			slog.ErrorContext(ctx, "read sandbox", "session", session.ID, "sandbox", made.Name, "error", err)
+	seen := made
+	if stateOf(made) != session.SandboxState {
+		var err error
+		seen, err = d.lookupActor(ctx, made.Name, session.SandboxUID)
+		if err != nil {
+			if !errors.Is(err, sandbox.ErrNotFound) && !errors.Is(err, errActorChanged) {
+				slog.ErrorContext(ctx, "read sandbox", "session", session.ID, "sandbox", made.Name, "error", err)
+			}
+			return
 		}
-		return
+		if stateOf(seen) == "" {
+			return
+		}
 	}
-	state := stateOf(seen)
-	if seen.UID != session.SandboxUID || state == "" || state == session.SandboxState {
-		return
-	}
-	if err := d.store.SetSandboxState(ctx, session.ID, session.SandboxUID, state); err != nil {
+	if err := d.recordSandbox(ctx, session.ID, session.SandboxUID, seen); err != nil {
 		slog.ErrorContext(ctx, "record sandbox state", "session", session.ID, "sandbox", made.Name, "error", err)
-		return
 	}
-	slog.InfoContext(ctx, "sandbox state corrected", "session", session.ID, "sandbox", made.Name, "state", state)
 }

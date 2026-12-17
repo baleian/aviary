@@ -61,19 +61,16 @@ func (d *Driver) Workspace(ctx context.Context, sessionID uuid.UUID) (*Workspace
 		return nil, store.ErrSessionBusy
 	}
 	// Held as it wakes, so that it is not put to sleep to make room.
-	release := d.hold(ctx, sessionID, id)
-	if err := d.rise(ctx, id, session.SandboxUID); err != nil {
+	release, err := d.hold(ctx, sessionID, session.SandboxUID)
+	if err != nil {
+		return nil, err
+	}
+	if err := d.rise(ctx, sessionID, id, session.SandboxUID); err != nil {
 		release()
 		if errors.Is(err, errActorChanged) {
 			return nil, ErrNoSandbox
 		}
 		return nil, err
-	}
-	if session.SandboxState != store.SandboxAwake {
-		if err := d.store.SetSandboxState(ctx, sessionID, session.SandboxUID, store.SandboxAwake); err != nil {
-			release()
-			return nil, err
-		}
 	}
 	return &Workspace{Runner: d.sandboxes.Runner(id), close: release}, nil
 }
@@ -82,13 +79,27 @@ func (d *Driver) Workspace(ctx context.Context, sessionID uuid.UUID) (*Workspace
 // for it, as for a turn, and rise waits up to one Sweep interval for room, as
 // while another Supervisor puts them to sleep, and for another operation on
 // the sandbox to end.
-func (d *Driver) rise(ctx context.Context, id, uid string) error {
+func (d *Driver) rise(ctx context.Context, sessionID uuid.UUID, id, uid string) error {
 	return d.patiently(ctx, func() error {
-		err := d.wakeUp(ctx, id, uid)
-		for errors.Is(err, sandbox.ErrNoWorker) && d.makeRoom(ctx) {
-			err = d.wakeUp(ctx, id, uid)
+		for {
+			seen, err := d.lookupActor(ctx, id, uid)
+			if err != nil {
+				return err
+			}
+			if seen.State != sandbox.Running {
+				seen, err = d.sandboxes.Resume(ctx, id)
+				if errors.Is(err, sandbox.ErrNoWorker) && d.makeRoom(ctx) {
+					continue
+				}
+				if err != nil {
+					return err
+				}
+			}
+			if seen.State != sandbox.Running {
+				return sandbox.ErrOperating
+			}
+			return d.recordSandbox(ctx, sessionID, uid, seen)
 		}
-		return err
 	}, sandbox.ErrNoWorker)
 }
 
@@ -120,16 +131,22 @@ func (d *Driver) patiently(ctx context.Context, operation func() error, also ...
 // hold records that the session's sandbox is in use until the returned
 // function lets go of it, and for up to a lease after that. Meanwhile the
 // sandbox is not idle, and is not put to sleep to make room.
-func (d *Driver) hold(ctx context.Context, sessionID uuid.UUID, id string) func() {
-	// The use is recorded until it is let go of, even if the request is
-	// cancelled first.
-	ctx = context.WithoutCancel(ctx)
-	use := func() {
-		if err := d.store.UseSandbox(ctx, sessionID, id, d.lease()); err != nil {
-			slog.ErrorContext(ctx, "record the use of a sandbox", "session", sessionID, "sandbox", id, "error", err)
+func (d *Driver) hold(ctx context.Context, sessionID uuid.UUID, uid string) (func(), error) {
+	use := func(ctx context.Context) error {
+		held, err := d.store.UseSandbox(ctx, sessionID, uid, d.lease())
+		if err != nil {
+			return err
 		}
+		if !held {
+			return sandbox.ErrOperating
+		}
+		return nil
 	}
-	use()
+	if err := d.patiently(ctx, func() error { return use(ctx) }); err != nil {
+		return nil, err
+	}
+	// Once acquired, keep the use alive until the caller closes the workspace.
+	renew := context.WithoutCancel(ctx)
 	done := make(chan struct{})
 	go func() {
 		again := time.NewTicker(d.config.Sweep)
@@ -137,12 +154,20 @@ func (d *Driver) hold(ctx context.Context, sessionID uuid.UUID, id string) func(
 		for {
 			select {
 			case <-again.C:
-				use()
+				write, cancel := context.WithTimeout(renew, d.config.Sweep)
+				err := use(write)
+				cancel()
+				if err != nil {
+					if errors.Is(err, sandbox.ErrOperating) {
+						return
+					}
+					slog.ErrorContext(renew, "renew workspace use", "session", sessionID, "error", err)
+				}
 			case <-done:
 				return
 			}
 		}
 	}()
 	var once sync.Once
-	return func() { once.Do(func() { close(done) }) }
+	return func() { once.Do(func() { close(done) }) }, nil
 }

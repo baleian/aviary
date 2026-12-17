@@ -110,7 +110,7 @@ func (d *Driver) stopTarget(ctx context.Context, r *run, active bool) error {
 		if !active && turn.Checkpoint.WriterID != r.follower.id {
 			return nil
 		}
-		return d.store.SetSandboxState(ctx, turn.SessionID, turn.SandboxUID, store.SandboxLost)
+		return d.store.LoseSandbox(ctx, turn.SessionID, turn.SandboxUID)
 	case err != nil:
 		return err
 	case seen.State == sandbox.Crashed && active:

@@ -41,7 +41,7 @@ func routine(t *testing.T, st supervisor, session uuid.UUID) {
 	must("ClaimTurnWriter", err)
 	_, err = st.SetSandbox(ctx, session, "sandbox-1", "uid-1")
 	must("SetSandbox", err)
-	must("SetSandboxState", st.SetSandboxState(ctx, session, "uid-1", store.SandboxAwake))
+	must("SetSandboxState", st.SetSandboxState(ctx, session, "uid-1", 1, store.SandboxAwake))
 	_, err = st.GrantTurn(ctx, writer, claimed, store.Grant{SessionID: session, Sandbox: "sandbox-1", SandboxUID: "uid-1", ExecutionID: uuid.New()}, time.Minute)
 	must("GrantTurn", err)
 	// The runner tells the turn before, which it left.
@@ -73,7 +73,8 @@ func routine(t *testing.T, st supervisor, session uuid.UUID) {
 	must("BeginWaiting", err)
 	_, err = st.IdleSandboxes(ctx, 10)
 	must("IdleSandboxes", err)
-	must("UseSandbox", st.UseSandbox(ctx, session, "s", time.Second))
+	_, err = st.UseSandbox(ctx, session, "uid-1", time.Second)
+	must("UseSandbox", err)
 	_, err = st.Waited(ctx, turn.ID)
 	must("Waited", err)
 	_, _, err = st.EndWaiting(ctx, st.wait(turn.ID), "1")

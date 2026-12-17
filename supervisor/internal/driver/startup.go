@@ -102,7 +102,7 @@ func (d *Driver) attempt(ctx context.Context, r *run) (*sandbox.Runner, error) {
 		if err := d.checkLease(ctx, r.follower); err != nil {
 			return nil, err
 		}
-		if err := d.sandboxes.Revert(ctx, id); err != nil {
+		if err := d.halt(ctx, turn.SessionID, id, r.turn.SandboxUID); err != nil {
 			return nil, fmt.Errorf("revert the crashed sandbox: %w", err)
 		}
 		return nil, errors.New("the session's sandbox crashed, and was reverted to its last snapshot")
@@ -118,7 +118,8 @@ func (d *Driver) attempt(ctx context.Context, r *run) (*sandbox.Runner, error) {
 		if !running {
 			d.ready(ctx, turn.SessionID, turn.ID, events.SandboxWaking)
 		}
-		switch err := d.sandboxes.Resume(ctx, id); {
+		seen, err = d.sandboxes.Resume(ctx, id)
+		switch {
 		case errors.Is(err, sandbox.ErrNoWorker):
 			// The sandbox lost its place after its turn was dispatched, for
 			// example to another turn that made room. The next attempt tries
@@ -130,10 +131,8 @@ func (d *Driver) attempt(ctx context.Context, r *run) (*sandbox.Runner, error) {
 		case err != nil:
 			return nil, fmt.Errorf("wake sandbox: %w", err)
 		}
-		d.awaken(ctx, r)
-		seen, err = d.actor(ctx, r)
-		if err != nil {
-			return nil, err
+		if seen.UID != r.turn.SandboxUID {
+			return nil, errActorChanged
 		}
 		if seen.State != sandbox.Running {
 			return nil, errors.New("sandbox not ready")
@@ -145,14 +144,12 @@ func (d *Driver) attempt(ctx context.Context, r *run) (*sandbox.Runner, error) {
 		}
 		return nil, errors.New(why)
 	}
+	if err := d.recordSandbox(ctx, turn.SessionID, r.turn.SandboxUID, seen); err != nil {
+		return nil, err
+	}
 	runner := d.sandboxes.Runner(id)
 	if running {
 		return d.adopt(ctx, r, runner)
-	}
-	// The sandbox runs although the session does not record it as awake, as
-	// when the dispatcher woke it up.
-	if turn.SandboxState != store.SandboxAwake {
-		d.awaken(ctx, r)
 	}
 	// The agent's provider or the servers of its space may have changed
 	// since the last turn.
@@ -187,14 +184,6 @@ func (d *Driver) expired(ctx context.Context, turn store.FollowedTurn) (bool, er
 		return false, nil
 	}
 	return d.store.SessionInactiveBefore(ctx, turn.SessionID, turn.Seq, turn.CreatedAt.Add(-d.config.Retention))
-}
-
-// awaken records the observed state after a resume.
-func (d *Driver) awaken(ctx context.Context, r *run) {
-	r.turn.SandboxState = store.SandboxAwake
-	if err := d.store.SetSandboxState(ctx, r.turn.SessionID, r.turn.SandboxUID, store.SandboxAwake); err != nil {
-		slog.ErrorContext(ctx, "record sandbox state", "session", r.turn.SessionID, "sandbox", r.turn.Sandbox, "error", err)
-	}
 }
 
 // provide creates the session's sandbox, which may reach what egress

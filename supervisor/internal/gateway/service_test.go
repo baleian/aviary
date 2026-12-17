@@ -368,7 +368,7 @@ func TestOriginOfAConnection(t *testing.T) {
 	if answer, err = in.process(connect); err != nil || origin(answer)["user"] != "bob" || origin(answer)["turn"] != in.turn.String() {
 		t.Errorf("origin of a turn that bob sent = %v, %v, want bob", origin(answer), err)
 	}
-	if err := in.store.UseSandbox(ctx, in.session, "session-"+in.session.String(), time.Hour); err != nil {
+	if held, err := in.store.UseSandbox(ctx, in.session, "uid", time.Hour); err != nil || !held {
 		t.Fatal(err)
 	}
 	if answer, err = in.process(connect); err != nil || !maps.Equal(origin(answer), session) {

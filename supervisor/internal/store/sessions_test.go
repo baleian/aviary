@@ -850,11 +850,11 @@ func TestSandboxes(t *testing.T) {
 	if kept, err := st.Session(ctx, session); err != nil || kept.Sandbox != "one" || kept.SandboxState != store.SandboxAsleep {
 		t.Errorf("Session = %+v, %v, want the sandbox one, asleep", kept, err)
 	}
-	if err := st.SetSandboxState(ctx, session, "uid-1", store.SandboxAwake); err != nil {
+	if err := st.SetSandboxState(ctx, session, "uid-1", 1, store.SandboxAwake); err != nil {
 		t.Fatal(err)
 	}
 	// The state of a sandbox that the session no longer has is not recorded.
-	if err := st.SetSandboxState(ctx, session, "uid-2", store.SandboxLost); err != nil {
+	if err := st.LoseSandbox(ctx, session, "uid-2"); err != nil {
 		t.Fatal(err)
 	}
 	if kept, err := st.Session(ctx, session); err != nil || kept.SandboxState != store.SandboxAwake {
@@ -883,6 +883,106 @@ func TestSandboxes(t *testing.T) {
 	}
 	if kept, err := st.Session(ctx, session); err != nil || kept.Sandbox != "" || kept.SandboxState != "" {
 		t.Errorf("Session = %+v, %v, want no sandbox", kept, err)
+	}
+}
+
+func TestSandboxObservationOrder(t *testing.T) {
+	t.Parallel()
+	st := open(t)
+	id := st.session()
+	st.sandbox(id, "same", store.SandboxAwake)
+	before, err := st.Session(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	save := func(uid string, version int64, state string) {
+		t.Helper()
+		if err := st.SetSandboxState(ctx, id, uid, version, state); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(version int64, state string) {
+		t.Helper()
+		got, err := st.Session(ctx, id)
+		if err != nil || got.SandboxVersion != version || got.SandboxState != state {
+			t.Fatalf("state %q at version %d: %+v, %v", state, version, got, err)
+		}
+	}
+	uid := before.SandboxUID
+	save(uid, 5, store.SandboxAwake)
+	save(uid, 3, store.SandboxAsleep)
+	save(uid, 5, store.SandboxAsleep)
+	check(5, store.SandboxAwake)
+	if err := st.LoseSandbox(ctx, id, uid); err != nil {
+		t.Fatal(err)
+	}
+	save(uid, 7, store.SandboxAwake)
+	check(5, store.SandboxLost)
+	if ok, err := st.ClearSandbox(ctx, id, "same", uid); err != nil || !ok {
+		t.Fatalf("clear: %t %v", ok, err)
+	}
+	if ok, err := st.SetSandbox(ctx, id, "same", "new"); err != nil || !ok {
+		t.Fatalf("replace: %t %v", ok, err)
+	}
+	save("new", 1, store.SandboxAwake)
+	save(uid, 9, store.SandboxAsleep)
+	if err := st.LoseSandbox(ctx, id, uid); err != nil {
+		t.Fatal(err)
+	}
+	check(1, store.SandboxAwake)
+}
+
+func TestSandboxSleepReservation(t *testing.T) {
+	t.Parallel()
+	st := open(t)
+	other := st.another()
+	id := st.session()
+	st.sandbox(id, "same", store.SandboxAwake)
+	session, err := st.Session(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	uid := session.SandboxUID
+	begin := func(lease time.Duration) time.Time {
+		t.Helper()
+		until, err := st.BeginSandboxSleep(ctx, id, uid, lease)
+		if err != nil || until.IsZero() {
+			t.Fatalf("sleep: %s, %v", until, err)
+		}
+		return until
+	}
+	use := func(want bool) {
+		t.Helper()
+		if held, err := other.UseSandbox(ctx, id, uid, time.Hour); err != nil || held != want {
+			t.Fatalf("workspace use: %t, %v, want %t", held, err, want)
+		}
+	}
+	first := begin(time.Minute)
+	use(false)
+	if until, err := other.BeginSandboxSleep(ctx, id, uid, time.Minute); err != nil || !until.IsZero() {
+		t.Fatalf("overlapping sleep: %s %v", until, err)
+	}
+	// The first supervisor disappears, then its delayed cleanup arrives.
+	storetest.Exec(t, st.database, "update sessions set sandbox_sleep_lease_until = now() - interval '1 second' where id = $1", id)
+	next := begin(time.Hour)
+	if err := st.EndSandboxSleep(ctx, id, uid, first); err != nil {
+		t.Fatal(err)
+	}
+	use(false)
+	if err := st.EndSandboxSleep(ctx, id, uid, next); err != nil {
+		t.Fatal(err)
+	}
+	use(true)
+	if until, err := st.BeginSandboxSleep(ctx, id, uid, time.Minute); err != nil || !until.IsZero() {
+		t.Fatalf("sleep during use: %s %v", until, err)
+	}
+	if ok, err := st.ClearSandbox(ctx, id, "same", uid); err != nil || !ok {
+		t.Fatalf("clear: %t %v", ok, err)
+	}
+	st.sandbox(id, "same", store.SandboxAwake)
+	use(false)
+	if _, held, err := other.SandboxOrigin(ctx, id); err != nil || held {
+		t.Fatalf("workspace hold followed a replacement: %t, %v", held, err)
 	}
 }
 
@@ -951,13 +1051,17 @@ func TestASandboxInUseIsNotIdle(t *testing.T) {
 	last := st.running(used)
 	st.end(last.ID, store.Outcome{StopReason: "end_turn"})
 	storetest.Age(t, st.database, time.Hour, last.ID)
-	if err := st.UseSandbox(ctx, used, "used", 300*time.Millisecond); err != nil {
+	attached, err := st.Session(ctx, used)
+	if err != nil {
 		t.Fatal(err)
+	}
+	if ok, err := st.UseSandbox(ctx, used, attached.SandboxUID, 300*time.Millisecond); err != nil || !ok {
+		t.Fatalf("use: %t, %v", ok, err)
 	}
 	// The use of another sandbox of the session, which it no longer has,
 	// changes nothing.
-	if err := st.UseSandbox(ctx, used, "earlier", time.Hour); err != nil {
-		t.Fatal(err)
+	if ok, err := st.UseSandbox(ctx, used, "earlier", time.Hour); err != nil || ok {
+		t.Fatalf("stale use: %t, %v", ok, err)
 	}
 	if idle, err := st.IdleSandboxes(ctx, 10); err != nil || len(idle) != 0 {
 		t.Errorf("IdleSandboxes while the sandbox is used = %+v, %v, want none", idle, err)

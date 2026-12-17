@@ -963,7 +963,7 @@ func TestASessionThatSleepsIsWokenForItsNextTurn(t *testing.T) {
 	given.Tell("started", started)
 	given.Tell("finished", finished)
 	i.ended(first.ID)
-	if err := i.service.Suspend(ctx, given.Sandbox, false); err != nil {
+	if _, err := i.service.Suspend(ctx, given.Sandbox, false); err != nil {
 		t.Fatal(err)
 	}
 
@@ -995,7 +995,7 @@ func TestASandboxThatIsNotWokenInTimeStaysWithItsSession(t *testing.T) {
 
 	// The sandbox wakes slowly, as on a worker that is slow to restore it.
 	// The turn never reaches it, so it is kept.
-	if err := i.service.Suspend(ctx, given.Sandbox, false); err != nil {
+	if _, err := i.service.Suspend(ctx, given.Sandbox, false); err != nil {
 		t.Fatal(err)
 	}
 	i.service.Slow(true)
@@ -1084,7 +1084,7 @@ func TestASessionRecordsWhetherItsSandboxIsAsleep(t *testing.T) {
 	}
 	sleep := func() {
 		t.Helper()
-		if err := i.service.Suspend(ctx, name, false); err != nil {
+		if _, err := i.service.Suspend(ctx, name, false); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -1093,7 +1093,7 @@ func TestASessionRecordsWhetherItsSandboxIsAsleep(t *testing.T) {
 	driver.look(ctx)
 	recorded("the sandbox was made", store.SandboxAsleep)
 	// Something else wakes the sandbox and puts it to sleep.
-	if err := i.service.Resume(ctx, name); err != nil {
+	if _, err := i.service.Resume(ctx, name); err != nil {
 		t.Fatal(err)
 	}
 	driver.look(ctx)
@@ -1101,7 +1101,7 @@ func TestASessionRecordsWhetherItsSandboxIsAsleep(t *testing.T) {
 	sleep()
 	driver.look(ctx)
 	recorded("something else put the sandbox to sleep", store.SandboxAsleep)
-	if err := i.service.Resume(ctx, name); err != nil {
+	if _, err := i.service.Resume(ctx, name); err != nil {
 		t.Fatal(err)
 	}
 	driver.look(ctx)
@@ -1114,7 +1114,11 @@ func TestASessionRecordsWhetherItsSandboxIsAsleep(t *testing.T) {
 		t.Fatal(err)
 	}
 	sleep()
-	if err := i.store.SetSandboxState(ctx, session.ID, i.service.UID(name), store.SandboxAsleep); err != nil {
+	seen, err := i.service.Sandbox(ctx, name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := i.store.SetSandboxState(ctx, session.ID, seen.UID, seen.Version, store.SandboxAsleep); err != nil {
 		t.Fatal(err)
 	}
 	New(i.config, earlier{i.service, listed}, i.store, i.events, metrics.New(nil)).look(ctx)
@@ -1154,7 +1158,7 @@ func TestASessionRecordsWhetherItsSandboxIsAsleep(t *testing.T) {
 	}
 
 	// The sandbox of an idle session is put to sleep.
-	if err := i.service.Resume(ctx, name); err != nil {
+	if _, err := i.service.Resume(ctx, name); err != nil {
 		t.Fatal(err)
 	}
 	driver.look(ctx)
@@ -1611,7 +1615,7 @@ func TestATurnWhoseSandboxIsPutToSleepFails(t *testing.T) {
 	i.eventually("the turn has started", func() bool { return i.turn(turn.ID).StartedAt != nil })
 
 	// The snapshot does not keep the turn: the woken runner has lost it.
-	if err := i.service.Suspend(ctx, given.Sandbox, false); err != nil {
+	if _, err := i.service.Suspend(ctx, given.Sandbox, false); err != nil {
 		t.Fatal(err)
 	}
 	ended := i.ended(turn.ID)
@@ -1915,7 +1919,7 @@ func TestASandboxWhoseWorkerGoesAwayIsPutToSleep(t *testing.T) {
 	if err := i.service.Create(ctx, sandbox.Request{Session: session.ID}); err != nil {
 		t.Fatal(err)
 	}
-	if err := i.service.Resume(ctx, name); err != nil {
+	if _, err := i.service.Resume(ctx, name); err != nil {
 		t.Fatal(err)
 	}
 	i.service.Drain(name)

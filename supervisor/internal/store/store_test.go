@@ -180,7 +180,7 @@ func (s supervisor) sandbox(session uuid.UUID, name, state string) {
 	if set, err := s.SetSandbox(ctx, session, name, uid); err != nil || !set {
 		s.t.Fatalf("SetSandbox = %t, %v", set, err)
 	}
-	if err := s.SetSandboxState(ctx, session, uid, state); err != nil {
+	if err := s.SetSandboxState(ctx, session, uid, 1, state); err != nil {
 		s.t.Fatal(err)
 	}
 }

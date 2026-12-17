@@ -138,29 +138,10 @@ func (d *Driver) snapshotOf(ctx context.Context, session store.Session, fork uui
 	if session.Sandbox == "" || session.SandboxState == store.SandboxLost {
 		return "", false, ErrNoSandbox
 	}
-	seen, err := d.sandboxes.Sandbox(ctx, session.Sandbox)
-	switch {
-	case errors.Is(err, sandbox.ErrNotFound), err == nil && seen.State == sandbox.Lost:
+	tag, err := d.tagSandbox(ctx, session, "fork-"+fork.String())
+	if errors.Is(err, sandbox.ErrNotFound) || errors.Is(err, errActorChanged) {
 		return "", false, ErrNoSandbox
-	case err != nil:
-		return "", false, err
-	case seen.UID != session.SandboxUID:
-		return "", false, ErrNoSandbox
-	case seen.State == sandbox.Crashed:
-		return "", false, fmt.Errorf("sandbox %s: %w", session.Sandbox, sandbox.ErrCrashed)
 	}
-	err = d.patiently(ctx, func() error { return d.sandboxes.Suspend(ctx, session.Sandbox, true) })
-	if err != nil {
-		return "", false, err
-	}
-	if err := d.store.SetSandboxState(ctx, session.ID, session.SandboxUID, store.SandboxAsleep); err != nil {
-		return "", false, err
-	}
-	var tag string
-	err = d.patiently(ctx, func() (err error) {
-		tag, err = d.sandboxes.Tag(ctx, session.Sandbox, "fork-"+fork.String())
-		return err
-	})
 	return tag, err == nil, err
 }
 
@@ -192,7 +173,8 @@ func (d *Driver) rest(ctx context.Context, parent uuid.UUID, fork store.Fork) er
 		if _, err := d.lookupActor(ctx, id, fork.SandboxUID); err != nil {
 			return err
 		}
-		return d.sandboxes.Resume(ctx, id)
+		_, err := d.sandboxes.Resume(ctx, id)
+		return err
 	}
 	err := d.patiently(ctx, func() error {
 		err := resume()
@@ -220,7 +202,8 @@ func (d *Driver) rest(ctx context.Context, parent uuid.UUID, fork store.Fork) er
 		if _, err := d.lookupActor(ctx, id, fork.SandboxUID); err != nil {
 			return err
 		}
-		return d.sandboxes.Suspend(ctx, id, true)
+		_, err := d.sandboxes.Suspend(ctx, id, true)
+		return err
 	}); err != nil {
 		return err
 	}

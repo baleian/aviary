@@ -58,14 +58,14 @@ type Sandboxes interface {
 	SetEgress(ctx context.Context, name string, egress sandbox.Egress) error
 	Sandbox(ctx context.Context, name string) (sandbox.Sandbox, error)
 	Sandboxes(ctx context.Context, atespaces []string) ([]sandbox.Sandbox, error)
-	Resume(ctx context.Context, name string) error
-	Suspend(ctx context.Context, name string, durable bool) error
-	Revert(ctx context.Context, name string) error
+	Resume(ctx context.Context, name string) (sandbox.Sandbox, error)
+	Suspend(ctx context.Context, name string, durable bool) (sandbox.Sandbox, error)
+	Revert(ctx context.Context, name string) (sandbox.Sandbox, error)
 	Delete(ctx context.Context, name, uid string) error
 	Tag(ctx context.Context, name, tag string) (string, error)
 	CreateFrom(ctx context.Context, request sandbox.Request, tag string) (string, error)
 	DeleteTag(ctx context.Context, tag string) error
-	Draining(ctx context.Context, atespaces []string) ([]string, error)
+	Draining(ctx context.Context, atespaces []string) ([]sandbox.Assignment, error)
 	Runner(name string) *sandbox.Runner
 }
 

@@ -95,7 +95,9 @@ type Sandbox struct {
 	// Name is the sandbox's ID, as ID makes it.
 	Name string
 	// UID tells the sandbox apart from earlier ones with the same name.
-	UID     string
+	UID string
+	// Version increases with each mutation of this UID, including a revert.
+	Version int64
 	Session string
 	State   State
 	// Message says why a Crashed or Lost sandbox is not running.
@@ -540,7 +542,7 @@ func (c *Client) seen(actor *ateapi.Actor) Sandbox {
 	status := actor.GetStatus()
 	assignment := status.GetWorkerAssignment()
 	sandbox := Sandbox{
-		Name: c.idOf(metadata.GetAtespace(), metadata.GetName()), UID: metadata.GetUid(),
+		Name: c.idOf(metadata.GetAtespace(), metadata.GetName()), UID: metadata.GetUid(), Version: metadata.GetVersion(),
 		Session: strings.TrimPrefix(metadata.GetName(), prefix), Created: metadata.GetCreateTime().AsTime(),
 		LastAssignedGeneration: status.GetLastAssignedGeneration(),
 		Node:                   status.GetAssignedNode(),
@@ -585,21 +587,21 @@ func (c *Client) seen(actor *ateapi.Actor) Sandbox {
 // runner serves. It returns ErrNoWorker if no worker has room for it now,
 // ErrCrashed if it has crashed, and ErrOperating if waking it is aborted, as
 // while another operation on it is in progress.
-func (c *Client) Resume(ctx context.Context, name string) error {
-	_, err := c.control.ResumeActor(ctx, &ateapi.ResumeActorRequest{Actor: c.ref(name)})
+func (c *Client) Resume(ctx context.Context, name string) (Sandbox, error) {
+	response, err := c.control.ResumeActor(ctx, &ateapi.ResumeActorRequest{Actor: c.ref(name)})
 	switch status.Code(err) {
 	case codes.OK:
-		return nil
+		return c.seen(response.GetActor()), nil
 	case codes.ResourceExhausted:
-		return fmt.Errorf("sandbox %s: %w", name, ErrNoWorker)
+		return Sandbox{}, fmt.Errorf("sandbox %s: %w", name, ErrNoWorker)
 	case codes.Aborted:
-		return fmt.Errorf("sandbox %s: %w", name, ErrOperating)
+		return Sandbox{}, fmt.Errorf("sandbox %s: %w", name, ErrOperating)
 	case codes.FailedPrecondition:
 		if seen, readErr := c.Sandbox(ctx, name); readErr == nil && seen.State == Crashed {
-			return fmt.Errorf("sandbox %s: %w: %s", name, ErrCrashed, seen.Message)
+			return Sandbox{}, fmt.Errorf("sandbox %s: %w: %s", name, ErrCrashed, seen.Message)
 		}
 	}
-	return found(name, err)
+	return Sandbox{}, found(name, err)
 }
 
 // Suspend puts the sandbox to sleep. A durable suspension of a running
@@ -607,23 +609,29 @@ func (c *Client) Resume(ctx context.Context, name string) error {
 // the worker's node. Otherwise the snapshot is uploaded later, and lost if
 // the node goes first. Suspend returns ErrOperating while another operation
 // on the sandbox is in progress.
-func (c *Client) Suspend(ctx context.Context, name string, durable bool) error {
+func (c *Client) Suspend(ctx context.Context, name string, durable bool) (Sandbox, error) {
 	mode := ateapi.DurabilityMode_DURABILITY_MODE_ASYNCHRONOUS
 	if durable {
 		mode = ateapi.DurabilityMode_DURABILITY_MODE_SYNCHRONOUS
 	}
-	_, err := c.control.SuspendActor(ctx, &ateapi.SuspendActorRequest{Actor: c.ref(name), Options: &ateapi.SuspendOptions{Mode: mode}})
+	response, err := c.control.SuspendActor(ctx, &ateapi.SuspendActorRequest{Actor: c.ref(name), Options: &ateapi.SuspendOptions{Mode: mode}})
 	if status.Code(err) == codes.Aborted {
-		return fmt.Errorf("sandbox %s: %w", name, ErrOperating)
+		return Sandbox{}, fmt.Errorf("sandbox %s: %w", name, ErrOperating)
 	}
-	return found(name, err)
+	if err != nil {
+		return Sandbox{}, found(name, err)
+	}
+	return c.seen(response.GetActor()), nil
 }
 
 // Revert stops whatever runs in the sandbox, and puts it to sleep at its last
 // snapshot in object storage. What the sandbox did since is lost.
-func (c *Client) Revert(ctx context.Context, name string) error {
-	_, err := c.control.RevertActor(ctx, &ateapi.RevertActorRequest{Actor: c.ref(name)})
-	return found(name, err)
+func (c *Client) Revert(ctx context.Context, name string) (Sandbox, error) {
+	response, err := c.control.RevertActor(ctx, &ateapi.RevertActorRequest{Actor: c.ref(name)})
+	if err != nil {
+		return Sandbox{}, found(name, err)
+	}
+	return c.seen(response.GetActor()), nil
 }
 
 // Delete deletes the sandbox and its snapshot. It is not an error if there is
@@ -753,12 +761,17 @@ func (c *Client) DeleteTag(ctx context.Context, tag string) error {
 	return nil
 }
 
+// Assignment identifies an actor on a particular worker.
+type Assignment struct {
+	Name, UID, Worker string
+}
+
 // Draining returns the sandboxes that run on workers that are going away, in
 // the installation's atespace and in the atespaces of the spaces. Each is to
 // be put to sleep, durably, before its worker goes.
-func (c *Client) Draining(ctx context.Context, atespaces []string) ([]string, error) {
+func (c *Client) Draining(ctx context.Context, atespaces []string) ([]Assignment, error) {
 	ours := append([]string{c.settings.Atespace}, atespaces...)
-	var names []string
+	var assignments []Assignment
 	page := ""
 	for {
 		listed, err := c.control.ListWorkers(ctx, &ateapi.ListWorkersRequest{Options: &ateapi.ListOptions{PageSize: pageSize, PageToken: page}})
@@ -773,17 +786,17 @@ func (c *Client) Draining(ctx context.Context, atespaces []string) ([]string, er
 			if err != nil {
 				return nil, err
 			}
-			names = append(names, hosted...)
+			assignments = append(assignments, hosted...)
 		}
 		if page = listed.GetNextPageToken(); page == "" {
-			return names, nil
+			return assignments, nil
 		}
 	}
 }
 
 // hosted returns the sandboxes in the atespaces that the named worker hosts.
-func (c *Client) hosted(ctx context.Context, worker string, atespaces []string) ([]string, error) {
-	var names []string
+func (c *Client) hosted(ctx context.Context, worker string, atespaces []string) ([]Assignment, error) {
+	var assignments []Assignment
 	page := ""
 	for {
 		listed, err := c.control.ListWorkerActorAssignments(ctx, &ateapi.ListWorkerActorAssignmentsRequest{
@@ -795,11 +808,15 @@ func (c *Client) hosted(ctx context.Context, worker string, atespaces []string) 
 		for _, assigned := range listed.GetActorAssignments() {
 			actor := assigned.GetActor()
 			if slices.Contains(atespaces, actor.GetAtespace()) && strings.HasPrefix(actor.GetName(), prefix) {
-				names = append(names, c.idOf(actor.GetAtespace(), actor.GetName()))
+				// Substrate names the assignment after the actor UID.
+				assignments = append(assignments, Assignment{
+					Name: c.idOf(actor.GetAtespace(), actor.GetName()),
+					UID:  assigned.GetMetadata().GetName(), Worker: worker,
+				})
 			}
 		}
 		if page = listed.GetNextPageToken(); page == "" {
-			return names, nil
+			return assignments, nil
 		}
 	}
 }

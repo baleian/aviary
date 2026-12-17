@@ -135,6 +135,7 @@ func (c *control) CreateActor(_ context.Context, request *ateapi.CreateActorRequ
 		return nil, status.Error(codes.AlreadyExists, "actor exists")
 	}
 	actor.Metadata.Uid = uuid.NewString()
+	actor.Metadata.Version = 1
 	actor.Status = &ateapi.ActorStatus{State: ateapi.ActorState_ACTOR_STATE_SUSPENDED}
 	c.actors[actor.GetMetadata().GetName()] = actor
 	return actor, nil
@@ -188,7 +189,8 @@ func (c *control) ResumeActor(_ context.Context, request *ateapi.ResumeActorRequ
 		return nil, status.Error(codes.NotFound, "no actor")
 	}
 	actor.Status.State = ateapi.ActorState_ACTOR_STATE_RUNNING
-	return &ateapi.ResumeActorResponse{}, nil
+	actor.Metadata.Version++
+	return &ateapi.ResumeActorResponse{Actor: actor}, nil
 }
 
 func (c *control) DeleteActor(_ context.Context, request *ateapi.DeleteActorRequest) (*ateapi.Actor, error) {
@@ -267,7 +269,7 @@ func (c *control) ListWorkerActorAssignments(_ context.Context, request *ateapi.
 	defer c.mu.Unlock()
 	listed := &ateapi.ListWorkerActorAssignmentsResponse{}
 	for _, actor := range c.workers[request.GetWorker().GetName()] {
-		listed.ActorAssignments = append(listed.ActorAssignments, &ateapi.ActorAssignment{Actor: actor})
+		listed.ActorAssignments = append(listed.ActorAssignments, &ateapi.ActorAssignment{Actor: actor, Metadata: &ateapi.ResourceMetadata{Name: "uid-" + actor.GetName()}})
 	}
 	return listed, nil
 }
@@ -450,26 +452,26 @@ func TestResume(t *testing.T) {
 		t.Fatal(err)
 	}
 	api.resume = status.Error(codes.ResourceExhausted, "no worker has room")
-	if err := c.Resume(ctx, name); !errors.Is(err, ErrNoWorker) {
+	if _, err := c.Resume(ctx, name); !errors.Is(err, ErrNoWorker) {
 		t.Errorf("Resume without room = %v, want ErrNoWorker", err)
 	}
 	api.resume = status.Error(codes.Aborted, "another operation is in progress for this actor")
-	if err := c.Resume(ctx, name); !errors.Is(err, ErrOperating) {
+	if _, err := c.Resume(ctx, name); !errors.Is(err, ErrOperating) {
 		t.Errorf("Resume during another operation = %v, want ErrOperating", err)
 	}
 	api.actors[name].Status = &ateapi.ActorStatus{State: ateapi.ActorState_ACTOR_STATE_CRASHED, Crash: &ateapi.ActorCrash{Message: "out of memory"}}
 	api.resume = status.Error(codes.FailedPrecondition, "the actor has crashed")
-	if err := c.Resume(ctx, name); !errors.Is(err, ErrCrashed) || !strings.Contains(err.Error(), "out of memory") {
+	if _, err := c.Resume(ctx, name); !errors.Is(err, ErrCrashed) || !strings.Contains(err.Error(), "out of memory") {
 		t.Errorf("Resume of a crashed sandbox = %v, want ErrCrashed with its message", err)
 	}
 	api.actors[name].Status = &ateapi.ActorStatus{State: ateapi.ActorState_ACTOR_STATE_SUSPENDED}
-	if err := c.Resume(ctx, name); err != nil {
-		t.Fatal(err)
+	if resumed, err := c.Resume(ctx, name); err != nil || resumed.State != Running || resumed.Version != 2 || resumed.UID != api.actors[name].Metadata.Uid {
+		t.Fatalf("resumed = %+v, %v", resumed, err)
 	}
 	if seen, err := c.Sandbox(ctx, name); err != nil || seen.State != Running {
 		t.Errorf("Sandbox after Resume = %+v, %v; want it running", seen, err)
 	}
-	if err := c.Resume(ctx, Name(uuid.New())); !errors.Is(err, ErrNotFound) {
+	if _, err := c.Resume(ctx, Name(uuid.New())); !errors.Is(err, ErrNotFound) {
 		t.Errorf("Resume of no sandbox = %v, want ErrNotFound", err)
 	}
 }
@@ -593,7 +595,8 @@ func TestDraining(t *testing.T) {
 	}
 	api.workers["worker-b"] = []*ateapi.ObjectRef{{Atespace: "aviary", Name: "session-d"}}
 	api.draining["worker-a"] = true
-	if names, err := c.Draining(context.Background(), []string{"team-a"}); err != nil || !slices.Equal(names, []string{"session-a", "team-a/session-b"}) {
+	want := []Assignment{{"session-a", "uid-session-a", "worker-a"}, {"team-a/session-b", "uid-session-b", "worker-a"}}
+	if names, err := c.Draining(context.Background(), []string{"team-a"}); err != nil || !slices.Equal(names, want) {
 		t.Errorf("Draining = %v, %v; want session-a and team-a/session-b", names, err)
 	}
 }

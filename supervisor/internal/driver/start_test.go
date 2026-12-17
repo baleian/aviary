@@ -34,7 +34,7 @@ func TestLeaseLostDuringPreparation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := i.service.Resume(ctx, name); err != nil {
+	if _, err := i.service.Resume(ctx, name); err != nil {
 		t.Fatal(err)
 	}
 	if err := i.log.Leave(ctx, turn.ID, r.follower.id); err != nil {
@@ -69,7 +69,7 @@ func (i *installation) grant(d *Driver, r *run) store.Grant {
 			i.t.Fatal(err)
 		}
 	}
-	if err := i.service.Resume(ctx, name); err != nil {
+	if _, err := i.service.Resume(ctx, name); err != nil {
 		i.t.Fatal(err)
 	}
 	s, err := d.sandboxes.Runner(name).Prepare(ctx, r.owner(), sandbox.Turn{Prompt: []json.RawMessage{json.RawMessage(`{"type":"text","text":"hello"}`)}})
@@ -265,10 +265,10 @@ func TestLostGrantReply(t *testing.T) {
 				i.cancel(turn.ID, false)
 			case "slept":
 				i.service.KeepProcesses()
-				if err := i.service.Suspend(ctx, g.Sandbox, true); err != nil {
+				if _, err := i.service.Suspend(ctx, g.Sandbox, true); err != nil {
 					t.Fatal(err)
 				}
-				if err := i.service.Resume(ctx, g.Sandbox); err != nil {
+				if _, err := i.service.Resume(ctx, g.Sandbox); err != nil {
 					t.Fatal(err)
 				}
 			case "lease lost":

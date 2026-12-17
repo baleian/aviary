@@ -12,6 +12,7 @@ import (
 
 	"aviary/supervisor/internal/events"
 	"aviary/supervisor/internal/metrics"
+	"aviary/supervisor/internal/sandbox"
 	"aviary/supervisor/internal/sandbox/sandboxtest"
 	"aviary/supervisor/internal/store"
 )
@@ -314,7 +315,7 @@ type slowMaintenance struct {
 	calls atomic.Int32
 }
 
-func (s *slowMaintenance) Draining(ctx context.Context, _ []string) ([]string, error) {
+func (s *slowMaintenance) Draining(ctx context.Context, _ []string) ([]sandbox.Assignment, error) {
 	s.calls.Add(1)
 	<-ctx.Done()
 	return nil, ctx.Err()

@@ -85,21 +85,11 @@ func (d *Driver) place(ctx context.Context, turn store.QueuedTurn) bool {
 		}
 		id, uid = created, createdUID
 	}
-	err := d.wakeUp(ctx, id, uid)
+	err := d.wakeUp(ctx, turn.SessionID, id, uid)
 	for errors.Is(err, sandbox.ErrNoWorker) && d.makeRoom(ctx) {
-		err = d.wakeUp(ctx, id, uid)
+		err = d.wakeUp(ctx, turn.SessionID, id, uid)
 	}
-	switch {
-	case errors.Is(err, sandbox.ErrNoWorker):
-		return false
-	case err == nil:
-		// The sandbox has its place even if its turn does not leave the
-		// queue, as when it is cancelled meanwhile, and can make room then.
-		if err := d.store.SetSandboxState(ctx, turn.SessionID, uid, store.SandboxAwake); err != nil {
-			slog.ErrorContext(ctx, "record sandbox state", "session", turn.SessionID, "sandbox", id, "error", err)
-		}
-	}
-	return true
+	return !errors.Is(err, sandbox.ErrNoWorker)
 }
 
 // ready tells the session's clients that its sandbox is readied for the turn
@@ -153,12 +143,18 @@ func (d *Driver) tellSandbox(ctx context.Context, sessionID, turnID uuid.UUID, s
 // wakeUp wakes the sandbox up, and returns the attempt's error, or nil once a
 // worker has taken the sandbox or placing has passed. The sandbox goes on
 // waking up on the worker.
-func (d *Driver) wakeUp(ctx context.Context, id, uid string) error {
+func (d *Driver) wakeUp(ctx context.Context, sessionID uuid.UUID, id, uid string) error {
 	if _, err := d.lookupActor(ctx, id, uid); err != nil {
 		return err
 	}
 	woken := make(chan error, 1)
-	go func() { woken <- d.sandboxes.Resume(ctx, id) }()
+	go func() {
+		seen, err := d.sandboxes.Resume(ctx, id)
+		if err == nil {
+			err = d.recordSandbox(ctx, sessionID, uid, seen)
+		}
+		woken <- err
+	}()
 	deadline := time.NewTimer(placing)
 	defer deadline.Stop()
 	look := time.NewTicker(booking)
@@ -167,9 +163,15 @@ func (d *Driver) wakeUp(ctx context.Context, id, uid string) error {
 		select {
 		case err := <-woken:
 			return err
+		case <-ctx.Done():
+			return ctx.Err()
 		case <-look.C:
-			if seen, err := d.sandboxes.Sandbox(ctx, id); err == nil && seen.State != sandbox.Asleep {
-				return nil
+			seen, err := d.lookupActor(ctx, id, uid)
+			if err != nil {
+				return err
+			}
+			if stateOf(seen) == store.SandboxAwake {
+				return d.recordSandbox(ctx, sessionID, uid, seen)
 			}
 		case <-deadline.C:
 			return nil
@@ -193,7 +195,7 @@ func (d *Driver) makeRoom(ctx context.Context) bool {
 	case err == nil:
 		slog.InfoContext(ctx, "idle sandbox put to sleep to make room", "session", idle[0].SessionID, "sandbox", idle[0].Sandbox, "idle", idle[0].Idle.String())
 		return true
-	case !errors.Is(err, sandbox.ErrNotFound):
+	case !errors.Is(err, sandbox.ErrNotFound) && !errors.Is(err, errNotIdle):
 		slog.ErrorContext(ctx, "put idle sandbox to sleep to make room", "session", idle[0].SessionID, "sandbox", idle[0].Sandbox, "error", err)
 	}
 	return false

@@ -244,8 +244,9 @@ type Session struct {
 	EndReason string
 	// Sandbox is the name of the session's sandbox, or empty if the session
 	// has none.
-	Sandbox    string
-	SandboxUID string
+	Sandbox        string
+	SandboxUID     string
+	SandboxVersion int64
 	// SandboxState is one of the sandbox states. It is empty if the session
 	// has no sandbox.
 	SandboxState string

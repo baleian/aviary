@@ -114,6 +114,7 @@ type restoreCase struct {
 	id     string
 	owner  Owner
 	runner *Runner
+	last   Sandbox
 }
 
 func restoreActor(t *testing.T, c *Client, harness, tag string) *restoreCase {
@@ -157,16 +158,33 @@ func (a *restoreCase) observe() Sandbox {
 	return s
 }
 
+// The driver orders the RPC results by version, even across a revert
+// that keeps the same snapshot generation.
+func (a *restoreCase) transition(s Sandbox, err error) Sandbox {
+	a.t.Helper()
+	a.check(err)
+	if s.UID == "" || (a.last.UID != "" && s.UID != a.last.UID) || s.Version <= a.last.Version {
+		a.t.Fatalf("unordered actor results: %+v then %+v", a.last, s)
+	}
+	a.t.Logf("%s uid=%s version=%d generation=%d", s.State, s.UID, s.Version, s.LastAssignedGeneration)
+	a.last = s
+	return s
+}
+
 func (a *restoreCase) resume() Sandbox {
 	a.t.Helper()
 	// A deleted actor can still count against worker capacity.
 	ctx, cancel := context.WithTimeout(a.t.Context(), time.Minute)
 	defer cancel()
 	for {
-		err := a.c.Resume(ctx, a.id)
+		s, err := a.c.Resume(ctx, a.id)
 		if !errors.Is(err, ErrNoWorker) {
-			a.check(err)
-			break
+			a.transition(s, err)
+			if s.State != Running || s.Worker == "" || s.Node == "" {
+				a.t.Fatalf("incomplete running observation: %+v", s)
+			}
+			a.t.Logf("awake node=%s worker=%s epoch=%d", s.Node, s.Worker, s.WorkerEpoch)
+			return s
 		}
 		select {
 		case <-time.After(time.Second):
@@ -174,19 +192,12 @@ func (a *restoreCase) resume() Sandbox {
 			a.t.Fatal(err)
 		}
 	}
-	s := a.observe()
-	if s.State != Running || s.UID == "" || s.Worker == "" || s.Node == "" {
-		a.t.Fatalf("incomplete running observation: %+v", s)
-	}
-	a.t.Logf("awake uid=%s generation=%d node=%s worker=%s epoch=%d", s.UID, s.LastAssignedGeneration, s.Node, s.Worker, s.WorkerEpoch)
-	return s
 }
 
 func (a *restoreCase) sleep(want Fidelity) Snapshot {
 	a.t.Helper()
-	a.check(a.c.Suspend(a.t.Context(), a.id, true))
-	s := a.observe()
-	a.t.Logf("sleep uid=%s generation=%d snapshots=%+v", s.UID, s.LastAssignedGeneration, s.Snapshots)
+	s := a.transition(a.c.Suspend(a.t.Context(), a.id, true))
+	a.t.Logf("sleep snapshots=%+v", s.Snapshots)
 	for _, snap := range s.Snapshots {
 		if snap.Generation == s.LastAssignedGeneration && snap.Generation > 0 && snap.UUID != "" && snap.Fidelity == want && snap.Durable && s.State == Asleep {
 			return snap
@@ -194,6 +205,13 @@ func (a *restoreCase) sleep(want Fidelity) Snapshot {
 	}
 	a.t.Fatalf("missing durable %s snapshot", want)
 	return Snapshot{}
+}
+
+func (a *restoreCase) revert() {
+	a.t.Helper()
+	if s := a.transition(a.c.Revert(a.t.Context(), a.id)); s.State != Asleep {
+		a.t.Fatalf("unexpected revert result: %+v", s)
+	}
 }
 
 // Like Driver.Fork, give the child a snapshot of its own before its first turn.
@@ -253,7 +271,7 @@ func testReservationRestore(t *testing.T, c *Client) {
 	if end.State != Finished || end.Through != int64(len(events)) {
 		t.Fatal("execution did not finish")
 	}
-	a.check(c.Revert(ctx, a.id))
+	a.revert()
 	after := a.resume()
 	if before.UID != after.UID || before.LastAssignedGeneration != after.LastAssignedGeneration || !slices.Contains(after.Snapshots, snap) {
 		t.Fatal("revert changed uid or generation")
@@ -267,6 +285,7 @@ func testReservationRestore(t *testing.T, c *Client) {
 	}
 	a.check(c.Delete(ctx, a.id, after.UID))
 	a.check(c.Create(ctx, Request{Session: a.owner.SessionID, Harness: "memory"}))
+	a.last = Sandbox{}
 	if a.resume().UID == initial.UID {
 		t.Fatal("replacement kept the actor uid")
 	}
@@ -353,7 +372,7 @@ func testWaitingRestore(t *testing.T, c *Client) {
 		t.Fatal("missing answer confirmation")
 	}
 	end := a.status(a.runner.Inspect(ctx, next))
-	a.check(c.Revert(ctx, a.id))
+	a.revert()
 	a.resume()
 	back := a.status(a.runner.Inspect(ctx, e))
 	if !reflect.DeepEqual(back, waiting) {

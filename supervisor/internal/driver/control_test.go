@@ -130,7 +130,7 @@ func TestSleepingTakeoverWaitsForInput(t *testing.T) {
 	given.Tell("approval.requested", map[string]any{"id": "2", "options": asks["options"]})
 	i.eventually("both questions recorded", func() bool { return len(i.told(turn.ID)) == 3 })
 	leave()
-	if err := i.service.Suspend(ctx, given.Sandbox, false); err != nil {
+	if _, err := i.service.Suspend(ctx, given.Sandbox, false); err != nil {
 		t.Fatal(err)
 	}
 	previous, err := i.store.FollowTurn(ctx, turn.ID)
@@ -415,15 +415,16 @@ type delayedResume struct {
 	egress                    atomic.Int32
 }
 
-func (s *delayedResume) Resume(ctx context.Context, name string) error {
-	if err := s.Service.Resume(ctx, name); err != nil {
-		return err
+func (s *delayedResume) Resume(ctx context.Context, name string) (sandbox.Sandbox, error) {
+	seen, err := s.Service.Resume(ctx, name)
+	if err != nil {
+		return sandbox.Sandbox{}, err
 	}
 	close(s.resumed)
 	<-ctx.Done()
 	close(s.cancelled)
 	<-s.reply
-	return nil
+	return seen, nil
 }
 
 func (s *delayedResume) SetEgress(ctx context.Context, name string, egress sandbox.Egress) error {

@@ -2,6 +2,7 @@ package driver
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"aviary/supervisor/internal/sandbox"
@@ -166,6 +167,10 @@ func (d *Driver) handleInput(ctx context.Context, r *run, c *connection) error {
 			}
 			return d.suspend(cmd, state.turn.SessionID, state.turn.Sandbox, state.turn.SandboxUID)
 		})
+		if errors.Is(err, errNotIdle) {
+			r.surface = time.Now()
+			return nil
+		}
 		if err != nil {
 			return err
 		}

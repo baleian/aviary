@@ -553,10 +553,16 @@ func (s *Store) ClearSandbox(ctx context.Context, sessionID uuid.UUID, name, uid
 	return true, tx.Commit(ctx)
 }
 
-// SetSandboxState records that the session's sandbox is awake, asleep or
-// lost. Updates for a previous actor cannot affect its replacement.
-func (s *Store) SetSandboxState(ctx context.Context, sessionID uuid.UUID, uid, state string) error {
-	return s.queries.SetSandboxState(ctx, db.SetSandboxStateParams{ID: sessionID, Uid: uid, State: state})
+// SetSandboxState records observations in Substrate's version order within a UID.
+func (s *Store) SetSandboxState(ctx context.Context, sessionID uuid.UUID, uid string, version int64, state string) error {
+	if version <= 0 || (state != SandboxAwake && state != SandboxAsleep) {
+		return ErrChanged
+	}
+	return s.queries.SetSandboxState(ctx, db.SetSandboxStateParams{ID: sessionID, Uid: uid, Version: version, State: state})
+}
+
+func (s *Store) LoseSandbox(ctx context.Context, sessionID uuid.UUID, uid string) error {
+	return s.queries.LoseSandbox(ctx, db.LoseSandboxParams{ID: sessionID, Uid: uid})
 }
 
 // SessionsWithSandbox returns the sessions that have a sandbox, in no
@@ -632,6 +638,7 @@ func sessionFrom(row db.Session) Session {
 	if row.Sandbox != nil {
 		session.Sandbox = *row.Sandbox
 		session.SandboxUID = *row.SandboxUid
+		session.SandboxVersion = row.SandboxVersion
 	}
 	if row.SandboxState != nil {
 		session.SandboxState = *row.SandboxState
@@ -655,8 +662,25 @@ func sessionFrom(row db.Session) Session {
 	return session
 }
 
-// UseSandbox records that the session's sandbox, the one with the name, is
-// used for at least the time from now, unless the session no longer has it.
-func (s *Store) UseSandbox(ctx context.Context, sessionID uuid.UUID, sandbox string, used time.Duration) error {
-	return s.queries.UseSandbox(ctx, db.UseSandboxParams{ID: sessionID, Sandbox: &sandbox, Seconds: used.Seconds()})
+// UseSandbox reserves an actor for workspace use unless a suspension won.
+func (s *Store) UseSandbox(ctx context.Context, sessionID uuid.UUID, uid string, used time.Duration) (bool, error) {
+	n, err := s.queries.UseSandbox(ctx, db.UseSandboxParams{ID: sessionID, Uid: uid, Seconds: used.Seconds()})
+	return n == 1, err
+}
+
+// BeginSandboxSleep returns a reservation expiring at the returned time,
+// or zero if the actor is no longer idle.
+func (s *Store) BeginSandboxSleep(ctx context.Context, sessionID uuid.UUID, uid string, lease time.Duration) (time.Time, error) {
+	until, err := s.queries.BeginSandboxSleep(ctx, db.BeginSandboxSleepParams{ID: sessionID, Uid: uid, Seconds: lease.Seconds()})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return time.Time{}, nil
+	}
+	if err != nil {
+		return time.Time{}, err
+	}
+	return *until, nil
+}
+
+func (s *Store) EndSandboxSleep(ctx context.Context, sessionID uuid.UUID, uid string, until time.Time) error {
+	return s.queries.EndSandboxSleep(ctx, db.EndSandboxSleepParams{ID: sessionID, Uid: uid, Until: until})
 }
