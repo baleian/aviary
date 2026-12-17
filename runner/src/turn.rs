@@ -676,9 +676,9 @@ impl Runner {
 }
 
 /// Match the exact ID on the wire, so e.g. "01" cannot answer request "1".
-fn request_number(request: &str) -> Option<u64> {
+pub(crate) fn request_number(request: &str) -> Option<u64> {
     let id = request.parse::<u64>().ok()?;
-    (id.to_string() == request).then_some(id)
+    (id != 0 && id.to_string() == request).then_some(id)
 }
 
 /// Returns the text of an event that tells only a piece of what the agent

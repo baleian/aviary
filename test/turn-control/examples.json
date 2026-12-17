@@ -1,0 +1,116 @@
+{
+  "commands": [
+    {"prepare": {
+      "owner": {"session_id":"11111111-1111-4111-8111-111111111111","turn_seq":7,"turn_id":"22222222-2222-4222-8222-222222222222","control_seq":9007199254740993},
+      "input": {"prompt":[{"text":"hello","type":"text"}],"instructions":"be brief","environment":{},"surfaces":true}
+    }},
+    {"activate": {
+      "owner": {"session_id":"11111111-1111-4111-8111-111111111111","turn_seq":7,"turn_id":"22222222-2222-4222-8222-222222222222","control_seq":9007199254740993},
+      "execution_id": "33333333-3333-4333-8333-333333333333"
+    }},
+    {"inspect": {
+      "owner": {"session_id":"11111111-1111-4111-8111-111111111111","turn_seq":7,"turn_id":"22222222-2222-4222-8222-222222222222","control_seq":9007199254740993},
+      "execution_id": "33333333-3333-4333-8333-333333333333"
+    }},
+    {"adopt": {
+      "owner": {"session_id":"11111111-1111-4111-8111-111111111111","turn_seq":7,"turn_id":"22222222-2222-4222-8222-222222222222","control_seq":9007199254740994},
+      "execution_id": "33333333-3333-4333-8333-333333333333"
+    }},
+    {"events": {
+      "execution": {
+        "owner": {"session_id":"11111111-1111-4111-8111-111111111111","turn_seq":7,"turn_id":"22222222-2222-4222-8222-222222222222","control_seq":9007199254740994},
+        "execution_id": "33333333-3333-4333-8333-333333333333"
+      },
+      "after": 12
+    }},
+    {"answer_approval": {
+      "execution": {
+        "owner": {"session_id":"11111111-1111-4111-8111-111111111111","turn_seq":7,"turn_id":"22222222-2222-4222-8222-222222222222","control_seq":9007199254740994},
+        "execution_id": "33333333-3333-4333-8333-333333333333"
+      },
+      "request": "2", "option_id": "once"
+    }},
+    {"answer_surface": {
+      "execution": {
+        "owner": {"session_id":"11111111-1111-4111-8111-111111111111","turn_seq":7,"turn_id":"22222222-2222-4222-8222-222222222222","control_seq":9007199254740994},
+        "execution_id": "33333333-3333-4333-8333-333333333333"
+      },
+      "request": "10", "reply": {"text":"Send","action":{"name":"send"}}
+    }},
+    {"stop": {
+      "owner": {"session_id":"11111111-1111-4111-8111-111111111111","turn_seq":7,"turn_id":"22222222-2222-4222-8222-222222222222","control_seq":9007199254740994},
+      "execution_id": "33333333-3333-4333-8333-333333333333"
+    }}
+  ],
+  "statuses": [
+    {
+      "execution": {
+        "owner": {"session_id":"11111111-1111-4111-8111-111111111111","turn_seq":7,"turn_id":"22222222-2222-4222-8222-222222222222","control_seq":9007199254740993},
+        "execution_id": "33333333-3333-4333-8333-333333333333"
+      },
+      "state": "prepared", "after": 0, "through": 0, "waiting": []
+    },
+    {
+      "execution": {
+        "owner": {"session_id":"11111111-1111-4111-8111-111111111111","turn_seq":7,"turn_id":"22222222-2222-4222-8222-222222222222","control_seq":9007199254740994},
+        "execution_id": "33333333-3333-4333-8333-333333333333"
+      },
+      "state": "active", "after": 4, "through": 21, "waiting": ["2","10"]
+    },
+    {
+      "execution": {
+        "owner": {"session_id":"11111111-1111-4111-8111-111111111111","turn_seq":7,"turn_id":"22222222-2222-4222-8222-222222222222","control_seq":9007199254740994},
+        "execution_id": "33333333-3333-4333-8333-333333333333"
+      },
+      "state": "stopping", "after": 4, "through": 23, "waiting": []
+    },
+    {
+      "execution": {
+        "owner": {"session_id":"11111111-1111-4111-8111-111111111111","turn_seq":7,"turn_id":"22222222-2222-4222-8222-222222222222","control_seq":9007199254740994},
+        "execution_id": "33333333-3333-4333-8333-333333333333"
+      },
+      "state": "finished", "after": 4, "through": 24, "waiting": []
+    },
+    {
+      "execution": {
+        "owner": {"session_id":"11111111-1111-4111-8111-111111111111","turn_seq":7,"turn_id":"22222222-2222-4222-8222-222222222222","control_seq":9007199254740993},
+        "execution_id": "33333333-3333-4333-8333-333333333333"
+      },
+      "state": "aborted", "after": 0, "through": 0, "waiting": []
+    }
+  ],
+  "rejections": [
+    {"status":400, "body":{"reason":"invalid_request"}},
+    {"status":404, "body":{"reason":"execution_missing"}},
+    {"status":409, "body":{"reason":"session_mismatch"}},
+    {"status":409, "body":{"reason":"stale_turn"}},
+    {"status":409, "body":{"reason":"turn_conflict"}},
+    {"status":409, "body":{"reason":"stale_control"}},
+    {"status":409, "body":{"reason":"adopt_required"}},
+    {"status":409, "body":{"reason":"execution_mismatch"}},
+    {"status":409, "body":{"reason":"input_conflict"}},
+    {"status":409, "body":{"reason":"busy","current":{
+      "owner": {"session_id":"11111111-1111-4111-8111-111111111111","turn_seq":6,"turn_id":"44444444-4444-4444-8444-444444444444","control_seq":5},
+      "execution_id": "55555555-5555-4555-8555-555555555555"
+    }}},
+    {"status":409, "body":{"reason":"aborted"}},
+    {"status":409, "body":{"reason":"not_active"}},
+    {"status":409, "body":{"reason":"replay_gap"}},
+    {"status":409, "body":{"reason":"replay_ahead"}}
+  ],
+  "replay": [
+    {"after":-1, "reason":"invalid_request"},
+    {"after":3, "reason":"replay_gap"},
+    {"after":4, "reason":""},
+    {"after":12, "reason":""},
+    {"after":21, "reason":""},
+    {"after":22, "reason":"replay_ahead"}
+  ],
+  "retries": [
+    {"reason":"", "input":{"prompt":[{"text":"hello","type":"text"}],"instructions":"be brief","environment":{},"surfaces":true}},
+    {"reason":"input_conflict", "input":{"prompt":[{"text":"other","type":"text"}],"instructions":"be brief","environment":{},"surfaces":true}},
+    {"reason":"input_conflict", "input":{"prompt":[{"text":"hello","type":"text"}],"instructions":"be brief","environment":{},"surfaces":true,"future":1}},
+    {"reason":"input_conflict", "input":{"prompt":[{"text":"hello","type":"text"}], "instructions":"be brief","environment":{},"surfaces":true}},
+    {"reason":"input_conflict", "input":{"prompt":[{"text":"hello","type":"text"}],"instructions":"be brief","environment":{"MODEL":"new"},"surfaces":true}}
+  ]
+}

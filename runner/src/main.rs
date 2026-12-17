@@ -84,6 +84,8 @@ use crate::turn::{Answered, Next, Runner, Start, Told};
 
 mod a2ui;
 mod confine;
+#[cfg(test)]
+mod control;
 mod event;
 mod exec;
 mod files;
