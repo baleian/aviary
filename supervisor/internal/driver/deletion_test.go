@@ -42,7 +42,7 @@ func (i *installation) sessionWithFiles(d *Driver) (store.Session, []uuid.UUID) 
 	if err := i.service.Create(ctx, sandbox.Request{Session: session.ID}); err != nil {
 		i.t.Fatal(err)
 	}
-	if ok, err := i.store.SetSandbox(ctx, session.ID, "", sandbox.Name(session.ID)); err != nil || !ok {
+	if ok, err := i.store.SetSandbox(ctx, session.ID, sandbox.Name(session.ID), i.service.UID(sandbox.Name(session.ID))); err != nil || !ok {
 		i.t.Fatalf("set sandbox = %t, %v", ok, err)
 	}
 	ended, err := d.EndSession(ctx, session.ID)
@@ -95,7 +95,7 @@ func TestSessionDeletionDuringSnapshotCreation(t *testing.T) {
 	if err := i.service.Create(ctx, sandbox.Request{Session: session.ID}); err != nil {
 		t.Fatal(err)
 	}
-	if ok, err := i.store.SetSandbox(ctx, session.ID, "", name); err != nil || !ok {
+	if ok, err := i.store.SetSandbox(ctx, session.ID, name, i.service.UID(name)); err != nil || !ok {
 		t.Fatalf("set sandbox = %t, %v", ok, err)
 	}
 	if _, err := i.store.EndSession(ctx, session.ID, ""); err != nil {
@@ -117,6 +117,34 @@ func TestSessionDeletionDuringSnapshotCreation(t *testing.T) {
 	next.retrySessionCleanup(ctx)
 	if i.service.State(name) != "" || i.service.Tags()[name] != "" {
 		t.Error("the sandbox or its tag survived cleanup")
+	}
+}
+
+func TestSessionDeletionLeavesAReplacementAlone(t *testing.T) {
+	i := install(t)
+	session := i.idle()
+	req := sandbox.Request{Session: session.ID}
+	name := sandbox.Name(session.ID)
+	if err := i.service.Create(ctx, req); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := i.store.SetSandbox(ctx, session.ID, name, i.service.UID(name)); err != nil || !ok {
+		t.Fatalf("set sandbox = %t, %v", ok, err)
+	}
+	if _, err := i.store.EndSession(ctx, session.ID, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := i.store.DeleteSession(ctx, session.ID); err != nil {
+		t.Fatal(err)
+	}
+	i.service.Lose(name)
+	if err := i.service.Create(ctx, req); err != nil {
+		t.Fatal(err)
+	}
+	next := i.driverWithLog(i.log)
+	next.retrySessionCleanup(ctx)
+	if i.service.UID(name) == "" {
+		t.Fatal("deleted the replacement")
 	}
 }
 

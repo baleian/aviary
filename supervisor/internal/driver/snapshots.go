@@ -26,6 +26,8 @@ func (d *Driver) keep(ctx context.Context, session store.Session) error {
 		return nil
 	case err != nil:
 		return err
+	case seen.UID != session.SandboxUID:
+		return errActorChanged
 	case seen.State == sandbox.Crashed:
 		err = d.patiently(ctx, func() error { return d.sandboxes.Revert(ctx, session.Sandbox) })
 	default:

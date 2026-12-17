@@ -73,7 +73,7 @@ func (d *Driver) Fork(ctx context.Context, id uuid.UUID, owner store.Person, tit
 	fork.Sandbox = sandbox.ID(request.Atespace, fork.ID)
 	var copied []string
 	fail := func(err error) (store.Session, error) {
-		if err := d.sandboxes.Delete(undo, fork.Sandbox, ""); err != nil {
+		if err := d.sandboxes.Delete(undo, fork.Sandbox, fork.SandboxUID); err != nil {
 			slog.ErrorContext(ctx, "delete the sandbox of a fork that failed", "session", fork.ID, "error", err)
 		}
 		for _, key := range copied {
@@ -83,12 +83,16 @@ func (d *Driver) Fork(ctx context.Context, id uuid.UUID, owner store.Person, tit
 		}
 		return store.Session{}, err
 	}
-	if err := d.sandboxes.CreateFrom(ctx, request, tag); err != nil {
+	fork.SandboxUID, err = d.sandboxes.CreateFrom(ctx, request, tag)
+	if fork.SandboxUID == "" {
+		return store.Session{}, fmt.Errorf("create fork sandbox: %w", err)
+	}
+	if err != nil {
 		return fail(err)
 	}
 	// Put to sleep once, the new sandbox has a snapshot of its own, and no
 	// longer needs the tag.
-	if err := d.rest(ctx, fork.Sandbox); err != nil {
+	if err := d.rest(ctx, id, fork); err != nil {
 		return fail(err)
 	}
 	files, err := d.store.SessionFiles(ctx, id)
@@ -140,6 +144,8 @@ func (d *Driver) snapshotOf(ctx context.Context, session store.Session, fork uui
 		return "", false, ErrNoSandbox
 	case err != nil:
 		return "", false, err
+	case seen.UID != session.SandboxUID:
+		return "", false, ErrNoSandbox
 	case seen.State == sandbox.Crashed:
 		return "", false, fmt.Errorf("sandbox %s: %w", session.Sandbox, sandbox.ErrCrashed)
 	}
@@ -147,7 +153,7 @@ func (d *Driver) snapshotOf(ctx context.Context, session store.Session, fork uui
 	if err != nil {
 		return "", false, err
 	}
-	if err := d.store.SetSandboxState(ctx, session.ID, session.Sandbox, store.SandboxAsleep); err != nil {
+	if err := d.store.SetSandboxState(ctx, session.ID, session.SandboxUID, store.SandboxAsleep); err != nil {
 		return "", false, err
 	}
 	var tag string
@@ -180,16 +186,50 @@ func (d *Driver) forkPoint(ctx context.Context, id uuid.UUID) (int, error) {
 
 // rest wakes the sandbox and puts it to sleep, durably. Idle sandboxes are put
 // to sleep to make room for it, and rest waits for room as rise does.
-func (d *Driver) rest(ctx context.Context, id string) error {
+func (d *Driver) rest(ctx context.Context, parent uuid.UUID, fork store.Fork) error {
+	id := fork.Sandbox
+	resume := func() error {
+		if _, err := d.lookupActor(ctx, id, fork.SandboxUID); err != nil {
+			return err
+		}
+		return d.sandboxes.Resume(ctx, id)
+	}
 	err := d.patiently(ctx, func() error {
-		err := d.sandboxes.Resume(ctx, id)
+		err := resume()
 		for errors.Is(err, sandbox.ErrNoWorker) && d.makeRoom(ctx) {
-			err = d.sandboxes.Resume(ctx, id)
+			err = resume()
 		}
 		return err
 	}, sandbox.ErrNoWorker)
 	if err != nil {
 		return err
 	}
-	return d.patiently(ctx, func() error { return d.sandboxes.Suspend(ctx, id, true) })
+	// The source is checked against the store before copying and again by
+	// ForkSession under lock. Bind only the unpublished child we created.
+	seen, err := d.sandboxes.Sandbox(ctx, id)
+	if err != nil {
+		return err
+	}
+	if seen.UID != fork.SandboxUID || seen.Session != fork.ID.String() || seen.State != sandbox.Running {
+		return ErrNoSandbox
+	}
+	if err := d.sandboxes.Runner(id).BindFork(ctx, parent, fork.ID); err != nil {
+		return err
+	}
+	if err := d.patiently(ctx, func() error {
+		if _, err := d.lookupActor(ctx, id, fork.SandboxUID); err != nil {
+			return err
+		}
+		return d.sandboxes.Suspend(ctx, id, true)
+	}); err != nil {
+		return err
+	}
+	seen, err = d.sandboxes.Sandbox(ctx, id)
+	if err != nil {
+		return err
+	}
+	if seen.UID != fork.SandboxUID || seen.State != sandbox.Asleep {
+		return ErrNoSandbox
+	}
+	return nil
 }

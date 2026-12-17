@@ -866,31 +866,37 @@ func TestATurnThatAnotherSupervisorHasTakenIsNotRecordedAgain(t *testing.T) {
 	}
 }
 
-func TestARefusedStartWaitsForTheOtherTurnToEnd(t *testing.T) {
+func TestBusyOnlyStopsAnEarlierEndedTurn(t *testing.T) {
 	i := install(t)
-	driver, _ := i.supervisor()
+	original, leave := i.supervisor()
 	session := i.session(store.Agent{})
-	first := i.send(driver, session, "hello")
+	first := i.send(original, session, "left behind")
 	given := i.service.Turn(t)
-	given.Tell("started", started)
-	given.Tell("finished", finished)
-	i.ended(first.ID)
-
-	if err := i.service.Runner(given.Sandbox).Start(ctx, uuid.New(), sandbox.Turn{Prompt: []json.RawMessage{json.RawMessage(`{"type": "text", "text": "left behind"}`)}}); err != nil {
+	leave()
+	i.left(original, first.ID)
+	d := i.driverWithLog(i.log)
+	held, err := i.store.FollowTurn(ctx, first.ID)
+	if err != nil {
 		t.Fatal(err)
 	}
-	behind := i.service.Turn(t)
-	next := i.send(driver, session, "and then")
-	i.eventually("the runner refuses the next start", behind.RefusedStart)
-	behind.Tell("finished", finished)
+	if _, changed, err := i.store.EndTurn(ctx, first.ID, held.Checkpoint.WriterID, store.Outcome{Failure: store.Failure{Reason: store.FailureRunner}}); err != nil || !changed {
+		t.Fatalf("end: %t %v", changed, err)
+	}
+	next := i.send(d, session, "and then")
+	d.dispatch(t.Context())
+	given.Stopped(t)
+	if t2 := i.turn(next.ID); t2.State != store.TurnDispatching || t2.ExecutionID != uuid.Nil {
+		t.Fatal("busy granted a turn")
+	}
+	given.Tell("finished", finished)
 	then := i.service.Turn(t)
 	if then.ID != next.ID.String() {
-		t.Fatalf("the runner was given %s, want the next turn %s", then.ID, next.ID)
+		t.Fatalf("wrong turn: %s", then.ID)
 	}
 	then.Tell("started", started)
 	then.Tell("finished", finished)
-	if ended := i.ended(next.ID); ended.State != store.TurnCompleted {
-		t.Errorf("next turn = %+v, failure = %+v", ended, ended.Failure)
+	if i.ended(next.ID).State != store.TurnCompleted {
+		t.Fatal("next turn did not finish")
 	}
 }
 
@@ -1067,7 +1073,7 @@ func TestASessionRecordsWhetherItsSandboxIsAsleep(t *testing.T) {
 	if err := i.service.Create(ctx, sandbox.Request{Session: session.ID}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := i.store.SetSandbox(ctx, session.ID, "", name); err != nil {
+	if _, err := i.store.SetSandbox(ctx, session.ID, name, i.service.UID(name)); err != nil {
 		t.Fatal(err)
 	}
 	recorded := func(after, state string) {
@@ -1108,7 +1114,7 @@ func TestASessionRecordsWhetherItsSandboxIsAsleep(t *testing.T) {
 		t.Fatal(err)
 	}
 	sleep()
-	if err := i.store.SetSandboxState(ctx, session.ID, name, store.SandboxAsleep); err != nil {
+	if err := i.store.SetSandboxState(ctx, session.ID, i.service.UID(name), store.SandboxAsleep); err != nil {
 		t.Fatal(err)
 	}
 	New(i.config, earlier{i.service, listed}, i.store, i.events, metrics.New(nil)).look(ctx)
@@ -1136,9 +1142,7 @@ func TestASessionRecordsWhetherItsSandboxIsAsleep(t *testing.T) {
 		t.Fatal(err)
 	}
 	r = i.claim(driver, turn.ID)
-	if err := driver.authorizeStart(ctx, r); err != nil {
-		t.Fatal(err)
-	}
+	i.grant(driver, r)
 	i.service.Crash(name, "out of memory")
 	if runner, err := driver.attempt(ctx, ctx, r); runner != nil || err != nil || r.failure() == nil {
 		t.Fatalf("attempt on a crashed sandbox = %v, %v, failure %v; want the turn given up", runner, err, r.failure())
@@ -1184,7 +1188,7 @@ func TestASessionRecordsThatItsSandboxIsLost(t *testing.T) {
 		}
 	}
 	create()
-	if _, err := i.store.SetSandbox(ctx, session.ID, "", name); err != nil {
+	if _, err := i.store.SetSandbox(ctx, session.ID, name, i.service.UID(name)); err != nil {
 		t.Fatal(err)
 	}
 
@@ -1204,8 +1208,15 @@ func TestASessionRecordsThatItsSandboxIsLost(t *testing.T) {
 	settled := New(i.config, unread{i.service, t}, i.store, i.events, metrics.New(nil))
 	settled.look(ctx)
 
-	// The sandbox is there again, made asleep.
+	// A newly created actor must be attached under its own UID.
+	previous := i.sessionOf(session.ID)
+	if _, err := i.store.ClearSandbox(ctx, session.ID, name, previous.SandboxUID); err != nil {
+		t.Fatal(err)
+	}
 	create()
+	if _, err := i.store.SetSandbox(ctx, session.ID, name, i.service.UID(name)); err != nil {
+		t.Fatal(err)
+	}
 	driver.look(ctx)
 	recorded("the sandbox was created again", store.SandboxAsleep)
 	settled.look(ctx)
@@ -1216,9 +1227,7 @@ func TestASessionRecordsThatItsSandboxIsLost(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := i.claim(driver, turn.ID)
-	if err := driver.authorizeStart(ctx, r); err != nil {
-		t.Fatal(err)
-	}
+	i.grant(driver, r)
 	i.service.Lose(name)
 	driver.giveUp(ctx, r, store.Failure{Reason: store.FailureTimedOut})
 	recorded("a turn was given up without its sandbox", store.SandboxLost)
@@ -1264,7 +1273,7 @@ func TestTheSandboxOfASessionThatHasEndedIsDeleted(t *testing.T) {
 		if err := i.service.Create(ctx, sandbox.Request{Session: session.ID}); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := i.store.SetSandbox(ctx, session.ID, "", sandbox.Name(session.ID)); err != nil {
+		if _, err := i.store.SetSandbox(ctx, session.ID, sandbox.Name(session.ID), i.service.UID(sandbox.Name(session.ID))); err != nil {
 			t.Fatal(err)
 		}
 		return session, sandbox.Name(session.ID)
@@ -1353,9 +1362,7 @@ func (i *installation) follow(log events.Log) (*Driver, *run, func(uint64, strin
 		i.t.Fatal(err)
 	}
 	r := i.claim(d, turn.ID)
-	if err := d.authorizeStart(ctx, r); err != nil {
-		i.t.Fatal(err)
-	}
+	i.grant(d, r)
 	tell := func(seq uint64, name, data string) {
 		i.t.Helper()
 		if end, err := d.record(ctx, r, sandbox.Event{Seq: seq, Name: name, Data: json.RawMessage(data)}); err != nil || end != nil {

@@ -1,6 +1,7 @@
 package sandbox
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -8,7 +9,18 @@ import (
 	"mime"
 	"net/http"
 	"strconv"
+
+	"github.com/google/uuid"
 )
+
+// BindFork is only for a newly created child, before its own snapshot.
+// A session mismatch on an existing actor never authorizes this command.
+func (r *Runner) BindFork(ctx context.Context, parent, child uuid.UUID) error {
+	if parent == uuid.Nil || child == uuid.Nil || parent == child {
+		return &ControlError{Reason: InvalidRequest}
+	}
+	return r.acknowledge(ctx, command{Fork: &forkBinding{parent, child}})
+}
 
 // Prepare reserves the input without running it. Retries must encode the
 // same input, including the contents of any raw JSON fields.
@@ -42,24 +54,36 @@ func (r *Runner) Stop(ctx context.Context, e Execution) (ExecutionStatus, error)
 
 // Answers are confirmed by their resolution events, even after a successful send.
 func (r *Runner) AnswerApproval(ctx context.Context, e Execution, request, option string) error {
-	if !requestID(request) || option == "" {
+	if !e.valid() || !requestID(request) || option == "" {
 		return &ControlError{Reason: InvalidRequest}
 	}
-	_, err := r.command(ctx, e, command{AnswerApproval: &approvalAnswer{e, request, option}})
-	return err
+	return r.acknowledge(ctx, command{AnswerApproval: &approvalAnswer{e, request, option}})
 }
 
 func (r *Runner) ReplySurface(ctx context.Context, e Execution, request string, reply json.RawMessage) error {
-	if !requestID(request) || !json.Valid(reply) {
+	if !e.valid() || !requestID(request) || !json.Valid(reply) {
 		return &ControlError{Reason: InvalidRequest}
 	}
-	_, err := r.command(ctx, e, command{AnswerSurface: &surfaceAnswer{e, request, reply}})
-	return err
+	return r.acknowledge(ctx, command{AnswerSurface: &surfaceAnswer{e, request, reply}})
 }
 
 func requestID(s string) bool {
 	n, err := strconv.ParseInt(s, 10, 64)
 	return err == nil && n > 0 && strconv.FormatInt(n, 10) == s
+}
+
+func (r *Runner) acknowledge(ctx context.Context, cmd command) error {
+	ctx, cancel := context.WithTimeout(ctx, told)
+	defer cancel()
+	answer, err := r.sendControl(ctx, cmd)
+	if err != nil {
+		return err
+	}
+	defer answer.Body.Close()
+	if answer.StatusCode != http.StatusNoContent {
+		return errInvalidControl
+	}
+	return nil
 }
 
 func (r *Runner) command(ctx context.Context, want Execution, cmd command) (ExecutionStatus, error) {
@@ -73,12 +97,6 @@ func (r *Runner) command(ctx context.Context, want Execution, cmd command) (Exec
 		return ExecutionStatus{}, err
 	}
 	defer answer.Body.Close()
-	if cmd.AnswerApproval != nil || cmd.AnswerSurface != nil {
-		if answer.StatusCode != http.StatusNoContent {
-			return ExecutionStatus{}, errInvalidControl
-		}
-		return ExecutionStatus{}, nil
-	}
 	if answer.StatusCode != http.StatusOK {
 		return ExecutionStatus{}, errInvalidControl
 	}
@@ -118,10 +136,16 @@ func (r *Runner) Replay(ctx context.Context, e Execution, after int64, each func
 }
 
 func (r *Runner) sendControl(ctx context.Context, cmd command) (*http.Response, error) {
-	req, err := r.request(ctx, http.MethodPost, "/control", cmd)
+	body, err := json.Marshal(cmd)
 	if err != nil {
 		return nil, err
 	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, r.address+"/control", bytes.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
+	r.name(req)
+	req.Header.Set("Content-Type", "application/json")
 	if cmd.Events != nil {
 		req.Header.Set("Accept", "text/event-stream")
 	}
@@ -138,7 +162,7 @@ func (r *Runner) sendControl(ctx context.Context, cmd command) (*http.Response, 
 		return answer, nil
 	}
 	defer answer.Body.Close()
-	body, err := controlBody(answer)
+	body, err = controlBody(answer)
 	if err != nil {
 		return nil, err
 	}

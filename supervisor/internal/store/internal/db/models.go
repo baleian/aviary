@@ -91,16 +91,18 @@ type Session struct {
 	ForkedFrom        *uuid.UUID
 	Snapshot          *string
 	SnapshotUntil     *time.Time
+	SandboxUid        *string
 }
 
 type SessionCleanup struct {
-	ID        int64
-	SessionID uuid.UUID
-	SpaceID   uuid.UUID
-	FileID    *uuid.UUID
-	Sandbox   *string
-	Snapshot  *string
-	RetryAt   time.Time
+	ID         int64
+	SessionID  uuid.UUID
+	SpaceID    uuid.UUID
+	FileID     *uuid.UUID
+	Sandbox    *string
+	Snapshot   *string
+	RetryAt    time.Time
+	SandboxUid *string
 }
 
 type Space struct {
@@ -148,6 +150,8 @@ type Turn struct {
 	LastOutputSeq      int64
 	WriterID           *uuid.UUID
 	RecordRevision     int64
+	ExecutionID        *uuid.UUID
+	OutcomeUnknown     bool
 }
 
 type TurnMessage struct {

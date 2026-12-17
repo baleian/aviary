@@ -94,7 +94,7 @@ func install(t *testing.T) *installation {
 		t.Fatal(err)
 	}
 	in.session = session.ID
-	if _, err := st.SetSandbox(ctx, session.ID, "", "session-"+session.ID.String()); err != nil {
+	if _, err := st.SetSandbox(ctx, session.ID, "session-"+session.ID.String(), "uid"); err != nil {
 		t.Fatal(err)
 	}
 	return in
@@ -117,10 +117,14 @@ func (in *installation) prepare() store.TurnCheckpoint {
 	return claimed
 }
 
+func (in *installation) grant() store.Grant {
+	return store.Grant{SessionID: in.session, Sandbox: "session-" + in.session.String(), SandboxUID: "uid", ExecutionID: uuid.New()}
+}
+
 func (in *installation) run() {
 	in.t.Helper()
 	from := in.prepare()
-	if _, err := in.store.AuthorizeTurnStart(ctx, in.writer, from, time.Minute); err != nil {
+	if _, err := in.store.GrantTurn(ctx, in.writer, from, in.grant(), time.Minute); err != nil {
 		in.t.Fatal(err)
 	}
 }
@@ -160,20 +164,12 @@ func TestProviderAccessFollowsStartAuthorization(t *testing.T) {
 		}
 	}
 	denied("during preparation")
-	running, err := in.store.AuthorizeTurnStart(ctx, in.writer, from, time.Minute)
+	_, err := in.store.GrantTurn(ctx, in.writer, from, in.grant(), time.Minute)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if value, err := in.fetch(key); err != nil || value != "sk-1" {
 		t.Fatalf("provider key before harness readiness: %q, %v", value, err)
-	}
-	retry, err := in.store.RunnerRefusedTurn(ctx, in.writer, running)
-	if err != nil {
-		t.Fatal(err)
-	}
-	denied("after a refusal")
-	if _, err := in.store.AuthorizeTurnStart(ctx, in.writer, retry, time.Minute); err != nil {
-		t.Fatal(err)
 	}
 	if _, _, err := in.store.CancelTurn(ctx, in.turn, store.Person{}, ""); err != nil {
 		t.Fatal(err)
@@ -467,7 +463,7 @@ func TestHeadersOfAnMcpServer(t *testing.T) {
 	without("before the turn runs", to(in.used.ID))
 	from := in.prepare()
 	without("during preparation", to(in.used.ID))
-	if _, err := in.store.AuthorizeTurnStart(ctx, in.writer, from, time.Minute); err != nil {
+	if _, err := in.store.GrantTurn(ctx, in.writer, from, in.grant(), time.Minute); err != nil {
 		t.Fatal(err)
 	}
 

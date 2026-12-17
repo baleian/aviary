@@ -125,7 +125,7 @@ func (d *Driver) tend(ctx context.Context, session store.Session, made sandbox.S
 		slog.InfoContext(ctx, "sandbox of ended session deleted", "session", session.ID, "sandbox", made.Name)
 	case d.config.Retention > 0 && time.Since(session.ActiveAt) >= d.config.Retention &&
 		d.expireSession(ctx, session.ID, session.ActiveAt):
-	case made.State == sandbox.Lost:
+	case made.State == sandbox.Lost || made.UID != session.SandboxUID:
 		d.lose(ctx, session)
 	case made.State == sandbox.Crashed:
 		d.recover(ctx, session, made)
@@ -174,7 +174,7 @@ func (d *Driver) recover(ctx context.Context, session store.Session, made sandbo
 		slog.ErrorContext(ctx, "revert crashed sandbox", "session", session.ID, "sandbox", made.Name, "error", err)
 		return
 	}
-	if err := d.store.SetSandboxState(ctx, session.ID, made.Name, store.SandboxAsleep); err != nil {
+	if err := d.store.SetSandboxState(ctx, session.ID, session.SandboxUID, store.SandboxAsleep); err != nil {
 		slog.ErrorContext(ctx, "record sandbox state", "session", session.ID, "sandbox", made.Name, "error", err)
 		return
 	}
@@ -203,10 +203,10 @@ func (d *Driver) lose(ctx context.Context, session store.Session) {
 	case err != nil:
 		slog.ErrorContext(ctx, "read sandbox", "session", session.ID, "sandbox", session.Sandbox, "error", err)
 		return
-	case seen.State != sandbox.Lost:
+	case seen.State != sandbox.Lost && seen.UID == session.SandboxUID:
 		return
 	}
-	if err := d.store.SetSandboxState(ctx, session.ID, session.Sandbox, store.SandboxLost); err != nil {
+	if err := d.store.SetSandboxState(ctx, session.ID, session.SandboxUID, store.SandboxLost); err != nil {
 		slog.ErrorContext(ctx, "record sandbox state", "session", session.ID, "sandbox", session.Sandbox, "error", err)
 		return
 	}
@@ -243,7 +243,7 @@ func (d *Driver) lull(ctx context.Context) {
 		if each.Idle < d.config.Idle {
 			return
 		}
-		switch err := d.suspend(ctx, each.SessionID, each.Sandbox); {
+		switch err := d.suspend(ctx, each.SessionID, each.Sandbox, each.SandboxUID); {
 		case err == nil:
 			slog.InfoContext(ctx, "idle sandbox put to sleep", "session", each.SessionID, "sandbox", each.Sandbox, "idle", each.Idle.String())
 		case !errors.Is(err, sandbox.ErrNotFound):
@@ -254,21 +254,24 @@ func (d *Driver) lull(ctx context.Context) {
 
 // suspend puts the session's sandbox to sleep, and records that it is
 // asleep.
-func (d *Driver) suspend(ctx context.Context, sessionID uuid.UUID, name string) error {
+func (d *Driver) suspend(ctx context.Context, sessionID uuid.UUID, name, uid string) error {
+	if _, err := d.lookupActor(ctx, name, uid); err != nil {
+		return err
+	}
 	if err := d.sandboxes.Suspend(ctx, name, false); err != nil {
 		return err
 	}
-	return d.store.SetSandboxState(ctx, sessionID, name, store.SandboxAsleep)
+	return d.store.SetSandboxState(ctx, sessionID, uid, store.SandboxAsleep)
 }
 
 // halt stops what runs in the session's sandbox by reverting it to its last
 // snapshot, and records that it is asleep: what the sandbox did since is
 // lost.
-func (d *Driver) halt(ctx context.Context, sessionID uuid.UUID, name string) error {
+func (d *Driver) halt(ctx context.Context, sessionID uuid.UUID, name, uid string) error {
 	if err := d.sandboxes.Revert(ctx, name); err != nil {
 		return err
 	}
-	return d.store.SetSandboxState(ctx, sessionID, name, store.SandboxAsleep)
+	return d.store.SetSandboxState(ctx, sessionID, uid, store.SandboxAsleep)
 }
 
 // stateOf returns whether the sandbox, as it was read, is awake or asleep, or
@@ -298,10 +301,10 @@ func (d *Driver) correct(ctx context.Context, session store.Session, made sandbo
 		return
 	}
 	state := stateOf(seen)
-	if state == "" || state == session.SandboxState {
+	if seen.UID != session.SandboxUID || state == "" || state == session.SandboxState {
 		return
 	}
-	if err := d.store.SetSandboxState(ctx, session.ID, made.Name, state); err != nil {
+	if err := d.store.SetSandboxState(ctx, session.ID, session.SandboxUID, state); err != nil {
 		slog.ErrorContext(ctx, "record sandbox state", "session", session.ID, "sandbox", made.Name, "error", err)
 		return
 	}

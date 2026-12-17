@@ -17,6 +17,7 @@ import (
 // a later lease held by the same Supervisor.
 type follower struct {
 	turnID, id uuid.UUID
+	controlSeq int64
 	// Protected by Driver.mu. Only set while the lease needs renewal.
 	cancel context.CancelFunc
 	// Keep cancellations and answers that arrive during the claim.
@@ -79,6 +80,7 @@ func (d *Driver) takeTurn(ctx context.Context, f *follower) (store.FollowedTurn,
 		}
 		turn.Checkpoint, err = d.store.ClaimTurnWriter(ctx, turn.Checkpoint, f.id)
 		if !errors.Is(err, store.ErrChanged) {
+			f.controlSeq = turn.Checkpoint.Revision()
 			return turn, err
 		}
 	}

@@ -7,7 +7,7 @@ use std::sync::Arc;
 use uuid::Uuid;
 
 use super::{Events, Phase, Runner, Session, Start, Told, Turn};
-use crate::control::{Command, Execution, Input, Owner, Rejection, State, Status};
+use crate::control::{Command, Execution, Fork, Input, Owner, Rejection, State, Status};
 
 pub enum Outcome {
     Status(Status),
@@ -137,7 +137,45 @@ impl Target<'_> {
 }
 
 impl Session {
+    // A fork keeps the harness and its memory, but inherits no commands or
+    // replay rights. Repeating the bind must never clear the child's work.
+    fn bind_fork(&mut self, fork: Fork) -> Result<(), Rejection> {
+        if self.fork == Some(fork) {
+            return Ok(());
+        }
+        if self.fork.is_some_and(|old| old.child != fork.parent)
+            || self
+                .pending
+                .as_ref()
+                .is_some_and(|p| p.execution.owner.session_id != fork.parent)
+            || self
+                .blocked
+                .as_ref()
+                .is_some_and(|b| b.owner.session_id != fork.parent)
+            || self.current.as_ref().is_some_and(|t| {
+                t.phase != Phase::Ended
+                    || t.execution
+                        .is_none_or(|e| e.owner.session_id != fork.parent)
+            })
+        {
+            return Err(Rejection::SessionMismatch);
+        }
+        *self = Self {
+            fork: Some(fork),
+            ..Self::default()
+        };
+        Ok(())
+    }
+
+    fn check_session(&self, owner: Owner) -> Result<(), Rejection> {
+        if self.fork.is_some_and(|fork| fork.child != owner.session_id) {
+            return Err(Rejection::SessionMismatch);
+        }
+        Ok(())
+    }
+
     fn prepare(&mut self, owner: Owner, input: Input) -> Result<Status, Rejection> {
+        self.check_session(owner)?;
         if let Some(blocked) = &self.blocked {
             owner.preparation(blocked.owner, &input, &blocked.fingerprint)?;
         }
@@ -184,6 +222,7 @@ impl Session {
 
     /// The previous turn remains readable while its successor is prepared.
     fn target(&mut self, asked: Execution, adopt: bool) -> Result<Target<'_>, Rejection> {
+        self.check_session(asked.owner)?;
         let mut missing = Rejection::ExecutionMissing;
         if let Some(pending) = &mut self.pending {
             match asked.owner.compare_turn(pending.execution.owner)? {
@@ -235,6 +274,11 @@ impl Runner {
         let mut session = self.session.lock().expect("session lock poisoned");
         let blocked = session.blocked.is_some();
         let status = match command {
+            Command::Fork(fork) => {
+                session.bind_fork(fork)?;
+                self.changed.send_replace(());
+                return Ok(Outcome::Accepted);
+            }
             Command::Prepare { owner, input } => session.prepare(owner, *input)?,
             Command::Activate(execution) => match session.target(execution, false)? {
                 Target::Current(turn) => turn.status(),

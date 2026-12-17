@@ -496,8 +496,11 @@ func TestTagAndCreateFrom(t *testing.T) {
 	}
 	egress := Egress{Hosts: []Host{{TLS: true, Name: "api.example.com", Port: 443}}}
 	same := uuid.New()
-	if err := c.CreateFrom(ctx, Request{Session: same, Harness: "opencode", Egress: egress}, tag); err != nil {
+	if _, err := c.CreateFrom(ctx, Request{Session: same, Harness: "opencode", Egress: egress}, tag); err != nil {
 		t.Fatal(err)
+	}
+	if uid, err := c.CreateFrom(ctx, Request{Session: same}, tag); err == nil || uid != "" {
+		t.Fatal("an existing actor was treated as a new fork")
 	}
 	if actor := api.actors[Name(same)]; actor.GetSourceTag().GetName() != "fork-1" || actor.GetActorTemplate().GetName() != taken ||
 		api.policies[Name(same)] == nil {
@@ -513,7 +516,7 @@ func TestTagAndCreateFrom(t *testing.T) {
 	}
 	c.templates["opencode"] = changed
 	later := uuid.New()
-	if err := c.CreateFrom(ctx, Request{Session: later, Harness: "opencode"}, tag); err != nil {
+	if _, err := c.CreateFrom(ctx, Request{Session: later, Harness: "opencode"}, tag); err != nil {
 		t.Fatal(err)
 	}
 	if actor := api.actors[Name(later)]; actor.GetSourceTag().GetName() != "fork-1" || actor.GetActorTemplate().GetName() != taken {
@@ -526,7 +529,7 @@ func TestTagAndCreateFrom(t *testing.T) {
 	if err := c.DeleteTag(ctx, tag); err != nil {
 		t.Errorf("DeleteTag of no tag = %v, want no error", err)
 	}
-	if err := c.CreateFrom(ctx, Request{Session: uuid.New(), Harness: "opencode"}, tag); err == nil {
+	if _, err := c.CreateFrom(ctx, Request{Session: uuid.New(), Harness: "opencode"}, tag); err == nil {
 		t.Error("CreateFrom a deleted tag succeeded")
 	}
 }

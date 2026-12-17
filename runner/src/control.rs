@@ -25,9 +25,17 @@ pub struct Execution {
     pub execution_id: NonNilUuid,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Fork {
+    pub parent: NonNilUuid,
+    pub child: NonNilUuid,
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum Command {
+    Fork(Fork),
     Prepare {
         owner: Owner,
         input: Box<Input>,
@@ -56,6 +64,12 @@ impl Command {
     pub fn parse(body: &[u8]) -> Result<Self, Rejection> {
         let command: Self = serde_json::from_slice(body).map_err(|_| Rejection::InvalidRequest)?;
         let owner = match &command {
+            Self::Fork(fork) => {
+                if fork.parent == fork.child {
+                    return Err(Rejection::InvalidRequest);
+                }
+                return Ok(command);
+            }
             Self::Prepare { owner, .. } => owner,
             Self::AnswerApproval {
                 request, option_id, ..

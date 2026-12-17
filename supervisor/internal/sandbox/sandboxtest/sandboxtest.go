@@ -49,11 +49,12 @@ type Service struct {
 }
 
 type made struct {
-	request sandbox.Request
-	uid     string
-	state   sandbox.State
-	message string
-	created time.Time
+	request    sandbox.Request
+	uid        string
+	generation int32
+	state      sandbox.State
+	message    string
+	created    time.Time
 	// woken counts the resumes, and durable the durable suspensions.
 	woken, durable int
 	// operating is the number of resumes that find another operation in
@@ -174,7 +175,7 @@ func (s *Service) Atespace(atespace string) bool {
 }
 
 func (s *Service) seen(name string, m *made) sandbox.Sandbox {
-	return sandbox.Sandbox{Name: name, UID: m.uid, Session: m.request.Session.String(), State: m.state, Message: m.message, Created: m.created}
+	return sandbox.Sandbox{Name: name, UID: m.uid, LastAssignedGeneration: m.generation, Session: m.request.Session.String(), State: m.state, Message: m.message, Created: m.created}
 }
 
 // Resume wakes the sandbox up. It runs at once unless slow is set, which
@@ -240,6 +241,9 @@ func (s *Service) Suspend(_ context.Context, name string, durable bool) error {
 			m.operating--
 			busy = true
 			return
+		}
+		if m.state == sandbox.Running {
+			m.generation++
 		}
 		if durable {
 			m.durable++
@@ -315,17 +319,22 @@ func (s *Service) Tag(_ context.Context, name, tag string) (string, error) {
 
 // CreateFrom creates the request's session's sandbox from the tag, asleep,
 // with a runner that has no turn.
-func (s *Service) CreateFrom(ctx context.Context, request sandbox.Request, tag string) error {
+func (s *Service) CreateFrom(ctx context.Context, request sandbox.Request, tag string) (string, error) {
 	s.mu.Lock()
 	_, found := s.tags[tag]
 	s.mu.Unlock()
 	if !found {
-		return fmt.Errorf("tag %s does not exist", tag)
+		return "", fmt.Errorf("tag %s does not exist", tag)
+	}
+	name := sandbox.ID(request.Atespace, request.Session)
+	if s.UID(name) != "" {
+		return "", fmt.Errorf("sandbox %s exists", name)
 	}
 	if err := s.Create(ctx, request); err != nil {
-		return err
+		return "", err
 	}
-	return s.change(sandbox.ID(request.Atespace, request.Session), func(m *made) { m.from = tag })
+	err := s.change(name, func(m *made) { m.from = tag })
+	return s.UID(name), err
 }
 
 // DeleteTag deletes the tag, if it exists.

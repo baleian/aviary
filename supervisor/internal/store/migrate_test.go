@@ -196,7 +196,7 @@ func TestMigrateSessionStatus(t *testing.T) {
 		insert into turns(id,session_id,seq,state,waiting_since)
 		select gen_random_uuid(),s.id,n,case n when 1 then 'running' else 'queued' end,case when n=1 then now() end
 		from s,generate_series(1,2) n`)
-	if err := store.Migrate(ctx, database); err != nil {
+	if err := store.MigrateTo(ctx, database, 28); err != nil {
 		t.Fatal(err)
 	}
 	check := func(want ...string) {

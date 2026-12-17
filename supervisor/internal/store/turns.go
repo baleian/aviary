@@ -206,8 +206,8 @@ func (s *Store) LastTurns(ctx context.Context, sessionIDs []uuid.UUID) (map[uuid
 type QueuedTurn struct {
 	TurnID, SessionID uuid.UUID
 	Harness           string
-	// Sandbox and SandboxState are empty if the session has no sandbox.
-	Sandbox, SandboxState string
+	// The sandbox fields are empty if the session has no sandbox.
+	Sandbox, SandboxUID, SandboxState string
 	// Atespace holds the sandboxes of the agent's space, or is empty for the
 	// installation's atespace.
 	Atespace string
@@ -227,7 +227,8 @@ func (s *Store) NextTurns(ctx context.Context, limit int) ([]QueuedTurn, error) 
 	for i, row := range rows {
 		turns[i] = QueuedTurn{
 			TurnID: row.TurnID, SessionID: row.SessionID, Harness: row.Harness,
-			Sandbox: row.Sandbox, SandboxState: row.SandboxState, Atespace: row.Atespace, Waited: seconds(row.Waited),
+			Sandbox: row.Sandbox, SandboxUID: row.SandboxUid, SandboxState: row.SandboxState,
+			Atespace: row.Atespace, Waited: seconds(row.Waited),
 		}
 	}
 	return turns, nil
@@ -319,8 +320,9 @@ type FollowedTurn struct {
 	Harness      string
 	Instructions string
 	Model        string
-	// Sandbox and SandboxState are empty if the session has no sandbox.
+	// The sandbox fields are empty if the session has no sandbox.
 	Sandbox      string
+	SandboxUID   string
 	SandboxState string
 	// Atespace holds the sandboxes of the agent's space, or is empty for the
 	// installation's atespace.
@@ -363,6 +365,7 @@ func (s *Store) FollowTurn(ctx context.Context, turnID uuid.UUID) (FollowedTurn,
 	}
 	if row.Sandbox != nil {
 		followed.Sandbox = *row.Sandbox
+		followed.SandboxUID = *row.SandboxUid
 	}
 	if row.SandboxState != nil {
 		followed.SandboxState = *row.SandboxState
@@ -753,16 +756,17 @@ func (s *Store) CancelTurn(ctx context.Context, id uuid.UUID, by Person, name st
 // Outcome holds the harness's stop reason and optional usage, or a failure
 // if the harness did not finish the turn.
 type Outcome struct {
-	StopReason string
-	Usage      *Usage
-	Failure    Failure
+	Unknown, Incomplete bool
+	StopReason          string
+	Usage               *Usage
+	Failure             Failure
 }
 
 // EndTurn records the outcome and counts the usage once. A cancellation
 // takes precedence unless the harness stopped for a reason of its own.
 // It reports false if the turn is gone, has ended or has another writer.
 func (s *Store) EndTurn(ctx context.Context, turnID, writer uuid.UUID, outcome Outcome) (Turn, bool, error) {
-	params := db.EndTurnParams{ID: turnID, Writer: writer, StopReason: outcome.StopReason}
+	params := db.EndTurnParams{ID: turnID, Writer: writer, StopReason: outcome.StopReason, Unknown: outcome.Unknown, Incomplete: outcome.Incomplete}
 	if outcome.StopReason == "" {
 		params.Reason = outcome.Failure.Reason
 		params.Message = strings.ReplaceAll(outcome.Failure.Message, "\x00", "")
@@ -785,6 +789,10 @@ func turnFrom(row db.Turn) Turn {
 		EndedAt: row.EndedAt, WaitingSince: row.WaitingSince, StopReason: row.StopReason,
 		RecordedAt: row.RecordedAt, RecordIncomplete: row.RecordIncomplete,
 		ForgottenAt: row.ForgottenAt, ForgottenAfter: row.ForgottenAfter,
+	}
+	turn.OutcomeUnknown = row.OutcomeUnknown
+	if row.ExecutionID != nil {
+		turn.ExecutionID = *row.ExecutionID
 	}
 	if row.FailureReason != nil {
 		turn.Failure = &Failure{Reason: *row.FailureReason, Data: row.FailureData}

@@ -57,12 +57,15 @@ func (d *Driver) Workspace(ctx context.Context, sessionID uuid.UUID) (*Workspace
 	}
 	// Held as it wakes, so that it is not put to sleep to make room.
 	release := d.hold(ctx, sessionID, id)
-	if err := d.rise(ctx, id); err != nil {
+	if err := d.rise(ctx, id, session.SandboxUID); err != nil {
 		release()
+		if errors.Is(err, errActorChanged) {
+			return nil, ErrNoSandbox
+		}
 		return nil, err
 	}
 	if session.SandboxState != store.SandboxAwake {
-		if err := d.store.SetSandboxState(ctx, sessionID, id, store.SandboxAwake); err != nil {
+		if err := d.store.SetSandboxState(ctx, sessionID, session.SandboxUID, store.SandboxAwake); err != nil {
 			release()
 			return nil, err
 		}
@@ -74,11 +77,11 @@ func (d *Driver) Workspace(ctx context.Context, sessionID uuid.UUID) (*Workspace
 // for it, as for a turn, and rise waits up to one Sweep interval for room, as
 // while another Supervisor puts them to sleep, and for another operation on
 // the sandbox to end.
-func (d *Driver) rise(ctx context.Context, id string) error {
+func (d *Driver) rise(ctx context.Context, id, uid string) error {
 	return d.patiently(ctx, func() error {
-		err := d.wakeUp(ctx, id)
+		err := d.wakeUp(ctx, id, uid)
 		for errors.Is(err, sandbox.ErrNoWorker) && d.makeRoom(ctx) {
-			err = d.wakeUp(ctx, id)
+			err = d.wakeUp(ctx, id, uid)
 		}
 		return err
 	}, sandbox.ErrNoWorker)

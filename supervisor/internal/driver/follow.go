@@ -41,8 +41,6 @@ type run struct {
 	woken bool
 	// givenUp is why the turn was given up, if it was.
 	givenUp *store.Failure
-	// gone is set once the session's sandbox is found gone.
-	gone bool
 	// surface is when a call began to wait on a surface, if one waits, so
 	// that the sandbox sleeps soon after.
 	surface time.Time
@@ -90,6 +88,15 @@ func (d *Driver) run(ctx context.Context, f *follower) {
 		slog.ErrorContext(ctx, "read turn to follow", "turn", turnID, "error", err)
 		return
 	}
+	r := &run{
+		turn: turn, follower: f, dispatched: time.Now().Add(-turn.Dispatched),
+		changed: make(chan struct{}, 1), asked: make(chan struct{}, 1), roused: make(chan struct{}, 1),
+		sandbox: turn.Sandbox, started: turn.StartedAt != nil,
+	}
+	if turn.Failure != nil {
+		d.giveUp(ctx, r, *turn.Failure)
+		return
+	}
 	received, err := d.events.Received(ctx, turnID)
 	if err != nil {
 		slog.ErrorContext(ctx, "read last received event", "turn", turnID, "error", err)
@@ -98,11 +105,6 @@ func (d *Driver) run(ctx context.Context, f *follower) {
 	slog.InfoContext(ctx, "following turn", "turn", turnID, "received", received)
 	defer d.metrics.Following(turn.Harness)()
 
-	r := &run{
-		turn: turn, follower: f, dispatched: time.Now().Add(-turn.Dispatched),
-		changed: make(chan struct{}, 1), asked: make(chan struct{}, 1), roused: make(chan struct{}, 1),
-		sandbox: turn.Sandbox, started: turn.StartedAt != nil,
-	}
 	if turn.CancelRequestedAt != nil {
 		r.stopping = *turn.CancelRequestedAt
 	}
@@ -117,14 +119,20 @@ func (d *Driver) run(ctx context.Context, f *follower) {
 			r.surface = time.Now()
 		}
 	}
-	go d.watch(following, leave, r)
-
+	watched := make(chan struct{})
+	go func() {
+		defer close(watched)
+		d.watch(following, leave, r)
+	}()
+	var outcome *store.Outcome
 	if runner := d.reach(ctx, following, r); runner != nil {
-		if outcome := d.read(ctx, following, r, runner, received); outcome != nil {
-			leave()
-			d.end(ctx, r, *outcome)
-			return
-		}
+		outcome = d.read(ctx, following, r, runner, received)
+	}
+	leave()
+	<-watched
+	if outcome != nil {
+		d.end(ctx, r, *outcome)
+		return
 	}
 	if failure := r.failure(); failure != nil {
 		d.giveUp(ctx, r, *failure)
@@ -163,10 +171,9 @@ func (d *Driver) watch(following context.Context, leave context.CancelFunc, r *r
 		case <-r.changed:
 		case <-r.follower.stop:
 			// If this fails, the next sweep signals stop again.
-			if runner := r.stop(); runner != nil {
-				err := runner.Cancel(following, r.turn.ID)
-				if err != nil && !errors.Is(err, sandbox.ErrNotFound) {
-					slog.WarnContext(following, "cancel turn on runner", "turn", r.turn.ID, "error", err)
+			if runner := r.stop(); runner != nil && d.canCommand(following, r) {
+				if _, err := runner.Stop(following, r.execution()); err != nil {
+					slog.WarnContext(following, "cancel execution", "turn", r.turn.ID, "error", err)
 				}
 			}
 			poke(r.roused)
@@ -188,10 +195,10 @@ func (d *Driver) sleepWhileWaiting(ctx context.Context, r *run) {
 		return
 	}
 	id := r.sandboxID()
-	if r.stopped() || id == "" || !waitsOnSurface(asked) || !unanswered(asked) {
+	if r.stopped() || id == "" || !waitsOnSurface(asked) || !unanswered(asked) || r.reached() == nil || !d.canCommand(ctx, r) {
 		return
 	}
-	switch err := d.suspend(ctx, r.turn.SessionID, id); {
+	switch err := d.suspend(ctx, r.turn.SessionID, id, r.turn.SandboxUID); {
 	case err == nil:
 		slog.InfoContext(ctx, "sandbox put to sleep while its turn waits on a surface", "turn", r.turn.ID, "sandbox", id)
 	case !errors.Is(err, sandbox.ErrNotFound):
@@ -282,8 +289,9 @@ func outcome(asked []events.Asked) string {
 // runner. Repeating an answer is harmless: the runner ignores answers that no
 // request waits for.
 func (d *Driver) answer(ctx context.Context, r *run) {
+	defer poke(r.roused)
 	runner := r.reached()
-	if runner == nil {
+	if runner == nil || r.stopped() {
 		return
 	}
 	asked, err := d.requests(ctx, r)
@@ -295,17 +303,24 @@ func (d *Driver) answer(ctx context.Context, r *run) {
 		if request.Resolved || !request.Answered() {
 			continue
 		}
+		if r.stopped() || !d.canCommand(ctx, r) {
+			return
+		}
 		var err error
 		if request.Reply != nil {
-			err = runner.AnswerSurface(ctx, r.turn.ID, request.ID, request.Reply)
+			err = runner.ReplySurface(ctx, r.execution(), request.ID, request.Reply)
 		} else {
-			err = runner.Answer(ctx, r.turn.ID, request.ID, request.Answer)
+			err = runner.AnswerApproval(ctx, r.execution(), request.ID, request.Answer)
 		}
-		if err != nil && !errors.Is(err, sandbox.ErrNotFound) {
+		if err != nil {
 			slog.WarnContext(ctx, "send answer to runner", "turn", r.turn.ID, "request", request.ID, "error", err)
 		}
 	}
-	poke(r.roused)
+}
+
+func (d *Driver) canCommand(ctx context.Context, r *run) bool {
+	seen, err := d.actor(ctx, r)
+	return err == nil && seen.State == sandbox.Running && d.checkLease(ctx, r.follower) == nil
 }
 
 // reach gets the session's sandbox running and gives the turn to its runner,
@@ -329,7 +344,7 @@ func (d *Driver) reach(ctx, following context.Context, r *run) *sandbox.Runner {
 			r.reach(runner)
 			return runner
 		}
-		if err == nil {
+		if err == nil || errors.Is(err, store.ErrChanged) || r.failure() != nil {
 			return nil
 		}
 		r.hold(err.Error())
@@ -381,8 +396,11 @@ func (d *Driver) attempt(ctx, following context.Context, r *run) (*sandbox.Runne
 			return nil, fmt.Errorf("create sandbox: %w", err)
 		}
 	}
-	seen, err := d.sandboxes.Sandbox(following, id)
+	seen, err := d.actor(following, r)
 	switch {
+	case errors.Is(err, errActorChanged):
+		r.giveUp(store.Failure{Reason: store.FailureSandboxLost, Message: err.Error()})
+		return nil, nil
 	case errors.Is(err, sandbox.ErrNotFound), err == nil && seen.State == sandbox.Lost:
 		if running {
 			r.lose()
@@ -399,7 +417,7 @@ func (d *Driver) attempt(ctx, following context.Context, r *run) (*sandbox.Runne
 		if err != nil {
 			return nil, fmt.Errorf("check session retention: %w", err)
 		}
-		d.forget(ctx, turn.SessionID, id)
+		d.forget(ctx, turn.SessionID, id, r.turn.SandboxUID)
 		r.keep("")
 		if expired {
 			r.giveUp(store.Failure{
@@ -443,7 +461,14 @@ func (d *Driver) attempt(ctx, following context.Context, r *run) (*sandbox.Runne
 		case err != nil:
 			return nil, fmt.Errorf("wake sandbox: %w", err)
 		}
-		d.awaken(ctx, r, id)
+		d.awaken(ctx, r)
+		seen, err = d.actor(following, r)
+		if err != nil {
+			return nil, err
+		}
+		if seen.State != sandbox.Running {
+			return nil, errors.New("sandbox not ready")
+		}
 	case seen.State != sandbox.Running:
 		why := "the session's sandbox is not running yet"
 		if seen.Message != "" {
@@ -453,12 +478,12 @@ func (d *Driver) attempt(ctx, following context.Context, r *run) (*sandbox.Runne
 	}
 	runner := d.sandboxes.Runner(id)
 	if running {
-		return runner, nil
+		return d.adopt(following, r, runner)
 	}
 	// The sandbox runs although the session does not record it as awake, as
 	// when the dispatcher woke it up.
 	if turn.SandboxState != store.SandboxAwake {
-		d.awaken(ctx, r, id)
+		d.awaken(ctx, r)
 	}
 	// The agent's provider or the servers of its space may have changed
 	// since the last turn.
@@ -476,54 +501,11 @@ func (d *Driver) attempt(ctx, following context.Context, r *run) (*sandbox.Runne
 	case err != nil:
 		return nil, fmt.Errorf("write the files of the turn's message: %w", err)
 	}
-	if err := d.authorizeStart(following, r); err != nil {
-		// A lost commit reply leaves the next follower to read the decision.
-		if !errors.Is(err, store.ErrChanged) && following.Err() == nil {
-			slog.ErrorContext(ctx, "authorize runner start", "turn", turn.ID, "error", err)
-		}
-		return nil, nil
-	}
-	err = runner.Start(following, turn.ID, sandbox.Turn{
+	return d.prepare(following, r, runner, seen.LastAssignedGeneration, sandbox.Turn{
 		Prompt: prompt, Instructions: turn.Instructions, Environment: set.environment, McpServers: set.servers,
 		BatchMilliseconds: d.config.Batch.Milliseconds(), ResourcesMilliseconds: reporting.Milliseconds(),
 		Surfaces: set.surfaces, Action: actionOf(turn.Message),
 	})
-	if errors.Is(err, sandbox.ErrBusy) {
-		// A refusal leaves any running turn untouched.
-		next, err := d.store.RunnerRefusedTurn(following, r.follower.id, r.turn.Checkpoint)
-		if err != nil {
-			if !errors.Is(err, store.ErrChanged) && following.Err() == nil {
-				slog.ErrorContext(ctx, "record runner refusal", "turn", turn.ID, "error", err)
-			}
-			return nil, nil
-		}
-		r.turn.State, r.turn.Checkpoint = store.TurnDispatching, next
-		return nil, sandbox.ErrBusy
-	}
-	if err != nil {
-		// A lost reply cannot distinguish a missed Start from a lost runner.
-		// Read this turn by ID, just as a new follower would.
-		slog.WarnContext(ctx, "start turn unconfirmed", "turn", turn.ID, "error", err)
-	}
-	return runner, nil
-}
-
-// Preparation can outlast a lease. Confirm it before committing the only
-// transition that allows Start, even if the runner has sent no events yet.
-func (d *Driver) authorizeStart(ctx context.Context, r *run) error {
-	if err := d.checkLease(ctx, r.follower); err != nil {
-		return err
-	}
-	limit := d.config.MaxTurn
-	if d.config.MaxStartup > 0 {
-		limit = min(limit, d.config.MaxStartup)
-	}
-	next, err := d.store.AuthorizeTurnStart(ctx, r.follower.id, r.turn.Checkpoint, limit)
-	if err != nil {
-		return err
-	}
-	r.turn.State, r.turn.Checkpoint = store.TurnRunning, next
-	return nil
 }
 
 // A missing sandbox expired only if the session was already past Retention
@@ -536,12 +518,12 @@ func (d *Driver) expired(ctx context.Context, turn store.FollowedTurn) (bool, er
 }
 
 // awaken records that the session's sandbox is awake, once for the turn.
-func (d *Driver) awaken(ctx context.Context, r *run, id string) {
+func (d *Driver) awaken(ctx context.Context, r *run) {
 	if !r.wake() {
 		return
 	}
-	if err := d.store.SetSandboxState(ctx, r.turn.SessionID, id, store.SandboxAwake); err != nil {
-		slog.ErrorContext(ctx, "record sandbox state", "session", r.turn.SessionID, "sandbox", id, "error", err)
+	if err := d.store.SetSandboxState(ctx, r.turn.SessionID, r.turn.SandboxUID, store.SandboxAwake); err != nil {
+		slog.ErrorContext(ctx, "record sandbox state", "session", r.turn.SessionID, "sandbox", r.sandboxID(), "error", err)
 	}
 }
 
@@ -549,10 +531,11 @@ func (d *Driver) awaken(ctx context.Context, r *run, id string) {
 // allows, and returns its name.
 func (d *Driver) provide(ctx context.Context, r *run, egress sandbox.Egress) (string, error) {
 	d.ready(ctx, r.turn.SessionID, r.turn.ID, events.SandboxStarting)
-	name, err := d.create(ctx, r.turn.SessionID, r.turn.Atespace, r.turn.Harness, egress)
+	name, uid, err := d.create(ctx, r.turn.SessionID, r.turn.Atespace, r.turn.Harness, egress)
 	if err != nil {
 		return "", err
 	}
+	r.turn.SandboxUID = uid
 	r.keep(name)
 	return name, nil
 }
@@ -560,63 +543,65 @@ func (d *Driver) provide(ctx context.Context, r *run, egress sandbox.Egress) (st
 // create creates the session's sandbox for the harness in the atespace,
 // which may reach what egress allows, records it as the session's, and
 // returns its ID.
-func (d *Driver) create(ctx context.Context, sessionID uuid.UUID, atespace, harness string, egress sandbox.Egress) (string, error) {
+func (d *Driver) create(ctx context.Context, sessionID uuid.UUID, atespace, harness string, egress sandbox.Egress) (string, string, error) {
 	if !d.HasHarness(harness) {
-		return "", fmt.Errorf("harness %s is not configured", harness)
+		return "", "", fmt.Errorf("harness %s is not configured", harness)
 	}
 	err := d.sandboxes.Create(ctx, sandbox.Request{Session: sessionID, Atespace: atespace, Harness: harness, Egress: egress})
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	// The ID derives from the session, so Supervisors that create the
 	// sandbox at the same time create the same one.
 	name := sandbox.ID(atespace, sessionID)
-	if _, err := d.store.SetSandbox(ctx, sessionID, "", name); err != nil {
-		return "", err
+	seen, err := d.sandboxes.Sandbox(ctx, name)
+	if err != nil {
+		return "", "", err
+	}
+	ok, err := d.store.SetSandbox(ctx, sessionID, name, seen.UID)
+	if err != nil {
+		return "", "", err
+	}
+	if !ok {
+		current, err := d.store.Session(ctx, sessionID)
+		if err != nil {
+			return "", "", err
+		}
+		if current.Sandbox != name || current.SandboxUID != seen.UID {
+			return "", "", store.ErrChanged
+		}
 	}
 	slog.InfoContext(ctx, "sandbox created", "session", sessionID, "sandbox", name)
-	return name, nil
+	return name, seen.UID, nil
 }
 
-// forget deletes the sandbox and removes it from the session.
-func (d *Driver) forget(ctx context.Context, sessionID uuid.UUID, id string) {
-	if err := d.sandboxes.Delete(ctx, id, ""); err != nil {
+// forget detaches only the actor that was observed lost.
+func (d *Driver) forget(ctx context.Context, sessionID uuid.UUID, id, uid string) {
+	if err := d.sandboxes.Delete(ctx, id, uid); err != nil {
 		slog.ErrorContext(ctx, "delete sandbox", "session", sessionID, "sandbox", id, "error", err)
 	}
-	if _, err := d.store.SetSandbox(ctx, sessionID, id, ""); err != nil {
+	if _, err := d.store.ClearSandbox(ctx, sessionID, id, uid); err != nil {
 		slog.ErrorContext(ctx, "clear session sandbox", "session", sessionID, "sandbox", id, "error", err)
 	}
 }
 
-// giveUp ends the turn as failed. If the runner may have the turn, the
-// sandbox is stopped, which stops the turn, and the session's next turn
-// wakes it. A sandbox that is gone is recorded as lost, and the next turn
-// creates a new one. A sandbox that the turn has not reached, such as one
-// still being created or woken, is left alone.
 func (d *Driver) giveUp(ctx context.Context, r *run, failure store.Failure) {
-	slog.WarnContext(ctx, "giving up turn", "turn", r.turn.ID, "reason", failure.Reason, "message", failure.Message)
-	if id := r.sandboxID(); id != "" && r.turn.State == store.TurnRunning {
-		// A late timeout must not revert the new follower's sandbox.
-		if err := d.checkLease(ctx, r.follower); err != nil {
-			slog.WarnContext(ctx, "check lease before stopping sandbox", "turn", r.turn.ID, "error", err)
+	outcome := store.Outcome{Failure: failure}
+	if r.turn.State == store.TurnRunning {
+		if err := d.stopExecution(ctx, r, failure); err != nil {
+			slog.WarnContext(ctx, "stop unconfirmed, retaining turn", "turn", r.turn.ID, "error", err)
 			return
 		}
-		var err error
-		gone := r.lost()
-		if !gone {
-			err = d.halt(ctx, r.turn.SessionID, id)
-			gone = errors.Is(err, sandbox.ErrNotFound)
-		}
-		if gone {
-			err = d.store.SetSandboxState(ctx, r.turn.SessionID, id, store.SandboxLost)
-		}
-		// Leave the turn unended; a later sweep follows it again and retries.
-		if err != nil {
-			slog.ErrorContext(ctx, "give up turn", "turn", r.turn.ID, "sandbox", id, "error", err)
+		outcome.Unknown, outcome.Incomplete = true, true
+	} else {
+		// A deadline may have cut off the grant reply. Leave an already
+		// granted execution for adoption, even if Activate was never sent.
+		seen, err := d.store.FollowTurn(ctx, r.turn.ID)
+		if err != nil || seen.State != store.TurnDispatching {
 			return
 		}
 	}
-	if d.end(ctx, r, store.Outcome{Failure: failure}) && failure.Reason == store.FailureSessionExpired {
+	if d.end(ctx, r, outcome) && failure.Reason == store.FailureSessionExpired {
 		d.expireSession(ctx, r.turn.SessionID, r.turn.CreatedAt)
 	}
 }
@@ -629,6 +614,7 @@ func (d *Driver) read(ctx, following context.Context, r *run, runner *sandbox.Ru
 	// runner sends the first again. What the log has left of the turn is
 	// deleted only then, since a runner that has lost the turn sends none.
 	rewinding := false
+	var retryAt time.Time
 	for following.Err() == nil {
 		var ended *store.Outcome
 		record := func(event sandbox.Event) error {
@@ -660,12 +646,12 @@ func (d *Driver) read(ctx, following context.Context, r *run, runner *sandbox.Ru
 			return nil
 		}
 		from := after
-		err := runner.Events(following, turn.ID, from, record)
+		err := runner.Replay(following, r.execution(), int64(from), record)
 		if err == nil && after == from && after > 0 {
 			// An older Supervisor could advance past the last event before
 			// committing the outcome. Only an empty stream on resume needs
 			// this check.
-			err = runner.Events(following, turn.ID, after-1, func(event sandbox.Event) error {
+			err = runner.Replay(following, r.execution(), int64(after-1), func(event sandbox.Event) error {
 				if event.Seq == after && event.Name != "finished" && event.Name != "failed" {
 					return nil
 				}
@@ -677,10 +663,11 @@ func (d *Driver) read(ctx, following context.Context, r *run, runner *sandbox.Ru
 			return ended
 		case following.Err() != nil:
 			return nil
-		case errors.Is(err, sandbox.ErrNotFound):
-			return &store.Outcome{Failure: store.Failure{
-				Reason: store.FailureRunner, Message: "the session's runner no longer has the turn",
-			}}
+		case refused(err, sandbox.StaleControl), refused(err, sandbox.StaleTurn):
+			return nil
+		case refused(err, sandbox.ReplayAhead), refused(err, sandbox.ReplayGap):
+			r.giveUp(store.Failure{Reason: store.FailureRunner, Message: err.Error()})
+			return nil
 		case errors.Is(err, sandbox.ErrEventTooLarge):
 			r.giveUp(store.Failure{Reason: store.FailureRunner, Message: err.Error()})
 			return nil
@@ -702,22 +689,44 @@ func (d *Driver) read(ctx, following context.Context, r *run, runner *sandbox.Ru
 		}
 		// The stream was cut off, the runner cannot be reached, or the turn's
 		// events are read again.
-		id := r.sandboxID()
-		seen, gone := d.sandboxes.Sandbox(following, id)
-		switch {
-		case errors.Is(gone, sandbox.ErrNotFound), gone == nil && seen.State == sandbox.Lost:
-			r.lose()
-			return nil
-		case gone == nil && seen.State == sandbox.Crashed:
-			// Giving the turn up reverts the sandbox.
-			r.giveUp(store.Failure{Reason: store.FailureSandboxLost, Message: "the session's sandbox crashed: " + seen.Message})
-			return nil
-		case gone == nil && seen.State == sandbox.Asleep:
-			d.rouse(following, r, id)
-		}
-		select {
-		case <-time.After(d.again()):
-		case <-following.Done():
+		r.disconnect()
+		for following.Err() == nil {
+			// Check a new disconnect immediately, but pace repeated failures.
+			if pause := time.Until(retryAt); pause > 0 {
+				select {
+				case <-time.After(pause):
+				case <-following.Done():
+					return nil
+				}
+			}
+			retryAt = time.Now().Add(d.again())
+			seen, err := d.actor(following, r)
+			switch {
+			case errors.Is(err, errActorChanged):
+				r.giveUp(store.Failure{Reason: store.FailureSandboxLost, Message: err.Error()})
+				return nil
+			case errors.Is(err, sandbox.ErrNotFound), err == nil && seen.State == sandbox.Lost:
+				r.lose()
+				return nil
+			case err != nil:
+				continue
+			case seen.State == sandbox.Crashed:
+				r.giveUp(store.Failure{Reason: store.FailureSandboxLost, Message: "the session's sandbox crashed: " + seen.Message})
+				return nil
+			case seen.State == sandbox.Asleep:
+				d.rouse(following, r, r.sandboxID())
+				continue
+			case seen.State != sandbox.Running:
+				continue
+			}
+			attached, err := d.adopt(following, r, runner)
+			if errors.Is(err, store.ErrChanged) || err == nil && attached == nil {
+				return nil
+			}
+			if err == nil {
+				r.reach(attached)
+				break
+			}
 		}
 		// Another Supervisor may have recorded more of the turn.
 		if recorded, err := d.events.Received(following, turn.ID); err == nil && recorded > after && !rewinding {
@@ -741,13 +750,16 @@ func (d *Driver) rouse(ctx context.Context, r *run, id string) {
 			return
 		}
 	}
+	if _, err := d.actor(ctx, r); err != nil {
+		return
+	}
 	switch err := d.sandboxes.Resume(ctx, id); {
 	case errors.Is(err, sandbox.ErrNoWorker):
 		d.makeRoom(ctx)
 	case err != nil:
 		slog.WarnContext(ctx, "wake the sandbox of a running turn", "turn", r.turn.ID, "sandbox", id, "error", err)
 	default:
-		if err := d.store.SetSandboxState(ctx, r.turn.SessionID, id, store.SandboxAwake); err != nil {
+		if err := d.store.SetSandboxState(ctx, r.turn.SessionID, r.turn.SandboxUID, store.SandboxAwake); err != nil {
 			slog.ErrorContext(ctx, "record sandbox state", "session", r.turn.SessionID, "sandbox", id, "error", err)
 		}
 		// An answer that came while the sandbox slept may not have reached
@@ -1043,6 +1055,12 @@ func (r *run) reach(runner *sandbox.Runner) {
 	poke(r.follower.answers)
 }
 
+func (r *run) disconnect() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.runner = nil
+}
+
 func (r *run) reached() *sandbox.Runner {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -1093,14 +1111,5 @@ func (r *run) failure() *store.Failure {
 
 // lose gives the turn up, since the session's sandbox is gone.
 func (r *run) lose() {
-	r.mu.Lock()
-	r.gone = true
-	r.mu.Unlock()
 	r.giveUp(store.Failure{Reason: store.FailureSandboxLost, Message: "the session's sandbox is gone"})
-}
-
-func (r *run) lost() bool {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return r.gone
 }

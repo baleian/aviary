@@ -33,7 +33,13 @@ func (e Execution) valid() bool {
 	return e.Owner.valid() && e.ExecutionID != uuid.Nil
 }
 
+type forkBinding struct {
+	Parent uuid.UUID `json:"parent"`
+	Child  uuid.UUID `json:"child"`
+}
+
 type command struct {
+	Fork           *forkBinding    `json:"fork,omitempty"`
 	Prepare        *preparation    `json:"prepare,omitempty"`
 	Activate       *Execution      `json:"activate,omitempty"`
 	Inspect        *Execution      `json:"inspect,omitempty"`

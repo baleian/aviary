@@ -26,7 +26,21 @@ to run. The Supervisor must commit that decision before activation.
 | `adopt` | 200 status. Supply the same execution ID with the new writer's sequence. Repeating the same adoption is harmless. |
 | `stop` | 200 status. Revoke an unused reservation or request cancellation of that execution. Wait for completion if activation won. |
 | `answer_approval`, `answer_surface` | 204, empty body. Only the matching resolution event confirms the outcome. |
+| `fork` | 204, empty body. Bind a fresh child to its own session before saving its first snapshot. |
 | `events` | 200 event stream, resuming strictly after the supplied position. Validate the execution and cursor before opening the stream. |
+
+Only the writer that prepared the reservation and has not attempted
+activation can send `activate`. Check the committed grant again before
+sending, including after losing the grant reply. A successor adopts the
+recorded execution. If it is still prepared, revoke it and report an
+unknown outcome. Never grant a replacement execution for this turn.
+
+A `fork` names distinct parent and child session IDs. Only send it to the
+new actor returned by creation from the verified parent's tag. Check its
+UID before binding and before publishing the fork. Binding discards the
+copied control state and keeps the harness. It rejects a different parent
+or a live execution. Repeating the same binding leaves child work intact.
+Never send this command in response to a generic session mismatch.
 
 Retry prepare with the original bytes of the JSON value under `input`.
 The Runner compares SHA-256 fingerprints computed locally over that value,
@@ -100,10 +114,9 @@ uses a mock model inside the actor. The test needs no Aviary session or DB.
   question before replying. Revert can roll back the writer and cursor.
   Even the same execution and event position can then hold different
   outcomes, such as a reply and a cancellation.
-- **Fork.** The child can retain the parent's execution even after saving
-  its own snapshot. The Runner rejects the child's first prepare with
-  `session_mismatch`. The Supervisor must establish the child's identity
-  before starting a turn there.
+- **Fork.** Before binding, the copied process rejects a child prepare with
+  `session_mismatch`. After binding, saving and restoring the child, verify
+  that a parent activation is refused and the first child turn completes.
 - **Files.** A volumes-only restore preserves the workspace but loses the
   reservation. Recreating the actor under the same name changes its UID.
   In both cases the previous execution is missing.

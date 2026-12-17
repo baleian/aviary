@@ -38,9 +38,13 @@ fn commands_target_one_execution_across_handoff() {
     let next = execution(FIRST + 1);
     let examples = examples();
     let commands = examples["commands"].as_array().unwrap();
-    assert_eq!(commands.len(), 8);
+    assert_eq!(commands.len(), 9);
     for body in commands {
         match Command::parse(body.to_string().as_bytes()).unwrap() {
+            Command::Fork(fork) => {
+                assert_eq!(fork.parent, first.owner.session_id);
+                assert_eq!(fork.child, uuid("44444444-4444-4444-8444-444444444444"));
+            }
             Command::Prepare { owner, input } => {
                 assert_eq!(owner, first.owner);
                 assert!(input.start.surfaces);

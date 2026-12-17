@@ -70,6 +70,7 @@ func TestControlCommands(t *testing.T) {
 		{AnswerApproval: &approvalAnswer{next, "2", "once"}},
 		{AnswerSurface: &surfaceAnswer{next, "10", json.RawMessage(`{"text":"Send","action":{"name":"send"}}`)}},
 		{Stop: &next},
+		{Fork: &forkBinding{first.Owner.SessionID, uuid.MustParse("44444444-4444-4444-8444-444444444444")}},
 	}
 	if len(commands) != len(cases.Commands) {
 		t.Fatal("command examples are incomplete")

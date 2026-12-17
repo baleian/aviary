@@ -63,7 +63,7 @@ type Sandboxes interface {
 	Revert(ctx context.Context, name string) error
 	Delete(ctx context.Context, name, uid string) error
 	Tag(ctx context.Context, name, tag string) (string, error)
-	CreateFrom(ctx context.Context, request sandbox.Request, tag string) error
+	CreateFrom(ctx context.Context, request sandbox.Request, tag string) (string, error)
 	DeleteTag(ctx context.Context, tag string) error
 	Draining(ctx context.Context, atespaces []string) ([]string, error)
 	Runner(name string) *sandbox.Runner
@@ -320,10 +320,10 @@ func (d *Driver) discard(ctx context.Context, session store.Session, keep bool) 
 			return fmt.Errorf("keep the snapshot of session %s: %w", session.ID, err)
 		}
 	}
-	if err := d.sandboxes.Delete(ctx, session.Sandbox, ""); err != nil {
+	if err := d.sandboxes.Delete(ctx, session.Sandbox, session.SandboxUID); err != nil {
 		return fmt.Errorf("delete sandbox of session %s: %w", session.ID, err)
 	}
-	_, err := d.store.SetSandbox(ctx, session.ID, session.Sandbox, "")
+	_, err := d.store.ClearSandbox(ctx, session.ID, session.Sandbox, session.SandboxUID)
 	return err
 }
 
@@ -419,7 +419,7 @@ func (d *Driver) dispatch(ctx context.Context) {
 // sandbox that cannot be created, or fails to wake up for another reason
 // such as a crash, is left to the turn's follower.
 func (d *Driver) place(ctx context.Context, turn store.QueuedTurn) bool {
-	id := turn.Sandbox
+	id, uid := turn.Sandbox, turn.SandboxUID
 	// The turn's follower replaces a lost sandbox with a new one.
 	state := events.SandboxWaking
 	if id == "" || turn.SandboxState == store.SandboxLost {
@@ -427,16 +427,16 @@ func (d *Driver) place(ctx context.Context, turn store.QueuedTurn) bool {
 	}
 	d.ready(ctx, turn.SessionID, turn.TurnID, state)
 	if id == "" {
-		created, err := d.create(ctx, turn.SessionID, turn.Atespace, turn.Harness, sandbox.Egress{})
+		created, createdUID, err := d.create(ctx, turn.SessionID, turn.Atespace, turn.Harness, sandbox.Egress{})
 		if err != nil {
 			slog.WarnContext(ctx, "create sandbox", "session", turn.SessionID, "error", err)
 			return true
 		}
-		id = created
+		id, uid = created, createdUID
 	}
-	err := d.wakeUp(ctx, id)
+	err := d.wakeUp(ctx, id, uid)
 	for errors.Is(err, sandbox.ErrNoWorker) && d.makeRoom(ctx) {
-		err = d.wakeUp(ctx, id)
+		err = d.wakeUp(ctx, id, uid)
 	}
 	switch {
 	case errors.Is(err, sandbox.ErrNoWorker):
@@ -444,7 +444,7 @@ func (d *Driver) place(ctx context.Context, turn store.QueuedTurn) bool {
 	case err == nil:
 		// The sandbox has its place even if its turn does not leave the
 		// queue, as when it is cancelled meanwhile, and can make room then.
-		if err := d.store.SetSandboxState(ctx, turn.SessionID, id, store.SandboxAwake); err != nil {
+		if err := d.store.SetSandboxState(ctx, turn.SessionID, uid, store.SandboxAwake); err != nil {
 			slog.ErrorContext(ctx, "record sandbox state", "session", turn.SessionID, "sandbox", id, "error", err)
 		}
 	}
@@ -502,7 +502,10 @@ func (d *Driver) tellSandbox(ctx context.Context, sessionID, turnID uuid.UUID, s
 // wakeUp wakes the sandbox up, and returns the attempt's error, or nil once a
 // worker has taken the sandbox or placing has passed. The sandbox goes on
 // waking up on the worker.
-func (d *Driver) wakeUp(ctx context.Context, id string) error {
+func (d *Driver) wakeUp(ctx context.Context, id, uid string) error {
+	if _, err := d.lookupActor(ctx, id, uid); err != nil {
+		return err
+	}
 	woken := make(chan error, 1)
 	go func() { woken <- d.sandboxes.Resume(ctx, id) }()
 	deadline := time.NewTimer(placing)
@@ -535,7 +538,7 @@ func (d *Driver) makeRoom(ctx context.Context) bool {
 	if len(idle) == 0 {
 		return false
 	}
-	switch err := d.suspend(ctx, idle[0].SessionID, idle[0].Sandbox); {
+	switch err := d.suspend(ctx, idle[0].SessionID, idle[0].Sandbox, idle[0].SandboxUID); {
 	case err == nil:
 		slog.InfoContext(ctx, "idle sandbox put to sleep to make room", "session", idle[0].SessionID, "sandbox", idle[0].Sandbox, "idle", idle[0].Idle.String())
 		return true

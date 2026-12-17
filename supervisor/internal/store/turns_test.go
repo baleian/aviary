@@ -1036,6 +1036,8 @@ func TestOrigins(t *testing.T) {
 		t.Errorf("SandboxOrigin = %+v, %t, %v, want %+v", origin, held, err, want)
 	}
 	st.authorize(first.ID)
+	want.Sandbox = "session-" + session.ID.String()
+	unknown.Sandbox = want.Sandbox
 	if running, err := st.RunningTurn(ctx, session.ID); err != nil || running.ID != first.ID {
 		t.Errorf("RunningTurn = %s, %v, want %s", running.ID, err, first.ID)
 	}

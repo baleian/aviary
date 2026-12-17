@@ -150,18 +150,18 @@ select * from sessions where id = @id;
 update sessions set title = @title where id = @id;
 
 -- name: SetSandbox :execrows
--- Changes the session's sandbox only if it is still @was. An empty string
--- means none. A sandbox that is set is recorded asleep, since sandboxes are
--- created asleep.
-update sessions
-set sandbox = nullif(sqlc.arg(sandbox)::text, ''),
-    sandbox_state = case when sqlc.arg(sandbox)::text <> '' then 'asleep' end
-where id = @id and coalesce(sandbox, '') = sqlc.arg(was)::text;
+update sessions set sandbox = @name::text, sandbox_uid = @uid::text, sandbox_state = 'asleep'
+where id = @id and sandbox is null and ended_at is null;
+
+-- name: ClearSandbox :execrows
+update sessions set sandbox = null, sandbox_uid = null, sandbox_state = null
+where sessions.id = @id and sandbox = @name::text and sandbox_uid = @uid::text
+  and not exists (select 1 from turns where session_id = sessions.id and state = 'running' and ended_at is null);
 
 -- name: SetSandboxState :exec
 -- Changes the state only while the session has the sandbox.
 update sessions set sandbox_state = sqlc.arg(state)::text
-where id = @id and sandbox = sqlc.arg(sandbox)::text;
+where id = @id and sandbox_uid = @uid::text;
 
 -- name: ListSessionsWithSandbox :many
 select * from sessions where sandbox is not null;
@@ -512,10 +512,10 @@ update sessions set root_id = null where root_id = @id;
 
 -- name: DeleteSession :exec
 with removed as (
-    delete from sessions where sessions.id = @id returning id, agent_id, sandbox, snapshot
+    delete from sessions where sessions.id = @id returning id, agent_id, sandbox, sandbox_uid, snapshot
 )
-insert into session_cleanup (session_id, space_id, sandbox, snapshot)
-select removed.id, agents.space_id, removed.sandbox, removed.snapshot
+insert into session_cleanup (session_id, space_id, sandbox, sandbox_uid, snapshot)
+select removed.id, agents.space_id, removed.sandbox, removed.sandbox_uid, removed.snapshot
 from removed join agents on agents.id = removed.agent_id
 where removed.sandbox is not null or removed.snapshot is not null;
 
@@ -565,9 +565,9 @@ select id from turns where session_id = @session_id and seq <= @seq::integer ord
 -- name: CreateFork :one
 -- Opens a session of the source's agent, with @title or the source's title
 -- and the source's usage, that was forked from it.
-insert into sessions (id, agent_id, title, sandbox, sandbox_state, owner_issuer, owner_subject, forked_from,
+insert into sessions (id, agent_id, title, sandbox, sandbox_uid, sandbox_state, owner_issuer, owner_subject, forked_from,
                       total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens)
-select @id::uuid, source.agent_id, coalesce(sqlc.narg(title)::text, source.title), @sandbox::text, 'asleep',
+select @id::uuid, source.agent_id, coalesce(sqlc.narg(title)::text, source.title), @sandbox::text, @uid::text, 'asleep',
        sqlc.narg(owner_issuer)::text, sqlc.narg(owner_subject)::text, source.id, source.total_tokens,
        source.input_tokens, source.output_tokens, source.thought_tokens, source.cached_read_tokens,
        source.cached_write_tokens
@@ -582,13 +582,13 @@ insert into turns (id, session_id, seq, state, created_at, dispatched_at, starte
                    waiting_since, waited, stop_reason, failure_reason, failure_message, failure_data,
                    total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens,
                    sender_issuer, sender_subject, cancelled_by_issuer, cancelled_by_subject,
-                   recorded_at, record_incomplete, forgotten_at, forgotten_after)
+                   recorded_at, record_incomplete, outcome_unknown, forgotten_at, forgotten_after)
 select copied.id, @session_id::uuid, turns.seq, turns.state, turns.created_at, turns.dispatched_at, turns.started_at,
        turns.cancel_requested_at, turns.ended_at, turns.waiting_since, turns.waited, turns.stop_reason,
        turns.failure_reason, turns.failure_message, turns.failure_data, turns.total_tokens, turns.input_tokens,
        turns.output_tokens, turns.thought_tokens, turns.cached_read_tokens, turns.cached_write_tokens,
        turns.sender_issuer, turns.sender_subject, turns.cancelled_by_issuer, turns.cancelled_by_subject,
-       turns.recorded_at, turns.record_incomplete, turns.forgotten_at, turns.forgotten_after
+       turns.recorded_at, turns.record_incomplete, turns.outcome_unknown, turns.forgotten_at, turns.forgotten_after
 from unnest(@from_ids::uuid[]) with ordinality as source(id, n)
 join unnest(@to_ids::uuid[]) with ordinality as copied(id, n) on copied.n = source.n
 join turns on turns.id = source.id
@@ -704,25 +704,46 @@ where id = @id and state in ('dispatching', 'running') and ended_at is null
   and record_revision = @revision
 returning record_revision;
 
--- name: AuthorizeTurnStart :one
--- Check the deadline after locking, even if a concurrent writer held us up.
-with ready as (
-    select t.id, t.dispatched_at from turns t
+-- name: GrantTurn :one
+-- Lock the session before the turn. ClearSandbox takes the same lock.
+with actor as (
+    select s.id from sessions s
+    where s.id = @session_id and s.sandbox = @name::text and s.sandbox_uid = @uid::text
+      and s.ended_at is null
+    for share
+), ready as (
+    select t.id, t.dispatched_at from turns t join actor on actor.id = t.session_id
     where t.id = @id and t.writer_id = @writer::uuid and t.record_revision = @revision
       and t.state = 'dispatching' and t.ended_at is null and t.cancel_requested_at is null
       and t.started_at is null and t.recorded_seq = 0
-    for no key update
+    for no key update of t
 )
-update turns set state = 'running', record_revision = record_revision + 1
+update turns set state = 'running', execution_id = @execution::uuid, record_revision = record_revision + 1
 from ready
 where turns.id = ready.id and clock_timestamp() < ready.dispatched_at + make_interval(secs => @seconds::float8)
 returning turns.record_revision;
 
--- name: RunnerRefusedTurn :one
--- Only an explicit refusal permits another Start. Keep the original deadline.
-update turns set state = 'dispatching', record_revision = record_revision + 1
+-- name: CanActivate :one
+select exists (
+    select 1 from turns t join sessions s on s.id = t.session_id
+    where t.id = @id and t.writer_id = @writer::uuid and t.record_revision = @revision
+      and t.state = 'running' and t.execution_id = @execution::uuid and t.ended_at is null
+      and t.cancel_requested_at is null and t.failure_reason is null and t.started_at is null
+      and t.recorded_seq = 0 and s.id = @session_id and s.sandbox = @name::text and s.sandbox_uid = @uid::text
+      and clock_timestamp() < t.dispatched_at + make_interval(secs => @seconds::float8)
+);
+
+-- name: EndedExecution :one
+select exists (
+    select 1 from turns where id = @id and session_id = @session_id and seq = @seq
+      and ended_at is not null and ((@prepared::bool and execution_id is null) or execution_id = @execution::uuid)
+);
+
+-- name: RequestStop :one
+update turns set failure_reason = @reason::text, failure_message = @message::text,
+       record_revision = record_revision + 1
 where id = @id and writer_id = @writer::uuid and record_revision = @revision
-  and state = 'running' and ended_at is null and started_at is null and recorded_seq = 0
+  and state = 'running' and ended_at is null and failure_reason is null
 returning record_revision;
 
 -- name: SaveTurnCheckpoint :one
@@ -815,7 +836,7 @@ where turns.id = @turn_id and (turns.waiting_since is not null) <> pending.waiti
 
 -- name: RecordTurn :execrows
 -- Records that the items of the ended turn are written, unless they are.
-update turns set recorded_at = now(), record_incomplete = @incomplete
+update turns set recorded_at = now(), record_incomplete = record_incomplete or @incomplete::bool
 where id = @id and ended_at is not null and recorded_at is null;
 
 -- name: CreateTurnItems :exec
@@ -873,7 +894,8 @@ select count(*) from turns where state = 'queued';
 -- message, or from when the turns before it in its session ended; waited is
 -- in seconds.
 select turns.id as turn_id, turns.session_id, agents.harness, coalesce(sessions.sandbox, '') as sandbox,
-       coalesce(sessions.sandbox_state, '') as sandbox_state, coalesce(spaces.atespace, '')::text as atespace,
+       coalesce(sessions.sandbox_uid, '') as sandbox_uid, coalesce(sessions.sandbox_state, '') as sandbox_state,
+       coalesce(spaces.atespace, '')::text as atespace,
        extract(epoch from now() - next.since)::float8 as waited
 from turns
 cross join lateral (select greatest(turns.created_at, max(earlier.ended_at)) as since from turns earlier
@@ -891,17 +913,17 @@ limit @max;
 -- Lists the sessions whose sandboxes are recorded awake and idle, as
 -- Store.IdleSandboxes describes, the longest idle first; idle is in seconds.
 -- A session's oldest unfinished turn is the one that runs, if any does.
-select sessions.id, coalesce(sessions.sandbox, '') as sandbox,
+select sessions.id, coalesce(sessions.sandbox, '') as sandbox, coalesce(sessions.sandbox_uid, '') as sandbox_uid,
        extract(epoch from now() - greatest(coalesce(oldest.waiting_since, last.ended_at, sessions.created_at),
                                            sessions.sandbox_used_until))::float8 as idle
 from sessions
-left join lateral (select turns.id, turns.waiting_since, turns.cancel_requested_at from turns
+left join lateral (select turns.id, turns.waiting_since, turns.cancel_requested_at, turns.failure_reason from turns
                    where turns.session_id = sessions.id and turns.ended_at is null
                    order by turns.seq limit 1) as oldest on true
 left join lateral (select turns.ended_at from turns
                    where turns.session_id = sessions.id order by turns.seq desc limit 1) as last on true
 where sessions.sandbox is not null and sessions.sandbox_state = 'awake'
-  and (oldest.id is null or (oldest.waiting_since is not null and oldest.cancel_requested_at is null))
+  and (oldest.id is null or (oldest.waiting_since is not null and oldest.cancel_requested_at is null and oldest.failure_reason is null))
   and (sessions.sandbox_used_until is null or sessions.sandbox_used_until <= now())
 order by idle desc, sessions.id
 limit @max;
@@ -938,7 +960,7 @@ where turns.ended_at is null;
 -- name: FollowedTurn :one
 select sqlc.embed(turns), agents.id as agent_id, agents.harness, agents.instructions, agents.model,
        coalesce((select max(seq) from turn_items where turn_id = turns.id), 0)::integer as item_count,
-       sessions.sandbox, sessions.sandbox_state, coalesce(spaces.atespace, '')::text as atespace,
+       sessions.sandbox, sessions.sandbox_uid, sessions.sandbox_state, coalesce(spaces.atespace, '')::text as atespace,
        extract(epoch from now() - coalesce(turns.dispatched_at, turns.created_at))::float8 as dispatched,
        turn_messages.message
 from turns
@@ -950,7 +972,7 @@ where turns.id = @id;
 
 -- name: RunningTurn :one
 select * from turns
-where session_id = @session_id and ended_at is null and state = 'running' and cancel_requested_at is null;
+where session_id = @session_id and ended_at is null and state = 'running' and cancel_requested_at is null and failure_reason is null;
 
 -- name: RunningProvider :one
 -- Returns the session's running turn, its agent and the agent's space, the
@@ -965,7 +987,7 @@ join agents on agents.id = sessions.agent_id
 join spaces on spaces.id = agents.space_id
 join providers on providers.id = agents.provider_id
 where turns.session_id = @session_id and turns.ended_at is null and turns.state = 'running'
-  and turns.cancel_requested_at is null;
+  and turns.cancel_requested_at is null and turns.failure_reason is null;
 
 -- name: RunningMcpServer :one
 -- Returns the session's running turn, its agent and the agent's space, the
@@ -985,7 +1007,7 @@ left join agent_mcp_servers on agent_mcp_servers.agent_id = sessions.agent_id
 left join session_mcp_servers on session_mcp_servers.session_id = sessions.id
   and session_mcp_servers.mcp_server_id = mcp_servers.id
 where turns.session_id = @session_id and turns.ended_at is null and turns.state = 'running'
-  and turns.cancel_requested_at is null
+  and turns.cancel_requested_at is null and turns.failure_reason is null
   and mcp_servers.id = @server_id
   and coalesce(session_mcp_servers.enabled, agent_mcp_servers.agent_id is not null);
 
@@ -1116,6 +1138,7 @@ with ending as (
     for no key update
 )
 update turns set ended_at = now(), state = ending.state,
+       outcome_unknown = @unknown::bool, record_incomplete = turns.record_incomplete or @incomplete::bool,
        stop_reason = nullif(@stop_reason::text, ''),
        total_tokens = @total_tokens, input_tokens = @input_tokens, output_tokens = @output_tokens,
        thought_tokens = @thought_tokens, cached_read_tokens = @cached_read_tokens, cached_write_tokens = @cached_write_tokens,

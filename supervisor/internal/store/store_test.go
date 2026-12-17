@@ -112,11 +112,27 @@ func (s supervisor) dispatch() store.QueuedTurn {
 	return next[0]
 }
 
+func (s supervisor) grant(id uuid.UUID) store.Grant {
+	s.t.Helper()
+	turn, err := s.FollowTurn(ctx, id)
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	if turn.Sandbox == "" {
+		s.sandbox(turn.SessionID, "session-"+turn.SessionID.String(), store.SandboxAwake)
+		turn, err = s.FollowTurn(ctx, id)
+		if err != nil {
+			s.t.Fatal(err)
+		}
+	}
+	return store.Grant{SessionID: turn.SessionID, Sandbox: turn.Sandbox, SandboxUID: turn.SandboxUID, ExecutionID: uuid.New()}
+}
+
 // authorize claims the dispatched turn and commits the decision to start it.
 func (s supervisor) authorize(id uuid.UUID) {
 	s.t.Helper()
 	from := s.claim(id, s.writer)
-	if _, err := s.AuthorizeTurnStart(ctx, s.writer, from, time.Minute); err != nil {
+	if _, err := s.GrantTurn(ctx, s.writer, from, s.grant(id), time.Minute); err != nil {
 		s.t.Fatal(err)
 	}
 }
@@ -160,10 +176,11 @@ func (s supervisor) endAs(id, writer uuid.UUID, outcome store.Outcome) store.Tur
 // sandbox gives the session a sandbox in the state.
 func (s supervisor) sandbox(session uuid.UUID, name, state string) {
 	s.t.Helper()
-	if set, err := s.SetSandbox(ctx, session, "", name); err != nil || !set {
+	uid := uuid.NewString()
+	if set, err := s.SetSandbox(ctx, session, name, uid); err != nil || !set {
 		s.t.Fatalf("SetSandbox = %t, %v", set, err)
 	}
-	if err := s.SetSandboxState(ctx, session, name, state); err != nil {
+	if err := s.SetSandboxState(ctx, session, uid, state); err != nil {
 		s.t.Fatal(err)
 	}
 }

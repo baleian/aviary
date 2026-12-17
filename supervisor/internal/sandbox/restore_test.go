@@ -125,7 +125,8 @@ func restoreActor(t *testing.T, c *Client, harness, tag string) *restoreCase {
 	if tag == "" {
 		a.check(c.Create(t.Context(), request))
 	} else {
-		a.check(c.CreateFrom(t.Context(), request, tag))
+		_, err := c.CreateFrom(t.Context(), request, tag)
+		a.check(err)
 	}
 	t.Cleanup(func() {
 		if err := c.Delete(context.Background(), a.id, ""); err != nil {
@@ -212,16 +213,22 @@ func (a *restoreCase) checkFork(parent ExecutionStatus) {
 	if fork.UID == source.UID || !slices.ContainsFunc(fork.Snapshots, func(s Snapshot) bool { return s.FromTag && s.Fidelity == Memory }) {
 		t.Fatal("expected a new actor restored from a memory tag")
 	}
-	own := child.sleep(Memory)
-	child.check(c.DeleteTag(ctx, tag))
-	if own.FromTag || !slices.Contains(child.resume().Snapshots, own) {
-		t.Fatal("missing child's own snapshot")
-	}
 	_, err = child.runner.Prepare(ctx, child.owner, modelTurn("say hello"))
 	expectRefusal(t, err, SessionMismatch)
 	if !reflect.DeepEqual(child.status(child.runner.Inspect(ctx, parent.Execution)), parent) {
 		t.Fatal("missing copied execution")
 	}
+	child.check(child.runner.BindFork(ctx, a.owner.SessionID, child.owner.SessionID))
+	own := child.sleep(Memory)
+	child.check(c.DeleteTag(ctx, tag))
+	if own.FromTag || !slices.Contains(child.resume().Snapshots, own) {
+		t.Fatal("missing child's own snapshot")
+	}
+	_, err = child.runner.Activate(ctx, parent.Execution)
+	expectRefusal(t, err, SessionMismatch)
+	held := child.status(child.runner.Prepare(ctx, child.owner, modelTurn("say hello")))
+	child.status(child.runner.Activate(ctx, held.Execution))
+	child.replay(held.Execution, 0, "finished")
 }
 
 // Revert can restore a reservation even after the turn has ended.

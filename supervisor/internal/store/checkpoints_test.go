@@ -142,7 +142,7 @@ func TestTurnCheckpointWriterHandoff(t *testing.T) {
 		t.Fatalf("claim queued turn: %v", err)
 	}
 	st.dispatch()
-	from, err := st.AuthorizeTurnStart(ctx, first, st.claim(id, first), time.Minute)
+	from, err := st.GrantTurn(ctx, first, st.claim(id, first), st.grant(id), time.Minute)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -341,13 +341,13 @@ func TestHandoffDuringPreparation(t *testing.T) {
 	}
 	other := st.another()
 	current := other.claim(id, other.writer)
-	if _, err := st.AuthorizeTurnStart(ctx, st.writer, claimed, time.Minute); !errors.Is(err, store.ErrChanged) {
+	if _, err := st.GrantTurn(ctx, st.writer, claimed, st.grant(id), time.Minute); !errors.Is(err, store.ErrChanged) {
 		t.Fatalf("late start: %v", err)
 	}
 	if _, err := st.RunningTurn(ctx, session); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("sandbox may act before authorization: %v", err)
 	}
-	if _, err := other.AuthorizeTurnStart(ctx, other.writer, current, time.Minute); err != nil {
+	if _, err := other.GrantTurn(ctx, other.writer, current, st.grant(id), time.Minute); err != nil {
 		t.Fatal(err)
 	}
 	if running, err := st.RunningTurn(ctx, session); err != nil || running.ID != id || running.StartedAt != nil {
@@ -361,21 +361,24 @@ func TestHandoffDuringPreparation(t *testing.T) {
 	}
 }
 
-func TestRunnerRefusalKeepsTheDispatchDeadline(t *testing.T) {
+func TestGrantRequiresTheSameActorAndDeadline(t *testing.T) {
 	t.Parallel()
 	st := open(t)
-	turn := st.running(st.session())
-	storetest.Age(t, st.database, 2*time.Minute, turn.ID)
-	retry, err := st.RunnerRefusedTurn(ctx, st.writer, turn.Checkpoint)
-	if err != nil {
-		t.Fatal(err)
+	st.begin("opencode")
+	id := st.dispatch().TurnID
+	claimed := st.claim(id, st.writer)
+	g := st.grant(id)
+	wrong := g
+	wrong.SandboxUID = uuid.NewString()
+	if _, err := st.GrantTurn(ctx, st.writer, claimed, wrong, time.Minute); !errors.Is(err, store.ErrChanged) {
+		t.Fatalf("Grant to a replacement: %v", err)
 	}
-	if _, err := st.AuthorizeTurnStart(ctx, st.writer, retry, time.Minute); !errors.Is(err, store.ErrChanged) {
-		t.Fatalf("Start past the original deadline: %v", err)
+	storetest.Age(t, st.database, 2*time.Minute, id)
+	if _, err := st.GrantTurn(ctx, st.writer, claimed, g, time.Minute); !errors.Is(err, store.ErrChanged) {
+		t.Fatalf("Grant past deadline: %v", err)
 	}
-	seen, err := st.FollowTurn(ctx, turn.ID)
-	if err != nil || seen.State != store.TurnDispatching || seen.Dispatched < 2*time.Minute || seen.Checkpoint != retry {
-		t.Fatalf("turn after refusal = %+v, %v", seen, err)
+	if turn := st.turn(id); turn.State != store.TurnDispatching || turn.ExecutionID != uuid.Nil {
+		t.Fatalf("unexpected grant: %+v", turn)
 	}
 }
 
@@ -385,7 +388,8 @@ func TestRunnerStartHandoff(t *testing.T) {
 	_, turn := st.begin("opencode")
 	id, first, second := st.dispatch().TurnID, uuid.New(), uuid.New()
 	claimed := st.claim(id, first)
-	requested, err := st.AuthorizeTurnStart(ctx, first, claimed, time.Minute)
+	g := st.grant(id)
+	requested, err := st.GrantTurn(ctx, first, claimed, g, time.Minute)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -394,17 +398,17 @@ func TestRunnerStartHandoff(t *testing.T) {
 		t.Fatalf("claim from before Start: %v", err)
 	}
 	followed, err := other.FollowTurn(ctx, id)
-	if err != nil || followed.State != store.TurnRunning || followed.Checkpoint != requested || followed.StartedAt != nil {
+	if err != nil || followed.State != store.TurnRunning || followed.ExecutionID != g.ExecutionID || followed.SandboxUID != g.SandboxUID || followed.Checkpoint != requested || followed.StartedAt != nil {
 		t.Fatalf("followed after Start = %+v, %v", followed, err)
 	}
 	next, err := other.ClaimTurnWriter(ctx, followed.Checkpoint, second)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.RunnerRefusedTurn(ctx, first, requested); !errors.Is(err, store.ErrChanged) {
-		t.Fatalf("late refusal: %v", err)
+	if ok, err := st.CanActivate(ctx, claimed, g, time.Minute); err != nil || ok {
+		t.Fatalf("late activation: %t %v", ok, err)
 	}
-	if _, err := other.AuthorizeTurnStart(ctx, second, next, time.Minute); !errors.Is(err, store.ErrChanged) {
+	if _, err := other.GrantTurn(ctx, second, next, st.grant(id), time.Minute); !errors.Is(err, store.ErrChanged) {
 		t.Fatalf("duplicate Start: %v", err)
 	}
 	if _, changed, err := st.StartTurn(ctx, turn.ID, first, nil); err != nil || changed {
@@ -416,9 +420,8 @@ func TestRunnerStartHandoff(t *testing.T) {
 	if _, changed, err := other.StartTurn(ctx, turn.ID, second, nil); err != nil || !changed {
 		t.Fatalf("readiness = %t, %v", changed, err)
 	}
-	ready, _ := other.checkpoint(id)
-	if _, err := other.RunnerRefusedTurn(ctx, second, ready); !errors.Is(err, store.ErrChanged) {
-		t.Fatalf("cleared after readiness: %v", err)
+	if cleared, err := st.ClearSandbox(ctx, g.SessionID, g.Sandbox, g.SandboxUID); err != nil || cleared {
+		t.Fatalf("cleared a running actor: %t %v", cleared, err)
 	}
 	other.endAs(id, second, store.Outcome{StopReason: "end_turn"})
 }
@@ -432,7 +435,7 @@ func TestRunnerStartCancellation(t *testing.T) {
 	if _, _, err := st.another().CancelTurn(ctx, id, store.Person{}, ""); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.AuthorizeTurnStart(ctx, writer, claimed, time.Minute); !errors.Is(err, store.ErrChanged) {
+	if _, err := st.GrantTurn(ctx, writer, claimed, st.grant(id), time.Minute); !errors.Is(err, store.ErrChanged) {
 		t.Fatalf("Start after cancel: %v", err)
 	}
 	if st.turn(id).State != store.TurnDispatching {
@@ -465,5 +468,34 @@ func TestStartTurnRollback(t *testing.T) {
 	}
 	if _, changed, err := st.StartTurn(ctx, next.ID, writer, nil); err != nil || changed || st.turn(first.ID).ForgottenAt != nil {
 		t.Fatalf("replayed readiness = %t, %v", changed, err)
+	}
+}
+
+func TestStoppingRetainsTheGrantAndUnknownOutcome(t *testing.T) {
+	t.Parallel()
+	st := open(t)
+	turn := st.running(st.session())
+	failure := store.Failure{Reason: store.FailureRunner, Message: "stop unconfirmed"}
+	if _, err := st.RequestStop(ctx, turn.Checkpoint, failure); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.RunningTurn(ctx, turn.SessionID); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("access while stopping: %v", err)
+	}
+	if _, err := st.RequestStop(ctx, turn.Checkpoint, failure); !errors.Is(err, store.ErrChanged) {
+		t.Fatalf("stale stop: %v", err)
+	}
+	if _, _, err := st.CancelTurn(ctx, turn.ID, store.Person{}, ""); err != nil {
+		t.Fatal(err)
+	}
+	other := st.another()
+	other.claim(turn.ID, other.writer)
+	seen, err := other.FollowTurn(ctx, turn.ID)
+	if err != nil || seen.ExecutionID != turn.ExecutionID || seen.Failure == nil || !reflect.DeepEqual(*seen.Failure, failure) {
+		t.Fatalf("stop decision lost: %+v %v", seen, err)
+	}
+	ended := other.end(turn.ID, store.Outcome{Failure: failure, Unknown: true})
+	if ended.State != store.TurnCancelled || !ended.OutcomeUnknown || ended.RecordIncomplete {
+		t.Fatalf("lost warning on cancellation: %+v", ended)
 	}
 }

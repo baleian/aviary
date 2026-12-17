@@ -244,7 +244,8 @@ type Session struct {
 	EndReason string
 	// Sandbox is the name of the session's sandbox, or empty if the session
 	// has none.
-	Sandbox string
+	Sandbox    string
+	SandboxUID string
 	// SandboxState is one of the sandbox states. It is empty if the session
 	// has no sandbox.
 	SandboxState string
@@ -310,11 +311,15 @@ func (s Session) RootID() uuid.UUID {
 // Turn is how a message to a session, and the work that the agent does in
 // reply, runs.
 type Turn struct {
-	ID        uuid.UUID
-	SessionID uuid.UUID
-	Seq       int
-	State     string
-	CreatedAt time.Time
+	// ExecutionID identifies the granted reservation. Copies never inherit it.
+	ExecutionID uuid.UUID
+	// OutcomeUnknown warns of possible external effects, even on cancellation.
+	OutcomeUnknown bool
+	ID             uuid.UUID
+	SessionID      uuid.UUID
+	Seq            int
+	State          string
+	CreatedAt      time.Time
 	// StartedAt is when the harness was ready for the message.
 	StartedAt         *time.Time
 	CancelRequestedAt *time.Time

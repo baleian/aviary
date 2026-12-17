@@ -106,25 +106,43 @@ func (s *Store) ClaimTurnWriter(ctx context.Context, from TurnCheckpoint, writer
 	return from.advanced(s.queries.ClaimTurnWriter(ctx, params))
 }
 
-// AuthorizeTurnStart commits the decision to send Start. The limit runs
-// from dispatch, including time spent preparing the sandbox.
-func (s *Store) AuthorizeTurnStart(ctx context.Context, writer uuid.UUID, from TurnCheckpoint, limit time.Duration) (TurnCheckpoint, error) {
-	if writer == uuid.Nil || writer != from.WriterID {
+// Revision is the Runner's control sequence when captured at writer claim.
+func (c TurnCheckpoint) Revision() int64 { return c.revision }
+
+// Grant names the reservation and the actor on which it was prepared.
+type Grant struct {
+	SessionID, ExecutionID uuid.UUID
+	Sandbox, SandboxUID    string
+}
+
+func (s *Store) GrantTurn(ctx context.Context, writer uuid.UUID, from TurnCheckpoint, grant Grant, limit time.Duration) (TurnCheckpoint, error) {
+	if writer == uuid.Nil || writer != from.WriterID || grant.ExecutionID == uuid.Nil || from.RecordedSeq != 0 {
 		return TurnCheckpoint{}, ErrChanged
 	}
-	return from.advanced(s.queries.AuthorizeTurnStart(ctx, db.AuthorizeTurnStartParams{
+	return from.advanced(s.queries.GrantTurn(ctx, db.GrantTurnParams{
 		ID: from.turnID, Writer: writer, Revision: from.revision, Seconds: limit.Seconds(),
+		SessionID: grant.SessionID, Name: grant.Sandbox, Uid: grant.SandboxUID, Execution: grant.ExecutionID,
 	}))
 }
 
-// RunnerRefusedTurn returns a turn to preparation only on an explicit
-// refusal. A lost response must leave the turn running.
-func (s *Store) RunnerRefusedTurn(ctx context.Context, writer uuid.UUID, from TurnCheckpoint) (TurnCheckpoint, error) {
-	if writer == uuid.Nil || writer != from.WriterID {
-		return TurnCheckpoint{}, ErrChanged
-	}
-	return from.advanced(s.queries.RunnerRefusedTurn(ctx, db.RunnerRefusedTurnParams{
-		ID: from.turnID, Writer: writer, Revision: from.revision,
+// CanActivate checks the exact successor of the pre-grant checkpoint. Only
+// the caller that has yet to send Activate can use this after a lost reply.
+func (s *Store) CanActivate(ctx context.Context, from TurnCheckpoint, grant Grant, limit time.Duration) (bool, error) {
+	return s.queries.CanActivate(ctx, db.CanActivateParams{
+		ID: from.turnID, Writer: from.WriterID, Revision: from.revision + 1, Seconds: limit.Seconds(),
+		SessionID: grant.SessionID, Name: grant.Sandbox, Uid: grant.SandboxUID, Execution: grant.ExecutionID,
+	})
+}
+
+func (s *Store) EndedExecution(ctx context.Context, session, turn uuid.UUID, seq int32, execution uuid.UUID, prepared bool) (bool, error) {
+	return s.queries.EndedExecution(ctx, db.EndedExecutionParams{ID: turn, SessionID: session, Seq: seq, Execution: execution, Prepared: prepared})
+}
+
+// RequestStop closes the execution's access to credentials while retaining
+// its place in the session until the target is confirmed stopped.
+func (s *Store) RequestStop(ctx context.Context, from TurnCheckpoint, failure Failure) (TurnCheckpoint, error) {
+	return from.advanced(s.queries.RequestStop(ctx, db.RequestStopParams{
+		ID: from.turnID, Writer: from.WriterID, Revision: from.revision, Reason: failure.Reason, Message: failure.Message,
 	}))
 }
 

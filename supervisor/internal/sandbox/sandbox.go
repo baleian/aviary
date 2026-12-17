@@ -696,26 +696,30 @@ func (c *Client) Tag(ctx context.Context, id, name string) (string, error) {
 // only between templates with the same volumes, and the runner's image is one
 // of them. Until it has a snapshot of its own, which putting it to sleep
 // takes, the sandbox needs the tag.
-func (c *Client) CreateFrom(ctx context.Context, request Request, tag string) error {
+func (c *Client) CreateFrom(ctx context.Context, request Request, tag string) (string, error) {
 	kept, err := c.control.GetTag(ctx, &ateapi.GetTagRequest{Tag: c.ref(tag)})
 	if err != nil {
-		return fmt.Errorf("tag %s: %w", tag, err)
+		return "", fmt.Errorf("tag %s: %w", tag, err)
 	}
 	taken, err := c.templateOf(ctx, kept.GetStatus().GetActorTemplateUid())
 	if err != nil {
-		return err
+		return "", err
 	}
 	id := ID(request.Atespace, request.Session)
 	at := c.ref(id)
-	_, err = c.control.CreateActor(ctx, &ateapi.CreateActorRequest{Actor: &ateapi.Actor{
+	actor, err := c.control.CreateActor(ctx, &ateapi.CreateActorRequest{Actor: &ateapi.Actor{
 		Metadata:      &ateapi.ResourceMetadata{Atespace: at.GetAtespace(), Name: at.GetName()},
 		ActorTemplate: &ateapi.ObjectRef{Atespace: c.settings.Atespace, Name: taken},
 		SourceTag:     c.ref(tag),
 	}})
-	if err != nil && status.Code(err) != codes.AlreadyExists {
-		return fmt.Errorf("create actor %s: %w", id, err)
+	if err != nil {
+		return "", fmt.Errorf("create actor %s: %w", id, err)
 	}
-	return c.setEgress(ctx, id, request.Egress, false)
+	uid := actor.GetMetadata().GetUid()
+	if uid == "" {
+		return "", errors.New("fork actor has no UID")
+	}
+	return uid, c.setEgress(ctx, id, request.Egress, false)
 }
 
 // templateOf returns the name of the installation's template with the UID.

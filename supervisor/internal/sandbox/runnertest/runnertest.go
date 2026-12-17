@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -27,8 +26,9 @@ type Runners struct {
 	mu sync.Mutex
 	// given holds the turns in the order in which they were given, and taken
 	// counts those that Turn has returned.
-	given []*Turn
-	taken int
+	activations int
+	given       []*Turn
+	taken       int
 	// files holds the files written into the sandboxes, by sandbox and path.
 	files map[string][]byte
 	// homes holds the workspaces of the sandboxes, by sandbox.
@@ -111,7 +111,8 @@ type Runner struct {
 	sandbox string
 	mu      sync.Mutex
 	// turn is the last turn given to the runner.
-	turn *Turn
+	turn    *Turn
+	control control
 }
 
 // Gone cuts off the event streams of the runner's turn, as when its sandbox
@@ -155,7 +156,6 @@ type Turn struct {
 	mu          sync.Mutex
 	events      []event
 	ended       bool
-	refused     bool
 	// stops counts the cancellations, answers holds the request and the
 	// option of each answer, and replies the request and the body of each
 	// answer on a surface. seenStops, seenAnswers and seenReplies count those
@@ -202,7 +202,7 @@ type reply struct {
 
 func (rn *Runner) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	mux := http.NewServeMux()
-	mux.HandleFunc("PUT /turns/{turn}", rn.start)
+	mux.HandleFunc("POST /control", rn.command)
 	mux.HandleFunc("PUT /files/{path...}", func(w http.ResponseWriter, r *http.Request) {
 		file, err := io.ReadAll(r.Body)
 		if err != nil || int64(len(file)) != r.ContentLength {
@@ -217,54 +217,9 @@ func (rn *Runner) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		rn.runners.mu.Unlock()
 		_ = json.NewEncoder(w).Encode(map[string]string{"uri": "file:///home/.attachments/" + r.PathValue("path")})
 	})
-	mux.HandleFunc("GET /turns/{turn}/events", rn.events)
 	rn.workspace(mux)
 	mux.HandleFunc("GET /exec", exec)
-	mux.HandleFunc("POST /turns/{turn}/cancel", func(w http.ResponseWriter, r *http.Request) {
-		rn.tell(w, r, func(turn *Turn) {
-			turn.mu.Lock()
-			defer turn.mu.Unlock()
-			turn.stops++
-		})
-	})
-	mux.HandleFunc("PUT /turns/{turn}/surfaces/{request}", func(w http.ResponseWriter, r *http.Request) {
-		var body json.RawMessage
-		if json.NewDecoder(r.Body).Decode(&body) != nil {
-			w.WriteHeader(http.StatusUnprocessableEntity)
-			return
-		}
-		rn.tell(w, r, func(turn *Turn) {
-			turn.mu.Lock()
-			defer turn.mu.Unlock()
-			turn.replies = append(turn.replies, reply{r.PathValue("request"), body})
-		})
-	})
-	mux.HandleFunc("PUT /turns/{turn}/approvals/{request}", func(w http.ResponseWriter, r *http.Request) {
-		var answer struct {
-			Option string `json:"option_id"`
-		}
-		if json.NewDecoder(r.Body).Decode(&answer) != nil {
-			w.WriteHeader(http.StatusUnprocessableEntity)
-			return
-		}
-		rn.tell(w, r, func(turn *Turn) {
-			turn.mu.Lock()
-			defer turn.mu.Unlock()
-			turn.answers = append(turn.answers, [2]string{r.PathValue("request"), answer.Option})
-		})
-	})
 	mux.ServeHTTP(w, r)
-}
-
-// has returns the turn named in the request path, or nil if the runner does
-// not have it.
-func (rn *Runner) has(r *http.Request) *Turn {
-	rn.mu.Lock()
-	defer rn.mu.Unlock()
-	if rn.turn == nil || rn.turn.ID != r.PathValue("turn") {
-		return nil
-	}
-	return rn.turn
 }
 
 // exec runs a pretend command over a WebSocket of Kubernetes' exec protocol:
@@ -315,17 +270,15 @@ func exec(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (rn *Runner) start(w http.ResponseWriter, r *http.Request) {
+func (rn *Runner) input(id string, body []byte) *Turn {
 	turn := &Turn{
 		Sandbox: rn.sandbox,
-		ID:      r.PathValue("turn"),
+		ID:      id,
 		closed:  rn.runners.closed,
 		changed: make(chan struct{}),
 	}
-	body, err := io.ReadAll(r.Body)
-	if err != nil || json.Unmarshal(body, turn) != nil || len(turn.Prompt) == 0 {
-		w.WriteHeader(http.StatusUnprocessableEntity)
-		return
+	if json.Unmarshal(body, turn) != nil || len(turn.Prompt) == 0 {
+		return nil
 	}
 	turn.fingerprint = sha256.Sum256(body)
 	var texts []string
@@ -336,43 +289,10 @@ func (rn *Runner) start(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	turn.Text = strings.Join(texts, "\n\n")
-	rn.mu.Lock()
-	defer rn.mu.Unlock()
-	switch {
-	case rn.turn != nil && rn.turn.ID == turn.ID && rn.turn.fingerprint == turn.fingerprint:
-	case rn.turn != nil && (rn.turn.ID == turn.ID || !rn.turn.over()):
-		rn.turn.mu.Lock()
-		rn.turn.refused = true
-		rn.turn.mu.Unlock()
-		w.WriteHeader(http.StatusConflict)
-		return
-	default:
-		rn.turn = turn
-		rn.runners.mu.Lock()
-		rn.runners.given = append(rn.runners.given, turn)
-		rn.runners.mu.Unlock()
-	}
-	w.WriteHeader(http.StatusNoContent)
+	return turn
 }
 
-func (rn *Runner) tell(w http.ResponseWriter, r *http.Request, tell func(*Turn)) {
-	turn := rn.has(r)
-	if turn == nil {
-		w.WriteHeader(http.StatusNotFound)
-		return
-	}
-	tell(turn)
-	w.WriteHeader(http.StatusNoContent)
-}
-
-// events streams the turn's events after Last-Event-ID until the turn ends.
-func (rn *Runner) events(w http.ResponseWriter, r *http.Request) {
-	turn := rn.has(r)
-	if turn == nil {
-		w.WriteHeader(http.StatusNotFound)
-		return
-	}
-	after, _ := strconv.Atoi(r.Header.Get("Last-Event-ID"))
+func (turn *Turn) stream(w http.ResponseWriter, r *http.Request, after int) {
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.WriteHeader(http.StatusOK)
 	turn.mu.Lock()
@@ -440,13 +360,6 @@ func (t *Turn) Cut() {
 	defer t.mu.Unlock()
 	t.cuts++
 	t.change()
-}
-
-// RefusedStart reports whether the runner refused a start during this turn.
-func (t *Turn) RefusedStart() bool {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	return t.refused
 }
 
 // Stopped waits for the next cancellation of the turn.

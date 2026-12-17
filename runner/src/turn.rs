@@ -144,6 +144,7 @@ pub struct Runner {
 
 #[derive(Default)]
 struct Session {
+    fork: Option<crate::control::Fork>,
     current: Option<Turn>,
     // A reservation leaves the previous execution available for replay.
     pending: Option<Reservation>,
@@ -349,7 +350,7 @@ impl Runner {
     /// A runner that has taken a reservation never accepts unscoped commands.
     pub fn start(self: &Arc<Self>, id: String, input: Input) -> bool {
         let mut session = self.session.lock().expect("session lock poisoned");
-        if session.pending.is_some() {
+        if session.pending.is_some() || session.fork.is_some() {
             return false;
         }
         if let Some(turn) = &session.current {

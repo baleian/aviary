@@ -507,7 +507,7 @@ func TestForkRewritesOnlyAttachmentURLs(t *testing.T) {
 		}
 	}
 	a, b := uuid.New(), uuid.New()
-	fork := store.Fork{ID: uuid.New(), Seq: second.Seq, Sandbox: "fork", Files: map[uuid.UUID]uuid.UUID{one: a, two: b}}
+	fork := store.Fork{SandboxUID: uuid.NewString(), ID: uuid.New(), Seq: second.Seq, Sandbox: "fork", Files: map[uuid.UUID]uuid.UUID{one: a, two: b}}
 	if _, err := st.ForkSession(ctx, session.ID, fork); err != nil {
 		t.Fatal(err)
 	}
@@ -570,29 +570,29 @@ func TestForkSession(t *testing.T) {
 	if err != nil || seq != 1 {
 		t.Fatalf("ForkPoint = %d, %v; want 1", seq, err)
 	}
-	if _, err := st.ForkSession(ctx, session.ID, store.Fork{ID: uuid.New(), Seq: 0, Sandbox: "session-a"}); !errors.Is(err, store.ErrSessionBusy) {
+	if _, err := st.ForkSession(ctx, session.ID, store.Fork{SandboxUID: uuid.NewString(), ID: uuid.New(), Seq: 0, Sandbox: "session-a"}); !errors.Is(err, store.ErrSessionBusy) {
 		t.Errorf("ForkSession that missed a turn = %v, want ErrSessionBusy", err)
 	}
 
 	bob := store.Person{Issuer: "https://idp.example.com", Subject: "bob"}
 	copied := uuid.New()
-	fork := store.Fork{ID: uuid.New(), Seq: seq, Sandbox: "session-fork", Owner: bob, Files: map[uuid.UUID]uuid.UUID{file: copied}}
+	fork := store.Fork{SandboxUID: uuid.NewString(), ID: uuid.New(), Seq: seq, Sandbox: "session-fork", Owner: bob, Files: map[uuid.UUID]uuid.UUID{file: copied}}
 	forked, err := st.ForkSession(ctx, session.ID, fork)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if forked.ID != fork.ID || forked.AgentID != agent.ID || forked.Title != "Notes" || forked.ForkedFrom != session.ID ||
-		forked.Owner != bob || forked.Sandbox != "session-fork" || forked.SandboxState != store.SandboxAsleep || forked.EndedAt != nil {
+		forked.Owner != bob || forked.SandboxUID != fork.SandboxUID || forked.Sandbox != "session-fork" || forked.SandboxState != store.SandboxAsleep || forked.EndedAt != nil {
 		t.Errorf("fork = %+v", forked)
 	}
 	title := "(fork) Notes"
-	titled, err := st.ForkSession(ctx, session.ID, store.Fork{ID: uuid.New(), Seq: seq, Sandbox: "session-titled", Title: &title})
+	titled, err := st.ForkSession(ctx, session.ID, store.Fork{SandboxUID: uuid.NewString(), ID: uuid.New(), Seq: seq, Sandbox: "session-titled", Title: &title})
 	if err != nil || titled.Title != title {
 		t.Errorf("fork with a title = %+v, %v; want the title %q", titled, err, title)
 	}
 	turns, err := st.Turns(ctx, fork.ID, math.MaxInt32, 10)
 	if err != nil || len(turns) != 1 || turns[0].ID == first.ID || turns[0].Seq != 1 || turns[0].State != st.turn(first.ID).State ||
-		turns[0].Sender != ada || turns[0].RecordedAt == nil {
+		turns[0].Sender != ada || turns[0].RecordedAt == nil || turns[0].ExecutionID != uuid.Nil || st.turn(first.ID).ExecutionID == uuid.Nil {
 		t.Fatalf("turns of the fork = %+v, %v; want a copy of the turn", turns, err)
 	}
 	if copiedMessage, err := st.TurnMessage(ctx, turns[0].ID); err != nil ||
@@ -637,8 +637,14 @@ func TestForkSession(t *testing.T) {
 	}
 	requests(0)
 	deleted, err := st.ClaimSessionCleanup(ctx, &session.ID, 10, time.Hour)
-	if err != nil || len(deleted) != 1 || deleted[0].FileID == nil || *deleted[0].FileID != file {
-		t.Errorf("files deleted with the session = %+v, %v, want its own", deleted, err)
+	if err != nil || len(deleted) != 2 {
+		t.Fatalf("cleanup = %+v, %v, want the source file and sandbox", deleted, err)
+	}
+	if deleted[0].FileID == nil {
+		deleted[0], deleted[1] = deleted[1], deleted[0]
+	}
+	if deleted[0].FileID == nil || *deleted[0].FileID != file || deleted[1].Sandbox == nil || *deleted[1].Sandbox != "session-"+session.ID.String() {
+		t.Errorf("cleanup = %+v, want only the source file and sandbox", deleted)
 	}
 	if kept, err := st.Session(ctx, fork.ID); err != nil || kept.ForkedFrom != uuid.Nil {
 		t.Errorf("fork of a deleted session = %+v, %v; want it without the session", kept, err)
@@ -835,20 +841,20 @@ func TestSandboxes(t *testing.T) {
 	st := open(t)
 	session := st.session()
 	// SetSandbox changes the sandbox only from what the caller read.
-	if set, err := st.SetSandbox(ctx, session, "", "one"); err != nil || !set {
+	if set, err := st.SetSandbox(ctx, session, "one", "uid-1"); err != nil || !set {
 		t.Fatalf("SetSandbox = %t, %v", set, err)
 	}
-	if set, err := st.SetSandbox(ctx, session, "", "two"); err != nil || set {
+	if set, err := st.SetSandbox(ctx, session, "two", "uid-2"); err != nil || set {
 		t.Errorf("SetSandbox from a sandbox that the session does not have = %t, %v, want no change", set, err)
 	}
 	if kept, err := st.Session(ctx, session); err != nil || kept.Sandbox != "one" || kept.SandboxState != store.SandboxAsleep {
 		t.Errorf("Session = %+v, %v, want the sandbox one, asleep", kept, err)
 	}
-	if err := st.SetSandboxState(ctx, session, "one", store.SandboxAwake); err != nil {
+	if err := st.SetSandboxState(ctx, session, "uid-1", store.SandboxAwake); err != nil {
 		t.Fatal(err)
 	}
 	// The state of a sandbox that the session no longer has is not recorded.
-	if err := st.SetSandboxState(ctx, session, "two", store.SandboxLost); err != nil {
+	if err := st.SetSandboxState(ctx, session, "uid-2", store.SandboxLost); err != nil {
 		t.Fatal(err)
 	}
 	if kept, err := st.Session(ctx, session); err != nil || kept.SandboxState != store.SandboxAwake {
@@ -872,7 +878,7 @@ func TestSandboxes(t *testing.T) {
 		t.Errorf("SandboxCounts = %v, %v, want one awake and one asleep, without the ended session's", counts, err)
 	}
 
-	if set, err := st.SetSandbox(ctx, session, "one", ""); err != nil || !set {
+	if set, err := st.ClearSandbox(ctx, session, "one", "uid-1"); err != nil || !set {
 		t.Fatalf("SetSandbox to none = %t, %v", set, err)
 	}
 	if kept, err := st.Session(ctx, session); err != nil || kept.Sandbox != "" || kept.SandboxState != "" {

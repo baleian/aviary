@@ -78,7 +78,7 @@ func (d *Driver) removeResource(ctx context.Context, item store.SessionCleanup) 
 		return err
 	}
 	if item.Sandbox != nil {
-		if err := d.sandboxes.Delete(ctx, *item.Sandbox, ""); err != nil {
+		if err := d.sandboxes.Delete(ctx, *item.Sandbox, *item.SandboxUid); err != nil {
 			return err
 		}
 		// keep may have tagged the sandbox just before deletion, without

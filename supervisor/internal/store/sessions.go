@@ -342,7 +342,8 @@ type Fork struct {
 	// Seq is the other session's last turn, as ForkPoint returned it.
 	Seq int
 	// Sandbox is the fork's sandbox, which is asleep.
-	Sandbox string
+	Sandbox    string
+	SandboxUID string
 	// Owner owns the fork where callers sign in.
 	Owner Person
 	// Title is the fork's title, or nil for the other session's.
@@ -413,7 +414,7 @@ func (s *Store) ForkSession(ctx context.Context, id uuid.UUID, fork Fork) (Sessi
 			return Session{}, err
 		}
 	}
-	params := db.CreateForkParams{ID: fork.ID, Sandbox: fork.Sandbox, Title: fork.Title, Source: id}
+	params := db.CreateForkParams{ID: fork.ID, Sandbox: fork.Sandbox, Uid: fork.SandboxUID, Title: fork.Title, Source: id}
 	params.OwnerIssuer, params.OwnerSubject = fork.Owner.nullable()
 	created, err := queries.CreateFork(ctx, params)
 	if err != nil {
@@ -522,21 +523,40 @@ func (s *Store) changeSessionMcpServers(ctx context.Context, sessionID uuid.UUID
 	return tx.Commit(ctx)
 }
 
-// SetSandbox changes the session's sandbox from from to to, where "" means
-// none. A sandbox that is set is recorded asleep, since sandboxes are
-// created asleep. It is a compare-and-swap: it reports false and changes
-// nothing if the session's sandbox is not from, as when another Supervisor
-// has changed it meanwhile, or if there is no such session.
-func (s *Store) SetSandbox(ctx context.Context, sessionID uuid.UUID, from, to string) (bool, error) {
-	changed, err := s.queries.SetSandbox(ctx, db.SetSandboxParams{ID: sessionID, Sandbox: to, Was: from})
+// SetSandbox attaches a newly created actor only to a session without one.
+func (s *Store) SetSandbox(ctx context.Context, sessionID uuid.UUID, name, uid string) (bool, error) {
+	if name == "" || uid == "" {
+		return false, ErrChanged
+	}
+	changed, err := s.queries.SetSandbox(ctx, db.SetSandboxParams{ID: sessionID, Name: name, Uid: uid})
 	return changed == 1, err
 }
 
+// ClearSandbox cannot detach an actor under a granted execution. Read the
+// turns after acquiring the session lock so a concurrent grant is visible.
+func (s *Store) ClearSandbox(ctx context.Context, sessionID uuid.UUID, name, uid string) (bool, error) {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback(ctx)
+	q := s.queries.WithTx(tx)
+	if _, err := q.LockSession(ctx, sessionID); errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	} else if err != nil {
+		return false, err
+	}
+	changed, err := q.ClearSandbox(ctx, db.ClearSandboxParams{ID: sessionID, Name: name, Uid: uid})
+	if err != nil || changed == 0 {
+		return false, err
+	}
+	return true, tx.Commit(ctx)
+}
+
 // SetSandboxState records that the session's sandbox is awake, asleep or
-// lost. It changes nothing if the session's sandbox is not the named one, as
-// when the sandbox was deleted meanwhile.
-func (s *Store) SetSandboxState(ctx context.Context, sessionID uuid.UUID, sandbox, state string) error {
-	return s.queries.SetSandboxState(ctx, db.SetSandboxStateParams{ID: sessionID, Sandbox: sandbox, State: state})
+// lost. Updates for a previous actor cannot affect its replacement.
+func (s *Store) SetSandboxState(ctx context.Context, sessionID uuid.UUID, uid, state string) error {
+	return s.queries.SetSandboxState(ctx, db.SetSandboxStateParams{ID: sessionID, Uid: uid, State: state})
 }
 
 // SessionsWithSandbox returns the sessions that have a sandbox, in no
@@ -573,8 +593,8 @@ func (s *Store) SandboxCounts(ctx context.Context) (map[string]int, error) {
 // IdleSandbox is the awake sandbox of a session that has no unfinished turn,
 // or whose running turn waits for a person and is not asked to stop.
 type IdleSandbox struct {
-	SessionID uuid.UUID
-	Sandbox   string
+	SessionID           uuid.UUID
+	Sandbox, SandboxUID string
 	// Idle is how long ago the session's last turn ended, or its running
 	// turn began to wait for a person, or its sandbox's use ended, whichever
 	// is latest.
@@ -593,7 +613,7 @@ func (s *Store) IdleSandboxes(ctx context.Context, limit int) ([]IdleSandbox, er
 	}
 	idle := make([]IdleSandbox, len(rows))
 	for i, row := range rows {
-		idle[i] = IdleSandbox{SessionID: row.ID, Sandbox: row.Sandbox, Idle: seconds(row.Idle)}
+		idle[i] = IdleSandbox{SessionID: row.ID, Sandbox: row.Sandbox, SandboxUID: row.SandboxUid, Idle: seconds(row.Idle)}
 	}
 	return idle, nil
 }
@@ -611,6 +631,7 @@ func sessionFrom(row db.Session) Session {
 	}
 	if row.Sandbox != nil {
 		session.Sandbox = *row.Sandbox
+		session.SandboxUID = *row.SandboxUid
 	}
 	if row.SandboxState != nil {
 		session.SandboxState = *row.SandboxState
