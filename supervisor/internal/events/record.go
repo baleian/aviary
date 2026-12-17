@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"encoding/json/jsontext"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -121,17 +122,15 @@ type Record struct {
 	tools     map[string]*item
 	approvals map[string]*item
 	surfaces  map[string]*item
+	plan      *item
 	asked     []*Asked
-	// replies are the answers on surfaces by request, until the harness has
-	// them.
-	replies map[string]replied
-	plan    *item
+	requests  map[string]*Asked
 }
 
 func NewRecord() *Record {
 	return &Record{
 		tools: map[string]*item{}, approvals: map[string]*item{}, surfaces: map[string]*item{},
-		replies: map[string]replied{},
+		requests: map[string]*Asked{},
 	}
 }
 
@@ -140,7 +139,7 @@ type item struct {
 	kind string
 	// messageID is set for messages and thoughts, and either text or blocks,
 	// the content blocks that are not text.
-	messageID string
+	messageID json.RawMessage
 	text      strings.Builder
 	blocks    []json.RawMessage
 	// fields is set for all other kinds.
@@ -168,6 +167,10 @@ type Asked struct {
 	// Reply is a person's answer on the surface, as the call returns it, or
 	// nil if no one has answered.
 	Reply json.RawMessage
+	// Message and By keep the answer and its sender until the harness
+	// confirms it. A surface has no answer item until then.
+	Message json.RawMessage
+	By      *Person
 	// Resolved reports whether the request no longer waits: the harness has
 	// its answer, or the request was cancelled.
 	Resolved bool
@@ -209,7 +212,7 @@ type Delta struct {
 	Thought bool
 }
 
-// Asked returns the approval requests of the turn's harness, oldest first.
+// Asked returns the turn's requests for a person, oldest first.
 func (r *Record) Asked() []Asked {
 	asked := make([]Asked, len(r.asked))
 	for i, each := range r.asked {
@@ -218,15 +221,25 @@ func (r *Record) Asked() []Asked {
 	return asked
 }
 
-// request returns the approval request with the ID, or nil if the events
-// told none.
-func (r *Record) request(id string) *Asked {
-	for _, each := range r.asked {
-		if each.ID == id {
-			return each
-		}
+func (r *Record) addRequest(a Asked) *Asked {
+	r.asked = append(r.asked, &a)
+	r.requests[a.ID] = &a
+	return &a
+}
+
+func (a *Asked) resolve() {
+	a.Resolved = true
+	a.Message, a.By = nil, nil
+}
+
+func (a *Asked) showAnswer(it *item) {
+	if a.Message != nil {
+		it.fields["answer"] = a.Message
 	}
-	return nil
+	if a.By != nil {
+		// The person is made of plain values.
+		it.fields["answered_by"], _ = json.Marshal(a.By)
+	}
 }
 
 // Add adds the next event of the turn, and returns the text that it adds to
@@ -244,9 +257,8 @@ func (r *Record) Add(eventType, data string) (Delta, error) {
 			return Delta{}, errors.New("a surface.replied event without a reply")
 		}
 		// The first answer stands.
-		if asked := r.request(reply.Request); asked != nil && asked.Surface != "" && !asked.Answered() && !asked.Resolved {
-			asked.Reply = reply.Reply
-			r.replies[reply.Request] = reply
+		if asked := r.requests[reply.Request]; asked != nil && asked.Surface != "" && !asked.Answered() && !asked.Resolved {
+			asked.Reply, asked.Message, asked.By = reply.Reply, reply.Message, reply.By
 		}
 		return Delta{}, nil
 	case ApprovalAnswered:
@@ -256,18 +268,11 @@ func (r *Record) Add(eventType, data string) (Delta, error) {
 		}
 		// The first answer stands, and its message and sender go with the
 		// request.
-		if asked := r.request(answer.ID); asked != nil && asked.Surface == "" && asked.Answer == "" {
-			asked.Answer = answer.OptionID
-			key, _ := json.Marshal(answer.ID)
-			if shown := r.approvals[string(key)]; shown != nil && (answer.Message != nil || answer.By != nil) {
+		if asked := r.requests[answer.ID]; asked != nil && asked.Surface == "" && !asked.Answered() && !asked.Resolved {
+			asked.Answer, asked.Message, asked.By = answer.OptionID, answer.Message, answer.By
+			if shown := r.approvals[answer.ID]; shown != nil && (asked.Message != nil || asked.By != nil) {
+				asked.showAnswer(shown)
 				r.edited(shown)
-				if answer.Message != nil {
-					shown.fields["answer"] = answer.Message
-				}
-				if answer.By != nil {
-					// The person is made of plain values.
-					shown.fields["answered_by"], _ = json.Marshal(answer.By)
-				}
 			}
 		}
 		return Delta{}, nil
@@ -295,7 +300,10 @@ func (r *Record) Add(eventType, data string) (Delta, error) {
 	switch kind {
 	case itemToolCall:
 		// An update holds only the fields that changed.
-		id := string(fields["id"])
+		id, err := itemID(fields)
+		if err != nil {
+			return Delta{}, err
+		}
 		call, found := r.tools[id]
 		if !found {
 			call = r.begin(itemToolCall)
@@ -307,7 +315,7 @@ func (r *Record) Add(eventType, data string) (Delta, error) {
 		if r.plan == nil {
 			r.plan = r.begin(itemPlan)
 		}
-		if !maps.EqualFunc(r.plan.fields, fields, sameValue) {
+		if r.changed(r.plan) || !maps.EqualFunc(r.plan.fields, fields, sameValue) {
 			r.plan.fields = fields
 			r.edited(r.plan)
 		}
@@ -327,10 +335,11 @@ func (r *Record) Add(eventType, data string) (Delta, error) {
 // the surface's item, which begins with the first; a call that waits on it,
 // as a request; or the end of the wait, with or without a person's answer.
 func (r *Record) draw(eventType, data string, fields map[string]json.RawMessage) error {
-	var id, request string
-	if err := json.Unmarshal(fields["id"], &id); err != nil {
+	id, err := itemID(fields)
+	if err != nil {
 		return err
 	}
+	var request string
 	if eventType != surfaceUpdate {
 		if err := json.Unmarshal(fields["request"], &request); err != nil || request == "" {
 			return fmt.Errorf("a %s event without a request", eventType)
@@ -354,20 +363,26 @@ func (r *Record) draw(eventType, data string, fields map[string]json.RawMessage)
 		if surface == nil {
 			return fmt.Errorf("a call waits on surface %q, which the turn did not draw", id)
 		}
+		if asked := r.requests[request]; asked != nil && asked.Surface != id {
+			return fmt.Errorf("request %q already belongs to another call", request)
+		}
 		if !surface.asked {
 			surface.asked = true
 			r.edited(surface)
 		}
-		if r.request(request) == nil {
-			r.asked = append(r.asked, &Asked{ID: request, Request: json.RawMessage(data), Surface: id})
+		if r.requests[request] == nil {
+			r.addRequest(Asked{ID: request, Request: json.RawMessage(data), Surface: id})
 		}
 	case surfaceAnswered, surfaceCancelled:
-		asked := r.request(request)
+		asked := r.requests[request]
 		if asked == nil || asked.Surface != id {
 			return fmt.Errorf("a %s event of request %q, on which no call waited", eventType, request)
 		}
-		asked.Resolved = true
+		if asked.Resolved {
+			return nil
+		}
 		if eventType == surfaceCancelled {
+			asked.resolve()
 			return nil
 		}
 		// The surface keeps the data that the person left on it.
@@ -389,15 +404,8 @@ func (r *Record) draw(eventType, data string, fields map[string]json.RawMessage)
 				answer.fields[name] = value
 			}
 		}
-		if reply, found := r.replies[request]; found {
-			if reply.Message != nil {
-				answer.fields["answer"] = reply.Message
-			}
-			if reply.By != nil {
-				// The person is made of plain values.
-				answer.fields["answered_by"], _ = json.Marshal(reply.By)
-			}
-		}
+		asked.showAnswer(answer)
+		asked.resolve()
 	}
 	return nil
 }
@@ -405,27 +413,28 @@ func (r *Record) draw(eventType, data string, fields map[string]json.RawMessage)
 // ask adds an event of an approval request: the request, or its resolution,
 // which is merged into the request's item.
 func (r *Record) ask(eventType, data string, fields map[string]json.RawMessage) error {
-	var id string
-	if err := json.Unmarshal(fields["id"], &id); err != nil {
+	id, err := itemID(fields)
+	if err != nil {
 		return err
 	}
-	key := string(fields["id"])
-	shown, found := r.approvals[key]
+	asked := r.requests[id]
+	if asked != nil && asked.Surface != "" {
+		return fmt.Errorf("request %q already belongs to a surface", id)
+	}
+	shown, found := r.approvals[id]
 	if !found {
 		shown = r.begin(itemApproval)
 		shown.fields = map[string]json.RawMessage{}
-		r.approvals[key] = shown
+		r.approvals[id] = shown
 	}
 	r.merge(shown, fields)
-	asked := r.request(id)
 	if asked == nil {
-		asked = &Asked{ID: id}
-		r.asked = append(r.asked, asked)
+		asked = r.addRequest(Asked{ID: id})
 	}
 	if eventType == approvalRequested {
 		asked.Request = json.RawMessage(data)
 	} else {
-		asked.Resolved = true
+		asked.resolve()
 	}
 	return nil
 }
@@ -447,12 +456,15 @@ func (r *Record) say(kind string, fields map[string]json.RawMessage) (Delta, err
 	if said.Text == "" && said.Block == nil {
 		return Delta{}, nil
 	}
-	messageID := string(fields["message_id"])
+	messageID := fields["message_id"]
+	if len(messageID) > 0 && messageID[0] != '"' && string(messageID) != "null" {
+		return Delta{}, errors.New("invalid message ID")
+	}
 	var last *item
 	if len(r.items) > 0 {
 		last = r.items[len(r.items)-1]
 	}
-	if last == nil || last.kind != kind || last.messageID != messageID || (last.blocks != nil) != (said.Block != nil) {
+	if last == nil || last.kind != kind || !sameValue(last.messageID, messageID) || (last.blocks != nil) != (said.Block != nil) {
 		last = r.begin(kind)
 		last.messageID = messageID
 		said.Begins = true
@@ -473,17 +485,46 @@ func (r *Record) begin(kind string) *item {
 	return began
 }
 
+func itemID(fields map[string]json.RawMessage) (string, error) {
+	id, err := jsontext.AppendUnquote(nil, fields["id"])
+	return string(id), err
+}
+
+// Storage can change whitespace, key order and string escapes. Compare the
+// JSON without converting numbers to floating point.
 func sameValue(a, b json.RawMessage) bool {
-	return bytes.Equal(a, b)
+	if bytes.Equal(a, b) {
+		return true
+	}
+	if len(a) == 0 || len(b) == 0 || a[0] != b[0] {
+		return false
+	}
+	if a[0] == '"' && !bytes.ContainsRune(a, '\\') && !bytes.ContainsRune(b, '\\') {
+		return false
+	}
+	left, err := jsontext.AppendFormat(nil, a, jsontext.ReorderRawObjects(true))
+	if err != nil {
+		return false
+	}
+	right, err := jsontext.AppendFormat(nil, b, jsontext.ReorderRawObjects(true))
+	return err == nil && bytes.Equal(left, right)
 }
 
 func (r *Record) merge(it *item, fields map[string]json.RawMessage) {
+	if r.changed(it) {
+		maps.Copy(it.fields, fields)
+		return
+	}
 	for name, value := range fields {
 		if !sameValue(it.fields[name], value) {
 			it.fields[name] = value
 			r.edited(it)
 		}
 	}
+}
+
+func (r *Record) changed(it *item) bool {
+	return it.seq > r.saved || r.edits[it.seq]
 }
 
 func (r *Record) edited(it *item) {
@@ -496,6 +537,9 @@ func (r *Record) edited(it *item) {
 type ItemChange struct {
 	Seq  int
 	Item json.RawMessage
+	// MessageID is the runner's JSON message_id, empty when omitted.
+	// It determines whether a later delta continues this item.
+	MessageID string
 }
 
 // ChangedItems returns the latest value of each item added or edited since
@@ -509,11 +553,13 @@ func (r *Record) ChangedItems() ([]ItemChange, error) {
 		changes = append(changes, ItemChange{Seq: it.seq})
 	}
 	for i, change := range changes {
-		encoded, err := r.items[change.Seq-1].encode()
+		it := r.items[change.Seq-1]
+		encoded, err := it.encode()
 		if err != nil {
 			return nil, err
 		}
 		changes[i].Item = encoded
+		changes[i].MessageID = string(it.messageID)
 	}
 	return changes, nil
 }
