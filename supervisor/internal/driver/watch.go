@@ -165,7 +165,7 @@ func (c *connection) plan(r *run, config Config, now time.Time) (action, time.Ti
 		return cancelExecution, at
 	case c.recording != nil && due(now, c.recording.flushAt):
 		return flushRecord, at
-	case c.next.Seq != 0:
+	case len(c.outputs) != 0 || c.next.Seq != 0:
 		return applyEvent, at
 	case c.runner == nil && !c.parked && now.Before(c.retry):
 		return waitForInput, sooner(at, c.retry)

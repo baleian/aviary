@@ -57,9 +57,9 @@ func packet(seq uint64, kind, data string) sandbox.Event {
 	return sandbox.Event{Seq: seq, Name: kind, Data: json.RawMessage(data)}
 }
 
-func applyPacket(t *testing.T, rec *turnRecorder, e sandbox.Event) recordChange {
+func applyPacket(t *testing.T, c *connection, e sandbox.Event) recordChange {
 	t.Helper()
-	change, err := rec.accept(ctx, e, time.Now())
+	change, err := c.accept(ctx, e, time.Now())
 	if err != nil {
 		t.Fatalf("accept %s #%d: %v", e.Name, e.Seq, err)
 	}
@@ -68,40 +68,40 @@ func applyPacket(t *testing.T, rec *turnRecorder, e sandbox.Event) recordChange 
 
 func TestRecordingBoundaries(t *testing.T) {
 	i, d, r, runner := recordingTurn(t)
-	rec := openRecording(t, d, r, runner, time.Minute).recording
-	if rec.interval != 2*time.Second {
-		t.Fatal(rec.interval)
+	c := openRecording(t, d, r, runner, time.Minute)
+	if c.recording.interval != 2*time.Second {
+		t.Fatal(c.recording.interval)
 	}
-	applyPacket(t, rec, packet(1, "resources.update", "{}"))
+	applyPacket(t, c, packet(1, "resources.update", "{}"))
 	checkpoint(t, i, r, 0, 0)
-	if err := rec.flush(ctx); err != nil {
+	if err := c.recording.flush(ctx); err != nil {
 		t.Fatal(err)
 	}
 	checkpoint(t, i, r, 1, 0)
-	applyPacket(t, rec, packet(2, "started", "{}"))
+	applyPacket(t, c, packet(2, "started", "{}"))
 	if checkpoint(t, i, r, 2, 2).Turn.StartedAt == nil {
 		t.Fatal("start missing")
 	}
-	applyPacket(t, rec, packet(3, "message.delta", `{"text":"a"}`))
-	applyPacket(t, rec, packet(4, "message.delta", `{"text":"b"}`))
+	applyPacket(t, c, packet(3, "message.delta", `{"text":"a"}`))
+	applyPacket(t, c, packet(4, "message.delta", `{"text":"b"}`))
 	checkpoint(t, i, r, 3, 3)
-	applyPacket(t, rec, packet(5, "thought.delta", `{"text":"c"}`))
+	applyPacket(t, c, packet(5, "thought.delta", `{"text":"c"}`))
 	s := checkpoint(t, i, r, 5, 5)
 	if len(s.Items) != 2 || !strings.Contains(string(s.Items[0].Item), `"ab"`) || !strings.Contains(string(s.Items[1].Item), `"c"`) {
 		t.Fatalf("items at new block = %+v", s.Items)
 	}
-	applyPacket(t, rec, packet(6, "thought.delta", `{"text":"`+strings.Repeat("x", 64<<10)+`"}`))
+	applyPacket(t, c, packet(6, "thought.delta", `{"text":"`+strings.Repeat("x", 64<<10)+`"}`))
 	checkpoint(t, i, r, 6, 6)
-	applyPacket(t, rec, packet(7, "tool.call", `{"id":"t"}`))
-	applyPacket(t, rec, packet(8, "tool.update", `{"id":"t","status":"in_progress"}`))
-	applyPacket(t, rec, packet(9, "plan.update", `{"entries":[]}`))
+	applyPacket(t, c, packet(7, "tool.call", `{"id":"t"}`))
+	applyPacket(t, c, packet(8, "tool.update", `{"id":"t","status":"in_progress"}`))
+	applyPacket(t, c, packet(9, "plan.update", `{"entries":[]}`))
 	checkpoint(t, i, r, 7, 7)
-	applyPacket(t, rec, packet(10, "tool.update", `{"id":"t","status":"failed"}`))
+	applyPacket(t, c, packet(10, "tool.update", `{"id":"t","status":"failed"}`))
 	if len(checkpoint(t, i, r, 10, 10).Items) != 4 {
 		t.Fatal("missing plan or tool")
 	}
 	for j := uint64(1); j <= checkpointEvents; j++ {
-		applyPacket(t, rec, packet(10+j, "resources.update", "{}"))
+		applyPacket(t, c, packet(10+j, "resources.update", "{}"))
 	}
 	checkpoint(t, i, r, 10+checkpointEvents, 10)
 }
@@ -109,10 +109,9 @@ func TestRecordingBoundaries(t *testing.T) {
 func TestRecordingSilence(t *testing.T) {
 	i, d, r, runner := recordingTurn(t)
 	c := openRecording(t, d, r, runner, 400*time.Millisecond)
-	rec := c.recording
 	first := time.Now()
 	for j := range 2 {
-		if _, err := rec.accept(ctx, packet(uint64(j+1), "plan.update", `{"entries":[]}`), first.Add(time.Duration(j)*time.Millisecond)); err != nil {
+		if _, err := c.accept(ctx, packet(uint64(j+1), "plan.update", `{"entries":[]}`), first.Add(time.Duration(j)*time.Millisecond)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -135,32 +134,32 @@ func TestRecordingSilence(t *testing.T) {
 	if step, _ := c.plan(r, d.config, want); step != flushRecord {
 		t.Fatalf("busy runner: %v", step)
 	}
-	if err := rec.flush(ctx); err != nil {
+	if err := c.recording.flush(ctx); err != nil {
 		t.Fatal(err)
 	}
 	saved := checkpoint(t, i, r, 2, 2).Checkpoint
-	if err := rec.flush(ctx); err != nil {
+	if err := c.recording.flush(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if !rec.flushAt.IsZero() || checkpoint(t, i, r, 2, 2).Checkpoint != saved {
+	if !c.recording.flushAt.IsZero() || checkpoint(t, i, r, 2, 2).Checkpoint != saved {
 		t.Fatal("idle checkpoint changed")
 	}
 }
 
 func TestRecordingAnswerRace(t *testing.T) {
 	i, d, r, runner := recordingTurn(t)
-	rec := openRecording(t, d, r, runner, time.Minute).recording
-	applyPacket(t, rec, packet(1, "started", "{}"))
-	applyPacket(t, rec, packet(2, "approval.requested", `{"id":"1","options":[{"id":"once"}]}`))
+	c := openRecording(t, d, r, runner, time.Minute)
+	applyPacket(t, c, packet(1, "started", "{}"))
+	applyPacket(t, c, packet(2, "approval.requested", `{"id":"1","options":[{"id":"once"}]}`))
 	if checkpoint(t, i, r, 2, 2).Turn.WaitingSince == nil {
 		t.Fatal("question not waiting")
 	}
-	applyPacket(t, rec, packet(3, "plan.update", `{"entries":[]}`))
+	applyPacket(t, c, packet(3, "plan.update", `{"entries":[]}`))
 	answer := turnrecord.Answer{OptionID: "once", Message: json.RawMessage(`{"messageId":"m"}`), By: &turnrecord.Person{Issuer: "issuer", Subject: "ada"}}
 	if _, _, err := i.store.AnswerTurnRequest(ctx, r.turn.ID, "1", answer); err != nil {
 		t.Fatal(err)
 	}
-	applyPacket(t, rec, packet(4, "approval.resolved", `{"id":"1","outcome":"selected","option_id":"once"}`))
+	applyPacket(t, c, packet(4, "approval.resolved", `{"id":"1","outcome":"selected","option_id":"once"}`))
 	s := checkpoint(t, i, r, 4, 4)
 	if s.Turn.WaitingSince != nil || len(s.Requests) != 1 || !s.Requests[0].Resolved || s.Requests[0].AnswerMessageID != "m" || len(s.Items) != 2 || !strings.Contains(string(s.Items[0].Item), `"ada"`) {
 		t.Fatalf("request = %+v, items = %+v", s.Requests, s.Items)
@@ -169,17 +168,17 @@ func TestRecordingAnswerRace(t *testing.T) {
 
 func TestRecordingLostWriter(t *testing.T) {
 	i, d, r, runner := recordingTurn(t)
-	rec := openRecording(t, d, r, runner, time.Minute).recording
-	applyPacket(t, rec, packet(1, "started", "{}"))
-	applyPacket(t, rec, packet(2, "plan.update", "{}"))
-	claimed, err := i.store.ClaimTurnWriter(ctx, rec.saved, uuid.New())
+	c := openRecording(t, d, r, runner, time.Minute)
+	applyPacket(t, c, packet(1, "started", "{}"))
+	applyPacket(t, c, packet(2, "plan.update", "{}"))
+	claimed, err := i.store.ClaimTurnWriter(ctx, c.recording.saved, uuid.New())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := rec.flush(ctx); !errors.Is(err, store.ErrChanged) {
+	if err := c.recording.flush(ctx); !errors.Is(err, store.ErrChanged) {
 		t.Fatal(err)
 	}
-	if _, err := rec.accept(ctx, packet(3, "finished", `{"stop_reason":"end_turn"}`), time.Now()); !errors.Is(err, store.ErrChanged) {
+	if _, err := c.accept(ctx, packet(3, "finished", `{"stop_reason":"end_turn"}`), time.Now()); !errors.Is(err, store.ErrChanged) {
 		t.Fatal(err)
 	}
 	if s := checkpoint(t, i, r, 1, 1); s.Checkpoint != claimed || len(s.Items) != 0 || s.Turn.EndedAt != nil {
@@ -189,14 +188,14 @@ func TestRecordingLostWriter(t *testing.T) {
 
 func TestRecordingForcedStop(t *testing.T) {
 	i, d, r, runner := recordingTurn(t)
-	rec := openRecording(t, d, r, runner, time.Minute).recording
-	applyPacket(t, rec, packet(1, "started", "{}"))
-	applyPacket(t, rec, packet(2, "plan.update", "{}"))
+	c := openRecording(t, d, r, runner, time.Minute)
+	applyPacket(t, c, packet(1, "started", "{}"))
+	applyPacket(t, c, packet(2, "plan.update", "{}"))
 	failure := store.Failure{Reason: store.FailureTimedOut, Message: "expired"}
-	if _, err := i.store.RequestStop(ctx, rec.saved, store.StopDecision{Failure: failure, Deadline: time.Now().Add(time.Minute), ControlSeq: r.follower.controlSeq}); err != nil {
+	if _, err := i.store.RequestStop(ctx, c.recording.saved, store.StopDecision{Failure: failure, Deadline: time.Now().Add(time.Minute), ControlSeq: r.follower.controlSeq}); err != nil {
 		t.Fatal(err)
 	}
-	end, err := rec.finish(ctx, store.Outcome{Unknown: true, Incomplete: true})
+	end, err := c.recording.finish(ctx, store.Outcome{Unknown: true, Incomplete: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -207,16 +206,16 @@ func TestRecordingForcedStop(t *testing.T) {
 
 func TestRecordingConflictingAnswer(t *testing.T) {
 	i, d, r, runner := recordingTurn(t)
-	rec := openRecording(t, d, r, runner, time.Minute).recording
-	applyPacket(t, rec, packet(1, "started", "{}"))
-	applyPacket(t, rec, packet(2, "approval.requested", `{"id":"1","options":[{"id":"once"},{"id":"always"}]}`))
+	c := openRecording(t, d, r, runner, time.Minute)
+	applyPacket(t, c, packet(1, "started", "{}"))
+	applyPacket(t, c, packet(2, "approval.requested", `{"id":"1","options":[{"id":"once"},{"id":"always"}]}`))
 	answer := turnrecord.Answer{OptionID: "once", Message: json.RawMessage(`{"messageId":"m"}`)}
 	if _, _, err := i.store.AnswerTurnRequest(ctx, r.turn.ID, "1", answer); err != nil {
 		t.Fatal(err)
 	}
 	before := checkpoint(t, i, r, 2, 2)
 	wrong := packet(3, "approval.resolved", `{"id":"1","outcome":"selected","option_id":"always"}`)
-	if _, err := rec.accept(ctx, wrong, time.Now()); !errors.Is(err, turnrecord.ErrConflict) {
+	if _, err := c.accept(ctx, wrong, time.Now()); !errors.Is(err, turnrecord.ErrConflict) {
 		t.Fatal(err)
 	}
 	after := checkpoint(t, i, r, 2, 2)

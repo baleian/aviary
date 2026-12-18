@@ -6,6 +6,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/a2aproject/a2a-go/v2/a2a"
@@ -41,6 +42,37 @@ func (l *observedLog) Read(ctx context.Context, id uuid.UUID, after string, wait
 		batch = batch[:2]
 	}
 	return batch, err
+}
+
+func TestTurnReadCheckpointInFlight(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := t.Context()
+		log := memory.New()
+		h := api{events: events.New(log, time.Minute)}
+		id, writer := uuid.New(), uuid.New()
+		if ok, err := log.Follow(ctx, id, writer, time.Minute); err != nil || !ok {
+			t.Fatal(ok, err)
+		}
+		go func() {
+			for seq := uint64(1); seq <= 3; seq++ {
+				time.Sleep(10 * time.Millisecond)
+				out := events.Output{Seq: seq, Prev: seq - 1, Type: "tool.call", PrevSaved: true}
+				if err := h.events.Publish(ctx, id, writer, out); err != nil {
+					t.Error(err)
+					return
+				}
+			}
+		}()
+		start := time.Now()
+		var seen int
+		err := h.through(ctx, id, 0, 4, 50*time.Millisecond, func(events.Event) error {
+			seen++
+			return nil
+		})
+		if !errors.Is(err, events.ErrGap) || seen != 3 || time.Since(start) != 50*time.Millisecond {
+			t.Fatalf("read %d events in %s: %v", seen, time.Since(start), err)
+		}
+	})
 }
 
 func messageProgress(last uint64, text string) store.TurnProgress {

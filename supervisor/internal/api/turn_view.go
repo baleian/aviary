@@ -125,13 +125,13 @@ func committedEvent(event events.Event) bool {
 // through reads exactly the linked suffix up to a known public output.
 // A replacement stream can start past the bound while a page is in flight.
 func (a *api) through(ctx context.Context, id uuid.UUID, after, through uint64, grace time.Duration, apply func(events.Event) error) error {
+	// A single checkpoint can reach the stream in several publications.
+	// Share one deadline across all of them.
+	until := time.Now().Add(grace)
 	for after < through {
 		batch, err := a.events.Read(ctx, id, events.OutputID(after), 0)
-		// A database wake-up may beat publication. Allow one short wait
-		// for the whole suffix, never one per page.
-		if err == nil && len(batch) == 0 && grace > 0 {
-			batch, err = a.events.Read(ctx, id, events.OutputID(after), grace)
-			grace = 0
+		if wait := time.Until(until); err == nil && len(batch) == 0 && wait > 0 {
+			batch, err = a.events.Read(ctx, id, events.OutputID(after), wait)
 		}
 		if err != nil {
 			return err

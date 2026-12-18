@@ -27,7 +27,7 @@ func readRecording(t *testing.T, c *connection, r *run) recordChange {
 	}
 	event := c.next
 	c.next = sandbox.Event{}
-	return applyPacket(t, c.recording, event)
+	return applyPacket(t, c, event)
 }
 
 func TestRecordReplayHandoff(t *testing.T) {
@@ -75,7 +75,7 @@ func TestRecordReplayHandoff(t *testing.T) {
 	if s.Turn.RecordIncomplete || len(s.Items) != 1 || !strings.Contains(string(s.Items[0].Item), `"hello"`) || i.service.Activations() != 1 {
 		t.Fatal("wrong replay or activation count")
 	}
-	if _, err := other.recording.accept(ctx, packet(6, "resources.update", "{}"), time.Now()); !errors.Is(err, store.ErrTurnEnded) {
+	if _, err := other.accept(ctx, packet(6, "resources.update", "{}"), time.Now()); !errors.Is(err, store.ErrTurnEnded) {
 		t.Fatal(err)
 	}
 }
@@ -83,8 +83,8 @@ func TestRecordReplayHandoff(t *testing.T) {
 func TestRecordReplayRange(t *testing.T) {
 	i, d, r, runner := recordingTurn(t)
 	c := openRecording(t, d, r, runner, time.Minute)
-	applyPacket(t, c.recording, packet(1, "started", "{}"))
-	applyPacket(t, c.recording, packet(2, "message.delta", `{"text":"a"}`))
+	applyPacket(t, c, packet(1, "started", "{}"))
+	applyPacket(t, c, packet(2, "message.delta", `{"text":"a"}`))
 	c.disconnect()
 	for _, test := range []struct {
 		after, through int64
@@ -140,14 +140,14 @@ func TestRecordReplayDiscontinuity(t *testing.T) {
 		{"premature terminal", []sandbox.Event{a, packet(2, "failed", "{}")}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			rec := openRecording(t, d, r, runner, time.Minute).recording
+			c := openRecording(t, d, r, runner, time.Minute)
 			for j, e := range test.stream {
-				_, err := rec.accept(ctx, e, time.Now())
+				_, err := c.accept(ctx, e, time.Now())
 				if j < len(test.stream)-1 && err != nil || j == len(test.stream)-1 && !errors.Is(err, turnrecord.ErrConflict) {
 					t.Fatalf("event %d: %v", e.Seq, err)
 				}
 			}
-			if err := rec.flush(ctx); !errors.Is(err, turnrecord.ErrConflict) {
+			if err := c.recording.flush(ctx); !errors.Is(err, turnrecord.ErrConflict) {
 				t.Fatal(err)
 			}
 			if checkpoint(t, i, r, 3, 3).Checkpoint != saved {
@@ -166,7 +166,7 @@ func TestRecordReplayAfterRollback(t *testing.T) {
 	storetest.Exec(t, i.database, `alter table turn_items add constraint reject_output check (false)`)
 	e := packet(2, "message.delta", `{"text":"once"}`)
 	given.Tell(e.Name, e.Data)
-	if _, err := c.recording.accept(ctx, e, time.Now()); err == nil {
+	if _, err := c.accept(ctx, e, time.Now()); err == nil {
 		t.Fatal("save succeeded")
 	}
 	c.disconnect()
@@ -187,7 +187,7 @@ func TestRecordReplayAfterRollback(t *testing.T) {
 func TestRecordReplayWireGap(t *testing.T) {
 	i, d, r, runner := recordingTurn(t)
 	c := openRecording(t, d, r, runner, time.Minute)
-	applyPacket(t, c.recording, packet(1, "started", "{}"))
+	applyPacket(t, c, packet(1, "started", "{}"))
 	c.disconnect()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
@@ -280,8 +280,8 @@ func TestRecordReplayRequests(t *testing.T) {
 func TestRecordReplayDeadlineAcrossDisconnects(t *testing.T) {
 	i, d, r, runner := recordingTurn(t)
 	c := openRecording(t, d, r, runner, time.Minute)
-	applyPacket(t, c.recording, packet(1, "started", "{}"))
-	applyPacket(t, c.recording, packet(2, "approval.requested", `{"id":"1","options":[{"id":"once"}]}`))
+	applyPacket(t, c, packet(1, "started", "{}"))
+	applyPacket(t, c, packet(2, "approval.requested", `{"id":"1","options":[{"id":"once"}]}`))
 	c.disconnect()
 	if err := r.refresh(ctx, d); err != nil {
 		t.Fatal(err)

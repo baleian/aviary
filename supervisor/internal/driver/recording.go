@@ -145,48 +145,65 @@ func (r *turnRecorder) restore(ctx context.Context, stopping bool) error {
 	return nil
 }
 
-// accept returns a change for publication only after its required save.
-func (r *turnRecorder) accept(ctx context.Context, event sandbox.Event, now time.Time) (recordChange, error) {
-	if r.err != nil {
-		return recordChange{}, r.err
-	}
-	terminal := event.Name == "finished" || event.Name == "failed"
+func (r *turnRecorder) append(ctx context.Context, event sandbox.Event, now time.Time) (boundary, error) {
 	if event.Seq <= r.target.Through {
+		terminal := event.Name == "finished" || event.Name == "failed"
 		wantTerminal := r.target.Finished && event.Seq == r.target.Through
 		if terminal != wantTerminal {
-			r.err = fmt.Errorf("%w: terminal status at event %d", turnrecord.ErrConflict, event.Seq)
-			return recordChange{}, r.err
+			return boundary{}, fmt.Errorf("%w: terminal status at event %d", turnrecord.ErrConflict, event.Seq)
 		}
 		r.progressAt = now
 	}
 	if r.prefix != nil {
-		r.err = r.verify(ctx, event)
-		return recordChange{replayed: true}, r.err
+		return boundary{}, r.verify(ctx, event)
 	}
-	prev := r.current.output
 	b, err := r.current.add(event)
 	if err != nil {
-		r.err = fmt.Errorf("%w: invalid event %d: %w", turnrecord.ErrConflict, event.Seq, err)
-		return recordChange{}, r.err
+		return boundary{}, fmt.Errorf("%w: invalid event %d: %w", turnrecord.ErrConflict, event.Seq, err)
 	}
 	if len(r.batch) == 0 {
 		r.flushAt = now.Add(r.interval)
 	}
 	r.batch = append(r.batch, event)
-	r.bytes += len(event.Name) + len(event.Data)
+	r.bytes += eventSize(event)
+	return b, nil
+}
+
+func (r *turnRecorder) atLimit(now time.Time) bool {
+	return r.current.through == r.target.Through || r.bytes >= checkpointBytes || len(r.batch) >= checkpointEvents || due(now, r.flushAt)
+}
+
+// accept returns a change for publication only after its required save.
+func (c *connection) accept(ctx context.Context, event sandbox.Event, now time.Time) (recordChange, error) {
+	r := c.recording
+	if r.err != nil {
+		return recordChange{}, r.err
+	}
+	replayed := r.prefix != nil
+	prev := r.current.output
+	b, err := r.append(ctx, event, now)
+	if err != nil || replayed {
+		r.err = err
+		return recordChange{replayed: replayed}, err
+	}
 	var change recordChange
 	if b.outcome != nil {
 		change.ended, err = r.finish(ctx, *b.outcome)
 		change.report = b.report
 		return change, err
 	}
-	if b.flush || event.Seq == r.target.Through || r.bytes >= checkpointBytes || len(r.batch) >= checkpointEvents || due(now, r.flushAt) {
+	output := r.current.output == event.Seq
+	if b.flush || r.atLimit(now) {
+		if toolEvent(event) {
+			c.appendTools(ctx, now)
+		}
 		change, err = r.save(ctx, b)
 		if err != nil {
+			c.outputs = nil
 			return recordChange{}, err
 		}
 	}
-	if r.current.output == event.Seq {
+	if output {
 		kind, data := event.Name, string(event.Data)
 		if b.start {
 			kind, data = events.TurnStarted, "{}"
@@ -194,6 +211,26 @@ func (r *turnRecorder) accept(ctx context.Context, event sandbox.Event, now time
 		change.output = &events.Output{Seq: event.Seq, Prev: prev, PrevSaved: prev <= r.saved.LastOutputSeq, Type: kind, Data: data}
 	}
 	return change, nil
+}
+
+// Share a required checkpoint with consecutive tools already in the stream.
+// Leave the next boundary or invalid event for the normal input loop.
+func (c *connection) appendTools(ctx context.Context, now time.Time) {
+	r := c.recording
+	for len(c.outputs) < toolBatchSize-1 && !r.atLimit(now) && len(c.stream.tools) > 0 {
+		e := <-c.stream.tools
+		c.stream.window.Release(int64(eventSize(e)))
+		if r.bytes+eventSize(e) > checkpointBytes {
+			c.next = e
+			return
+		}
+		prev := r.current.output
+		if _, err := r.append(ctx, e, now); err != nil {
+			c.next = e
+			return
+		}
+		c.outputs = append(c.outputs, events.Output{Seq: e.Seq, Prev: prev, PrevSaved: true, Type: e.Name, Data: string(e.Data)})
+	}
 }
 
 type recordChange struct {

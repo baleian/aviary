@@ -112,7 +112,7 @@ func TestRecordReplayAnswerFences(t *testing.T) {
 			if err := c.wait(t.Context(), r.follower, timer, time.Now().Add(3*time.Second)); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := c.recording.accept(ctx, c.next, time.Now()); !errors.Is(err, store.ErrChanged) {
+			if _, err := c.accept(ctx, c.next, time.Now()); !errors.Is(err, store.ErrChanged) {
 				t.Fatalf("completion = %v", err)
 			}
 			if err := d.handleInput(ctx, r, c); err == nil || given.AnswerCount() != 0 || checkpoint(t, i, r, 2, 2).Clock.Replay.Through == 0 {
@@ -366,7 +366,7 @@ func TestRecordedInputGuards(t *testing.T) {
 			if why == "different waiting ID" {
 				given.Tell("approval.requested", map[string]any{"id": "2", "options": asks["options"]})
 				data, _ := json.Marshal(asks)
-				applyPacket(t, c.recording, packet(2, "approval.requested", string(data)))
+				applyPacket(t, c, packet(2, "approval.requested", string(data)))
 			} else {
 				given.Tell("approval.requested", asks)
 				readRecording(t, c, r)

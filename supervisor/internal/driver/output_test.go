@@ -148,7 +148,8 @@ func TestMissedOutputUsesNormalCheckpoints(t *testing.T) {
 		packet(3, "message.delta", `{"text":"b"}`),
 		packet(4, "message.delta", `{"text":"c"}`),
 	} {
-		if ended, err := d.consume(ctx, c.recording, event); err != nil || ended != nil {
+		c.next = event
+		if ended, err := d.apply(ctx, c); err != nil || ended != nil {
 			t.Fatal(ended, err)
 		}
 	}
@@ -159,14 +160,16 @@ func TestMissedOutputUsesNormalCheckpoints(t *testing.T) {
 	if err := c.recording.flush(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := d.consume(ctx, c.recording, packet(5, "message.delta", `{"text":"d"}`)); err != nil {
+	c.next = packet(5, "message.delta", `{"text":"d"}`)
+	if _, err := d.apply(ctx, c); err != nil {
 		t.Fatal(err)
 	}
 	batch, err := d.events.Read(ctx, r.turn.ID, events.OutputID(2), 0)
 	if err != nil || len(batch) != 1 || batch[0].Prev != "4" || batch[0].ID != "5-0" {
 		t.Fatal(batch, err)
 	}
-	ended, err := d.consume(ctx, c.recording, packet(6, "finished", `{"stop_reason":"end_turn"}`))
+	c.next = packet(6, "finished", `{"stop_reason":"end_turn"}`)
+	ended, err := d.apply(ctx, c)
 	if err != nil || ended == nil || ended.RecordIncomplete || i.items(r.turn.ID) != `[{"text":"abcd","type":"message"}]` {
 		t.Fatal(ended, err, i.items(r.turn.ID))
 	}

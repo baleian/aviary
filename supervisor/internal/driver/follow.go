@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"time"
 
+	"aviary/supervisor/internal/events"
 	"aviary/supervisor/internal/sandbox"
 	"aviary/supervisor/internal/store"
 	"aviary/supervisor/internal/turnrecord"
@@ -89,6 +90,7 @@ type connection struct {
 	input        bool
 	cancelNotice bool
 	next         sandbox.Event
+	outputs      []events.Output
 }
 
 func (c *connection) disconnect() {
@@ -97,6 +99,7 @@ func (c *connection) disconnect() {
 	c.runner = nil
 	c.parked = false
 	c.next = sandbox.Event{}
+	c.outputs = nil
 }
 
 func (c *connection) retryLater(d *Driver) {
@@ -195,9 +198,8 @@ func (d *Driver) track(ctx context.Context, r *run) (*store.Turn, error) {
 		case applyEvent:
 			read, done := context.WithDeadline(ctx, sooner(wake, time.Now().Add(storeTimeout)))
 			var result *store.Turn
-			result, err = d.consume(read, c.recording, c.next)
+			result, err = d.apply(read, &c)
 			done()
-			c.next = sandbox.Event{}
 			if result != nil {
 				return result, nil
 			}
@@ -291,6 +293,9 @@ func (c *connection) wait(ctx context.Context, f *follower, timer *time.Timer, w
 		c.cancelNotice = true
 	case <-f.answers:
 		c.input = true
+	case event := <-c.stream.tools:
+		c.stream.window.Release(int64(eventSize(event)))
+		c.next = event
 	case event, ok := <-c.stream.events:
 		if ok {
 			c.next = event
