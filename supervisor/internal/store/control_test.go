@@ -64,9 +64,18 @@ func TestRecoveryDeadlineSurvivesWriterChanges(t *testing.T) {
 	if err != nil || clock.Deadline == nil || !clock.Deadline.Equal(until) || clock.StopControlSeq != decision.ControlSeq {
 		t.Fatalf("lost stop across takeover: %+v %v", clock, err)
 	}
+	checkQuarantine := func(want bool) {
+		t.Helper()
+		turns, err := st.UnfinishedTurns(ctx)
+		if err != nil || len(turns) != 1 || turns[0].Quarantined != want {
+			t.Fatalf("unfinished turns = %+v, %v, want quarantined=%t", turns, err, want)
+		}
+	}
+	checkQuarantine(false)
 	if err := st.QuarantineTurn(ctx, latest); err != nil {
 		t.Fatal(err)
 	}
+	checkQuarantine(true)
 	active, err := st.DispatchedTurns(ctx)
 	if err != nil || len(active) != 1 || !active[0].Quarantined {
 		t.Fatalf("quarantine: %+v %v", active, err)

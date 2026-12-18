@@ -144,9 +144,8 @@ func refused(err error) error {
 	return err
 }
 
-// SendMessage takes the message as accept does, and returns the turn's
-// task: once the turn has ended or waits for the answer to an approval
-// request, or at once if the request asks for that.
+// SendMessage returns the task immediately on request, otherwise on
+// input, quarantine or completion.
 func (h a2aHandler) SendMessage(ctx context.Context, request *a2a.SendMessageRequest) (a2a.SendMessageResult, error) {
 	turn, again, err := h.accept(ctx, request)
 	if err != nil {
@@ -507,8 +506,7 @@ func matchesTask(request *a2a.ListTasksRequest, turn store.Turn, running *a2a.Ta
 		(request.StatusTimestampAfter == nil || at.After(*request.StatusTimestampAfter))
 }
 
-// CancelTask cancels the turn of a task, and returns the task: once the turn
-// has ended, if it runs. Cancelling a cancelled task returns it as it is.
+// CancelTask may return a working task if the stop could not be confirmed.
 func (h a2aHandler) CancelTask(ctx context.Context, request *a2a.CancelTaskRequest) (*a2a.Task, error) {
 	turn, err := h.turnToAct(ctx, request.ID)
 	if err != nil {

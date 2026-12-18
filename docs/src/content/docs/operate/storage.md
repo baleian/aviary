@@ -3,13 +3,15 @@ title: Storage
 description: Where Aviary keeps its records, what is said in turns, the files of messages, and the snapshots of sleeping sessions.
 ---
 
+PostgreSQL keeps the session history. The event log carries live updates.
+Object storage holds snapshots and uploaded files.
+
 ## The database
 
-PostgreSQL keeps the agents, model providers, MCP servers, sessions and
-turns: each turn's message, how it ran, and, once it has ended, what the
-agent said and did in it. Substrate keeps its records in the same database,
-in a schema of its own. See
-[Installation](./installation.md#your-own-database).
+Aviary saves agents, model providers, MCP servers and sessions in
+PostgreSQL. It records messages, answers and output as each turn runs.
+Substrate uses [a separate schema](./installation.md#your-own-database)
+in the same database.
 
 Provider keys and header values are stored in plain text, or encrypted if
 they are given as secrets: see
@@ -19,18 +21,20 @@ stored. Restrict who can read the database and its backups.
 
 ## The event log
 
-Valkey or Redis carries the events of running turns: what the agent says
-and does, and requests for permission and their answers. Any Supervisor can
-append to a turn's events and stream them to clients. When a turn ends, its
-record goes to the database, and its events are deleted
-`events.retentionSeconds` later, an hour by default.
+The chart runs Valkey in memory. You can use
+[an external Valkey or Redis](./installation.md#your-own-event-log-and-object-storage).
+Restrict access to the log. It carries live output and holds
+[encrypted user tokens](./sign-in.md#users-tokens) where enabled.
 
-An agent's text arrives a token at a time, and each piece is an event. To
-write fewer events, set `runner.batchMilliseconds`: the runner then reports
-the text that arrives within that time as one event.
+Allow room for long turns. Each new entry extends the
+[retention period](../reference/configuration.md#event-log) of the whole
+stream. [Batching text](../reference/configuration.md#harnesses-and-sandboxes)
+reduces the number of entries.
 
-The event log needs no persistence and no replicas. If it loses its data,
-running turns take their events from their runners again.
+If the log loses data, clients may need to
+[reconnect](../reference/api/a2a.md#streams). Saved turns and accepted
+answers remain in PostgreSQL. If the runner also loses its history,
+recent output may be missing.
 
 ## Snapshots
 

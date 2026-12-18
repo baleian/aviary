@@ -55,6 +55,7 @@ func (d *Driver) decideStop(ctx context.Context, r *run, failure store.Failure) 
 		return err
 	}
 	r.turn.Checkpoint = next
+	r.turn.Failure = &failure
 	r.turn.Clock.Deadline = &until
 	r.turn.Clock.StopControlSeq = decision.ControlSeq
 	return nil
@@ -67,7 +68,11 @@ func (d *Driver) confirmStop(ctx context.Context, r *run) bool {
 	if due(time.Now(), until) {
 		probe, done := context.WithTimeout(ctx, storeTimeout)
 		defer done()
-		return d.stopTarget(probe, r, false) == nil
+		if err := d.stopTarget(probe, r, false); err != nil {
+			r.logQuarantine(ctx, err)
+			return false
+		}
+		return true
 	}
 	stopping, cancel := context.WithDeadline(ctx, until)
 	defer cancel()
@@ -87,6 +92,7 @@ func (d *Driver) confirmStop(ctx context.Context, r *run) bool {
 			done()
 			if err != nil {
 				slog.WarnContext(ctx, "persist immediate quarantine", "turn", r.turn.ID, "error", err)
+				return false
 			}
 			break
 		}
@@ -96,10 +102,16 @@ func (d *Driver) confirmStop(ctx context.Context, r *run) bool {
 			pause = min(2*pause, d.config.Sweep)
 		}
 	}
-	if ctx.Err() == nil {
-		slog.ErrorContext(ctx, "stop unconfirmed, session quarantined", "session", r.turn.SessionID, "turn", r.turn.ID, "actor_uid", r.turn.SandboxUID, "error", err)
-	}
+	r.logQuarantine(ctx, err)
 	return false
+}
+
+func (r *run) logQuarantine(ctx context.Context, err error) {
+	if ctx.Err() == nil {
+		slog.ErrorContext(ctx, "stop unconfirmed, session quarantined",
+			"session", r.turn.SessionID, "turn", r.turn.ID, "reason", r.turn.Failure.Reason,
+			"actor", r.turn.Sandbox, "actor_uid", r.turn.SandboxUID, "error", err)
+	}
 }
 
 func (d *Driver) stopTarget(ctx context.Context, r *run, active bool) error {

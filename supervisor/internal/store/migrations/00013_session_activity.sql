@@ -4,8 +4,6 @@ set local lock_timeout = '5s';
 -- When the newest message to the session came, by which clients list the
 -- sessions that were active last.
 alter table sessions add column active_at timestamptz not null default now();
-update sessions set active_at = coalesce(
-    (select max(turns.created_at) from turns where turns.session_id = sessions.id), sessions.created_at);
 
 -- For listing the sessions of an agent, and an owner's of an agent, by when
 -- they were active last.

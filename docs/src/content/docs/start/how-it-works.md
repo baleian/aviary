@@ -3,59 +3,43 @@ title: How it works
 description: The parts of Aviary, and the path of a message from a client to its session's sandbox and back.
 ---
 
+Aviary runs each conversation in its own sandbox. Your application talks
+to the Supervisor over A2A and uses `/v1` to manage agents and sessions.
+
 ![The parts of Aviary, and what each of them talks to](../../../assets/diagrams/architecture.svg)
 
-- **The Supervisor** serves the API: `/v1` to register model providers, MCP
-  servers and agents, and A2A to talk to the agents. It queues and runs the
-  turns. It can run as several replicas, any of which serves any request.
-- **[Agent Substrate](https://github.com/agent-substrate/substrate)** runs a
-  **sandbox** for each session on the installation's **workers**: an actor
-  that runs the agent's harness in gVisor, with its own home directory.
-- **The runner** in each sandbox takes the session's turns from the
-  Supervisor and drives the **harness** over the
-  [Agent Client Protocol](https://agentclientprotocol.com).
-- **The egress gateway** of Substrate is a sandbox's only way out. It lets
-  through only the hosts that the installation and the turn allow, adds the
-  keys and headers that the Supervisor gives it, and logs every connection.
-- **PostgreSQL** keeps the agents, the sessions and their turns; an
-  **event log**, Valkey or Redis, carries what is said in running turns; an
-  **object storage** keeps the snapshots of sleeping sandboxes.
+- The **Supervisor** queues turns and serves the API.
+- **[Agent Substrate](https://github.com/agent-substrate/substrate)** runs
+  sandboxes on workers. Each sandbox has its own home directory.
+- The **runner** inside each sandbox drives the agent's **harness** over
+  the [Agent Client Protocol](https://agentclientprotocol.com).
+- The **egress gateway** limits the hosts a sandbox can reach. It adds
+  credentials to outgoing requests and logs connections.
 
 ## The path of a turn
 
 ![The six steps of a turn, from a client's message to the end of the turn](../../../assets/diagrams/turn.svg)
 
-1. **Send.** A client sends an agent a message over A2A. A message without
-   a context begins a session; one with a context continues that session.
-2. **Queue.** The Supervisor records the message as the session's next turn.
-   The turn waits for the session's earlier turns, and for a worker with
-   room: see [Capacity](../operate/capacity.md).
-3. **Wake.** Agent Substrate creates the session's sandbox, or wakes it from
-   its snapshot.
-4. **Run.** The Supervisor hands the turn to the runner, with the agent's
-   instructions, model and MCP servers, and the runner prompts the harness.
-   The harness works in `/home`, and reaches the model provider and MCP
-   servers through the [egress gateway](../operate/egress.md), which puts in
-   the real keys.
-5. **Stream.** The runner reports what the agent says and does, and clients
-   follow it as the stream of the turn's task. If the harness asks a person
-   for permission, the turn waits, and its sandbox sleeps meanwhile: see
-   [Approvals](../use/approvals.md). If a Supervisor goes away, another one
-   continues the turn.
-6. **End.** The Supervisor stores what was said and done. The conversation
-   and files stay in the sandbox for the next turn, and an idle sandbox is put
-   to sleep as a [snapshot](../operate/storage.md#snapshots); the next message
-   wakes it where it left off.
+1. **Send.** A client sends a message over A2A. A message without a
+   context starts a session.
+2. **Queue.** The turn waits for earlier turns in the session and for
+   [room on a worker](../operate/capacity.md).
+3. **Wake.** Substrate creates the sandbox or wakes it from a snapshot.
+4. **Run.** The runner passes the message to the harness. The harness
+   reaches the model provider and MCP servers through the egress gateway.
+5. **Stream.** Clients follow the task as the agent works. The agent can
+   [ask for approval](../use/approvals.md) before it continues.
+6. **End.** The Supervisor saves the result. The sandbox keeps the
+   conversation and files for the next turn.
 
 ## Where things are kept
 
 | What | Where | For how long |
 | --- | --- | --- |
-| Agents, model providers, MCP servers | PostgreSQL | Until deleted |
-| Sessions, and how their turns ran | PostgreSQL | With the session |
-| What is said in a turn: the message, the answer, thoughts, tool calls and approvals | PostgreSQL, once the turn has ended | With the session |
-| The events of a running turn, which clients follow | The event log | An hour after the turn ends, by default |
-| The conversation as the agent remembers it, and the session's files | The sandbox's home directory and its snapshot | Until the session ends |
+| Agents, model providers and MCP servers | PostgreSQL | Until deleted |
+| Messages, answers and agent activity | PostgreSQL | Until the session record is deleted |
+| Live output and session updates | Valkey or Redis | Until the [stream expires](../reference/configuration.md#event-log) |
+| The agent's memory and files | The sandbox and its [snapshots](../operate/storage.md#snapshots) | Until the sandbox and its snapshots are deleted |
 
 ## Read on
 

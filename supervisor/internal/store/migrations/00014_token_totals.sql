@@ -25,9 +25,8 @@ create table agent_usage (
     cached_write_tokens bigint
 );
 
--- Adds the usage of a turn that ends to its session's and its agent's sums,
--- whichever Supervisor ends it, also one of an earlier release. A kind that
--- the turn did not report adds nothing.
+-- Count usage only on the transition to a terminal state. A fork inserts
+-- already ended turns and must not charge the agent twice.
 -- +goose StatementBegin
 create function aviary_add_usage() returns trigger language plpgsql as $$
 begin
@@ -55,26 +54,9 @@ end
 $$;
 -- +goose StatementEnd
 
--- A turn that ends while the migration runs waits for the trigger, which
--- adds its usage: the sums below have those of the turns that ended before.
 create trigger turns_usage after update of ended_at on turns
     for each row when (old.ended_at is null and new.ended_at is not null and new.total_tokens is not null)
     execute function aviary_add_usage();
-
-update sessions set total_tokens = used.total_tokens, input_tokens = used.input_tokens, output_tokens = used.output_tokens,
-    thought_tokens = used.thought_tokens, cached_read_tokens = used.cached_read_tokens, cached_write_tokens = used.cached_write_tokens
-from (select session_id, sum(total_tokens) as total_tokens, coalesce(sum(input_tokens), 0) as input_tokens,
-             coalesce(sum(output_tokens), 0) as output_tokens, sum(thought_tokens) as thought_tokens,
-             sum(cached_read_tokens) as cached_read_tokens, sum(cached_write_tokens) as cached_write_tokens
-      from turns where ended_at is not null and total_tokens is not null group by session_id) as used
-where sessions.id = used.session_id;
-
-insert into agent_usage (agent_id, total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens)
-select sessions.agent_id, sum(turns.total_tokens), coalesce(sum(turns.input_tokens), 0), coalesce(sum(turns.output_tokens), 0),
-       sum(turns.thought_tokens), sum(turns.cached_read_tokens), sum(turns.cached_write_tokens)
-from turns join sessions on sessions.id = turns.session_id
-where turns.ended_at is not null and turns.total_tokens is not null
-group by sessions.agent_id;
 
 -- +goose Down
 set local lock_timeout = '5s';

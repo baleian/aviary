@@ -164,7 +164,7 @@ func TestSupervisorSettings(t *testing.T) {
 			"AVIARY_SUBSTRATE_EGRESS_GATEWAY":           "spiffe://cluster.local/ns/ate-system/sa/atenet-egress",
 		}},
 		{values: "set", want: map[string]string{
-			"AVIARY_EVENTS_RETENTION_SECONDS": "600",
+			"AVIARY_EVENTS_RETENTION_SECONDS": "1",
 			"AVIARY_API_URL":                  "https://api.aviary.example.com",
 			"AVIARY_AUTH_ISSUERS":             `[{"audiences":["aviary"],"url":"https://idp.example.com/realms/company"},{"url":"https://other.example.com"}]`,
 			"AVIARY_AUTH_ADMINS":              `[{"claim":"groups","values":["aviary-admins"]}]`,

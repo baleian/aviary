@@ -22,7 +22,6 @@ create table session_status (
     ) stored
 );
 
--- The triggers also cover writes by earlier Supervisors during a rollout.
 -- +goose StatementBegin
 create function aviary_open_session() returns trigger language plpgsql as $$
 begin
@@ -65,14 +64,6 @@ $$;
 
 create trigger turns_status after insert or update of state, waiting_since, ended_at, cancel_requested_at, failure_reason on turns
     for each row execute function aviary_turn_status();
-
-insert into session_status (session_id, agent_id, owner_issuer, owner_subject, active_at, seq, state, waiting_seq)
-select s.id, s.agent_id, s.owner_issuer, s.owner_subject, s.active_at, coalesce(last_turn.seq, 0), last_turn.state, waiting.seq
-from sessions s
-left join lateral (select seq, state from turns where session_id = s.id order by seq desc limit 1) last_turn on true
-left join turns waiting on waiting.session_id = s.id and waiting.ended_at is null and waiting.waiting_since is not null
-    and waiting.cancel_requested_at is null and waiting.failure_reason is null
-where s.ended_at is null;
 
 create index session_status_active on session_status (agent_id, status, active_at, session_id);
 create index session_status_owner on session_status (agent_id, owner_subject, owner_issuer, status)

@@ -3,12 +3,36 @@ title: Troubleshooting
 description: What to check when messages are refused, turns fail, or agents cannot reach what they need.
 ---
 
-A turn that does not complete says why in its task: its state, and for a
-failed turn a `failure` with a reason and a message, in the
-[activity extension](../reference/extensions/activity/v1.md#the-turn-of-a-task).
-`GET /v1/sessions/{session}/turns` has the same. The Supervisors log every
-failed turn, and the [egress log](./egress.md#the-log) every connection that
-leaves a sandbox.
+Check the [turn](../reference/api/sessions.md#turns) or the task's
+[activity extension](../reference/extensions/activity/v1.md#the-turn-of-a-task)
+for the cause of a failure.
+
+## Before retrying a turn
+
+If `execution` is `unknown`, check the destination service before
+repeating the work, even if the task was cancelled. The
+[egress log](./egress.md#the-log) can show that a request left the sandbox.
+Only the destination can confirm whether it took effect.
+
+## A session is quarantined
+
+Aviary could not confirm that a turn stopped. Later turns stay queued.
+You cannot answer the turn, fork the session or open its workspace.
+
+1. Find `stop unconfirmed, session quarantined` in the Supervisor logs.
+   Identify the session, turn, reason and actor UID.
+2. Restore connectivity to PostgreSQL, the event log and Substrate.
+   Aviary checks again and releases the session once it confirms the stop
+   and saves the result.
+3. If the session stays blocked, compare the actor UID in Substrate with
+   `actor_uid` in the log. **If either UID is missing or they differ,
+   leave the actor alone.** Another sandbox can have the same name.
+   Ask the Substrate operator to locate the original actor.
+
+Deleting the original sandbox can destroy its files and memory. If you
+accept that loss, require a matching UID on the delete request. Verify
+that the turn ended before retrying work. Never edit the database to
+release a session.
 
 ## Messages are refused with `queue_full`
 

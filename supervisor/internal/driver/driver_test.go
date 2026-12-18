@@ -1810,9 +1810,6 @@ func TestTheEgressOfASandboxHasTheServersOfItsSpace(t *testing.T) {
 	}
 }
 
-// The message of a turn is kept in the store with the turn, where the turn's
-// follower finds it: a turn whose events the event log lost before it ran
-// runs with its message.
 func TestTheMessageOfATurnIsKeptInTheStore(t *testing.T) {
 	i := install(t)
 	// No worker has room, so the second turn waits in the queue.

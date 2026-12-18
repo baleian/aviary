@@ -25,9 +25,30 @@ create trigger mcp_servers_changed after insert or update or delete on mcp_serve
     for each row execute function aviary_notify_change('mcp_server', 'id', 'space_id');
 create trigger agent_mcp_servers_changed after insert or update or delete on agent_mcp_servers
     for each row execute function aviary_notify_change('agent', 'agent_id');
-create trigger sessions_changed after insert or update or delete on sessions
+
+-- Include the space in the deletion notice while the agent is still known.
+-- +goose StatementBegin
+create function aviary_notify_session_deleted() returns trigger language plpgsql as $$
+begin
+    perform pg_notify('aviary_changes', json_build_object(
+        'kind', 'session', 'id', old.id,
+        'space', (select space_id from agents where agents.id = old.agent_id))::text);
+    return null;
+end
+$$;
+-- +goose StatementEnd
+
+create trigger sessions_changed after insert or update on sessions
     for each row execute function aviary_notify_change('session', 'id');
-create trigger turns_changed after insert or update or delete on turns
+create trigger sessions_deleted after delete on sessions
+    for each row execute function aviary_notify_session_deleted();
+
+create trigger spaces_changed after insert or update or delete on spaces
+    for each row execute function aviary_notify_change('space', 'id', 'id');
+-- A checkpoint alone does not change the session shown to a caller.
+create trigger turns_changed after insert or delete or update of
+    state, started_at, cancel_requested_at, ended_at, waiting_since, failure_reason,
+    record_incomplete, forgotten_at, forgotten_after on turns
     for each row execute function aviary_notify_change('session', 'session_id');
 create trigger session_mcp_servers_changed after insert or update or delete on session_mcp_servers
     for each row execute function aviary_notify_change('session', 'session_id');
@@ -37,6 +58,9 @@ set local lock_timeout = '5s';
 
 drop trigger session_mcp_servers_changed on session_mcp_servers;
 drop trigger turns_changed on turns;
+drop trigger spaces_changed on spaces;
+drop trigger sessions_deleted on sessions;
+drop function aviary_notify_session_deleted();
 drop trigger sessions_changed on sessions;
 drop trigger agent_mcp_servers_changed on agent_mcp_servers;
 drop trigger mcp_servers_changed on mcp_servers;

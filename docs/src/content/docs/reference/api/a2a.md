@@ -67,10 +67,10 @@ on which it waits.
   `url` as a resource link; and `data` as text of its JSON. Whether the
   harness takes each kind is up to it. A message without content, no parts or only empty
   texts, is refused with `InvalidParamsError`.
-- **The response.** By default, the response is the task once the turn has
-  ended or waits for a person. With `configuration.returnImmediately`, it
-  is the task as it is when the message is accepted. A Supervisor that stops
-  answers with the task as it is then, and the turn goes on.
+- **The response.** By default, the call returns the task when the turn
+  ends, needs input or enters quarantine. Set `configuration.returnImmediately`
+  to get the task on acceptance. A Supervisor shutting down can return
+  the current task while the turn is still running.
 
 ### Send a message for a stream
 
@@ -102,11 +102,13 @@ and `nextPageToken`, which is empty on the last page.
 
 ### Cancel a task
 
-Cancels the turn of a task, and returns the [task](#tasks). A queued turn
-ends at once. A running turn is told to stop, and the response waits until
-the turn has ended: usually as cancelled, or as it ended in the meantime.
-Cancelling a cancelled task returns it, and a task that ended in another way
-is refused with `TaskNotCancelableError` (`turn_ended`).
+A queued turn ends at once. For a running turn, `CancelTask` requests a
+stop and normally waits for the turn to end. If Aviary cannot confirm
+the stop, it can return a [quarantined task](#tasks) still in
+`TASK_STATE_WORKING`.
+
+Cancelling a cancelled task returns it. Cancelling a task that ended
+another way returns `TaskNotCancelableError` (`turn_ended`).
 
 ## Tasks
 
@@ -116,11 +118,16 @@ the turn's session.
 | Turn | Task |
 | --- | --- |
 | `queued` | `TASK_STATE_SUBMITTED` |
-| `running` | `TASK_STATE_WORKING`, or `TASK_STATE_INPUT_REQUIRED` while the turn waits for an [approval](#approvals). |
+| `running` | `TASK_STATE_WORKING`, or `TASK_STATE_INPUT_REQUIRED` for an [approval](#approvals) or a [surface](#surfaces). |
 | `completed` | `TASK_STATE_COMPLETED` |
 | `failed` | `TASK_STATE_FAILED`. The status message says why. |
 | `cancelled` | `TASK_STATE_CANCELED` |
 | `expired` | `TASK_STATE_REJECTED`. The status message says why. |
+
+A task awaiting stop confirmation or in quarantine stays `TASK_STATE_WORKING`.
+Its status message explains the block. The
+[activity extension](../extensions/activity/v1.md#the-turn-of-a-task)
+reports the turn's [execution status](./sessions.md#execution).
 
 - **`artifacts`** has the artifact `response` once the agent has said
   something: what the agent has said so far, with a text part for each of
@@ -139,25 +146,15 @@ the turn's session.
 
 ## Streams
 
-A stream begins with the task as it is, and then tells what happens in the
-turn until it has ended or waits for a person:
+The first event is the current task. A `statusUpdate` carries the
+task's status. Append each `artifactUpdate` to the `response` artifact. A blank
+line separates successive messages from the agent.
 
-- a `statusUpdate` when the task's status changes;
-- an `artifactUpdate` with each piece of what the agent says, which a
-  client appends to the `response` artifact that it has. The first piece of
-  a new message of the agent begins with a blank line.
-
-A stream ends after the task's last status: its end, or the status that
-asks for an [approval](#approvals) or for an answer on a
-[surface](#surfaces). After a stream breaks, use `GetTask` to replace the partial
-result. Subscribe again if the task is still working or submitted. If the
-task ends before the subscription opens, read it again with `GetTask`.
-Never resend a message or an answer to recover a stream.
-
-A task awaiting stop confirmation or in quarantine stays `TASK_STATE_WORKING`.
-Its status message explains the block. The [activity extension](../extensions/activity/v1.md)
-also reports `execution`. If the outcome is `unknown`, check whether external
-actions took effect before sending another request, even for a cancelled task.
+The stream ends when the turn ends or asks for input. If the stream
+breaks, use `GetTask` to replace the partial result. Subscribe again if
+the task is still working or submitted. If it ends before the subscription
+opens, read it again with `GetTask`. **Do not resend the message or answer
+to recover a stream.**
 
 ## Approvals
 
@@ -181,15 +178,18 @@ is for the oldest.
 such as `{"option": "allow"}`, or text that is the ID or the name of an
 option, in any case.
 
-- The first answer stands. The response is that of
-  [Send a message](#send-a-message) or of its stream: the task goes on
-  until its turn has ended or waits again. The question and the answer stay
-  in the task's history.
-- An answer that chooses none of the options is not taken. The response is
-  the task, which still waits: its status message says why, and asks again.
-- A message to a task that waits for no answer, or that has ended
-  (`turn_ended`), is refused with `UnsupportedOperationError`, and one
-  with a `contextId` that is not the task's with `InvalidParamsError`.
+- The first accepted answer stands. Acceptance alone does not confirm
+  delivery. Check the [activity extension](../extensions/activity/v1.md#the-turn-of-a-task)
+  for the approval outcome.
+- While the task is open for answers, an identical retry with the same
+  `messageId` applies to the original request. Reusing the ID with a
+  different sender or body returns `UnsupportedOperationError`.
+- An invalid choice leaves the request open. The task asks again and
+  explains why.
+- A new answer to a closed request, a stopping task or a task with no
+  pending question returns `UnsupportedOperationError`. An ended task
+  also reports `turn_ended`. A mismatched `contextId` returns
+  `InvalidParamsError`.
 
 ## Surfaces
 
@@ -233,9 +233,8 @@ the task's `taskId`, with any of:
 - the extension's `a2uiRendererDataModel` in its `metadata`: the surface's
   data as the person left it, which the surface then keeps.
 
-The rest is as for an [approval](#approvals): who may answer, the first
-answer, the response, and a message that answers nothing on the surface,
-which is not taken.
+The same [answer rules](#approvals) apply to surfaces. A message that
+does not answer the request leaves it open.
 
 **A button outlasts its task** if the agent did not wait on its surface. A
 message reports its press with a part that has the button's A2UI `action`

@@ -12,7 +12,7 @@ seconds or bytes is a whole number.
 | Value | Default | |
 | --- | --- | --- |
 | `supervisor.image` | `aviary-supervisor:dev` | The Supervisor's image. |
-| `supervisor.replicas` | `1` | The number of Supervisors. Any serves any request; two or more keep turns going while one is replaced. |
+| `supervisor.replicas` | `1` | Number of Supervisors. See [Capacity](../operate/capacity.md#the-supervisors) for handoff. |
 | `supervisor.podAnnotations` | `{}` | Annotations of the Supervisors' pods. |
 | `supervisor.resources` | 100m CPU and 128Mi requested, 1Gi limit | The resources of a Supervisor's container, and of the container that migrates the database before it starts. |
 | `supervisor.url` | `""` | The address at which clients reach the API, such as `https://aviary.example.com`, which the agents' cards name. Empty: a card names the address of the request for it. |
@@ -46,9 +46,9 @@ seconds or bytes is a whole number.
 | --- | --- | --- |
 | `harnesses` | `{}` | The harnesses that agents can use, by name, each with its `image` by digest, such as `registry.example.com/aviary-harness-opencode@sha256:…`, and optionally `resources`, which replace `sandbox.resources` for its sandboxes. Changes apply to new sessions. |
 | `runner.image` | `""` | The runner's image, by digest. Every sandbox runs the runner from it. Required with harnesses. |
-| `runner.batchMilliseconds` | `0` | Milliseconds for which the runner gathers what an agent says or thinks before it reports it as one event. A model sends its text a token at a time, and every event is written to the event log and sent to each client that follows the turn. `0`: each piece is an event of its own. |
+| `runner.batchMilliseconds` | `0` | Milliseconds to group text or thought fragments into one event. `0` sends each fragment as it arrives. |
 | `sandbox.resources` | `limits: {cpu: "2", memory: 2Gi}` | The size of a sandbox on its worker, by its CPU and memory limits, both required. |
-| `sandbox.idleSeconds` | `300` | Seconds without a running turn after which a session is put to sleep. A turn that has waited this long for a person's answer sleeps too, and one that waits on a [surface](./api/a2a.md#surfaces) sleeps within seconds. `0`: a session sleeps only when another needs its room. |
+| `sandbox.idleSeconds` | `300` | Seconds before an idle sandbox can sleep, including time waiting for approval. `0` disables idle sleep. A sandbox can still sleep to free worker capacity or while waiting on a [surface](./api/a2a.md#surfaces). |
 | `sandbox.retentionSeconds` | `0` | Seconds of inactivity before a session ends and its sandbox is deleted. The period starts when the session opens, including a [fork](./api/sessions.md#forks), and resets with each new message. `0` disables expiration. |
 | `sandbox.snapshotRetentionSeconds` | `2592000` | Seconds that the snapshot of an ended session's sandbox is kept after the sandbox is deleted, while the session can be [forked](./api/sessions.md#forks). `0`: the snapshot is deleted with the sandbox. |
 
@@ -74,7 +74,7 @@ seconds or bytes is a whole number.
 | `limits.maxQueuedTurns` | `500` | The turns that wait in the queue at most. Beyond it, messages are refused, and the client is told to retry later. `0`: no limit. |
 | `limits.maxQueueWaitSeconds` | `120` | Seconds a turn may wait in the queue before it expires, from its message or from when the turns before it in its session ended. `0`: no limit. |
 | `limits.maxStartupSeconds` | `120` | Seconds a turn may take, after it leaves the queue, to reach its harness, including waking its sandbox and pulling the harness image. `0`: no limit. |
-| `limits.maxTurnSeconds` | `1800` | Seconds a turn may run after it leaves the queue, not counting the time it waits for a person. Must be positive. |
+| `limits.maxTurnSeconds` | `1800` | Seconds from dispatch, including startup and excluding time waiting for a person. Must be positive. Overlapping waits count once. |
 | `limits.maxMessageBytes` | `8388608` | Bytes of a request that sends an agent a message, with the files and pictures in it. |
 | `limits.maxFileBytes` | `536870912` | Bytes of a file that a client uploads for a message to name. |
 | `limits.unnamedFileSeconds` | `86400` | Seconds that a file that no message names is kept. |
@@ -96,7 +96,7 @@ See [Your own database](../operate/installation.md#your-own-database).
 
 | Value | Default | |
 | --- | --- | --- |
-| `events.retentionSeconds` | `3600` | Seconds that the event log keeps the events of a turn after the turn's record is in the database. |
+| `events.retentionSeconds` | `3600` | Seconds after the last new entry before a turn or session stream expires. Minimum `1`. Reads do not extend the period. |
 | `events.external.secret` | `""` | A Secret in the release namespace with the URL of a Valkey or Redis under the key `uri`. |
 | `events.external.uri` | `""` | The URL, such as `valkeys://user:password@host:6379`, of which the chart makes its Secret when `secret` is empty. |
 | `events.valkey.image`, `resources` | `valkey/valkey:9.1.3` by digest | The chart's Valkey, when `events.external` names none. |

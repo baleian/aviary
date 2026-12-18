@@ -288,7 +288,8 @@ type UnfinishedTurn struct {
 	// the message.
 	Started bool
 	// Waiting reports whether the turn waits for a person's answer.
-	Waiting bool
+	Waiting     bool
+	Quarantined bool
 	// Age is how long ago the turn left the queue or, for a queued turn, how
 	// long ago its message was sent.
 	Age time.Duration
@@ -304,7 +305,8 @@ func (s *Store) UnfinishedTurns(ctx context.Context) ([]UnfinishedTurn, error) {
 	turns := make([]UnfinishedTurn, len(rows))
 	for i, row := range rows {
 		turns[i] = UnfinishedTurn{
-			Harness: row.Harness, State: row.State, Started: row.Started, Waiting: row.Waiting, Age: seconds(row.Age),
+			Harness: row.Harness, State: row.State, Started: row.Started, Waiting: row.Waiting,
+			Quarantined: row.Quarantined, Age: seconds(row.Age),
 		}
 	}
 	return turns, nil

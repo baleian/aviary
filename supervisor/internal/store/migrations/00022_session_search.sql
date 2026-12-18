@@ -34,15 +34,12 @@ drop index concurrently if exists sessions_id_suffix;
 create index concurrently sessions_id_suffix on sessions (reverse(id::text) text_pattern_ops);
 drop index concurrently if exists sessions_ended_at;
 create index concurrently sessions_ended_at on sessions (agent_id, ended_at) where ended_at is not null;
-drop index concurrently if exists turns_created_at;
-create index concurrently turns_created_at on turns (created_at, session_id);
 analyze sessions;
 reset lock_timeout;
 
 -- +goose Down
 set lock_timeout = '5s';
 
-drop index concurrently if exists turns_created_at;
 drop index concurrently if exists sessions_ended_at;
 drop index concurrently if exists sessions_id_suffix;
 drop index concurrently if exists people_name_search;

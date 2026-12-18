@@ -547,9 +547,6 @@ func serveOn(ctx context.Context, on ports, st *store.Store, ev *events.Streams,
 	return err
 }
 
-// eventStreams connects to the event log, which keeps the events of a turn
-// for an hour after the turn ends, unless AVIARY_EVENTS_RETENTION_SECONDS
-// says otherwise.
 func eventStreams() (*events.Streams, error) {
 	address, err := env(eventsURL)
 	if err != nil {

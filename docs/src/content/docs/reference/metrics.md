@@ -3,15 +3,18 @@ title: Metrics
 description: The Prometheus metrics of the Supervisors and of the installation's state, and where to scrape them.
 ---
 
+Aviary exposes metrics for individual Supervisors and for the installation.
+
 ## Where to scrape
 
-| Pods | Port | Serves |
-| --- | --- | --- |
-| The Supervisors, `app.kubernetes.io/component=supervisor` | 9092, named `metrics` | The work of each Supervisor: [turns](#turns). Sum them over the Supervisors. |
-| The state metrics, `app.kubernetes.io/component=state-metrics` | 9092, named `metrics` | The [state](#state) of the installation, which it reads from the database at every scrape. |
+Select pods by `app.kubernetes.io/component`. Scrape `/metrics` on port
+9092 (`metrics`) on each selected pod.
 
-Both serve `/metrics`, on a port that the API does not share. The chart's
-values `stateMetrics.enabled` turns the state metrics off.
+Sum [turn metrics](#turns) across `supervisor` pods. The `state-metrics`
+pod reads [installation state](#state) from the database at each scrape.
+Enable or disable it with [`stateMetrics.enabled`](./configuration.md#supervisor).
+
+Each Supervisor also serves Go runtime and process metrics.
 
 ## Turns
 
@@ -25,14 +28,22 @@ values `stateMetrics.enabled` turns the state metrics off.
 | `aviary_turn_startup_duration_seconds` | Histogram | `harness` | Time from a turn leaving the queue until its harness was ready for the message, waking the sandbox included. |
 | `aviary_turn_run_duration_seconds` | Histogram | `harness`, `state` | Time from a turn's harness being ready until the turn ended. |
 | `aviary_turn_tokens_total` | Counter | `harness`, `kind` | Tokens that turns used, as their harnesses report them: `input`, `output`, `thought`, `cached_read`, `cached_write`. Harnesses differ in what they count. |
-| `aviary_approval_wait_seconds` | Histogram | `harness`, `outcome` | Time that a turn waited for a person to answer its harness's requests. `outcome` is the kind of the option chosen for the request that the wait ended with, `cancelled` if it was cancelled before anyone answered, or `other`. |
+| `aviary_approval_wait_seconds` | Histogram | `harness`, `outcome` | Seconds waiting for answers. Overlapping requests count once. The last request determines the option kind, `cancelled` or `other`. Surface answers count as `other`. |
 
 ## State
 
 | Metric | Type | Labels | |
 | --- | --- | --- | --- |
 | `aviary_sandboxes` | Gauge | `state` | Sandboxes of sessions that have not ended: `awake`, `asleep` or `lost`. |
-| `aviary_turns` | Gauge | `harness`, `state` | Turns that have not ended: `queued`, `starting` until the harness is ready, `running`, or `awaiting_approval`. |
-| `aviary_turns_oldest_age_seconds` | Gauge | `harness`, `state` | Time since the oldest turn of a harness and state left the queue or, for a queued turn, since its message. 0 without such a turn. |
+| `aviary_turns` | Gauge | `harness`, `state` | Unfinished turns by state. See the [quarantine alert](../operate/observability.md#quarantine-alert). |
+| `aviary_turns_oldest_age_seconds` | Gauge | `harness`, `state` | Age of the oldest turn in the group, or zero if empty. Measured from submission for queued turns and from dispatch for all others. |
 
-Every Supervisor also serves the Go runtime's and the process's metrics.
+### Turn states
+
+| `state` | Meaning |
+| --- | --- |
+| `queued` | Waiting for dispatch. |
+| `starting` | Dispatched, waiting for the harness. |
+| `running` | The harness has started the turn. |
+| `awaiting_approval` | Waiting for an approval or an answer on a surface. |
+| `quarantined` | The session is blocked because a stop is unconfirmed. |

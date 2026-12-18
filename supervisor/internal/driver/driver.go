@@ -46,8 +46,7 @@ const (
 	reporting = 2 * time.Second
 	// Sweep is the default interval for turn recovery and lease renewal.
 	Sweep = 10 * time.Second
-	// CancelGrace is the default time that a cancelled turn has to stop by
-	// itself before its sandbox is stopped.
+	// CancelGrace bounds cancellation, paused recovery and stop confirmation.
 	CancelGrace = 30 * time.Second
 )
 

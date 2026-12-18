@@ -1040,6 +1040,7 @@ from turns where ended_at is null and state in ('dispatching', 'running');
 -- the queue or, for a queued turn, since its message.
 select agents.harness, turns.state, (turns.started_at is not null)::boolean as started,
        (turns.waiting_since is not null and turns.cancel_requested_at is null and turns.failure_reason is null)::boolean as waiting,
+       (turns.failure_reason is not null and turns.control_deadline <= now())::boolean as quarantined,
        extract(epoch from now() - coalesce(turns.dispatched_at, turns.created_at))::float8 as age
 from turns
 join sessions on sessions.id = turns.session_id

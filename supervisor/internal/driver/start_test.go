@@ -311,11 +311,29 @@ func TestReplacementCannotReceiveGrantedCommands(t *testing.T) {
 	d.sweep(t.Context())
 	i.left(d, turn.ID)
 	current := i.turn(turn.ID)
-	if current.State != store.TurnRunning || current.Failure == nil || current.ExecutionID != g.ExecutionID || i.service.Woken(g.Sandbox) != 0 {
+	if current.State != store.TurnRunning || !current.Quarantined || current.ExecutionID != g.ExecutionID || i.service.Woken(g.Sandbox) != 0 {
 		t.Fatalf("replacement was used or turn released: %+v", current)
 	}
 	if _, err := i.store.RunningTurn(ctx, session.ID); !errors.Is(err, store.ErrNotFound) {
 		t.Fatal("actor still authorized")
+	}
+
+	// A conditional delete can succeed without deleting a replacement.
+	// Only a fresh observation of the original target can release the slot.
+	blocked, err := i.store.FollowTurn(ctx, turn.ID)
+	if err != nil || blocked.SandboxUID != g.SandboxUID || blocked.Failure == nil || blocked.Failure.Reason != store.FailureSandboxLost {
+		t.Fatalf("quarantine target: %+v %v", blocked, err)
+	}
+	replacement := i.service.UID(g.Sandbox)
+	if err := i.service.Delete(ctx, blocked.Sandbox, blocked.SandboxUID); err != nil {
+		t.Fatal(err)
+	}
+	restarted := i.driverWithLog(i.log)
+	restarted.sweep(t.Context())
+	i.left(restarted, turn.ID)
+	probed, err := i.store.FollowTurn(ctx, turn.ID)
+	if err != nil || !probed.Quarantined || probed.Checkpoint != blocked.Checkpoint || i.service.UID(g.Sandbox) != replacement || replacement == "" {
+		t.Fatalf("probe after conditional delete: %+v %v", probed, err)
 	}
 	next, err := i.store.NextTurns(ctx, 1)
 	if err != nil || len(next) != 0 || len(i.service.Given()) != 0 {

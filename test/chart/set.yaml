@@ -70,7 +70,7 @@ limits:
   maxFileBytes: 41
   unnamedFileSeconds: 43
 events:
-  retentionSeconds: 600
+  retentionSeconds: 1
 objectStorage:
   location: s3://bucket/aviary/
   region: eu-west-1

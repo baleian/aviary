@@ -488,10 +488,6 @@ func TestTheMcpServersOfASession(t *testing.T) {
 	}
 }
 
-// The turns of a session are listed newest first, a page at a time, each
-// with its message as its sender sent it and its items: those that the
-// store has of an ended turn, and those that the event log has so far of
-// one that runs.
 func TestTurnsOfASession(t *testing.T) {
 	t.Parallel()
 	s := install(t).supervisor()

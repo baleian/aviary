@@ -4006,6 +4006,7 @@ func (q *Queries) ListTurnsMessages(ctx context.Context, turnIds []uuid.UUID) ([
 const listUnfinishedTurns = `-- name: ListUnfinishedTurns :many
 select agents.harness, turns.state, (turns.started_at is not null)::boolean as started,
        (turns.waiting_since is not null and turns.cancel_requested_at is null and turns.failure_reason is null)::boolean as waiting,
+       (turns.failure_reason is not null and turns.control_deadline <= now())::boolean as quarantined,
        extract(epoch from now() - coalesce(turns.dispatched_at, turns.created_at))::float8 as age
 from turns
 join sessions on sessions.id = turns.session_id
@@ -4014,11 +4015,12 @@ where turns.ended_at is null
 `
 
 type ListUnfinishedTurnsRow struct {
-	Harness string
-	State   string
-	Started bool
-	Waiting bool
-	Age     float64
+	Harness     string
+	State       string
+	Started     bool
+	Waiting     bool
+	Quarantined bool
+	Age         float64
 }
 
 // Lists the turns that have not ended. age is the seconds since the turn left
@@ -4037,6 +4039,7 @@ func (q *Queries) ListUnfinishedTurns(ctx context.Context) ([]ListUnfinishedTurn
 			&i.State,
 			&i.Started,
 			&i.Waiting,
+			&i.Quarantined,
 			&i.Age,
 		); err != nil {
 			return nil, err

@@ -10,6 +10,10 @@ create table session_cleanup (
     sandbox text,
     snapshot text,
     retry_at timestamptz not null default now(),
+    sandbox_uid text,
+    constraint session_cleanup_sandbox_identity check (
+        (sandbox is null) = (sandbox_uid is null) and sandbox_uid <> ''
+    ),
     check ((file_id is not null) <> (sandbox is not null or snapshot is not null))
 );
 

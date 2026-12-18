@@ -203,6 +203,7 @@ test-chart: $(CHART_SUBSTRATE)
 	! $(RENDER) --set database.external.aviary=postgresql://aviary@db.example.com/aviary > /dev/null 2>&1
 	! $(RENDER) --set objectStorage.location=gs://bucket/ > /dev/null 2>&1
 	! $(RENDER) --set substrate.gvisor.location=https://mirror.example.com/gvisor > /dev/null 2>&1
+	! $(RENDER) --set events.retentionSeconds=0 > /dev/null 2>&1
 	! $(RENDER) --set supervisor.unknown=1 > /dev/null 2>&1
 	! $(RENDER) --set 'auth.issuers[0].url=idp.example.com' > /dev/null 2>&1
 	! $(RENDER) --set encryption.secret=keys > /dev/null 2>&1

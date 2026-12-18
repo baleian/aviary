@@ -205,7 +205,11 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "retentionSeconds": {"type": "integer", "minimum": 1},
+        "retentionSeconds": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Seconds from the last new entry until a turn or session stream expires."
+        },
         "external": {
           "type": "object",
           "additionalProperties": false,

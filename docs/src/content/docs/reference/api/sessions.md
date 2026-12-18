@@ -176,23 +176,20 @@ Console and other A2A clients contribute to the same counts.
 
 ## Forks
 
-A fork is a new session of the same agent that goes on from the last turn of
-a session. It has copies of the session's turns, with what was said and done
-in them, of the files that their messages named, and of the MCP servers that
-the session turned on or off. Its sandbox is made from a snapshot of the
-session's: the agent remembers the conversation and finds the files as they
-were. From then on, the two sessions go their own ways. An open session's
-sandbox is put to sleep, and the fork's sleeps until its first message.
+Anyone who can read a session can fork it once all its turns have ended.
+The caller owns the new session. For an ended session, fork before
+`snapshot_until`.
 
-Copied turns keep their original timestamps. The fork's
-`sandbox.retentionSeconds` starts when the fork opens and resets with each
-new message, even if the original session's record has been deleted.
+The fork uses the same agent and starts from the last turn of the
+original session. It copies the turn history, message
+attachments and session settings for MCP servers. Copied turns keep their
+timestamps and any `execution` or `incomplete` warnings. The fork has its
+own [inactivity period](../configuration.md#harnesses-and-sandboxes).
 
-A session forks only from its last turn, while none of its turns runs or
-waits. A session that has ended forks while its snapshot is kept, until its
-`snapshot_until`. Who may read a session may fork it, and the fork is
-theirs. A fork runs the harness that the session's sandbox was made with,
-as the session does, also after the agent's harness has changed.
+Forking an open session puts its sandbox to sleep. The new sandbox starts
+from the snapshot and wakes on its first message. It keeps the original
+harness, conversation and files even if the agent's harness has changed.
+Deleting the original session's record leaves the fork intact.
 
 | Status | Code | Means |
 | --- | --- | --- |
@@ -221,12 +218,11 @@ is `404 not_found`, and a session that has ended is `409 session_ended`.
 
 ## Turns
 
-A turn is the task of the same ID over [A2A](./a2a.md). The list of a
-session's turns has what was said and done in each, and a turn that runs
-has what it has so far. The list takes `limit`, from 1 to 100, 20 by
-default, and `before`, the `seq` of a turn: the page lists the turns before
-that one. To read the next page, pass the `seq` of the last turn of this
-one.
+A turn and its [A2A task](./a2a.md#tasks) share an ID. The list includes
+the output so far for running turns.
+
+`limit` accepts 1 to 100 turns and defaults to 20. To fetch the next
+page, set `before` to the last `seq` on the current page.
 
 ```json
 {
@@ -255,8 +251,8 @@ one.
 | --- | --- |
 | `seq` | The turn's number in its session, from 1. |
 | `state` | `queued`, `running`, `completed`, `failed`, `cancelled`, or `expired`, for a turn that waited in the queue for too long. |
-| `execution` | For unsuccessful turns, `not_granted` means execution was never authorized, `granted` means it was authorized, and `unknown` means the outcome could not be confirmed. While the turn is still running, `stopping` means stop confirmation is pending and `quarantined` means the confirmation deadline passed. |
-| `waiting` | Whether the turn can take an answer from a person. An accepted answer awaiting confirmation, a stop request and quarantine do not require input. |
+| `execution` | [Execution status](#execution) for a turn that is stopping or ended unsuccessfully. |
+| `waiting` | Whether the turn can accept an answer. Only unanswered requests need input. |
 | `surfaces` | Until the turn ends, the [surfaces](./a2a.md#surfaces) on which calls of the turn wait for a person's answer, by `id`. |
 | `created_at`, `started_at`, `ended_at` | When the message came, when the harness was ready for it, and when the turn ended. |
 | `stop_reason` | Why the harness ended the turn, such as `end_turn`. |
@@ -268,6 +264,19 @@ one.
 | `items` | What the agent said and did in the turn, in the order in which each began, as the [activity extension](../extensions/activity/v1.md#the-turn-of-a-task) describes them: what it said and thought, its tool calls, its plan and the approval requests of its harness, with who answered each. |
 | `incomplete` | `true` when the saved history has a gap. Any available `items` are kept. This field is independent of `execution`. |
 | `forgotten_at`, `forgotten_after` | When Aviary learned that the agent no longer [remembers](#what-the-agent-forgets) the turn, and, if the agent remembers a part of it, the `id` of the approval request up to which it does. |
+
+### Execution
+
+| `execution` | Meaning |
+| --- | --- |
+| `not_granted` | Aviary never authorized execution. |
+| `granted` | Aviary authorized execution. External actions may have run. |
+| `unknown` | Aviary could not confirm the outcome, even if the turn was cancelled. |
+| `stopping` | A stop is pending. |
+| `quarantined` | The stop is unconfirmed and the [session is blocked](../../operate/troubleshooting.md#a-session-is-quarantined). |
+
+For an unknown outcome, [check external effects](../../operate/troubleshooting.md#before-retrying-a-turn)
+before retrying.
 
 ### What the agent forgets
 
@@ -351,16 +360,16 @@ whole CPUs that the sandbox has. `memory` has both in bytes. Like the
 context, a new client gets the newest `resources` event after the first
 `session` event.
 
-A new client gets the events that come after it connects. One that comes
-back with the `Last-Event-ID` of the last event that it got gets the
-`task`, `context`, `sandbox` and `resources` events that followed, while the
-session has had a turn within `events.retentionSeconds`, after the session
-as it is. A
-turn that the log lost shows in the session's `last_turn`: read the turns
-again. The stream sends a comment when it has been silent for a while, and
-ends after about five minutes, so that the next one checks the caller's
-token again, when the client falls behind, when the Supervisor may have
-missed changes and when it stops: connect again.
+To reconnect, send the last event ID in `Last-Event-ID`. The stream
+starts with the current session, then returns later `task`, `context`,
+`sandbox` and `resources` events still in the
+[event log](../configuration.md#event-log). If events are missing,
+check `last_turn` and read the session's [turns](#turns) again.
+
+The stream sends comments during quiet periods. Reconnect when it closes.
+It closes after about five minutes to recheck the caller's token, or
+sooner if the client falls behind, the Supervisor misses changes or it
+shuts down.
 
 ## Workspace
 
