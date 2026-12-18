@@ -52,18 +52,25 @@ func (s *Store) OpenTurnRequests(ctx context.Context, turnID uuid.UUID) ([]turnr
 
 // SaveTurnRequest commits a runner request or its resolution at the same
 // boundary as the items and the runner position.
-func (s *Store) SaveTurnRequest(ctx context.Context, writer uuid.UUID, from TurnCheckpoint, seq uint64, changes []turnrecord.Item, request turnrecord.Request) (TurnCheckpoint, error) {
+func (s *Store) SaveTurnRequest(ctx context.Context, writer uuid.UUID, from TurnCheckpoint, progress TurnProgress, request turnrecord.Request) (TurnCheckpoint, error) {
+	if progress.LastOutput != progress.Through {
+		return TurnCheckpoint{}, errors.New("request is not the last output")
+	}
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return TurnCheckpoint{}, err
 	}
 	defer tx.Rollback(ctx)
 	q := s.queries.WithTx(tx)
-	next, err := saveTurnCheckpoint(ctx, q, writer, from, seq, seq, changes)
+	var resolving string
+	if request.Resolved {
+		resolving = request.ID
+	}
+	next, err := saveTurnCheckpoint(ctx, q, writer, from, progress, resolving)
 	if err != nil {
 		return TurnCheckpoint{}, err
 	}
-	if err := saveRequest(ctx, q, next, seq, request); err != nil {
+	if err := saveRequest(ctx, q, next, progress.Through, request); err != nil {
 		return TurnCheckpoint{}, err
 	}
 	if err := q.UpdateRequestWait(ctx, from.turnID); err != nil {

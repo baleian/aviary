@@ -3,6 +3,7 @@ package driver
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -33,6 +34,40 @@ var passed = map[string]bool{
 	"surface.cancelled":  true,
 }
 
+func rememberedBy(data json.RawMessage) (*store.Remembered, error) {
+	var told struct {
+		Before *store.Remembered
+	}
+	if err := json.Unmarshal(data, &told); err != nil {
+		return nil, err
+	}
+	return told.Before, nil
+}
+
+func runnerOutcome(event sandbox.Event) (*store.Outcome, json.RawMessage, error) {
+	if event.Name == "failed" {
+		var failure store.Failure
+		if err := json.Unmarshal(event.Data, &failure); err != nil {
+			return nil, nil, err
+		}
+		switch failure.Reason {
+		case store.FailureHarness, store.FailureResume, store.FailureRunner:
+		default:
+			failure.Reason = store.FailureRunner
+		}
+		return &store.Outcome{Failure: failure}, nil, nil
+	}
+	var told struct {
+		StopReason string `json:"stop_reason"`
+		Usage      *store.Usage
+		Context    json.RawMessage
+	}
+	if json.Unmarshal(event.Data, &told) != nil || told.StopReason == "" {
+		return nil, nil, errors.New("invalid finished event")
+	}
+	return &store.Outcome{StopReason: told.StopReason, Usage: told.Usage}, told.Context, nil
+}
+
 // record records an event of the turn's runner. The event may have been
 // recorded already, by this or another Supervisor. record returns how the
 // turn ended, if the event ends it.
@@ -44,21 +79,9 @@ func (d *Driver) record(ctx context.Context, r *run, event sandbox.Event) (*stor
 	data := event.Data
 	switch event.Name {
 	case "started":
-		// The runner tells the turn that it ran before, which is as far as
-		// the harness remembers the session.
-		var told struct {
-			Before *struct {
-				Turn    uuid.UUID `json:"turn"`
-				Left    bool      `json:"left"`
-				Waiting string    `json:"waiting"`
-			} `json:"before"`
-		}
-		if json.Unmarshal(data, &told) != nil {
+		remembered, err := rememberedBy(data)
+		if err != nil {
 			return wrong, nil
-		}
-		var remembered *store.Remembered
-		if before := told.Before; before != nil {
-			remembered = &store.Remembered{Turn: before.Turn, Left: before.Left, Waiting: before.Waiting}
 		}
 		startup, first, err := d.store.StartTurn(ctx, turn.ID, r.follower.id, remembered)
 		if err != nil {
@@ -70,33 +93,17 @@ func (d *Driver) record(ctx context.Context, r *run, event sandbox.Event) (*stor
 		}
 		r.turn.Clock.Started = true
 		return nil, d.events.Receive(ctx, turn.ID, event.Seq, events.TurnStarted, struct{}{})
-	case "finished":
-		var told struct {
-			StopReason string       `json:"stop_reason"`
-			Usage      *store.Usage `json:"usage"`
-			// The context, where the harness told none in the turn.
-			Context json.RawMessage `json:"context"`
-		}
-		if json.Unmarshal(data, &told) != nil || told.StopReason == "" {
+	case "finished", "failed":
+		outcome, report, err := runnerOutcome(event)
+		if err != nil {
 			return wrong, nil
 		}
-		if told.Context != nil {
-			if err := d.tellContext(ctx, turn, told.Context); err != nil {
+		if report != nil {
+			if err := d.tellContext(ctx, turn, report); err != nil {
 				return nil, err
 			}
 		}
-		return &store.Outcome{StopReason: told.StopReason, Usage: told.Usage}, nil
-	case "failed":
-		var failure store.Failure
-		if json.Unmarshal(data, &failure) != nil {
-			return wrong, nil
-		}
-		switch failure.Reason {
-		case store.FailureHarness, store.FailureResume, store.FailureRunner:
-		default:
-			failure.Reason = store.FailureRunner
-		}
-		return &store.Outcome{Failure: failure}, nil
+		return outcome, nil
 	case "context.update":
 		if err := d.tellContext(ctx, turn, data); err != nil {
 			return nil, err

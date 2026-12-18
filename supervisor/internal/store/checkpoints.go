@@ -24,10 +24,12 @@ type TurnCheckpoint struct {
 	WriterID      uuid.UUID
 	RecordedSeq   uint64
 	LastOutputSeq uint64
+	Digest        [32]byte
 }
 
 // TurnRecord holds the outcome, items and requests at one checkpoint.
 type TurnRecord struct {
+	Clock      TurnClock
 	Turn       Turn
 	Checkpoint TurnCheckpoint
 	Items      []turnrecord.Item
@@ -68,7 +70,7 @@ func (s *Store) ReadTurnCheckpoint(ctx context.Context, turnID uuid.UUID) (TurnR
 	if err != nil {
 		return TurnRecord{}, err
 	}
-	return TurnRecord{Turn: turnFrom(row), Checkpoint: checkpointOf(row, len(items)), Items: items, Requests: asked}, nil
+	return TurnRecord{Clock: clockOf(row), Turn: turnFrom(row), Checkpoint: checkpointOf(row, len(items)), Items: items, Requests: asked}, nil
 }
 
 func checkpointOf(row db.Turn, count int) TurnCheckpoint {
@@ -76,6 +78,7 @@ func checkpointOf(row db.Turn, count int) TurnCheckpoint {
 		turnID: row.ID, revision: row.RecordRevision, count: count,
 		RecordedSeq: uint64(row.RecordedSeq), LastOutputSeq: uint64(row.LastOutputSeq),
 	}
+	copy(c.Digest[:], row.RecordDigest)
 	if row.WriterID != nil {
 		c.WriterID = *row.WriterID
 	}
@@ -147,27 +150,32 @@ func (from TurnCheckpoint) advanced(revision int64, err error) (TurnCheckpoint, 
 
 // SaveTurnCheckpoint commits the changes through a runner event. ErrChanged
 // means the writer no longer owns this version of the running turn.
-func (s *Store) SaveTurnCheckpoint(ctx context.Context, writer uuid.UUID, from TurnCheckpoint, through, lastOutput uint64, changes []turnrecord.Item) (TurnCheckpoint, error) {
-	return saveTurnCheckpoint(ctx, s.queries, writer, from, through, lastOutput, changes)
+func (s *Store) SaveTurnCheckpoint(ctx context.Context, writer uuid.UUID, from TurnCheckpoint, progress TurnProgress) (TurnCheckpoint, error) {
+	return saveTurnCheckpoint(ctx, s.queries, writer, from, progress, "")
 }
 
-func saveTurnCheckpoint(ctx context.Context, queries *db.Queries, writer uuid.UUID, from TurnCheckpoint, through, lastOutput uint64, changes []turnrecord.Item) (TurnCheckpoint, error) {
-	next, items, err := from.prepare(writer, &TurnProgress{Through: through, LastOutput: lastOutput, Items: changes})
+func saveTurnCheckpoint(ctx context.Context, queries *db.Queries, writer uuid.UUID, from TurnCheckpoint, progress TurnProgress, resolving string) (TurnCheckpoint, error) {
+	next, items, err := from.prepare(writer, &progress)
 	if err != nil {
 		return TurnCheckpoint{}, err
 	}
 	return next.advanced(queries.SaveTurnCheckpoint(ctx, db.SaveTurnCheckpointParams{
 		ID: from.turnID, Writer: writer, Revision: from.revision, PreviousSeq: int64(from.RecordedSeq),
-		Through: int64(through), LastOutput: int64(lastOutput),
+		Through: int64(next.RecordedSeq), LastOutput: int64(next.LastOutputSeq), Digest: next.Digest[:],
+		RecoveryDeadline: progress.RecoveryDeadline, Resolving: resolving,
 		Seqs: items.Seqs, Items: items.Items, MessageIds: items.MessageIds,
 	}))
 }
 
 // TurnProgress covers the runner events after a checkpoint, including
-// edits to earlier items. Session-only events advance Through alone.
+// edits to earlier items. Digest covers all runner events up to this position,
+// including session-only events that leave LastOutput unchanged.
 type TurnProgress struct {
 	Through, LastOutput uint64
+	Digest              [32]byte
 	Items               []turnrecord.Item
+	// RecoveryDeadline bounds a replay that opens a wait before reaching its target.
+	RecoveryDeadline *time.Time
 }
 
 func (from TurnCheckpoint) prepare(writer uuid.UUID, progress *TurnProgress) (TurnCheckpoint, db.UpsertTurnItemsParams, error) {
@@ -197,6 +205,6 @@ func (from TurnCheckpoint) prepare(writer uuid.UUID, progress *TurnProgress) (Tu
 		from.count = max(from.count, change.Seq)
 		items.Seqs[i], items.Items[i], items.MessageIds[i] = int32(change.Seq), change.Item, change.MessageID
 	}
-	from.RecordedSeq, from.LastOutputSeq = through, lastOutput
+	from.RecordedSeq, from.LastOutputSeq, from.Digest = through, lastOutput, progress.Digest
 	return from, items, nil
 }

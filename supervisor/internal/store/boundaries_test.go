@@ -25,7 +25,7 @@ func TestStartTurnRecord(t *testing.T) {
 	st.finishRecord(before.ID, st.writer, store.Outcome{StopReason: "end_turn"})
 	turn := st.running(session)
 	// A resource report was committed before the harness was ready.
-	from, err := st.SaveTurnCheckpoint(ctx, st.writer, turn.Checkpoint, 1, 0, nil)
+	from, err := st.SaveTurnCheckpoint(ctx, st.writer, turn.Checkpoint, progress(1, 0, nil))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -54,7 +54,7 @@ func TestStartTurnRecord(t *testing.T) {
 			t.Fatalf("repeated start: %v", err)
 		}
 	}
-	if _, err := st.SaveTurnCheckpoint(ctx, st.writer, next, 4, 3, nil); err != nil {
+	if _, err := st.SaveTurnCheckpoint(ctx, st.writer, next, progress(4, 3, nil)); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -83,9 +83,9 @@ func TestFinishTurnRecord(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	from, err := st.SaveTurnCheckpoint(ctx, st.writer, start, 2, 2, []turnrecord.Item{
+	from, err := st.SaveTurnCheckpoint(ctx, st.writer, start, progress(2, 2, []turnrecord.Item{
 		{Seq: 1, Item: json.RawMessage(`{"type":"message","text":"a"}`), MessageID: `"m"`},
-	})
+	}))
 	if err != nil {
 		t.Fatal(err)
 	}

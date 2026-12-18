@@ -158,8 +158,10 @@ async fn activation_is_consumed_once_and_preserves_replay_until_the_next_activat
     assert_eq!(said(&rest), "once");
     let finished = status(&runner, activate).await;
     assert_eq!(finished["state"], "finished");
+    assert!(ending(&rest).seq > pending.seq);
     assert_eq!(finished["through"], ending(&rest).seq);
     assert_eq!(finished, status(&runner, request).await);
+    assert_eq!(finished, status(&runner, json!({"stop":first})).await);
     refused(&runner, prepare(1, 1, "say changed"), "input_conflict").await;
 
     let second = reserve(&runner, prepare(4, 1, "recall")).await;

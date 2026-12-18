@@ -17,6 +17,10 @@ import (
 	"aviary/supervisor/internal/turnrecord"
 )
 
+func progress(through, output uint64, items []turnrecord.Item) store.TurnProgress {
+	return store.TurnProgress{Through: through, LastOutput: output, Items: items}
+}
+
 func (s supervisor) checkpoint(id uuid.UUID) (store.TurnCheckpoint, []turnrecord.Item) {
 	s.t.Helper()
 	record, err := s.ReadTurnCheckpoint(ctx, id)
@@ -66,7 +70,7 @@ func TestTurnCheckpoint(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The last event only updated the session's resource usage.
-	saved, err := st.SaveTurnCheckpoint(ctx, writer, first, 4, 3, changes)
+	saved, err := st.SaveTurnCheckpoint(ctx, writer, first, progress(4, 3, changes))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -88,11 +92,11 @@ func TestTurnCheckpoint(t *testing.T) {
 	}
 	// Fail the save if it rewrites an unchanged item.
 	storetest.Exec(t, st.database, `alter table turn_items add constraint untouched check (seq <> 2) not valid`)
-	next, err := other.SaveTurnCheckpoint(ctx, writer, from, 7, 7, changes)
+	next, err := other.SaveTurnCheckpoint(ctx, writer, from, progress(7, 7, changes))
 	if err != nil {
 		t.Fatal(err)
 	}
-	last, err := other.SaveTurnCheckpoint(ctx, writer, next, 8, 7, nil)
+	last, err := other.SaveTurnCheckpoint(ctx, writer, next, progress(8, 7, nil))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -120,7 +124,7 @@ func TestTurnCheckpointRollbackAndRetry(t *testing.T) {
 		{Seq: 2, Item: json.RawMessage(`{"type":"plan","entries":[]}`)},
 	}
 	storetest.Exec(t, st.database, `alter table turn_items add constraint fail_second check (seq <> 2)`)
-	if _, err := st.SaveTurnCheckpoint(ctx, writer, from, 2, 2, changes); err == nil || errors.Is(err, store.ErrChanged) {
+	if _, err := st.SaveTurnCheckpoint(ctx, writer, from, progress(2, 2, changes)); err == nil || errors.Is(err, store.ErrChanged) {
 		t.Fatalf("save with rejected item: %v", err)
 	}
 	other := st.another()
@@ -129,10 +133,10 @@ func TestTurnCheckpointRollbackAndRetry(t *testing.T) {
 	}
 	storetest.Exec(t, st.database, `alter table turn_items drop constraint fail_second`)
 	// If the reply is lost, even the same writer cannot use the old version.
-	if _, err := st.SaveTurnCheckpoint(ctx, writer, from, 2, 2, changes); err != nil {
+	if _, err := st.SaveTurnCheckpoint(ctx, writer, from, progress(2, 2, changes)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := other.SaveTurnCheckpoint(ctx, writer, from, 2, 2, changes); !errors.Is(err, store.ErrChanged) {
+	if _, err := other.SaveTurnCheckpoint(ctx, writer, from, progress(2, 2, changes)); !errors.Is(err, store.ErrChanged) {
 		t.Fatalf("repeated save: %v", err)
 	}
 	got, items := other.checkpoint(id)
@@ -158,7 +162,7 @@ func TestTurnCheckpointWriterHandoff(t *testing.T) {
 	other := st.another()
 	seen, _ := other.checkpoint(id)
 	// A save between the read and the claim invalidates the claim.
-	saved, err := st.SaveTurnCheckpoint(ctx, first, from, 1, 0, nil)
+	saved, err := st.SaveTurnCheckpoint(ctx, first, from, progress(1, 0, nil))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -186,21 +190,21 @@ func TestTurnCheckpointWriterHandoff(t *testing.T) {
 		return []turnrecord.Item{{Seq: 1, Item: json.RawMessage(fmt.Sprintf(`{"type":"message","text":%q}`, text))}}
 	}
 	// Ownership changed, but the runner position is still the same.
-	if _, err := st.SaveTurnCheckpoint(ctx, first, saved, 2, 2, edit("late")); !errors.Is(err, store.ErrChanged) {
+	if _, err := st.SaveTurnCheckpoint(ctx, first, saved, progress(2, 2, edit("late"))); !errors.Is(err, store.ErrChanged) {
 		t.Fatalf("late writer: %v", err)
 	}
-	if _, err := st.SaveTurnCheckpoint(ctx, first, current, 2, 2, edit("late")); !errors.Is(err, store.ErrChanged) {
+	if _, err := st.SaveTurnCheckpoint(ctx, first, current, progress(2, 2, edit("late"))); !errors.Is(err, store.ErrChanged) {
 		t.Fatalf("old writer with new snapshot: %v", err)
 	}
 	if _, items := st.checkpoint(id); len(items) != 0 {
 		t.Fatalf("a late writer added %+v", items)
 	}
-	last, err := other.SaveTurnCheckpoint(ctx, current.WriterID, current, 2, 2, edit("kept"))
+	last, err := other.SaveTurnCheckpoint(ctx, current.WriterID, current, progress(2, 2, edit("kept")))
 	if err != nil {
 		t.Fatal(err)
 	}
 	st.finishRecord(id, last.WriterID, store.Outcome{StopReason: "end_turn"})
-	if _, err := other.SaveTurnCheckpoint(ctx, last.WriterID, last, 3, 3, edit("late")); !errors.Is(err, store.ErrChanged) {
+	if _, err := other.SaveTurnCheckpoint(ctx, last.WriterID, last, progress(3, 3, edit("late"))); !errors.Is(err, store.ErrChanged) {
 		t.Fatalf("save after end: %v", err)
 	}
 	if _, err := st.EndSession(ctx, session, ""); err != nil {
@@ -209,7 +213,7 @@ func TestTurnCheckpointWriterHandoff(t *testing.T) {
 	if err := st.DeleteSession(ctx, session); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := other.SaveTurnCheckpoint(ctx, last.WriterID, last, 3, 3, edit("late")); !errors.Is(err, store.ErrChanged) {
+	if _, err := other.SaveTurnCheckpoint(ctx, last.WriterID, last, progress(3, 3, edit("late"))); !errors.Is(err, store.ErrChanged) {
 		t.Fatalf("save after deletion: %v", err)
 	}
 	if _, err := st.ReadTurnCheckpoint(ctx, id); !errors.Is(err, store.ErrNotFound) {
@@ -222,7 +226,7 @@ func TestTurnCheckpointPositions(t *testing.T) {
 	st := open(t)
 	id, writer := st.running(st.session()).ID, uuid.New()
 	from := st.claim(id, writer)
-	saved, err := st.SaveTurnCheckpoint(ctx, writer, from, 4, 2, nil)
+	saved, err := st.SaveTurnCheckpoint(ctx, writer, from, progress(4, 2, nil))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -236,7 +240,7 @@ func TestTurnCheckpointPositions(t *testing.T) {
 		{3, 2, nil}, {4, 2, nil}, {5, 1, nil}, {5, 3, nil}, {5, 6, nil},
 		{math.MaxUint64, 2, nil}, {5, 5, []turnrecord.Item{gap}}, {5, 5, []turnrecord.Item{item, item}},
 	} {
-		if _, err := st.SaveTurnCheckpoint(ctx, writer, saved, test.through, test.output, test.changes); err == nil {
+		if _, err := st.SaveTurnCheckpoint(ctx, writer, saved, progress(test.through, test.output, test.changes)); err == nil {
 			t.Fatalf("accepted %+v", test)
 		}
 	}
@@ -258,7 +262,7 @@ func TestTurnCheckpointSnapshot(t *testing.T) {
 	atOnce(2, func(i int) {
 		if i == 0 {
 			for seq := uint64(1); seq <= 40; seq++ {
-				saved, err := st.SaveTurnCheckpoint(ctx, writer, from, seq, seq, []turnrecord.Item{item(seq)})
+				saved, err := st.SaveTurnCheckpoint(ctx, writer, from, progress(seq, seq, []turnrecord.Item{item(seq)}))
 				if err != nil {
 					t.Error(err)
 					return
@@ -304,7 +308,7 @@ func TestTurnCheckpointNotices(t *testing.T) {
 		t.Fatal(err)
 	}
 	from := st.claim(id, writer)
-	if _, err := st.SaveTurnCheckpoint(ctx, writer, from, 1, 1, nil); err != nil {
+	if _, err := st.SaveTurnCheckpoint(ctx, writer, from, progress(1, 1, nil)); err != nil {
 		t.Fatal(err)
 	}
 	expect := func(id uuid.UUID) {
@@ -345,7 +349,7 @@ func TestHandoffDuringPreparation(t *testing.T) {
 	if _, changed, err := st.StartTurn(ctx, id, st.writer, nil); err != nil || changed {
 		t.Fatalf("readiness before authorization = %t, %v", changed, err)
 	}
-	if _, err := st.SaveTurnCheckpoint(ctx, st.writer, claimed, 1, 0, nil); !errors.Is(err, store.ErrChanged) {
+	if _, err := st.SaveTurnCheckpoint(ctx, st.writer, claimed, progress(1, 0, nil)); !errors.Is(err, store.ErrChanged) {
 		t.Fatalf("checkpoint before authorization: %v", err)
 	}
 	other := st.another()

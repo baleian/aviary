@@ -71,7 +71,108 @@ func TestRecoveryDeadlineSurvivesWriterChanges(t *testing.T) {
 	if err != nil || len(active) != 1 || !active[0].Quarantined {
 		t.Fatalf("quarantine: %+v %v", active, err)
 	}
-	if _, err := st.SaveTurnCheckpoint(ctx, other.writer, stopped, 1, 1, nil); !errors.Is(err, store.ErrChanged) {
+	if _, err := st.SaveTurnCheckpoint(ctx, other.writer, stopped, progress(1, 1, nil)); !errors.Is(err, store.ErrChanged) {
 		t.Fatalf("old writer saved: %v", err)
+	}
+}
+
+func TestTurnReplayDeadline(t *testing.T) {
+	t.Parallel()
+	st := open(t)
+	turn := st.running(st.session())
+	first, _, err := st.StartTurnRecord(ctx, st.writer, turn.Checkpoint, progress(1, 1, nil), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	until := time.Now().Add(time.Minute).Truncate(time.Microsecond)
+	replay, err := st.BeginTurnReplay(ctx, first, store.ReplayTarget{Through: 3}, &until)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.SetRecoveryDeadline(ctx, replay, nil); !errors.Is(err, store.ErrChanged) {
+		t.Fatal("cleared during replay", err)
+	}
+	if _, _, err := st.CompleteTurnReplay(ctx, replay); !errors.Is(err, store.ErrChanged) {
+		t.Fatal("skipped a suffix", err)
+	}
+	if _, err := st.BeginTurnReplay(ctx, replay, store.ReplayTarget{Through: 2}, nil); !errors.Is(err, store.ErrChanged) {
+		t.Fatal("shortened range", err)
+	}
+	later := until.Add(time.Hour)
+	next, err := st.BeginTurnReplay(ctx, replay, store.ReplayTarget{Through: 4}, &later)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if clock := st.record(turn.ID).Clock; clock.Replay.Through != 4 || clock.Deadline == nil || !clock.Deadline.Equal(until) {
+		t.Fatal("extended deadline", clock)
+	}
+	saved, err := st.SaveTurnCheckpoint(ctx, st.writer, next, progress(4, 1, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	expired := until.Add(-time.Hour)
+	prefix, err := st.BeginTurnReplay(ctx, saved, store.ReplayTarget{Through: 4}, &expired)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := st.CompleteTurnReplay(ctx, prefix); !errors.Is(err, store.ErrChanged) {
+		t.Fatal("cleared expired replay", err)
+	}
+	ended, err := st.FinishTurnRecord(ctx, st.writer, prefix, nil, store.Outcome{Failure: store.Failure{Reason: store.FailureRunner, Message: "unverified"}})
+	if err != nil || !ended.RecordIncomplete || ended.OutcomeUnknown {
+		t.Fatalf("unverified replay = %+v, %v", ended, err)
+	}
+}
+
+func TestTurnReplayTerminalPosition(t *testing.T) {
+	t.Parallel()
+	st := open(t)
+	turn := st.running(st.session())
+	active := store.ReplayTarget{Through: 2}
+	end := store.ReplayTarget{Through: 3, Finished: true}
+	first, err := st.BeginTurnReplay(ctx, turn.Checkpoint, active, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.BeginTurnReplay(ctx, first, store.ReplayTarget{Through: 2, Finished: true}, nil); !errors.Is(err, store.ErrChanged) {
+		t.Fatal("ended without appending an event", err)
+	}
+	outcome := store.Outcome{StopReason: "end_turn"}
+	early := progress(2, 1, nil)
+	if _, err := st.FinishTurnRecord(ctx, st.writer, first, &early, outcome); !errors.Is(err, store.ErrChanged) {
+		t.Fatal("overwrote a non-terminal event", err)
+	}
+	target, err := st.BeginTurnReplay(ctx, first, end, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, changed := range []store.ReplayTarget{{Through: 3}, {Through: 4}, {Through: 4, Finished: true}} {
+		if _, err := st.BeginTurnReplay(ctx, target, changed, nil); !errors.Is(err, store.ErrChanged) {
+			t.Fatalf("changed terminal target to %+v: %v", changed, err)
+		}
+	}
+	if _, _, err := st.StartTurnRecord(ctx, st.writer, target, progress(3, 3, nil), nil); !errors.Is(err, store.ErrChanged) {
+		t.Fatal("started at terminal position", err)
+	}
+	started, _, err := st.StartTurnRecord(ctx, st.writer, target, progress(1, 1, nil), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.SaveTurnCheckpoint(ctx, st.writer, started, progress(3, 2, nil)); !errors.Is(err, store.ErrChanged) {
+		t.Fatal("checkpoint consumed terminal event", err)
+	}
+	late := progress(4, 2, nil)
+	if _, err := st.FinishTurnRecord(ctx, st.writer, started, &late, outcome); !errors.Is(err, store.ErrChanged) {
+		t.Fatal("advanced past the end", err)
+	}
+	if s := st.record(turn.ID); s.Checkpoint != started || s.Clock.Replay != end {
+		t.Fatal("lost terminal observation", s.Clock)
+	}
+	final := progress(3, 2, nil)
+	if _, err := st.FinishTurnRecord(ctx, st.writer, started, &final, outcome); err != nil {
+		t.Fatal(err)
+	}
+	if s := st.record(turn.ID); s.Clock.Replay != (store.ReplayTarget{}) || s.Turn.RecordIncomplete || s.Checkpoint.RecordedSeq != 3 {
+		t.Fatal("wrong final checkpoint", s.Clock)
 	}
 }

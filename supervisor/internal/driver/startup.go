@@ -107,7 +107,7 @@ func (d *Driver) attempt(ctx context.Context, r *run) (*sandbox.Runner, error) {
 		}
 		return nil, errors.New("the session's sandbox crashed, and was reverted to its last snapshot")
 	case seen.State == sandbox.Asleep:
-		if running && r.awaiting == awaitingUser && !r.cancelled() {
+		if running && r.awaiting == awaitingUser && !r.cancelled() && r.turn.Clock.Replay.Through == 0 {
 			return nil, errParked
 		}
 		if err := d.checkLease(ctx, r.follower); err != nil {

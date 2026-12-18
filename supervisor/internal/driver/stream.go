@@ -8,6 +8,7 @@ import (
 	"aviary/supervisor/internal/events"
 	"aviary/supervisor/internal/sandbox"
 	"aviary/supervisor/internal/store"
+	"aviary/supervisor/internal/turnrecord"
 )
 
 type stream struct {
@@ -104,6 +105,8 @@ func (d *Driver) disconnected(ctx context.Context, r *run, pos *cursor, err erro
 		return store.ErrChanged
 	case refused(err, sandbox.ReplayAhead), refused(err, sandbox.ReplayGap), errors.Is(err, sandbox.ErrEventTooLarge):
 		r.giveUp(store.Failure{Reason: store.FailureRunner, Message: err.Error()})
+	case errors.Is(err, turnrecord.ErrConflict):
+		r.giveUp(store.Failure{Reason: store.FailureRunner, Message: "the runner history conflicts with the turn record"})
 	case errors.Is(err, events.ErrGap):
 		check, done := context.WithTimeout(ctx, min(time.Second, d.config.Sweep))
 		defer done()

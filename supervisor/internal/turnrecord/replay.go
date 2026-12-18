@@ -24,8 +24,8 @@ func (r *Record) CheckReplay(replay *Record) error {
 		}
 	}
 	for i, saved := range r.items {
-		if !saved.matchesReplay(replay.items[i]) {
-			return fmt.Errorf("%w: item %d", ErrConflict, saved.seq)
+		if saved == nil || replay.items[i] == nil || !saved.matchesReplay(replay.items[i]) {
+			return fmt.Errorf("%w: item %d", ErrConflict, i+1)
 		}
 	}
 	return nil

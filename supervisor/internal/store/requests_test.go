@@ -48,7 +48,7 @@ func (s supervisor) request(id, writer uuid.UUID, input ...string) store.TurnChe
 	if err != nil {
 		s.t.Fatal(err)
 	}
-	next, err := s.SaveTurnRequest(ctx, writer, saved.Checkpoint, seq, changes, *delta.Request)
+	next, err := s.SaveTurnRequest(ctx, writer, saved.Checkpoint, progress(seq, seq, changes), *delta.Request)
 	if err != nil {
 		s.t.Fatal(err)
 	}
@@ -101,7 +101,7 @@ func TestTurnRequests(t *testing.T) {
 		t.Fatalf("second wait began at %v, want %v", got, since)
 	}
 	// Acceptance advances the revision without consuming a runner event.
-	if _, err := st.SaveTurnCheckpoint(ctx, writer, seen, 5, 5, nil); !errors.Is(err, store.ErrChanged) {
+	if _, err := st.SaveTurnCheckpoint(ctx, writer, seen, progress(5, 5, nil)); !errors.Is(err, store.ErrChanged) {
 		t.Fatalf("stale save after answer: %v", err)
 	}
 	if got := st.record(id); got.Checkpoint.RecordedSeq != 4 || got.Requests[0].OptionID != "once" || got.Requests[0].Resolved {
@@ -302,7 +302,7 @@ func TestTurnRequestRollback(t *testing.T) {
 	item := turnrecord.Item{Seq: 2, Item: original.Items[0].Item}
 	duplicate := original.Requests[0]
 	duplicate.ItemSeq = 2
-	if _, err := st.SaveTurnRequest(ctx, writer, before, 2, []turnrecord.Item{item}, duplicate); !errors.Is(err, store.ErrChanged) {
+	if _, err := st.SaveTurnRequest(ctx, writer, before, progress(2, 2, []turnrecord.Item{item}), duplicate); !errors.Is(err, store.ErrChanged) {
 		t.Fatalf("duplicate request: %v", err)
 	}
 	if got := st.record(id); !reflect.DeepEqual(got, original) {

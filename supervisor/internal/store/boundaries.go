@@ -21,7 +21,7 @@ func (s *Store) StartTurnRecord(ctx context.Context, writer uuid.UUID, from Turn
 	}
 	turn, err := s.startTurn(ctx, db.StartTurnParams{
 		TurnID: from.turnID, Writer: writer, Revision: &from.revision, PreviousSeq: int64(from.RecordedSeq),
-		Through: int64(next.RecordedSeq), LastOutput: int64(next.LastOutputSeq),
+		Through: int64(next.RecordedSeq), LastOutput: int64(next.LastOutputSeq), Digest: next.Digest[:],
 	}, items, remembered)
 	if err != nil {
 		return TurnCheckpoint{}, 0, err
@@ -75,6 +75,9 @@ func (s *Store) FinishTurnRecord(ctx context.Context, writer uuid.UUID, from Tur
 	params := endParams(from.turnID, writer, outcome)
 	params.Revision, params.PreviousSeq = &from.revision, int64(from.RecordedSeq)
 	params.Through, params.LastOutput = int64(next.RecordedSeq), int64(next.LastOutputSeq)
+	if next.RecordedSeq != 0 {
+		params.Digest = next.Digest[:]
+	}
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return Turn{}, err

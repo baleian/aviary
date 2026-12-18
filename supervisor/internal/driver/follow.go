@@ -8,6 +8,7 @@ import (
 
 	"aviary/supervisor/internal/sandbox"
 	"aviary/supervisor/internal/store"
+	"aviary/supervisor/internal/turnrecord"
 )
 
 // A harness may time out a tool call while the sandbox is awake.
@@ -80,6 +81,7 @@ func (d *Driver) run(ctx context.Context, f *follower) {
 }
 
 type connection struct {
+	recording    *turnRecorder
 	runner       *sandbox.Runner
 	stream       stream
 	cursor       cursor
@@ -93,6 +95,7 @@ type connection struct {
 
 func (c *connection) disconnect() {
 	c.stream.close()
+	c.recording = nil
 	c.runner = nil
 	c.parked = false
 	c.next = sandbox.Event{}
@@ -224,30 +227,14 @@ func (d *Driver) track(ctx context.Context, r *run) (*store.Outcome, error) {
 				c.retry = time.Time{}
 				c.input = true
 			}
+		case replayStalled:
+			r.giveUp(store.Failure{Reason: store.FailureRunner, Message: "the runner did not replay its advertised history"})
+		case flushRecord:
+			err = c.recording.flush(ctx)
 		case waitForInput:
-			var tick <-chan time.Time
-			if !wake.IsZero() {
-				timer.Reset(time.Until(wake))
-				tick = timer.C
-			}
-			select {
-			case <-ctx.Done():
-				return nil, ctx.Err()
-			case <-tick:
-			case <-r.follower.stop:
-				c.cancelNotice = true
-			case <-r.follower.answers:
-				c.input = true
-			case event, ok := <-c.stream.events:
-				if ok {
-					c.next = event
-				} else {
-					attempted = time.Now()
-					err = c.stream.close()
-					if err == nil {
-						err = errDisconnected
-					}
-				}
+			err = c.wait(ctx, r.follower, timer, wake)
+			if err != nil {
+				attempted = time.Now()
 			}
 		}
 		if err == nil || r.givenUp != nil {
@@ -278,4 +265,36 @@ func (d *Driver) track(ctx context.Context, r *run) (*store.Outcome, error) {
 		c.input = r.turn.State == store.TurnRunning
 	}
 	return nil, ctx.Err()
+}
+
+func (c *connection) wait(ctx context.Context, f *follower, timer *time.Timer, wake time.Time) error {
+	var tick <-chan time.Time
+	if !wake.IsZero() {
+		timer.Reset(time.Until(wake))
+		tick = timer.C
+	}
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-tick:
+	case <-f.stop:
+		c.cancelNotice = true
+	case <-f.answers:
+		c.input = true
+	case event, ok := <-c.stream.events:
+		if ok {
+			c.next = event
+		} else {
+			err := c.stream.close()
+			if err == nil {
+				return errDisconnected
+			}
+			if c.recording != nil && errors.Is(err, sandbox.ErrInvalidEvent) {
+				c.recording.err = errors.Join(turnrecord.ErrConflict, err)
+				return c.recording.err
+			}
+			return err
+		}
+	}
+	return nil
 }

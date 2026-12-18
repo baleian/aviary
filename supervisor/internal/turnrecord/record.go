@@ -45,8 +45,9 @@ type Record struct {
 	items []*item
 	// New items are the suffix after saved. Only edits to older items
 	// need tracking, so readers never have to build this index.
-	saved int
-	edits map[int]bool
+	saved    int
+	released int
+	edits    map[int]bool
 	// Tools and surfaces can be updated after other items have begun.
 	tools    map[string]*item
 	surfaces map[string]*item
@@ -86,7 +87,7 @@ type item struct {
 	asked    bool
 }
 
-// Delta describes what an event adds to a message, thought or request.
+// Delta describes new content and transitions that require a checkpoint.
 type Delta struct {
 	Text  string
 	Block json.RawMessage
@@ -95,6 +96,8 @@ type Delta struct {
 	Begins bool
 	// Thought reports whether the agent thinks the text, rather than says it.
 	Thought bool
+	// ToolBoundary marks a call or a terminal status, including edits to old calls.
+	ToolBoundary bool
 	// Request is set when the runner opens or resolves a request.
 	Request *Request
 }
@@ -161,6 +164,9 @@ func (r *Record) Add(eventType, data string) (Delta, error) {
 			r.tools[id] = call
 		}
 		r.merge(call, fields)
+		status := fields["status"]
+		return Delta{ToolBoundary: eventType == toolCall || sameValue(status, json.RawMessage(`"completed"`)) ||
+			sameValue(status, json.RawMessage(`"failed"`))}, nil
 	case itemPlan:
 		if r.plan == nil {
 			r.plan = r.begin(itemPlan)
@@ -311,10 +317,27 @@ func (r *Record) MarkSaved() {
 	}
 }
 
+// ReleaseSavedText drops committed message and thought bodies that can no
+// longer be extended. The writer can still read ChangedItems and Requests,
+// but full history and replay checks require a fresh snapshot.
+func (r *Record) ReleaseSavedText() {
+	for r.released < r.saved-1 {
+		i := r.released
+		switch r.items[i].kind {
+		case itemMessage, itemThought:
+			r.items[i] = nil
+		}
+		r.released++
+	}
+}
+
 // Items returns the items of the events so far.
 func (r *Record) Items() ([]json.RawMessage, error) {
 	encoded := make([]json.RawMessage, len(r.items))
 	for i, item := range r.items {
+		if item == nil {
+			return nil, errors.New("turn text already released")
+		}
 		var err error
 		if encoded[i], err = item.encode(); err != nil {
 			return nil, err

@@ -43,6 +43,9 @@ func (r *Refusal) Is(target error) bool {
 	return target == ErrNotFound && r.Status == http.StatusNotFound
 }
 
+// ErrInvalidEvent marks a gap, duplicate or malformed event on a runner stream.
+var ErrInvalidEvent = errors.New("invalid runner event")
+
 // ErrEventTooLarge is returned by Replay for an event that is larger than an
 // event may be. Reading the events again returns it again.
 var ErrEventTooLarge = errors.New("the runner sent an event larger than 8 MiB")
@@ -234,7 +237,7 @@ func (r *Runner) readEvents(ctx context.Context, after uint64, each func(Event) 
 				continue
 			}
 			if whole.Seq != after+1 || whole.Seq == 0 || whole.Seq > math.MaxInt64 || !json.Valid(whole.Data) {
-				return fmt.Errorf("invalid runner event after event %d", after)
+				return fmt.Errorf("%w after event %d", ErrInvalidEvent, after)
 			}
 			if err := each(whole); err != nil {
 				return err

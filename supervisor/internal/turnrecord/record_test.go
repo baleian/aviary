@@ -486,9 +486,9 @@ func TestRecordTellsWhatTheAgentSays(t *testing.T) {
 	}{
 		{messageDelta, `{"text": "Hel", "message_id": "m1"}`, Delta{Text: "Hel", Begins: true}},
 		{messageDelta, `{"text": "lo", "message_id": "m1"}`, Delta{Text: "lo"}},
-		{toolCall, `{"id": "t1", "title": "ls"}`, Delta{}},
+		{toolCall, `{"id": "t1", "title": "ls"}`, Delta{ToolBoundary: true}},
 		{messageDelta, `{"text": "Two", "message_id": "m1"}`, Delta{Text: "Two", Begins: true}},
-		{toolUpdate, `{"id": "t1", "status": "completed"}`, Delta{}},
+		{toolUpdate, `{"id": "t1", "status": "completed"}`, Delta{ToolBoundary: true}},
 		{messageDelta, `{"text": " files", "message_id": "m1"}`, Delta{Text: " files"}},
 		{messageDelta, `{"text": "Next", "message_id": "m2"}`, Delta{Text: "Next", Begins: true}},
 		{thoughtDelta, `{"text": "h"}`, Delta{Text: "h", Begins: true, Thought: true}},
@@ -524,5 +524,36 @@ func TestRecordTellsWhatTheAgentSays(t *testing.T) {
 	}
 	if want := []string{"Hello", "Two files", "Next", "!"}; !slices.Equal(messages, want) {
 		t.Errorf("messages = %q, want %q", messages, want)
+	}
+}
+
+func TestReleaseSavedText(t *testing.T) {
+	r := New()
+	addEvent(t, r, toolCall, `{"id":"t"}`)
+	addEvent(t, r, thoughtDelta, `{"content":{"type":"image","data":"A"}}`)
+	addEvent(t, r, messageDelta, `{"text":"a"}`)
+	r.MarkSaved()
+	r.ReleaseSavedText()
+	if r.items[1] != nil {
+		t.Fatal("closed body retained")
+	}
+	if _, err := r.Items(); err == nil {
+		t.Fatal("returned partial history")
+	}
+	if err := r.CheckReplay(r); err == nil {
+		t.Fatal("verified partial history")
+	}
+	addEvent(t, r, messageDelta, `{"text":"b"}`)
+	addEvent(t, r, toolUpdate, `{"id":"t","status":"completed"}`)
+	addEvent(t, r, thoughtDelta, `{"text":"next"}`)
+	r.ReleaseSavedText()
+	changes, err := r.ChangedItems()
+	if err != nil || len(changes) != 3 || changes[0].Seq != 1 || changes[1].Seq != 3 || string(changes[1].Item) != `{"type":"message","text":"ab"}` || changes[2].Seq != 4 {
+		t.Fatalf("changes = %+v, %v", changes, err)
+	}
+	r.MarkSaved()
+	r.ReleaseSavedText()
+	if r.items[2] != nil || r.items[3] == nil {
+		t.Fatal("wrong continuation")
 	}
 }

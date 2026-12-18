@@ -744,6 +744,32 @@ select exists (
       and ended_at is not null and ((@prepared::bool and execution_id is null) or execution_id = @execution::uuid)
 );
 
+-- name: BeginTurnReplay :one
+-- Finishing appends an event. No event can follow a terminal one.
+update turns set replay_through = @through::bigint, replay_finished = @finished::bool,
+       control_deadline = coalesce(control_deadline, sqlc.narg(deadline)::timestamptz),
+       record_revision = record_revision + 1
+where id = @id and writer_id = @writer::uuid and record_revision = @revision
+  and state = 'running' and failure_reason is null
+  and @through::bigint > 0
+  and ((@through::bigint = greatest(recorded_seq, replay_through) and @finished::bool = replay_finished)
+    or (@through::bigint > greatest(recorded_seq, replay_through) and not replay_finished))
+  and (control_deadline is null or control_deadline > clock_timestamp())
+returning record_revision;
+
+-- name: CompleteTurnReplay :one
+-- An answer that still lacks confirmation shares the original deadline.
+update turns t set replay_through = 0, record_revision = record_revision + 1,
+       control_deadline = case when exists (
+           select 1 from turn_requests r where r.turn_id = t.id
+             and r.answered_at is not null and r.resolved_seq is null
+       ) then control_deadline end
+where t.id = @id and writer_id = @writer::uuid and record_revision = @revision
+  and state = 'running' and failure_reason is null
+  and replay_through > 0 and recorded_seq = replay_through
+  and (control_deadline is null or control_deadline > clock_timestamp())
+returning record_revision, control_deadline;
+
 -- name: SetRecoveryDeadline :one
 -- A retry cannot extend an existing deadline or clear an expired one.
 update turns set control_deadline = sqlc.narg(deadline)::timestamptz,
@@ -751,7 +777,7 @@ update turns set control_deadline = sqlc.narg(deadline)::timestamptz,
 where id = @id and writer_id = @writer::uuid and record_revision = @revision
   and state = 'running' and failure_reason is null and cancel_requested_at is null
   and ((control_deadline is null and sqlc.narg(deadline)::timestamptz is not null)
-    or (control_deadline > clock_timestamp() and sqlc.narg(deadline)::timestamptz is null))
+    or (replay_through = 0 and control_deadline > clock_timestamp() and sqlc.narg(deadline)::timestamptz is null))
 returning record_revision;
 
 -- name: QuarantineTurn :execrows
@@ -775,10 +801,26 @@ returning record_revision;
 -- The items can only be written through the row that advanced the cursor.
 with advanced as (
     update turns set recorded_seq = @through::bigint, last_output_seq = @last_output::bigint,
+           record_digest = sqlc.narg(digest)::bytea,
+           replay_through = case when @through::bigint >= replay_through then 0 else replay_through end,
+           control_deadline = case
+               when replay_through > @through::bigint and cancel_requested_at is null
+                   then coalesce(control_deadline, sqlc.narg(recovery_deadline)::timestamptz)
+               -- The request transition follows this update in the same transaction.
+               when replay_through = @through::bigint and control_deadline is not null and not exists (
+                   select 1 from turn_requests r where r.turn_id = turns.id
+                     and r.answered_at is not null and r.resolved_seq is null
+                     and r.request_id <> @resolving::text
+               ) then null
+               else control_deadline
+           end,
            record_revision = record_revision + 1
     where id = @id and state = 'running' and ended_at is null
       and writer_id = @writer::uuid and record_revision = @revision
       and recorded_seq = @previous_seq::bigint and recorded_seq < @through::bigint
+      and (not replay_finished or @through::bigint < replay_through)
+      and (replay_through = 0 or (failure_reason is null and
+           (control_deadline is null or control_deadline > clock_timestamp())))
       and (last_output_seq = @last_output::bigint or recorded_seq < @last_output::bigint)
     returning id, record_revision
 ), saved as (
@@ -1083,11 +1125,14 @@ with parent as (
     where t.id = @turn_id for no key update of s
 )
 update turns set started_at = statement_timestamp(), record_revision = record_revision + 1,
-       recorded_seq = @through::bigint, last_output_seq = @last_output::bigint
+       recorded_seq = @through::bigint, last_output_seq = @last_output::bigint,
+       record_digest = sqlc.narg(digest)::bytea,
+       replay_through = case when @through::bigint >= replay_through then 0 else replay_through end
 from parent
 where turns.id = @turn_id and turns.session_id = parent.id and state = 'running'
   and started_at is null and ended_at is null and failure_reason is null
   and writer_id = @writer::uuid and recorded_seq = @previous_seq::bigint
+  and (not replay_finished or @through::bigint < replay_through)
   and (last_output_seq = @last_output::bigint or recorded_seq < @last_output::bigint)
   and (sqlc.narg(revision)::bigint is null or record_revision = sqlc.narg(revision))
 returning turns.session_id, turns.seq, turns.record_revision,
@@ -1201,6 +1246,14 @@ with parent as (
     from turns t join parent on parent.id = t.session_id
     where t.id = @id and t.ended_at is null and t.writer_id = @writer::uuid
       and t.recorded_seq = @previous_seq::bigint
+      -- A stop may save a partial prefix. A new terminal event must match
+      -- a known end or follow every event observed before the end.
+      and case
+          when @through::bigint = t.recorded_seq then true
+          when @unknown::bool or @incomplete::bool then not t.replay_finished or @through::bigint <= t.replay_through
+          when t.replay_finished then @through::bigint = t.replay_through
+          else @through::bigint > t.replay_through
+      end
       and (t.last_output_seq = @last_output::bigint or t.recorded_seq < @last_output::bigint)
       and (sqlc.narg(revision)::bigint is null or t.record_revision = sqlc.narg(revision))
       and (t.state = 'running' or (t.state = 'dispatching' and @through::bigint = 0
@@ -1210,8 +1263,12 @@ with parent as (
 update turns set ended_at = statement_timestamp(), state = ending.state, control_deadline = null, stop_control_seq = null,
        writer_id = null, record_revision = turns.record_revision + 1,
        recorded_seq = @through::bigint, last_output_seq = @last_output::bigint,
+       record_digest = sqlc.narg(digest)::bytea,
        recorded_at = case when sqlc.narg(revision)::bigint is not null then statement_timestamp() end,
-       outcome_unknown = @unknown::bool, record_incomplete = turns.record_incomplete or @incomplete::bool,
+       replay_through = 0, replay_finished = false, outcome_unknown = @unknown::bool,
+       record_incomplete = turns.record_incomplete or @incomplete::bool
+           or turns.replay_through > @through::bigint
+           or (turns.replay_through > 0 and turns.replay_through = turns.recorded_seq),
        stop_reason = nullif(@stop_reason::text, ''),
        total_tokens = @total_tokens, input_tokens = @input_tokens, output_tokens = @output_tokens,
        thought_tokens = @thought_tokens, cached_read_tokens = @cached_read_tokens, cached_write_tokens = @cached_write_tokens,

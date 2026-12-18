@@ -83,6 +83,9 @@ func (d *Driver) startRecovery(ctx context.Context, r *run, since time.Time) err
 // A new question can pause MaxTurn after an earlier answer was sent.
 // Conversely, a confirmation only ends recovery if no other answer is pending.
 func (d *Driver) checkAnswers(ctx context.Context, r *run) error {
+	if r.turn.Clock.Replay.Through != 0 {
+		return nil
+	}
 	if r.awaiting == awaitingRunner {
 		return d.startRecovery(ctx, r, time.Now())
 	}
@@ -165,6 +168,8 @@ const (
 	readInput
 	attachRunner
 	applyEvent
+	flushRecord
+	replayStalled
 )
 
 // A queued event never outranks cancellation or a limit. Recheck input
@@ -178,11 +183,20 @@ func (c *connection) plan(r *run, config Config, now time.Time) (action, time.Ti
 		return checkLimit, at
 	case r.cancelled() && c.runner != nil && !r.stopAcknowledged:
 		return cancelExecution, at
+	case c.recording != nil && due(now, c.recording.flushAt):
+		return flushRecord, at
 	case c.next.Seq != 0:
 		return applyEvent, at
 	case c.runner == nil && !c.parked && now.Before(c.retry):
 		return waitForInput, sooner(at, c.retry)
-	case !r.cancelled() && c.input:
+	case c.recording != nil && !c.recording.caughtUp():
+		// Keepalives alone cannot satisfy a range the runner already advertised.
+		until := c.recording.progressAt.Add(config.CancelGrace)
+		if due(now, until) {
+			return replayStalled, at
+		}
+		return waitForInput, sooner(sooner(at, until), c.recording.flushAt)
+	case !r.cancelled() && c.input && r.turn.Clock.Replay.Through == 0:
 		return readInput, at
 	case c.runner == nil && !c.parked:
 		return attachRunner, at
@@ -192,6 +206,9 @@ func (c *connection) plan(r *run, config Config, now time.Time) (action, time.Ti
 			return readInput, at
 		}
 		at = sooner(at, sleep)
+	}
+	if c.recording != nil {
+		at = sooner(at, c.recording.flushAt)
 	}
 	return waitForInput, at
 }

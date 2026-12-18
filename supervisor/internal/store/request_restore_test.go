@@ -71,9 +71,9 @@ func TestTurnRequestRestore(t *testing.T) {
 			output = cp.LastOutputSeq
 		}
 		if delta.Request != nil {
-			_, err = st.SaveTurnRequest(ctx, writer, cp, seq, edits, *delta.Request)
+			_, err = st.SaveTurnRequest(ctx, writer, cp, progress(seq, seq, edits), *delta.Request)
 		} else {
-			_, err = st.SaveTurnCheckpoint(ctx, writer, cp, seq, output, edits)
+			_, err = st.SaveTurnCheckpoint(ctx, writer, cp, progress(seq, output, edits))
 		}
 		if err != nil {
 			t.Fatal(err)

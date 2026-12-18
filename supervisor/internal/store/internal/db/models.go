@@ -156,6 +156,9 @@ type Turn struct {
 	OutcomeUnknown     bool
 	ControlDeadline    *time.Time
 	StopControlSeq     *int64
+	RecordDigest       []byte
+	ReplayThrough      int64
+	ReplayFinished     bool
 }
 
 type TurnMessage struct {
