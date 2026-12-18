@@ -12,7 +12,6 @@ import (
 	"aviary/supervisor/internal/events"
 	"aviary/supervisor/internal/events/eventstest"
 	"aviary/supervisor/internal/events/resp"
-	"aviary/supervisor/internal/sandbox"
 	"aviary/supervisor/internal/store"
 )
 
@@ -142,16 +141,13 @@ func TestMissedOutputUsesNormalCheckpoints(t *testing.T) {
 	c := openRecording(t, d, r, runner, time.Minute)
 	log := &missedOutput{Log: i.log}
 	d.events = events.New(log, time.Minute)
-	for _, event := range []sandbox.Event{
-		packet(1, "started", "{}"),
-		packet(2, "message.delta", `{"text":"a"}`),
-		packet(3, "message.delta", `{"text":"b"}`),
-		packet(4, "message.delta", `{"text":"c"}`),
-	} {
-		c.next = event
-		if ended, err := d.apply(ctx, c); err != nil || ended != nil {
-			t.Fatal(ended, err)
-		}
+	given := i.service.Turn(t)
+	given.Tell("started", started)
+	for _, text := range []string{"a", "b", "c"} {
+		given.Tell("message.delta", map[string]string{"text": text})
+	}
+	for range 4 {
+		applyNext(t, d, c)
 	}
 	checkpoint(t, i, r, 2, 2)
 	if len(log.attempts) != 3 {
@@ -160,15 +156,14 @@ func TestMissedOutputUsesNormalCheckpoints(t *testing.T) {
 	if err := c.recording.flush(ctx); err != nil {
 		t.Fatal(err)
 	}
-	c.next = packet(5, "message.delta", `{"text":"d"}`)
-	if _, err := d.apply(ctx, c); err != nil {
-		t.Fatal(err)
-	}
+	given.Tell("message.delta", map[string]string{"text": "d"})
+	applyNext(t, d, c)
 	batch, err := d.events.Read(ctx, r.turn.ID, events.OutputID(2), 0)
 	if err != nil || len(batch) != 1 || batch[0].Prev != "4" || batch[0].ID != "5-0" {
 		t.Fatal(batch, err)
 	}
-	c.next = packet(6, "finished", `{"stop_reason":"end_turn"}`)
+	given.Tell("finished", map[string]string{"stop_reason": "end_turn"})
+	nextOutput(t, c)
 	ended, err := d.apply(ctx, c)
 	if err != nil || ended == nil || ended.RecordIncomplete || i.items(r.turn.ID) != `[{"text":"abcd","type":"message"}]` {
 		t.Fatal(ended, err, i.items(r.turn.ID))

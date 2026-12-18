@@ -27,6 +27,7 @@ func readRecording(t *testing.T, c *connection, r *run) recordChange {
 	}
 	event := c.next
 	c.next = sandbox.Event{}
+	defer c.stream.release(event)
 	return applyPacket(t, c, event)
 }
 
@@ -610,7 +611,7 @@ func TestRecordReplayMissingLastPart(t *testing.T) {
 	if err := c.wait(t.Context(), r.follower, timer, time.Now().Add(3*time.Second)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := c.accept(ctx, c.next, time.Now()); !errors.Is(err, turnrecord.ErrConflict) {
+	if _, err := d.apply(ctx, c); !errors.Is(err, turnrecord.ErrConflict) {
 		t.Fatalf("verified truncated history: %v", err)
 	}
 	if _, err := c.recording.finish(ctx, store.Outcome{StopReason: "end_turn"}); !errors.Is(err, turnrecord.ErrConflict) {

@@ -280,6 +280,15 @@ func (c *connection) flush(ctx context.Context) error {
 }
 
 func (c *connection) wait(ctx context.Context, f *follower, timer *time.Timer, wake time.Time) error {
+	// Check a pending answer before starting another batch on a busy stream.
+	if !c.input {
+		select {
+		case <-f.answers:
+			c.input = true
+			return nil
+		default:
+		}
+	}
 	var tick <-chan time.Time
 	if !wake.IsZero() {
 		timer.Reset(time.Until(wake))
@@ -293,9 +302,6 @@ func (c *connection) wait(ctx context.Context, f *follower, timer *time.Timer, w
 		c.cancelNotice = true
 	case <-f.answers:
 		c.input = true
-	case event := <-c.stream.tools:
-		c.stream.window.Release(int64(eventSize(event)))
-		c.next = event
 	case event, ok := <-c.stream.events:
 		if ok {
 			c.next = event

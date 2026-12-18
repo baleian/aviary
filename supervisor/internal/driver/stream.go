@@ -18,7 +18,6 @@ const toolBatchSize = 64
 
 type stream struct {
 	events <-chan sandbox.Event
-	tools  <-chan sandbox.Event
 	window *semaphore.Weighted
 	cancel context.CancelFunc
 	done   <-chan error
@@ -32,47 +31,49 @@ func eventSize(event sandbox.Event) int {
 	return len(event.Name) + len(event.Data)
 }
 
+// Only small tools share the window. A larger event reserves it alone.
+func eventWeight(event sandbox.Event) int64 {
+	if toolEvent(event) {
+		return min(int64(eventSize(event)), checkpointBytes)
+	}
+	return checkpointBytes
+}
+
 func replay(ctx context.Context, runner *sandbox.Runner, execution sandbox.Execution) stream {
+	return readStream(ctx, func(ctx context.Context, send func(sandbox.Event) error) error {
+		return runner.Replay(ctx, execution, 0, send)
+	})
+}
+
+func readStream(ctx context.Context, read func(context.Context, func(sandbox.Event) error) error) stream {
 	reading, cancel := context.WithCancel(ctx)
-	input := make(chan sandbox.Event)
-	tools := make(chan sandbox.Event, toolBatchSize)
+	input := make(chan sandbox.Event, toolBatchSize)
 	window := semaphore.NewWeighted(checkpointBytes)
 	done := make(chan error, 1)
 	go func() {
-		// The single reader must drain queued tools before sending another
-		// kind of event or EOF on the unbuffered channel.
-		drain := func() error {
-			if err := window.Acquire(reading, checkpointBytes); err != nil {
-				return err
-			}
-			window.Release(checkpointBytes)
-			return nil
-		}
-		send := func(event sandbox.Event) error {
-			dst := input
-			if toolEvent(event) && eventSize(event) < checkpointBytes {
-				if err := window.Acquire(reading, int64(eventSize(event))); err != nil {
-					return err
-				}
-				dst = tools
-			} else if err := drain(); err != nil {
+		err := read(reading, func(event sandbox.Event) error {
+			weight := eventWeight(event)
+			if err := window.Acquire(reading, weight); err != nil {
 				return err
 			}
 			select {
-			case dst <- event:
+			case input <- event:
 				return nil
 			case <-reading.Done():
+				window.Release(weight)
 				return reading.Err()
 			}
-		}
-		err := runner.Replay(reading, execution, 0, send)
-		if waitErr := drain(); err == nil {
-			err = waitErr
-		}
+		})
 		close(input)
 		done <- err
 	}()
-	return stream{input, tools, window, cancel, done}
+	return stream{input, window, cancel, done}
+}
+
+// Receiving an event transfers its reservation to the consumer, including
+// while it is held in connection.next. Closing discards the whole window.
+func (s *stream) release(event sandbox.Event) {
+	s.window.Release(eventWeight(event))
 }
 
 func (s *stream) close() error {
@@ -96,6 +97,9 @@ func (d *Driver) apply(ctx context.Context, c *connection) (*store.Turn, error) 
 	}
 	event := c.next
 	c.next = sandbox.Event{}
+	// Keep the reservation through processing. The SSE parser can already
+	// hold one more event while this one is being saved or published.
+	defer c.stream.release(event)
 	change, err := c.accept(ctx, event, time.Now())
 	if err != nil || change.replayed {
 		return nil, err

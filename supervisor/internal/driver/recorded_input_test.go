@@ -112,7 +112,7 @@ func TestRecordReplayAnswerFences(t *testing.T) {
 			if err := c.wait(t.Context(), r.follower, timer, time.Now().Add(3*time.Second)); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := c.accept(ctx, c.next, time.Now()); !errors.Is(err, store.ErrChanged) {
+			if _, err := d.apply(ctx, c); !errors.Is(err, store.ErrChanged) {
 				t.Fatalf("completion = %v", err)
 			}
 			if err := d.handleInput(ctx, r, c); err == nil || given.AnswerCount() != 0 || checkpoint(t, i, r, 2, 2).Clock.Replay.Through == 0 {

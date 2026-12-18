@@ -402,12 +402,17 @@ func TestUnconfirmedAnswerWithOverlappingRequests(t *testing.T) {
 }
 
 func TestStreamBackpressureAndShutdown(t *testing.T) {
+	t.Run("waiting for SSE", func(t *testing.T) { checkStreamShutdown(t, 1) })
+	t.Run("consumer blocked", func(t *testing.T) { checkStreamShutdown(t, 3) })
+}
+
+func checkStreamShutdown(t *testing.T, count int) {
 	disconnected := make(chan struct{})
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		defer close(disconnected)
 		_, _ = io.Copy(io.Discard, req.Body)
 		w.Header().Set("Content-Type", "text/event-stream")
-		for n := 1; n <= 3; n++ {
+		for n := 1; n <= count; n++ {
 			if _, err := fmt.Fprintf(w, "id: %d\nevent: message.delta\ndata: {\"text\":\"x\"}\n\n", n); err != nil {
 				return
 			}
@@ -420,13 +425,13 @@ func TestStreamBackpressureAndShutdown(t *testing.T) {
 	reading, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	s := replay(reading, sandbox.RunnerAt(server.URL), e)
-	if cap(s.events) != 0 {
-		t.Fatal("buffered stream bypasses backpressure")
-	}
 	select {
 	case event := <-s.events:
 		if event.Seq != 1 {
 			t.Fatalf("first event: %+v", event)
+		}
+		if count == 1 {
+			s.release(event)
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("no first event")

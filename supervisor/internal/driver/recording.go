@@ -217,10 +217,13 @@ func (c *connection) accept(ctx context.Context, event sandbox.Event, now time.T
 // Leave the next boundary or invalid event for the normal input loop.
 func (c *connection) appendTools(ctx context.Context, now time.Time) {
 	r := c.recording
-	for len(c.outputs) < toolBatchSize-1 && !r.atLimit(now) && len(c.stream.tools) > 0 {
-		e := <-c.stream.tools
-		c.stream.window.Release(int64(eventSize(e)))
-		if r.bytes+eventSize(e) > checkpointBytes {
+	// This is the sole receiver. Take at most what was already queued.
+	for range min(len(c.stream.events), toolBatchSize-1) {
+		if r.atLimit(now) {
+			return
+		}
+		e := <-c.stream.events
+		if !toolEvent(e) || r.bytes+eventSize(e) > checkpointBytes {
 			c.next = e
 			return
 		}
@@ -229,6 +232,7 @@ func (c *connection) appendTools(ctx context.Context, now time.Time) {
 			c.next = e
 			return
 		}
+		c.stream.release(e)
 		c.outputs = append(c.outputs, events.Output{Seq: e.Seq, Prev: prev, PrevSaved: true, Type: e.Name, Data: string(e.Data)})
 	}
 }
