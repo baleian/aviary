@@ -103,3 +103,46 @@ func (s *Streams) Tail(ctx context.Context, id uuid.UUID) (string, error) {
 }
 
 func (s *Streams) Retention() time.Duration { return s.kept }
+
+// SessionSnapshot returns the most recent observations at a fixed stream
+// position. Queued tasks are already covered by the session's history.
+func (s *Streams) SessionSnapshot(ctx context.Context, id uuid.UUID) (string, map[string]Event, error) {
+	last, err := s.Tail(ctx, id)
+	if err != nil {
+		return "", nil, err
+	}
+	newest := make(map[string]Event)
+	for after := Start; after != last; {
+		batch, err := s.ReadSession(ctx, id, after, 0)
+		if err != nil {
+			return "", nil, err
+		}
+		if len(batch) == 0 {
+			break
+		}
+		for _, event := range batch {
+			// Expiry and replacement can remove the exact upper bound.
+			if later(event.ID, last) {
+				return last, newest, nil
+			}
+			switch event.Type {
+			case SessionContext, SessionSandbox, SessionResources:
+				newest[event.Type] = event
+			}
+			after = event.ID
+			if after == last {
+				break
+			}
+		}
+	}
+	return last, newest, nil
+}
+
+func later(id, bound string) bool {
+	a, x, _ := strings.Cut(id, "-")
+	b, y, _ := strings.Cut(bound, "-")
+	if a != b {
+		return len(a) > len(b) || len(a) == len(b) && a > b
+	}
+	return len(x) > len(y) || len(x) == len(y) && x > y
+}

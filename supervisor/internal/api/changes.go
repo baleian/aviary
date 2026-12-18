@@ -82,6 +82,7 @@ type watching struct {
 
 	mu      sync.Mutex
 	watches map[*watch]struct{}
+	turns   map[uuid.UUID]map[chan struct{}]struct{}
 	// changed are the changes that are not told yet, with the spaces of
 	// those whose spaces the store told.
 	changed map[change]uuid.UUID
@@ -100,7 +101,7 @@ type watch struct {
 func newWatching() *watching {
 	return &watching{
 		wake: make(chan struct{}, 1), listened: make(chan struct{}),
-		watches: map[*watch]struct{}{}, changed: map[change]uuid.UUID{},
+		turns: make(map[uuid.UUID]map[chan struct{}]struct{}), watches: map[*watch]struct{}{}, changed: map[change]uuid.UUID{},
 	}
 }
 
@@ -173,9 +174,41 @@ func (w *watching) watched() bool {
 	return len(w.watches) > 0
 }
 
+// watchTurns coalesces wake-ups for a session without building a session
+// response for each task subscriber. The database supplies the actual state.
+func (w *watching) watchTurns(session uuid.UUID) (<-chan struct{}, func()) {
+	ch := make(chan struct{}, 1)
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.turns[session] == nil {
+		w.turns[session] = make(map[chan struct{}]struct{})
+	}
+	w.turns[session][ch] = struct{}{}
+	return ch, func() {
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		delete(w.turns[session], ch)
+		if len(w.turns[session]) == 0 {
+			delete(w.turns, session)
+		}
+	}
+}
+
+func (w *watching) wakeTurns(session uuid.UUID) {
+	for ch := range w.turns[session] {
+		select {
+		case ch <- struct{}{}:
+		default:
+		}
+	}
+}
+
 // note notes the change, to be told. Without watches, it is dropped.
 func (w *watching) note(c store.Change) {
 	w.mu.Lock()
+	if c.Kind == store.KindSession {
+		w.wakeTurns(c.ID)
+	}
 	watched := len(w.watches) > 0
 	if watched {
 		noted := change{c.Kind, c.ID}
@@ -194,6 +227,9 @@ func (w *watching) note(c store.Change) {
 func (w *watching) lose() {
 	w.mu.Lock()
 	w.lost = true
+	for id := range w.turns {
+		w.wakeTurns(id)
+	}
 	w.mu.Unlock()
 	w.signal()
 }

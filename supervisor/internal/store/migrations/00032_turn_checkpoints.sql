@@ -19,7 +19,7 @@ alter table turn_items
 -- A checkpoint alone does not change the session shown to a caller.
 drop trigger turns_changed on turns;
 create trigger turns_changed after insert or delete or update of
-    state, started_at, cancel_requested_at, ended_at, waiting_since,
+    state, started_at, cancel_requested_at, ended_at, waiting_since, failure_reason,
     recorded_at, record_incomplete, forgotten_at, forgotten_after on turns
     for each row execute function aviary_notify_change('session', 'session_id');
 

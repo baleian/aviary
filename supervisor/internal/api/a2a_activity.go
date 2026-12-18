@@ -45,6 +45,7 @@ type turnRecord struct {
 	// callers sign in.
 	Sender     *sender        `json:"sender,omitempty"`
 	State      string         `json:"state"`
+	Execution  string         `json:"execution,omitempty"`
 	CreatedAt  time.Time      `json:"created_at"`
 	StartedAt  *time.Time     `json:"started_at,omitempty"`
 	EndedAt    *time.Time     `json:"ended_at,omitempty"`
@@ -53,13 +54,11 @@ type turnRecord struct {
 	Usage      *store.Usage   `json:"usage,omitempty"`
 	// CancelledBy is the person or service that cancelled the turn, if it
 	// ended cancelled at someone's request.
-	CancelledBy *sender `json:"cancelled_by,omitempty"`
-	// Incomplete reports that the event log lost the turn's events before
-	// the store had its record, so that its items are missing.
-	Incomplete bool              `json:"incomplete,omitempty"`
-	Items      []json.RawMessage `json:"items,omitempty"`
-	Approvals  []json.RawMessage `json:"approvals,omitempty"`
-	Surfaces   []string          `json:"surfaces,omitempty"`
+	CancelledBy *sender           `json:"cancelled_by,omitempty"`
+	Incomplete  bool              `json:"incomplete,omitempty"`
+	Items       []json.RawMessage `json:"items,omitempty"`
+	Approvals   []json.RawMessage `json:"approvals,omitempty"`
+	Surfaces    []string          `json:"surfaces,omitempty"`
 }
 
 // sender is a person whom the record of a turn names, as the sender or the
@@ -75,7 +74,7 @@ type sender struct {
 // with the names of the people whom it names.
 func recorded(turn store.Turn, names named, items []json.RawMessage, record *turnrecord.Record, withItems bool) (map[string]any, error) {
 	shown := turnRecord{
-		ID: turn.ID.String(), SessionID: turn.SessionID.String(), Seq: turn.Seq, State: turnShown(turn).State,
+		ID: turn.ID.String(), SessionID: turn.SessionID.String(), Seq: turn.Seq, State: turnShown(turn).State, Execution: executionOf(turn),
 		CreatedAt: turn.CreatedAt, StartedAt: turn.StartedAt, EndedAt: turn.EndedAt,
 		StopReason: turn.StopReason, Failure: turn.Failure, Usage: turn.Usage, Incomplete: turn.RecordIncomplete,
 	}
@@ -88,7 +87,7 @@ func recorded(turn store.Turn, names named, items []json.RawMessage, record *tur
 	if withItems {
 		shown.Items = items
 	}
-	if turn.EndedAt == nil {
+	if canAnswer(turn) {
 		for _, request := range waitingIn(record) {
 			if request.Surface != "" {
 				shown.Surfaces = append(shown.Surfaces, request.Surface)
@@ -134,7 +133,7 @@ func telling(told a2a.Event, eventType, data string, begins bool) a2a.Event {
 // is the name of who cancelled the turn, if anyone did.
 func lastOf(turn store.Turn, canceller string) (eventType, data string) {
 	eventType, fields := events.Last(turn, canceller)
-	// The fields are plain values.
+	fields.Execution = executionOf(turn)
 	encoded, _ := json.Marshal(fields)
 	return eventType, string(encoded)
 }

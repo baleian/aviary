@@ -50,6 +50,15 @@ func (f *fakeAgent) SendStreamingMessage(ctx context.Context, request *a2a.SendM
 	return f.play(ctx, name)
 }
 
+func (f *fakeAgent) GetTask(_ context.Context, request *a2a.GetTaskRequest) (*a2a.Task, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if tasks := f.scripts["get "+string(request.ID)]; len(tasks) > 0 {
+		return tasks[0].(*a2a.Task), nil
+	}
+	return nil, errors.New("no such task")
+}
+
 func (f *fakeAgent) SubscribeToTask(ctx context.Context, request *a2a.SubscribeToTaskRequest) iter.Seq2[a2a.Event, error] {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -551,5 +560,40 @@ func TestUsageText(t *testing.T) {
 	got := usageOf(v1.Usage{TotalTokens: 18200, InputTokens: 1100, OutputTokens: 900, CachedReadTokens: &read, ThoughtTokens: &thought})
 	if want := "total 18k · input 1.1k · output 900 · cached read 16k · thought 300"; got != want {
 		t.Errorf("usageOf = %q, want %q", got, want)
+	}
+}
+
+// A short stream can end after only a prefix. GetTask supplies the entire
+// saved reply, even when a fresh subscription would already be refused.
+func TestRecoverChatStream(t *testing.T) {
+	responses := installation()
+	sessions(responses)
+	final := taskOf("t3", "s1", 3, a2a.TaskStateCanceled, "Send", "ada",
+		map[string]any{"type": "message", "text": "Full saved reply"},
+		map[string]any{"type": "approval", "id": "1", "tool_call": map[string]any{"title": "remove files"}})
+	record := final.Metadata[chat.Activity].(map[string]any)
+	record["execution"], record["incomplete"] = v1.ExecutionUnknown, true
+	agent := newFakeAgent(map[string][]a2a.Event{
+		"Send":   {taskOf("t3", "s1", 3, a2a.TaskStateWorking, "Send", "ada"), pieceOf("t3", "s1", "Partial", true)},
+		"get t3": {final},
+	})
+	_, a := atReviewer(t, responses, agent)
+	press(t, a, "enter")
+	typing(t, a, "Send")
+	press(t, a, "enter")
+	shows(t, a, "Full saved reply", "Outcome unknown", "saved history is incomplete")
+	got := screenOf(a)
+	if strings.Contains(got, "Partial") || strings.Contains(got, "waits for an answer") || len(agent.messages()) != 1 {
+		t.Fatal(got)
+	}
+}
+
+func TestQuarantinedApproval(t *testing.T) {
+	task := taskOf("t", "s", 1, a2a.TaskStateWorking, "Send", "ada", map[string]any{"type": "approval", "id": "1", "tool_call": map[string]any{"title": "remove files"}})
+	task.Metadata[chat.Activity].(map[string]any)["execution"] = v1.ExecutionQuarantined
+	b := blockOfTask(task)
+	got := b.render(view{width: 120})
+	if !strings.Contains(got, "Session quarantined") || strings.Contains(got, "waits for") {
+		t.Fatal(got)
 	}
 }

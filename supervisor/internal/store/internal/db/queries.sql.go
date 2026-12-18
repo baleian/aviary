@@ -222,7 +222,7 @@ update turns set
        record_revision = record_revision + case when cancel_requested_at is null then 1 else 0 end,
        cancel_requested_at = coalesce(cancel_requested_at, now())
 where id = $3 and ended_at is null
-returning id, session_id, seq, state, created_at, dispatched_at, started_at, cancel_requested_at, ended_at, waiting_since, waited, stop_reason, failure_reason, failure_message, total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens, sender_issuer, sender_subject, recorded_at, record_incomplete, forgotten_at, forgotten_after, cancelled_by_issuer, cancelled_by_subject, failure_data, waiting_event, waiting_request, recorded_seq, last_output_seq, writer_id, record_revision, execution_id, outcome_unknown, control_deadline, stop_control_seq, record_digest, replay_through, replay_finished
+returning id, session_id, seq, state, created_at, dispatched_at, started_at, cancel_requested_at, ended_at, waiting_since, waited, stop_reason, failure_reason, failure_message, total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens, sender_issuer, sender_subject, recorded_at, record_incomplete, forgotten_at, forgotten_after, cancelled_by_issuer, cancelled_by_subject, failure_data, waiting_event, waiting_request, recorded_seq, last_output_seq, writer_id, record_revision, execution_id, copied_after_grant, outcome_unknown, control_deadline, stop_control_seq, record_digest, replay_through, replay_finished
 `
 
 type CancelTurnParams struct {
@@ -273,6 +273,7 @@ func (q *Queries) CancelTurn(ctx context.Context, arg CancelTurnParams) (Turn, e
 		&i.WriterID,
 		&i.RecordRevision,
 		&i.ExecutionID,
+		&i.CopiedAfterGrant,
 		&i.OutcomeUnknown,
 		&i.ControlDeadline,
 		&i.StopControlSeq,
@@ -573,13 +574,14 @@ insert into turns (id, session_id, seq, state, created_at, dispatched_at, starte
                    waiting_since, waited, stop_reason, failure_reason, failure_message, failure_data,
                    total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens,
                    sender_issuer, sender_subject, cancelled_by_issuer, cancelled_by_subject,
-                   recorded_at, record_incomplete, outcome_unknown, forgotten_at, forgotten_after)
+                   recorded_at, record_incomplete, outcome_unknown, copied_after_grant, forgotten_at, forgotten_after)
 select copied.id, $1::uuid, turns.seq, turns.state, turns.created_at, turns.dispatched_at, turns.started_at,
        turns.cancel_requested_at, turns.ended_at, turns.waiting_since, turns.waited, turns.stop_reason,
        turns.failure_reason, turns.failure_message, turns.failure_data, turns.total_tokens, turns.input_tokens,
        turns.output_tokens, turns.thought_tokens, turns.cached_read_tokens, turns.cached_write_tokens,
        turns.sender_issuer, turns.sender_subject, turns.cancelled_by_issuer, turns.cancelled_by_subject,
-       turns.recorded_at, turns.record_incomplete, turns.outcome_unknown, turns.forgotten_at, turns.forgotten_after
+       turns.recorded_at, turns.record_incomplete, turns.outcome_unknown,
+       turns.execution_id is not null or turns.copied_after_grant, turns.forgotten_at, turns.forgotten_after
 from unnest($2::uuid[]) with ordinality as source(id, n)
 join unnest($3::uuid[]) with ordinality as copied(id, n) on copied.n = source.n
 join turns on turns.id = source.id
@@ -1028,7 +1030,7 @@ select $1::uuid, sessions.id,
        (select coalesce(max(seq), 0) + 1 from turns where session_id = sessions.id),
        'queued', $2::text, $3::text
 from sessions where sessions.id = $4 and sessions.ended_at is null
-returning id, session_id, seq, state, created_at, dispatched_at, started_at, cancel_requested_at, ended_at, waiting_since, waited, stop_reason, failure_reason, failure_message, total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens, sender_issuer, sender_subject, recorded_at, record_incomplete, forgotten_at, forgotten_after, cancelled_by_issuer, cancelled_by_subject, failure_data, waiting_event, waiting_request, recorded_seq, last_output_seq, writer_id, record_revision, execution_id, outcome_unknown, control_deadline, stop_control_seq, record_digest, replay_through, replay_finished
+returning id, session_id, seq, state, created_at, dispatched_at, started_at, cancel_requested_at, ended_at, waiting_since, waited, stop_reason, failure_reason, failure_message, total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens, sender_issuer, sender_subject, recorded_at, record_incomplete, forgotten_at, forgotten_after, cancelled_by_issuer, cancelled_by_subject, failure_data, waiting_event, waiting_request, recorded_seq, last_output_seq, writer_id, record_revision, execution_id, copied_after_grant, outcome_unknown, control_deadline, stop_control_seq, record_digest, replay_through, replay_finished
 `
 
 type CreateTurnParams struct {
@@ -1084,6 +1086,7 @@ func (q *Queries) CreateTurn(ctx context.Context, arg CreateTurnParams) (Turn, e
 		&i.WriterID,
 		&i.RecordRevision,
 		&i.ExecutionID,
+		&i.CopiedAfterGrant,
 		&i.OutcomeUnknown,
 		&i.ControlDeadline,
 		&i.StopControlSeq,
@@ -1548,7 +1551,7 @@ update turns set ended_at = statement_timestamp(), state = ending.state, control
        waiting_since = null, waiting_request = null, waiting_event = null
 from ending
 where turns.id = ending.id and turns.ended_at is null
-returning turns.id, turns.session_id, turns.seq, turns.state, turns.created_at, turns.dispatched_at, turns.started_at, turns.cancel_requested_at, turns.ended_at, turns.waiting_since, turns.waited, turns.stop_reason, turns.failure_reason, turns.failure_message, turns.total_tokens, turns.input_tokens, turns.output_tokens, turns.thought_tokens, turns.cached_read_tokens, turns.cached_write_tokens, turns.sender_issuer, turns.sender_subject, turns.recorded_at, turns.record_incomplete, turns.forgotten_at, turns.forgotten_after, turns.cancelled_by_issuer, turns.cancelled_by_subject, turns.failure_data, turns.waiting_event, turns.waiting_request, turns.recorded_seq, turns.last_output_seq, turns.writer_id, turns.record_revision, turns.execution_id, turns.outcome_unknown, turns.control_deadline, turns.stop_control_seq, turns.record_digest, turns.replay_through, turns.replay_finished
+returning turns.id, turns.session_id, turns.seq, turns.state, turns.created_at, turns.dispatched_at, turns.started_at, turns.cancel_requested_at, turns.ended_at, turns.waiting_since, turns.waited, turns.stop_reason, turns.failure_reason, turns.failure_message, turns.total_tokens, turns.input_tokens, turns.output_tokens, turns.thought_tokens, turns.cached_read_tokens, turns.cached_write_tokens, turns.sender_issuer, turns.sender_subject, turns.recorded_at, turns.record_incomplete, turns.forgotten_at, turns.forgotten_after, turns.cancelled_by_issuer, turns.cancelled_by_subject, turns.failure_data, turns.waiting_event, turns.waiting_request, turns.recorded_seq, turns.last_output_seq, turns.writer_id, turns.record_revision, turns.execution_id, turns.copied_after_grant, turns.outcome_unknown, turns.control_deadline, turns.stop_control_seq, turns.record_digest, turns.replay_through, turns.replay_finished
 `
 
 type EndTurnParams struct {
@@ -1636,6 +1639,7 @@ func (q *Queries) EndTurn(ctx context.Context, arg EndTurnParams) (Turn, error) 
 		&i.WriterID,
 		&i.RecordRevision,
 		&i.ExecutionID,
+		&i.CopiedAfterGrant,
 		&i.OutcomeUnknown,
 		&i.ControlDeadline,
 		&i.StopControlSeq,
@@ -1722,7 +1726,7 @@ where state = 'queued'
   and greatest(created_at, (select max(earlier.ended_at) from turns earlier
                             where earlier.session_id = turns.session_id and earlier.seq < turns.seq))
       < now() - make_interval(secs => $1::float8)
-returning id, session_id, seq, state, created_at, dispatched_at, started_at, cancel_requested_at, ended_at, waiting_since, waited, stop_reason, failure_reason, failure_message, total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens, sender_issuer, sender_subject, recorded_at, record_incomplete, forgotten_at, forgotten_after, cancelled_by_issuer, cancelled_by_subject, failure_data, waiting_event, waiting_request, recorded_seq, last_output_seq, writer_id, record_revision, execution_id, outcome_unknown, control_deadline, stop_control_seq, record_digest, replay_through, replay_finished
+returning id, session_id, seq, state, created_at, dispatched_at, started_at, cancel_requested_at, ended_at, waiting_since, waited, stop_reason, failure_reason, failure_message, total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens, sender_issuer, sender_subject, recorded_at, record_incomplete, forgotten_at, forgotten_after, cancelled_by_issuer, cancelled_by_subject, failure_data, waiting_event, waiting_request, recorded_seq, last_output_seq, writer_id, record_revision, execution_id, copied_after_grant, outcome_unknown, control_deadline, stop_control_seq, record_digest, replay_through, replay_finished
 `
 
 // Expires the queued turns that are next in their sessions and have waited
@@ -1773,6 +1777,7 @@ func (q *Queries) ExpireTurns(ctx context.Context, seconds float64) ([]Turn, err
 			&i.WriterID,
 			&i.RecordRevision,
 			&i.ExecutionID,
+			&i.CopiedAfterGrant,
 			&i.OutcomeUnknown,
 			&i.ControlDeadline,
 			&i.StopControlSeq,
@@ -1914,7 +1919,7 @@ func (q *Queries) FinishSessionCleanup(ctx context.Context, ids []int64) error {
 }
 
 const followedTurn = `-- name: FollowedTurn :one
-select turns.id, turns.session_id, turns.seq, turns.state, turns.created_at, turns.dispatched_at, turns.started_at, turns.cancel_requested_at, turns.ended_at, turns.waiting_since, turns.waited, turns.stop_reason, turns.failure_reason, turns.failure_message, turns.total_tokens, turns.input_tokens, turns.output_tokens, turns.thought_tokens, turns.cached_read_tokens, turns.cached_write_tokens, turns.sender_issuer, turns.sender_subject, turns.recorded_at, turns.record_incomplete, turns.forgotten_at, turns.forgotten_after, turns.cancelled_by_issuer, turns.cancelled_by_subject, turns.failure_data, turns.waiting_event, turns.waiting_request, turns.recorded_seq, turns.last_output_seq, turns.writer_id, turns.record_revision, turns.execution_id, turns.outcome_unknown, turns.control_deadline, turns.stop_control_seq, turns.record_digest, turns.replay_through, turns.replay_finished, agents.id as agent_id, agents.harness, agents.instructions, agents.model,
+select turns.id, turns.session_id, turns.seq, turns.state, turns.created_at, turns.dispatched_at, turns.started_at, turns.cancel_requested_at, turns.ended_at, turns.waiting_since, turns.waited, turns.stop_reason, turns.failure_reason, turns.failure_message, turns.total_tokens, turns.input_tokens, turns.output_tokens, turns.thought_tokens, turns.cached_read_tokens, turns.cached_write_tokens, turns.sender_issuer, turns.sender_subject, turns.recorded_at, turns.record_incomplete, turns.forgotten_at, turns.forgotten_after, turns.cancelled_by_issuer, turns.cancelled_by_subject, turns.failure_data, turns.waiting_event, turns.waiting_request, turns.recorded_seq, turns.last_output_seq, turns.writer_id, turns.record_revision, turns.execution_id, turns.copied_after_grant, turns.outcome_unknown, turns.control_deadline, turns.stop_control_seq, turns.record_digest, turns.replay_through, turns.replay_finished, agents.id as agent_id, agents.harness, agents.instructions, agents.model,
        coalesce((select max(seq) from turn_items where turn_id = turns.id), 0)::integer as item_count,
        sessions.sandbox, sessions.sandbox_uid, sessions.sandbox_state, coalesce(spaces.atespace, '')::text as atespace,
        extract(epoch from now() - coalesce(turns.dispatched_at, turns.created_at))::float8 as dispatched,
@@ -1982,6 +1987,7 @@ func (q *Queries) FollowedTurn(ctx context.Context, id uuid.UUID) (FollowedTurnR
 		&i.Turn.WriterID,
 		&i.Turn.RecordRevision,
 		&i.Turn.ExecutionID,
+		&i.Turn.CopiedAfterGrant,
 		&i.Turn.OutcomeUnknown,
 		&i.Turn.ControlDeadline,
 		&i.Turn.StopControlSeq,
@@ -2317,7 +2323,7 @@ func (q *Queries) GetSpaceNamed(ctx context.Context, name string) (Space, error)
 }
 
 const getTurn = `-- name: GetTurn :one
-select id, session_id, seq, state, created_at, dispatched_at, started_at, cancel_requested_at, ended_at, waiting_since, waited, stop_reason, failure_reason, failure_message, total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens, sender_issuer, sender_subject, recorded_at, record_incomplete, forgotten_at, forgotten_after, cancelled_by_issuer, cancelled_by_subject, failure_data, waiting_event, waiting_request, recorded_seq, last_output_seq, writer_id, record_revision, execution_id, outcome_unknown, control_deadline, stop_control_seq, record_digest, replay_through, replay_finished from turns where id = $1
+select id, session_id, seq, state, created_at, dispatched_at, started_at, cancel_requested_at, ended_at, waiting_since, waited, stop_reason, failure_reason, failure_message, total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens, sender_issuer, sender_subject, recorded_at, record_incomplete, forgotten_at, forgotten_after, cancelled_by_issuer, cancelled_by_subject, failure_data, waiting_event, waiting_request, recorded_seq, last_output_seq, writer_id, record_revision, execution_id, copied_after_grant, outcome_unknown, control_deadline, stop_control_seq, record_digest, replay_through, replay_finished from turns where id = $1
 `
 
 func (q *Queries) GetTurn(ctx context.Context, id uuid.UUID) (Turn, error) {
@@ -2360,6 +2366,7 @@ func (q *Queries) GetTurn(ctx context.Context, id uuid.UUID) (Turn, error) {
 		&i.WriterID,
 		&i.RecordRevision,
 		&i.ExecutionID,
+		&i.CopiedAfterGrant,
 		&i.OutcomeUnknown,
 		&i.ControlDeadline,
 		&i.StopControlSeq,
@@ -2951,12 +2958,13 @@ func (q *Queries) ListExpiredSnapshots(ctx context.Context, max int32) ([]ListEx
 }
 
 const listLastTurns = `-- name: ListLastTurns :many
-select turns.id, turns.session_id, turns.seq, turns.state, turns.created_at, turns.dispatched_at, turns.started_at, turns.cancel_requested_at, turns.ended_at, turns.waiting_since, turns.waited, turns.stop_reason, turns.failure_reason, turns.failure_message, turns.total_tokens, turns.input_tokens, turns.output_tokens, turns.thought_tokens, turns.cached_read_tokens, turns.cached_write_tokens, turns.sender_issuer, turns.sender_subject, turns.recorded_at, turns.record_incomplete, turns.forgotten_at, turns.forgotten_after, turns.cancelled_by_issuer, turns.cancelled_by_subject, turns.failure_data, turns.waiting_event, turns.waiting_request, turns.recorded_seq, turns.last_output_seq, turns.writer_id, turns.record_revision, turns.execution_id, turns.outcome_unknown, turns.control_deadline, turns.stop_control_seq, turns.record_digest, turns.replay_through, turns.replay_finished, waiting.id as waiting_turn_id
+select turns.id, turns.session_id, turns.seq, turns.state, turns.created_at, turns.dispatched_at, turns.started_at, turns.cancel_requested_at, turns.ended_at, turns.waiting_since, turns.waited, turns.stop_reason, turns.failure_reason, turns.failure_message, turns.total_tokens, turns.input_tokens, turns.output_tokens, turns.thought_tokens, turns.cached_read_tokens, turns.cached_write_tokens, turns.sender_issuer, turns.sender_subject, turns.recorded_at, turns.record_incomplete, turns.forgotten_at, turns.forgotten_after, turns.cancelled_by_issuer, turns.cancelled_by_subject, turns.failure_data, turns.waiting_event, turns.waiting_request, turns.recorded_seq, turns.last_output_seq, turns.writer_id, turns.record_revision, turns.execution_id, turns.copied_after_grant, turns.outcome_unknown, turns.control_deadline, turns.stop_control_seq, turns.record_digest, turns.replay_through, turns.replay_finished, waiting.id as waiting_turn_id
 from unnest($1::uuid[]) as listed(session_id)
-cross join lateral (select id, session_id, seq, state, created_at, dispatched_at, started_at, cancel_requested_at, ended_at, waiting_since, waited, stop_reason, failure_reason, failure_message, total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens, sender_issuer, sender_subject, recorded_at, record_incomplete, forgotten_at, forgotten_after, cancelled_by_issuer, cancelled_by_subject, failure_data, waiting_event, waiting_request, recorded_seq, last_output_seq, writer_id, record_revision, execution_id, outcome_unknown, control_deadline, stop_control_seq, record_digest, replay_through, replay_finished from turns where turns.session_id = listed.session_id
+cross join lateral (select id, session_id, seq, state, created_at, dispatched_at, started_at, cancel_requested_at, ended_at, waiting_since, waited, stop_reason, failure_reason, failure_message, total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens, sender_issuer, sender_subject, recorded_at, record_incomplete, forgotten_at, forgotten_after, cancelled_by_issuer, cancelled_by_subject, failure_data, waiting_event, waiting_request, recorded_seq, last_output_seq, writer_id, record_revision, execution_id, copied_after_grant, outcome_unknown, control_deadline, stop_control_seq, record_digest, replay_through, replay_finished from turns where turns.session_id = listed.session_id
                     order by turns.seq desc limit 1) as turns
 left join turns waiting on waiting.session_id = listed.session_id and waiting.ended_at is null
     and waiting.state <> 'queued' and waiting.waiting_since is not null
+    and waiting.cancel_requested_at is null and waiting.failure_reason is null
 `
 
 type ListLastTurnsRow struct {
@@ -3013,6 +3021,7 @@ func (q *Queries) ListLastTurns(ctx context.Context, sessionIds []uuid.UUID) ([]
 			&i.Turn.WriterID,
 			&i.Turn.RecordRevision,
 			&i.Turn.ExecutionID,
+			&i.Turn.CopiedAfterGrant,
 			&i.Turn.OutcomeUnknown,
 			&i.Turn.ControlDeadline,
 			&i.Turn.StopControlSeq,
@@ -3981,7 +3990,7 @@ func (q *Queries) ListTurnItems(ctx context.Context, turnID uuid.UUID) ([][]byte
 }
 
 const listTurns = `-- name: ListTurns :many
-select id, session_id, seq, state, created_at, dispatched_at, started_at, cancel_requested_at, ended_at, waiting_since, waited, stop_reason, failure_reason, failure_message, total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens, sender_issuer, sender_subject, recorded_at, record_incomplete, forgotten_at, forgotten_after, cancelled_by_issuer, cancelled_by_subject, failure_data, waiting_event, waiting_request, recorded_seq, last_output_seq, writer_id, record_revision, execution_id, outcome_unknown, control_deadline, stop_control_seq, record_digest, replay_through, replay_finished from turns
+select id, session_id, seq, state, created_at, dispatched_at, started_at, cancel_requested_at, ended_at, waiting_since, waited, stop_reason, failure_reason, failure_message, total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens, sender_issuer, sender_subject, recorded_at, record_incomplete, forgotten_at, forgotten_after, cancelled_by_issuer, cancelled_by_subject, failure_data, waiting_event, waiting_request, recorded_seq, last_output_seq, writer_id, record_revision, execution_id, copied_after_grant, outcome_unknown, control_deadline, stop_control_seq, record_digest, replay_through, replay_finished from turns
 where session_id = $1 and seq < $2
   and ($3::timestamptz is null or ended_at is null or ended_at >= $3)
 order by seq desc limit $4
@@ -4045,6 +4054,7 @@ func (q *Queries) ListTurns(ctx context.Context, arg ListTurnsParams) ([]Turn, e
 			&i.WriterID,
 			&i.RecordRevision,
 			&i.ExecutionID,
+			&i.CopiedAfterGrant,
 			&i.OutcomeUnknown,
 			&i.ControlDeadline,
 			&i.StopControlSeq,
@@ -4968,7 +4978,7 @@ func (q *Queries) RunningProvider(ctx context.Context, sessionID uuid.UUID) (Run
 }
 
 const runningTurn = `-- name: RunningTurn :one
-select id, session_id, seq, state, created_at, dispatched_at, started_at, cancel_requested_at, ended_at, waiting_since, waited, stop_reason, failure_reason, failure_message, total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens, sender_issuer, sender_subject, recorded_at, record_incomplete, forgotten_at, forgotten_after, cancelled_by_issuer, cancelled_by_subject, failure_data, waiting_event, waiting_request, recorded_seq, last_output_seq, writer_id, record_revision, execution_id, outcome_unknown, control_deadline, stop_control_seq, record_digest, replay_through, replay_finished from turns
+select id, session_id, seq, state, created_at, dispatched_at, started_at, cancel_requested_at, ended_at, waiting_since, waited, stop_reason, failure_reason, failure_message, total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens, sender_issuer, sender_subject, recorded_at, record_incomplete, forgotten_at, forgotten_after, cancelled_by_issuer, cancelled_by_subject, failure_data, waiting_event, waiting_request, recorded_seq, last_output_seq, writer_id, record_revision, execution_id, copied_after_grant, outcome_unknown, control_deadline, stop_control_seq, record_digest, replay_through, replay_finished from turns
 where session_id = $1 and ended_at is null and state = 'running' and cancel_requested_at is null and failure_reason is null
 `
 
@@ -5012,6 +5022,7 @@ func (q *Queries) RunningTurn(ctx context.Context, sessionID uuid.UUID) (Turn, e
 		&i.WriterID,
 		&i.RecordRevision,
 		&i.ExecutionID,
+		&i.CopiedAfterGrant,
 		&i.OutcomeUnknown,
 		&i.ControlDeadline,
 		&i.StopControlSeq,
@@ -5239,7 +5250,8 @@ with live as (
 ), received as (
     select s.agent_id, count(*) as requests, count(distinct t.session_id) as distinct_sessions,
            count(*) filter (where t.state = 'failed') as failed_requests,
-           count(*) filter (where t.waiting_since is not null and t.ended_at is null) as waiting_requests,
+           count(*) filter (where t.waiting_since is not null and t.ended_at is null
+                            and t.cancel_requested_at is null and t.failure_reason is null) as waiting_requests,
            count(t.total_tokens) filter (where t.ended_at is not null) as reported,
            sum(t.total_tokens) filter (where t.ended_at is not null) as tokens,
            sum(t.input_tokens) filter (where t.ended_at is not null and t.total_tokens is not null) as inputs,

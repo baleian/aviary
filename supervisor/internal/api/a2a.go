@@ -583,23 +583,7 @@ func (h a2aHandler) stream(ctx context.Context, turn store.Turn, historyLength *
 			default:
 				delta := add(ctx, record, turn.ID, event)
 				begins = delta.Begins
-				var piece *a2a.Part
-				switch {
-				case delta.Thought:
-				case delta.Block != nil:
-					piece = partOf(delta.Block)
-				case delta.Text != "":
-					if delta.Begins && said {
-						delta.Text = "\n\n" + delta.Text
-					}
-					piece = a2a.NewTextPart(delta.Text)
-				}
-				if piece != nil {
-					chunk := a2a.NewArtifactUpdateEvent(task, responseArtifact, piece)
-					chunk.Artifact.Name, chunk.Append = responseArtifact, said
-					said = true
-					told = chunk
-				}
+				told = responseChunk(task, delta, &said)
 			}
 			if activity {
 				if told == nil {
@@ -635,7 +619,7 @@ func (h a2aHandler) stream(ctx context.Context, turn store.Turn, historyLength *
 				return
 			}
 		}
-		if requests := waitingIn(record); len(requests) > 0 {
+		if requests := waitingIn(record); canAnswer(turn) && len(requests) > 0 {
 			// The stream of a task ends where the task waits for a person.
 			request, err := askingFor(requests[0], waitedSince(turn))
 			if err != nil {
@@ -650,6 +634,27 @@ func (h a2aHandler) stream(ctx context.Context, turn store.Turn, historyLength *
 			return
 		}
 	}
+}
+
+func responseChunk(task *a2a.Task, delta turnrecord.Delta, said *bool) a2a.Event {
+	var piece *a2a.Part
+	switch {
+	case delta.Thought:
+	case delta.Block != nil:
+		piece = partOf(delta.Block)
+	case delta.Text != "":
+		if delta.Begins && *said {
+			delta.Text = "\n\n" + delta.Text
+		}
+		piece = a2a.NewTextPart(delta.Text)
+	}
+	if piece != nil {
+		chunk := a2a.NewArtifactUpdateEvent(task, responseArtifact, piece)
+		chunk.Artifact.Name, chunk.Append = responseArtifact, *said
+		*said = true
+		return chunk
+	}
+	return nil
 }
 
 // requesting reports whether the event is a request for a person: an

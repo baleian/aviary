@@ -90,6 +90,7 @@ func blockOfTask(task *a2a.Task) *turnBlock {
 	if turn.State == "" {
 		turn.State = stateOf(task.Status.State)
 	}
+	turn.Waiting = task.Status.State == a2a.TaskStateInputRequired
 	b := blockOf(turn)
 	if len(task.History) > 0 && task.History[0].Role == a2a.MessageRoleUser {
 		b.said, b.others = textOf(task.History[0])
@@ -136,6 +137,18 @@ func activityOf(metadata map[string]any) (string, json.RawMessage) {
 // title that the harness gives the session, if the event gives one.
 func (b *turnBlock) apply(eventType string, data json.RawMessage) (title string) {
 	b.changed = true
+	if strings.HasPrefix(eventType, "turn.") {
+		var status v1.Turn
+		if json.Unmarshal(data, &status) == nil {
+			b.execution, b.incomplete = status.Execution, status.Incomplete
+			if status.Failure != nil {
+				b.why = status.Failure.Message
+				if b.why == "" {
+					b.why = status.Failure.Reason
+				}
+			}
+		}
+	}
 	switch eventType {
 	case "message.delta", "thought.delta":
 		var piece struct {
@@ -252,7 +265,7 @@ func (b *turnBlock) find(kind string, data json.RawMessage) int {
 // questionOf returns the approval request that a status asks a person, or
 // nil if it asks none.
 func questionOf(turn *turnBlock, task a2a.TaskInfoProvider, status a2a.TaskStatus) *question {
-	if status.State != a2a.TaskStateInputRequired || status.Message == nil {
+	if turn.execution != "" || status.State != a2a.TaskStateInputRequired || status.Message == nil {
 		return nil
 	}
 	request, err := structuredinput.ParseRequest(status.Message)
@@ -292,7 +305,9 @@ func (s *chatScreen) followTask(task string) tea.Cmd {
 	if s.remote == nil {
 		return nil
 	}
-	st := streamOf(s.remote.SubscribeToTask(s.ctx, &a2a.SubscribeToTaskRequest{ID: a2a.TaskID(task)}), s.ctx.Done())
+	id := a2a.TaskID(task)
+	stream := s.remote.SubscribeToTask(s.ctx, &a2a.SubscribeToTaskRequest{ID: id})
+	st := streamOf(chat.Recover(s.ctx, s.remote, id, stream), s.ctx.Done())
 	st.task = task
 	s.followed[task]++
 	return tea.Batch(s.pull(st), s.spinUp())
@@ -464,6 +479,7 @@ func (s *chatScreen) apply(st *stream, event a2a.Event) tea.Cmd {
 			s.sandbox = nil
 		}
 		b.state = stateOf(event.Status.State)
+		b.waiting = event.Status.State == a2a.TaskStateInputRequired
 		if ended(b.state) && b.ended.IsZero() {
 			b.ended = time.Now()
 		}

@@ -581,6 +581,41 @@ test("keeps what was written with its session until it is sent", async () => {
   expect((await field("결제 모듈 타입 오류 정리")).value).toBe("");
 });
 
+test("quarantine suppresses even a stale approval prompt", async () => {
+  const session = sessions.find(
+    (s) => s.title === "Rotate the staging DB credentials",
+  )!;
+  const saved = turns.get(session.id)!;
+  turns.set(session.id, [
+    { ...saved[0]!, execution: "quarantined", waiting: true },
+  ]);
+  try {
+    open("/s/platform/chat/" + session.id);
+    expect(await screen.findByText(/Session quarantined/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Allow once" })).toBeNull();
+  } finally {
+    turns.set(session.id, saved);
+  }
+});
+
+test("an unknown outcome warns about external effects without offering to resend", async () => {
+  const sdk = sessions.find((s) => s.title === "Bump the payment SDK to v4")!;
+  const saved = turns.get(sdk.id)!;
+  turns.set(sdk.id, [{ ...saved[0]!, execution: "unknown", incomplete: true }]);
+  try {
+    open("/s/platform/chat/" + sdk.id);
+    expect(
+      await screen.findByText(
+        /Outcome unknown. Check whether external actions/,
+      ),
+    ).toBeTruthy();
+    expect(screen.getByText("The saved history is incomplete.")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Send again" })).toBeNull();
+  } finally {
+    turns.set(sdk.id, saved);
+  }
+});
+
 test("sends the message of the newest turn again, if the turn failed", async () => {
   const user = userEvent.setup();
   open("/s/platform/agents");

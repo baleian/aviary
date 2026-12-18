@@ -46,6 +46,30 @@ func sessionShown(session store.Session, last *store.Turn) v1.Session {
 	return shown
 }
 
+func canAnswer(turn store.Turn) bool {
+	return turn.EndedAt == nil && turn.CancelRequestedAt == nil && turn.Failure == nil
+}
+
+func executionOf(turn store.Turn) string {
+	switch {
+	case turn.EndedAt == nil:
+		if turn.Quarantined {
+			return v1.ExecutionQuarantined
+		}
+		if !canAnswer(turn) {
+			return v1.ExecutionStopping
+		}
+	case turn.OutcomeUnknown:
+		return v1.ExecutionUnknown
+	case turn.State != store.TurnCompleted:
+		if turn.Granted {
+			return v1.ExecutionGranted
+		}
+		return v1.ExecutionNotGranted
+	}
+	return ""
+}
+
 // The public running state includes preparation.
 func turnShown(turn store.Turn) v1.Turn {
 	state := turn.State
@@ -53,7 +77,8 @@ func turnShown(turn store.Turn) v1.Turn {
 		state = store.TurnRunning
 	}
 	shown := v1.Turn{
-		ID: turn.ID.String(), Seq: turn.Seq, State: state, Waiting: turn.WaitingSince != nil && turn.EndedAt == nil,
+		ID: turn.ID.String(), Seq: turn.Seq, State: state, Waiting: turn.WaitingSince != nil && canAnswer(turn),
+		Execution: executionOf(turn), Incomplete: turn.RecordIncomplete,
 		CreatedAt: turn.CreatedAt, StartedAt: turn.StartedAt, EndedAt: turn.EndedAt,
 	}
 	if turn.StopReason != nil {
@@ -520,30 +545,19 @@ func (a *api) listTurns(w http.ResponseWriter, r *http.Request) error {
 	names := map[store.Person]string{}
 	shown := make([]v1.Turn, len(turns))
 	for i, turn := range turns {
-		shown[i] = turnShown(turn)
-		if shown[i].Message, err = addressedFiles(ctx, messages[turn.ID]); err != nil {
-			return err
-		}
-		shown[i].Items, shown[i].Incomplete = items[turn.ID], turn.RecordIncomplete
-		shown[i].ForgottenAt = turn.ForgottenAt
-		if turn.ForgottenAfter != nil {
-			shown[i].ForgottenAfter = *turn.ForgottenAfter
-		}
+		view := &turnView{turn: turn, items: items[turn.ID]}
 		if turn.RecordedAt == nil {
-			record, _, err := a.events.Record(ctx, turn.ID)
+			view.record, _, err = a.events.Record(ctx, turn.ID)
 			if err != nil {
 				return err
 			}
-			if shown[i].Items, err = record.Items(); err != nil {
+			if view.items, err = view.record.Items(); err != nil {
 				return err
 			}
-			if turn.EndedAt == nil {
-				for _, request := range waitingIn(record) {
-					if request.Surface != "" {
-						shown[i].Surfaces = append(shown[i].Surfaces, request.Surface)
-					}
-				}
-			}
+		}
+		shown[i] = view.shown()
+		if shown[i].Message, err = addressedFiles(ctx, messages[turn.ID]); err != nil {
+			return err
 		}
 		if shown[i].Sender, err = a.personShown(ctx, turn.Sender, names); err != nil {
 			return err
@@ -588,26 +602,23 @@ func (a *api) sessionEvents(w http.ResponseWriter, r *http.Request) error {
 	}
 	after := r.Header.Get("Last-Event-ID")
 	newest := map[string]told{}
-	for after == "" {
-		// The events that the log holds already, which a new client skips but
-		// for the newest context, sandbox and resources events.
-		held, err := a.events.ReadSession(ctx, session.ID, after, 0)
+	if after == events.Start {
+		last, held, err := a.events.SessionSnapshot(ctx, session.ID)
 		if err != nil {
 			return err
 		}
-		if len(held) == 0 {
-			break
-		}
+		after = last
 		for _, event := range held {
-			if name, shown := sessionEventShown(event); name == "context" || name == "sandbox" || name == "resources" {
-				data, err := json.Marshal(shown)
-				if err != nil {
-					return err
-				}
-				newest[name] = told{name: name, data: data}
+			name, shown := sessionEventShown(event)
+			if name == "" {
+				continue
 			}
+			data, err := json.Marshal(shown)
+			if err != nil {
+				return err
+			}
+			newest[name] = told{name: name, data: data}
 		}
-		after = held[len(held)-1].ID
 	}
 	if session, err = a.store.Session(ctx, session.ID); err != nil {
 		return err

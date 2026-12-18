@@ -43,6 +43,9 @@ type asked struct {
 // waitingIn returns the requests of the turn's record that wait for a
 // person's answer, oldest first.
 func waitingIn(record *turnrecord.Record) []turnrecord.Request {
+	if record == nil {
+		return nil
+	}
 	var waiting []turnrecord.Request
 	for _, request := range record.Requests() {
 		if request.Waiting() {

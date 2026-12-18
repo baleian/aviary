@@ -784,6 +784,9 @@ func turnFrom(row db.Turn) Turn {
 		ForgottenAt: row.ForgottenAt, ForgottenAfter: row.ForgottenAfter,
 	}
 	turn.OutcomeUnknown = row.OutcomeUnknown
+	turn.Granted = row.ExecutionID != nil || row.CopiedAfterGrant
+	turn.LastOutputSeq = uint64(row.LastOutputSeq)
+	turn.Quarantined = row.FailureReason != nil && row.ControlDeadline != nil && !time.Now().Before(*row.ControlDeadline)
 	if row.ExecutionID != nil {
 		turn.ExecutionID = *row.ExecutionID
 	}

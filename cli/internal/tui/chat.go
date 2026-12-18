@@ -848,7 +848,7 @@ func (s *chatScreen) send() tea.Cmd {
 	s.recalling = 0
 	sent := &turnBlock{said: text, issuer: s.env.me.Issuer, subject: s.env.me.Subject, state: sending, changed: true}
 	s.put(sent)
-	st := streamOf(s.sendingOf(text), s.ctx.Done())
+	st := streamOf(chat.Recover(s.ctx, s.remote, "", s.sendingOf(text)), s.ctx.Done())
 	st.sent, st.text = sent, text
 	s.sending = append(s.sending, st)
 	s.layout()
@@ -942,7 +942,8 @@ func (s *chatScreen) answer(i int) tea.Cmd {
 		return refused(err)
 	}
 	s.asking = nil
-	st := streamOf(s.remote.SendStreamingMessage(s.ctx, &a2a.SendMessageRequest{Message: message}), s.ctx.Done())
+	stream := s.remote.SendStreamingMessage(s.ctx, &a2a.SendMessageRequest{Message: message})
+	st := streamOf(chat.Recover(s.ctx, s.remote, message.TaskID, stream), s.ctx.Done())
 	st.task = q.turn.id
 	s.followed[st.task]++
 	s.layout()

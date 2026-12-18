@@ -571,3 +571,92 @@ test("sends the press of a button on a surface of a turn that ended, as the next
     text: expect.stringContaining("You pressed “Open Starter”"),
   });
 });
+
+test("an interrupted prompt is replaced by GetTask even if refreshing the session fails", async () => {
+  const start: Turn = {
+    id: "task",
+    seq: 1,
+    state: "running",
+    created_at: "2026-12-01T09:00:01Z",
+    message: { messageId: "m", role: "ROLE_USER", parts: [{ text: "Hi" }] },
+  };
+  const final: Turn = {
+    ...start,
+    state: "cancelled",
+    execution: "unknown",
+    incomplete: true,
+    items: [{ type: "message", text: "Saved reply" }],
+  };
+  const follow = vi.fn(async function* () {
+    yield { turn: start };
+    yield { event: { type: "message.delta", data: { text: "Partial" } } };
+    yield { event: { type: "approval.requested", data: { id: "1" } } };
+    throw new Error("stream lost");
+  });
+  const turn = vi.fn(async () => final);
+  const talk = new Talk({ follow, turn } as unknown as A2A, async () => {
+    throw new Error("offline");
+  });
+  await talk.follow("agent", "session", start.id);
+  expect(turn).toHaveBeenCalledTimes(1);
+  expect(follow).toHaveBeenCalledTimes(1);
+  expect(talk.turns("session")).toEqual([final]);
+});
+
+test("an accepted answer without a sender and a blocked question require no input", () => {
+  const message = {
+    messageId: "m",
+    role: "ROLE_USER" as const,
+    parts: [{ text: "Hi" }],
+  };
+  const start: Turn = {
+    id: "t",
+    seq: 1,
+    state: "running",
+    created_at: "2026-12-01T09:00:01Z",
+    message,
+    waiting: true,
+    items: [
+      { type: "approval", id: "1", answer: message },
+      { type: "approval", id: "2" },
+    ],
+  };
+  const at = start.created_at;
+  const closed = after(
+    start,
+    { type: "approval.resolved", data: { id: "2", outcome: "cancelled" } },
+    at,
+  );
+  expect(closed.waiting).toBe(false);
+  const stopped = after(
+    start,
+    {
+      type: "turn.status",
+      data: { state: "running", execution: "quarantined" },
+    },
+    at,
+  );
+  expect(stopped).toMatchObject({ execution: "quarantined", waiting: false });
+  expect(
+    after(
+      stopped,
+      { type: "approval.resolved", data: { id: "1", outcome: "selected" } },
+      at,
+    ).waiting,
+  ).toBe(false);
+  expect(
+    after(
+      stopped,
+      {
+        type: "turn.cancelled",
+        data: { execution: "unknown", incomplete: true },
+      },
+      at,
+    ),
+  ).toMatchObject({
+    state: "cancelled",
+    execution: "unknown",
+    incomplete: true,
+    waiting: false,
+  });
+});

@@ -592,7 +592,7 @@ func TestForkSession(t *testing.T) {
 	}
 	turns, err := st.Turns(ctx, fork.ID, math.MaxInt32, 10)
 	if err != nil || len(turns) != 1 || turns[0].ID == first.ID || turns[0].Seq != 1 || turns[0].State != st.turn(first.ID).State ||
-		turns[0].Sender != ada || turns[0].RecordedAt == nil || turns[0].ExecutionID != uuid.Nil || st.turn(first.ID).ExecutionID == uuid.Nil {
+		turns[0].Sender != ada || turns[0].RecordedAt == nil || !turns[0].Granted || turns[0].ExecutionID != uuid.Nil || st.turn(first.ID).ExecutionID == uuid.Nil {
 		t.Fatalf("turns of the fork = %+v, %v; want a copy of the turn", turns, err)
 	}
 	if copiedMessage, err := st.TurnMessage(ctx, turns[0].ID); err != nil ||

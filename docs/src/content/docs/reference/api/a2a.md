@@ -149,10 +149,15 @@ turn until it has ended or waits for a person:
 
 A stream ends after the task's last status: its end, or the status that
 asks for an [approval](#approvals) or for an answer on a
-[surface](#surfaces). A client that loses a stream reads the
-task again, or subscribes to it again. A caller of the
-[activity extension](../extensions/activity/v1.md) gets every event of the
-turn in the stream's events.
+[surface](#surfaces). After a stream breaks, use `GetTask` to replace the partial
+result. Subscribe again if the task is still working or submitted. If the
+task ends before the subscription opens, read it again with `GetTask`.
+Never resend a message or an answer to recover a stream.
+
+A task awaiting stop confirmation or in quarantine stays `TASK_STATE_WORKING`.
+Its status message explains the block. The [activity extension](../extensions/activity/v1.md)
+also reports `execution`. If the outcome is `unknown`, check whether external
+actions took effect before sending another request, even for a cancelled task.
 
 ## Approvals
 

@@ -314,31 +314,37 @@ func (s *Streams) WatchAnswers(ctx context.Context, answered func(turnID uuid.UU
 	s.log.Watch(ctx, answerChannel, answered)
 }
 
-// Last returns the last event of an ended turn. canceller is the name of who
-// cancelled a cancelled turn, if it has one.
-func Last(turn store.Turn, canceller string) (eventType string, data any) {
+// Final contains the fields of the terminal notice. The API adds the
+// public execution classification when projecting a saved turn.
+type Final struct {
+	StopReason *string            `json:"stop_reason,omitempty"`
+	Usage      *store.Usage       `json:"usage,omitempty"`
+	By         *turnrecord.Person `json:"by,omitempty"`
+	Reason     string             `json:"reason,omitempty"`
+	Message    string             `json:"message,omitempty"`
+	Data       json.RawMessage    `json:"data,omitempty"`
+	Failure    *store.Failure     `json:"failure,omitempty"`
+	Execution  string             `json:"execution,omitempty"`
+	Incomplete bool               `json:"incomplete,omitempty"`
+}
+
+// Last returns the last event of an ended turn.
+func Last(turn store.Turn, canceller string) (string, Final) {
+	data := Final{Incomplete: turn.RecordIncomplete}
 	switch turn.State {
 	case store.TurnCompleted:
-		return TurnCompleted, struct {
-			StopReason *string      `json:"stop_reason"`
-			Usage      *store.Usage `json:"usage,omitempty"`
-		}{turn.StopReason, turn.Usage}
+		data.StopReason, data.Usage = turn.StopReason, turn.Usage
+		return TurnCompleted, data
 	case store.TurnCancelled:
-		return TurnCancelled, struct {
-			By *turnrecord.Person `json:"by,omitempty"`
-		}{PersonOf(turn.CancelledBy, canceller)}
+		data.By, data.Failure = PersonOf(turn.CancelledBy, canceller), turn.Failure
+		return TurnCancelled, data
 	case store.TurnExpired:
-		return TurnExpired, struct{}{}
+		return TurnExpired, data
 	}
-	var failure store.Failure
-	if turn.Failure != nil {
-		failure = *turn.Failure
+	if f := turn.Failure; f != nil {
+		data.Reason, data.Message, data.Data = f.Reason, f.Message, f.Data
 	}
-	return TurnFailed, struct {
-		Reason  string          `json:"reason,omitempty"`
-		Message string          `json:"message,omitempty"`
-		Data    json.RawMessage `json:"data,omitempty"`
-	}{failure.Reason, failure.Message, failure.Data}
+	return TurnFailed, data
 }
 
 // IsLast reports whether an event of this type is the last of its turn.

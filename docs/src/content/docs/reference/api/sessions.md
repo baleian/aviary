@@ -103,7 +103,7 @@ first page.
 | `parent_session`, `root_session` | For a session that an agent opened over A2A: the session from which the agent called, and the first session of the chain, which a client opened. |
 | `forked_from` | For a [fork](#forks): the session that it was forked from, until that session's record is deleted. |
 | `snapshot_until` | For a session that has ended: until when the snapshot of its sandbox is kept, from which the session can be [forked](#forks). |
-| `last_turn` | The session's newest [turn](#turns), without `sender`, `message`, `items`, `incomplete` and what the agent forgot. |
+| `last_turn` | The session's newest [turn](#turns), without `sender`, `message`, `items` and what the agent forgot. |
 | `waiting_turn_id` | The ID of the turn that waits for an answer, if any. This can differ from `last_turn.id` when another message has joined the queue. |
 | `mcp_servers` | The [MCP servers](#mcp-servers) on for the session's next turns, each with its `id` and `name`. None once the session has ended. |
 | `usage` | The [usage](#turns) of the session's turns that have ended, summed, with `thought_tokens`, `cached_read_tokens` and `cached_write_tokens` once a turn reported them. |
@@ -255,17 +255,18 @@ one.
 | --- | --- |
 | `seq` | The turn's number in its session, from 1. |
 | `state` | `queued`, `running`, `completed`, `failed`, `cancelled`, or `expired`, for a turn that waited in the queue for too long. |
-| `waiting` | Whether the turn waits for a person's answer to a request of its harness. |
+| `execution` | For unsuccessful turns, `not_granted` means execution was never authorized, `granted` means it was authorized, and `unknown` means the outcome could not be confirmed. While the turn is still running, `stopping` means stop confirmation is pending and `quarantined` means the confirmation deadline passed. |
+| `waiting` | Whether the turn can take an answer from a person. An accepted answer awaiting confirmation, a stop request and quarantine do not require input. |
 | `surfaces` | Until the turn ends, the [surfaces](./a2a.md#surfaces) on which calls of the turn wait for a person's answer, by `id`. |
 | `created_at`, `started_at`, `ended_at` | When the message came, when the harness was ready for it, and when the turn ended. |
 | `stop_reason` | Why the harness ended the turn, such as `end_turn`. |
-| `failure` | Why a failed turn failed: a `reason`, as the [activity extension](../extensions/activity/v1.md#the-turn-of-a-task) lists them, a `message`, and the `data` that the harness gave with its error, if it gave any. |
+| `failure` | The cause of failure or the decision to stop. A `reason`, as the [activity extension](../extensions/activity/v1.md#the-turn-of-a-task) lists them, a `message`, and the `data` that the harness gave with its error, if it gave any. |
 | `usage` | The token usage that the harness reported: `total_tokens`, `input_tokens`, `output_tokens`, and `thought_tokens`, `cached_read_tokens` and `cached_write_tokens` if it gave them. Harnesses count differently. `total_tokens` is the harness's sum of all kinds, since some harnesses count cached tokens in `input_tokens` and others apart from it. |
 | `sender` | Where callers [sign in](../../operate/sign-in.md#sessions), who sent the turn's message: the `issuer` of its token, its `subject` there, and its `name`, as the claim that `auth.nameClaim` names had it in the sender's latest message, if it had one. |
 | `cancelled_by` | Where callers sign in, who cancelled a `cancelled` turn, as `sender` has it. A turn that stopped because its space was deleted has none. |
 | `message` | The A2A message that began the turn, as its sender sent it, with its parts in order. |
 | `items` | What the agent said and did in the turn, in the order in which each began, as the [activity extension](../extensions/activity/v1.md#the-turn-of-a-task) describes them: what it said and thought, its tool calls, its plan and the approval requests of its harness, with who answered each. |
-| `incomplete` | `true` if the event log lost the turn's events after the turn ended, before its record was kept: its `items` are missing. |
+| `incomplete` | `true` when the saved history has a gap. Any available `items` are kept. This field is independent of `execution`. |
 | `forgotten_at`, `forgotten_after` | When Aviary learned that the agent no longer [remembers](#what-the-agent-forgets) the turn, and, if the agent remembers a part of it, the `id` of the approval request up to which it does. |
 
 ### What the agent forgets

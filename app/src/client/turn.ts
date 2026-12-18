@@ -1,18 +1,67 @@
-import type { AnswerItem, Block, Item, SurfaceItem, Turn } from "./api.ts";
+import type {
+  Approval,
+  AnswerItem,
+  Block,
+  Item,
+  SurfaceItem,
+  Turn,
+} from "./api.ts";
 
 // An event of a turn, as the activity extension has it over A2A.
 export interface TurnEvent {
   type: string;
+  waiting?: boolean;
   data: Record<string, unknown>;
+}
+
+export function unanswered(item: Item): item is Approval {
+  return (
+    item.type === "approval" &&
+    item.waiting !== false &&
+    !item.outcome &&
+    !item.answer &&
+    !item.answered_by
+  );
+}
+
+export function blocked(turn: Turn): boolean {
+  return turn.execution === "stopping" || turn.execution === "quarantined";
 }
 
 // The turn after the event: a turn that runs is what its events have told
 // so far. at is when the event came. The events that tell nothing of what
 // a turn has here leave it as it is: such is the title that the harness
 // gives the conversation, which is the session's to take.
-export function after(turn: Turn, { type, data }: TurnEvent, at: string): Turn {
+export function after(
+  turn: Turn,
+  { type, data, waiting }: TurnEvent,
+  at: string,
+): Turn {
   const items = turn.items ?? [];
+  if (
+    [
+      "turn.status",
+      "turn.completed",
+      "turn.cancelled",
+      "turn.failed",
+      "turn.expired",
+    ].includes(type)
+  ) {
+    turn = {
+      ...turn,
+      execution: data.execution as Turn["execution"],
+      incomplete: data.incomplete === true,
+      failure: data.failure as Turn["failure"],
+    };
+  }
   switch (type) {
+    case "turn.status":
+      return {
+        ...turn,
+        state: data.state as Turn["state"],
+        waiting: false,
+        surfaces: [],
+      };
     case "turn.started":
       return { ...turn, state: "running", started_at: turn.started_at ?? at };
     case "turn.rewound":
@@ -80,8 +129,15 @@ export function after(turn: Turn, { type, data }: TurnEvent, at: string): Turn {
     case "approval.requested":
       return {
         ...turn,
-        waiting: true,
-        items: [...items, { ...data, type: "approval" } as Item],
+        waiting: waiting !== false && !blocked(turn),
+        items: [
+          ...items,
+          {
+            ...data,
+            ...(waiting === false && { waiting: false }),
+            type: "approval",
+          } as Item,
+        ],
       };
     case "approval.resolved": {
       // The request has its outcome. The turn waits on if another does.
@@ -94,8 +150,8 @@ export function after(turn: Turn, { type, data }: TurnEvent, at: string): Turn {
         ...turn,
         items: resolved,
         waiting:
-          (turn.surfaces?.length ?? 0) > 0 ||
-          resolved.some((item) => item.type === "approval" && !item.outcome),
+          !blocked(turn) &&
+          ((turn.surfaces?.length ?? 0) > 0 || resolved.some(unanswered)),
       };
     }
     case "surface.update": {
@@ -119,8 +175,11 @@ export function after(turn: Turn, { type, data }: TurnEvent, at: string): Turn {
       const id = String(data.id ?? "");
       return {
         ...turn,
-        waiting: true,
-        surfaces: [...(turn.surfaces ?? []), id],
+        waiting: waiting !== false && !blocked(turn),
+        surfaces:
+          waiting === false || blocked(turn)
+            ? turn.surfaces
+            : [...(turn.surfaces ?? []), id],
         items: items.map((item) =>
           item.type === "surface" && item.id === id
             ? { ...item, asked: true }
@@ -174,8 +233,7 @@ export function after(turn: Turn, { type, data }: TurnEvent, at: string): Turn {
         items: shown,
         surfaces,
         waiting:
-          surfaces.length > 0 ||
-          shown.some((item) => item.type === "approval" && !item.outcome),
+          !blocked(turn) && (surfaces.length > 0 || shown.some(unanswered)),
       };
     }
     case "turn.completed":

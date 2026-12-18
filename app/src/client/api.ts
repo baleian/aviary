@@ -272,6 +272,8 @@ export interface TurnState {
   seq: number;
   state:
     "queued" | "running" | "completed" | "failed" | "cancelled" | "expired";
+  execution?:
+    "not_granted" | "granted" | "unknown" | "stopping" | "quarantined";
   // Whether the turn waits for a person's answer.
   waiting?: boolean;
   // The surfaces on which the agent waits for a person's answer, by ID.
@@ -291,7 +293,7 @@ export interface Turn extends TurnState {
   cancelled_by?: Person;
   message: Message;
   items?: Item[];
-  // Whether the turn's items were lost.
+  // Whether the saved history has a gap.
   incomplete?: boolean;
   // When the server learned that the agent remembers the turn no longer,
   // as when its sandbox was lost: all of it, or what came after the
@@ -450,6 +452,8 @@ export interface Approval {
   id: string;
   tool_call?: Omit<ToolCall, "type">;
   options?: ApprovalOption[];
+  waiting?: boolean;
+  answer?: Message;
   answered_by?: Person;
   outcome?: "selected" | "cancelled";
   // The option that was chosen.

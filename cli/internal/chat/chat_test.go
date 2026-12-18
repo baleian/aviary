@@ -328,3 +328,48 @@ func TestRecalling(t *testing.T) {
 		t.Errorf("notes =\n%s\nwant\n%s", notes.String(), want)
 	}
 }
+
+type lostStream struct {
+	Remote
+	sends, gets, subscriptions int
+}
+
+func (s *lostStream) SendStreamingMessage(context.Context, *a2a.SendMessageRequest) iter.Seq2[a2a.Event, error] {
+	s.sends++
+	return func(yield func(a2a.Event, error) bool) {
+		task := &a2a.Task{ID: "t", ContextID: "s", Status: a2a.TaskStatus{State: a2a.TaskStateWorking}}
+		if yield(task, nil) && yield(a2a.NewArtifactEvent(task, a2a.NewTextPart("Hi")), nil) {
+			yield(nil, errors.New("stream lost"))
+		}
+	}
+}
+
+func (s *lostStream) GetTask(context.Context, *a2a.GetTaskRequest) (*a2a.Task, error) {
+	s.gets++
+	task := &a2a.Task{ID: "t", ContextID: "s", Status: a2a.TaskStatus{State: a2a.TaskStateWorking}}
+	text := "Hi"
+	if s.gets > 1 {
+		task.Status.State = a2a.TaskStateCanceled
+		task.Status.Message = a2a.NewMessageForTask(a2a.MessageRoleAgent, task, a2a.NewTextPart(v1.ExecutionNotice(v1.ExecutionUnknown)))
+		text += " there"
+	}
+	task.Artifacts = []*a2a.Artifact{a2a.NewArtifactEvent(task, a2a.NewTextPart(text)).Artifact}
+	return task, nil
+}
+
+func (s *lostStream) SubscribeToTask(context.Context, *a2a.SubscribeToTaskRequest) iter.Seq2[a2a.Event, error] {
+	s.subscriptions++
+	return func(yield func(a2a.Event, error) bool) { yield(nil, errors.New("task ended")) }
+}
+
+func TestRecoverConversation(t *testing.T) {
+	remote := &lostStream{}
+	out, notes := new(bytes.Buffer), new(bytes.Buffer)
+	c := Conversation{Remote: remote, Out: out, Notes: notes}
+	if err := c.Say(t.Context(), "hi"); err != nil {
+		t.Fatal(err)
+	}
+	if remote.sends != 1 || remote.gets != 2 || remote.subscriptions != 1 || out.String() != "Hi there\n" || !strings.Contains(notes.String(), "Outcome unknown") {
+		t.Fatal(remote, out, notes)
+	}
+}

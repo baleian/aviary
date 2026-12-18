@@ -24,7 +24,8 @@ func (lostAnnouncement) Announce(context.Context, string, uuid.UUID) error {
 	return errors.New("announcement lost")
 }
 
-func TestRecordedAnswer(t *testing.T) {
+func newRecordedTurn(t *testing.T) (context.Context, *store.Store, store.Turn, store.TurnCheckpoint) {
+	t.Helper()
 	ctx := t.Context()
 	st := storetest.Open(t, storetest.New(t))
 	provider, err := st.CreateProvider(ctx, store.Provider{Name: "provider", URL: "https://api.example.com/v1"})
@@ -60,6 +61,16 @@ func TestRecordedAnswer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	turn, err = st.Turn(ctx, turn.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ctx, st, turn, cp
+}
+
+func TestRecordedAnswer(t *testing.T) {
+	ctx, st, turn, cp := newRecordedTurn(t)
+	writer := cp.WriterID
 	record := turnrecord.New()
 	var seq uint64
 	push := func(kind, body string) {
@@ -86,9 +97,9 @@ func TestRecordedAnswer(t *testing.T) {
 	push("approval.requested", `{"id":"2","options":[{"id":"once"}]}`)
 	push("surface.update", `{"id":"form","message":{}}`)
 	push("surface.waiting", `{"id":"form","request":"3"}`)
-	log := lostAnnouncement{memory.New()}
+	log := &observedLog{Log: lostAnnouncement{memory.New()}}
 	h := a2aHandler{&api{store: st, events: events.New(log, time.Hour)}}
-	task := &a2a.Task{ID: a2a.TaskID(turn.ID.String()), ContextID: session.ID.String()}
+	task := &a2a.Task{ID: a2a.TaskID(turn.ID.String()), ContextID: turn.SessionID.String()}
 	send := func(message *a2a.Message) error {
 		t.Helper()
 		_, again, err := h.answerRecorded(ctx, message)
@@ -115,9 +126,20 @@ func TestRecordedAnswer(t *testing.T) {
 	}
 	chosen := a2a.NewMessageForTask(a2a.MessageRoleUser, task, part)
 	chosen.Extensions = []string{structuredinput.URI}
-	if err := send(chosen); err != nil {
+	// Acceptance can race the stream read without changing its tail.
+	log.tail = func() {
+		if err := send(chosen); err != nil {
+			t.Fatal(err)
+		}
+	}
+	view, err := h.readTurn(ctx, turn.ID)
+	if err != nil {
 		t.Fatal(err)
 	}
+	if waiting := waitingIn(view.record); len(waiting) != 2 || waiting[0].ID != "1" || waiting[1].ID != "3" || len(view.shown().Surfaces) != 1 {
+		t.Fatal(waiting)
+	}
+	log.tail = nil
 	if err := send(chosen); err != nil {
 		t.Fatal(err)
 	}

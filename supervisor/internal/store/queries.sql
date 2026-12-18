@@ -449,7 +449,8 @@ with live as (
 ), received as (
     select s.agent_id, count(*) as requests, count(distinct t.session_id) as distinct_sessions,
            count(*) filter (where t.state = 'failed') as failed_requests,
-           count(*) filter (where t.waiting_since is not null and t.ended_at is null) as waiting_requests,
+           count(*) filter (where t.waiting_since is not null and t.ended_at is null
+                            and t.cancel_requested_at is null and t.failure_reason is null) as waiting_requests,
            count(t.total_tokens) filter (where t.ended_at is not null) as reported,
            sum(t.total_tokens) filter (where t.ended_at is not null) as tokens,
            sum(t.input_tokens) filter (where t.ended_at is not null and t.total_tokens is not null) as inputs,
@@ -590,13 +591,14 @@ insert into turns (id, session_id, seq, state, created_at, dispatched_at, starte
                    waiting_since, waited, stop_reason, failure_reason, failure_message, failure_data,
                    total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens,
                    sender_issuer, sender_subject, cancelled_by_issuer, cancelled_by_subject,
-                   recorded_at, record_incomplete, outcome_unknown, forgotten_at, forgotten_after)
+                   recorded_at, record_incomplete, outcome_unknown, copied_after_grant, forgotten_at, forgotten_after)
 select copied.id, @session_id::uuid, turns.seq, turns.state, turns.created_at, turns.dispatched_at, turns.started_at,
        turns.cancel_requested_at, turns.ended_at, turns.waiting_since, turns.waited, turns.stop_reason,
        turns.failure_reason, turns.failure_message, turns.failure_data, turns.total_tokens, turns.input_tokens,
        turns.output_tokens, turns.thought_tokens, turns.cached_read_tokens, turns.cached_write_tokens,
        turns.sender_issuer, turns.sender_subject, turns.cancelled_by_issuer, turns.cancelled_by_subject,
-       turns.recorded_at, turns.record_incomplete, turns.outcome_unknown, turns.forgotten_at, turns.forgotten_after
+       turns.recorded_at, turns.record_incomplete, turns.outcome_unknown,
+       turns.execution_id is not null or turns.copied_after_grant, turns.forgotten_at, turns.forgotten_after
 from unnest(@from_ids::uuid[]) with ordinality as source(id, n)
 join unnest(@to_ids::uuid[]) with ordinality as copied(id, n) on copied.n = source.n
 join turns on turns.id = source.id
@@ -954,7 +956,8 @@ from unnest(@session_ids::uuid[]) as listed(session_id)
 cross join lateral (select * from turns where turns.session_id = listed.session_id
                     order by turns.seq desc limit 1) as turns
 left join turns waiting on waiting.session_id = listed.session_id and waiting.ended_at is null
-    and waiting.state <> 'queued' and waiting.waiting_since is not null;
+    and waiting.state <> 'queued' and waiting.waiting_since is not null
+    and waiting.cancel_requested_at is null and waiting.failure_reason is null;
 
 -- name: GetTurnHarness :one
 select agents.harness

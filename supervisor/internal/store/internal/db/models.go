@@ -153,6 +153,7 @@ type Turn struct {
 	WriterID           *uuid.UUID
 	RecordRevision     int64
 	ExecutionID        *uuid.UUID
+	CopiedAfterGrant   bool
 	OutcomeUnknown     bool
 	ControlDeadline    *time.Time
 	StopControlSeq     *int64

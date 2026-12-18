@@ -314,6 +314,11 @@ func (s Session) RootID() uuid.UUID {
 type Turn struct {
 	// ExecutionID identifies the granted reservation. Copies never inherit it.
 	ExecutionID uuid.UUID
+	// Granted includes grants of the original turn in a fork.
+	Granted bool
+	// Quarantined is true after the deadline to confirm a stop.
+	Quarantined   bool
+	LastOutputSeq uint64
 	// OutcomeUnknown warns of possible external effects, even on cancellation.
 	OutcomeUnknown bool
 	ID             uuid.UUID
@@ -339,8 +344,7 @@ type Turn struct {
 	// stop, where callers sign in. It is zero if no one did.
 	CancelledBy Person
 	// RecordedAt is when the items of the ended turn were written, and
-	// RecordIncomplete reports whether the event log had lost the turn's
-	// events by then, so that its items are missing.
+	// RecordIncomplete reports a gap in the saved history.
 	RecordedAt       *time.Time
 	RecordIncomplete bool
 	// ForgottenAt is when the Supervisor learned that the agent no longer

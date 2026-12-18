@@ -547,6 +547,33 @@ const (
 	TurnExpired   = "expired"
 )
 
+// Execution describes a stop or an unsuccessful outcome. A grant permits
+// the runner to act, but does not prove which external actions took effect.
+const (
+	ExecutionNotGranted  = "not_granted"
+	ExecutionGranted     = "granted"
+	ExecutionUnknown     = "unknown"
+	ExecutionStopping    = "stopping"
+	ExecutionQuarantined = "quarantined"
+)
+
+// ExecutionNotice describes what is known independently of the public task state.
+func ExecutionNotice(execution string) string {
+	switch execution {
+	case ExecutionNotGranted:
+		return "The request ended before execution."
+	case ExecutionGranted:
+		return "The request ended after execution was authorized."
+	case ExecutionUnknown:
+		return "Outcome unknown. Check whether external actions took effect before sending another request."
+	case ExecutionStopping:
+		return "Waiting for confirmation that execution stopped."
+	case ExecutionQuarantined:
+		return "Session quarantined. Execution may still be running."
+	}
+	return ""
+}
+
 // Turn is how a message to a session, and the work that the agent does in
 // reply, runs. It is the task of the A2A protocol with the same ID. Only the
 // list of a session's turns has Sender, Message, Items, Incomplete and what
@@ -556,7 +583,8 @@ type Turn struct {
 	// Seq is the turn's number in its session, from 1.
 	Seq int `json:"seq"`
 	// State is one of the turn states.
-	State string `json:"state"`
+	State     string `json:"state"`
+	Execution string `json:"execution,omitempty"`
 	// Waiting reports whether the turn waits for a person's answer to an
 	// approval request of its harness, or on a surface.
 	Waiting bool `json:"waiting,omitempty"`
@@ -571,7 +599,7 @@ type Turn struct {
 	// StopReason is why the harness ended a completed turn, such as
 	// "end_turn".
 	StopReason string `json:"stop_reason,omitempty"`
-	// Failure is why a failed turn failed.
+	// Failure explains a failure or the decision to stop a turn.
 	Failure *Failure `json:"failure,omitempty"`
 	// Usage is the token usage that the harness reported.
 	Usage *Usage `json:"usage,omitempty"`
@@ -588,8 +616,7 @@ type Turn struct {
 	// which each began: what the turn's events amount to, as the activity
 	// extension of A2A describes them.
 	Items []json.RawMessage `json:"items,omitempty"`
-	// Incomplete reports that the turn's events were lost before its record
-	// was kept, so that its items are missing.
+	// Incomplete reports a gap in the saved history. Items can be partial.
 	Incomplete bool `json:"incomplete,omitempty"`
 	// ForgottenAt is when the Supervisor learned that the agent no longer
 	// remembers the turn, as after the session's sandbox went back to an

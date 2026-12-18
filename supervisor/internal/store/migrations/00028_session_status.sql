@@ -49,7 +49,8 @@ create trigger sessions_status after insert or update of active_at, ended_at on 
 -- +goose StatementBegin
 create function aviary_turn_status() returns trigger language plpgsql as $$
 declare
-    waiting boolean := new.waiting_since is not null and new.ended_at is null;
+    waiting boolean := new.waiting_since is not null and new.ended_at is null
+        and new.cancel_requested_at is null and new.failure_reason is null;
 begin
     update session_status
     set seq = greatest(seq, new.seq),
@@ -62,7 +63,7 @@ end
 $$;
 -- +goose StatementEnd
 
-create trigger turns_status after insert or update of state, waiting_since, ended_at on turns
+create trigger turns_status after insert or update of state, waiting_since, ended_at, cancel_requested_at, failure_reason on turns
     for each row execute function aviary_turn_status();
 
 insert into session_status (session_id, agent_id, owner_issuer, owner_subject, active_at, seq, state, waiting_seq)
@@ -70,6 +71,7 @@ select s.id, s.agent_id, s.owner_issuer, s.owner_subject, s.active_at, coalesce(
 from sessions s
 left join lateral (select seq, state from turns where session_id = s.id order by seq desc limit 1) last_turn on true
 left join turns waiting on waiting.session_id = s.id and waiting.ended_at is null and waiting.waiting_since is not null
+    and waiting.cancel_requested_at is null and waiting.failure_reason is null
 where s.ended_at is null;
 
 create index session_status_active on session_status (agent_id, status, active_at, session_id);

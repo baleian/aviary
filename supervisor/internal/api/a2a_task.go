@@ -6,11 +6,13 @@ import (
 	"encoding/json"
 	"path"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/a2aproject/a2a-go/v2/a2a"
 	"github.com/google/uuid"
 
+	v1 "aviary/api/v1"
 	"aviary/supervisor/internal/store"
 	"aviary/supervisor/internal/turnrecord"
 )
@@ -31,16 +33,7 @@ func (h a2aHandler) task(ctx context.Context, turn store.Turn, artifacts bool, h
 	if err != nil {
 		return nil, err
 	}
-	message, err := h.messageOf(ctx, turn, history)
-	if err != nil {
-		return nil, err
-	}
-	names, err := h.namesOf(ctx, turn)
-	if err != nil {
-		return nil, err
-	}
-	task, err := taskOf(ctx, turn, names, items, record, message, artifacts)
-	return trimmed(task, history), err
+	return h.taskView(ctx, &turnView{turn: turn, items: items, record: record}, artifacts, history)
 }
 
 // named are the names of the people whom the record of a turn names: its
@@ -122,7 +115,7 @@ func itemsOf(ctx context.Context, st *store.Store, turn store.Turn, record *turn
 func taskOf(ctx context.Context, turn store.Turn, names named, items []json.RawMessage, record *turnrecord.Record, message json.RawMessage, artifacts bool) (*a2a.Task, error) {
 	task := &a2a.Task{ID: a2a.TaskID(turn.ID.String()), ContextID: turn.SessionID.String()}
 	var waiting *asked
-	if requests := waitingIn(record); turn.EndedAt == nil && len(requests) > 0 {
+	if requests := waitingIn(record); canAnswer(turn) && len(requests) > 0 {
 		var err error
 		if waiting, err = askingFor(requests[0], waitedSince(turn)); err != nil {
 			return nil, err
@@ -275,26 +268,28 @@ func statusEvent(turn store.Turn, task *a2a.Task, waiting *asked) *a2a.TaskStatu
 // the turn has been in that state. A turn that did not complete says why,
 // and one that waits for the answer to an approval request asks for it.
 func statusOf(turn store.Turn, task *a2a.Task, waiting *asked) a2a.TaskStatus {
-	if waiting != nil && turn.EndedAt == nil {
+	if waiting != nil && canAnswer(turn) {
 		return waiting.status(turn, task)
 	}
 	at := since(turn)
 	status := a2a.TaskStatus{State: stateOf(turn), Timestamp: &at}
 	var why string
-	switch turn.State {
-	case store.TurnExpired:
-		why = "the task waited in the queue for too long"
-	case store.TurnFailed:
-		if turn.Failure != nil {
-			if why = turn.Failure.Message; why == "" {
-				why = turn.Failure.Reason
-			}
+	if turn.Failure != nil {
+		if why = turn.Failure.Message; why == "" {
+			why = turn.Failure.Reason
 		}
+	} else if turn.State == store.TurnExpired {
+		why = "the task waited in the queue for too long"
+	}
+	notice := v1.ExecutionNotice(executionOf(turn))
+	why = strings.TrimSpace(notice + " " + why)
+	if turn.RecordIncomplete {
+		why = strings.TrimSpace(why + " The saved history is incomplete.")
 	}
 	if why != "" {
 		status.Message = a2a.NewMessageForTask(a2a.MessageRoleAgent, task, a2a.NewTextPart(why))
 		// The same status has the same message, however often it is read.
-		status.Message.ID = uuid.NewSHA1(turn.ID, []byte(status.State)).String()
+		status.Message.ID = uuid.NewSHA1(turn.ID, []byte(string(status.State)+executionOf(turn))).String()
 	}
 	return status
 }

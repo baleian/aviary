@@ -26,6 +26,7 @@ type item struct {
 	Input    json.RawMessage `json:"input"`
 	Content  []content       `json:"content"`
 	Output   json.RawMessage `json:"output"`
+	Answer   json.RawMessage `json:"answer"`
 	Outcome  string          `json:"outcome"`
 	OptionID string          `json:"option_id"`
 	// AnsweredBy is who answered an approval, where callers sign in.
@@ -88,7 +89,10 @@ type turnBlock struct {
 	items  []item
 	state  string
 	// why is why the turn failed.
-	why string
+	why        string
+	execution  string
+	incomplete bool
+	waiting    bool
 	// cancelledBy is the name of who cancelled the turn, if known.
 	cancelledBy string
 	// created, started and ended are when the turn was queued, began and
@@ -111,7 +115,7 @@ type turnBlock struct {
 
 // blockOf returns the turn as a transcript shows it.
 func blockOf(turn v1.Turn) *turnBlock {
-	b := &turnBlock{id: turn.ID, seq: turn.Seq, state: turn.State, changed: true}
+	b := &turnBlock{id: turn.ID, seq: turn.Seq, state: turn.State, execution: turn.Execution, incomplete: turn.Incomplete, waiting: turn.Waiting, changed: true}
 	if turn.Sender != nil {
 		b.sender, b.issuer, b.subject = turn.Sender.Name, turn.Sender.Issuer, turn.Sender.Subject
 	}
@@ -282,7 +286,11 @@ func (b *turnBlock) render(v view) string {
 					answer = option.Name
 				}
 			}
-			if answer == "" && v.reader != "" {
+			if answer == "" && (it.Answer != nil || it.AnsweredBy != nil) {
+				answer = "answer received"
+			} else if answer == "" && (!b.waiting || b.execution != "" || ended(b.state)) {
+				answer = "closed"
+			} else if answer == "" && v.reader != "" {
 				answer = "waits for " + v.reader + " answer"
 			} else if answer == "" {
 				answer = "waits for an answer"
@@ -311,6 +319,15 @@ func (b *turnBlock) render(v view) string {
 		lines = append(lines, "  "+errorStyle.Render(cut("✗ failed: "+b.why, width-2))+mutedStyle.Render(b.tookAfter()))
 	case v1.TurnExpired:
 		lines = append(lines, "  "+mutedStyle.Render("expired in the queue"+b.tookAfter()))
+	}
+	if notice := v1.ExecutionNotice(b.execution); notice != "" {
+		if b.state != v1.TurnFailed && b.why != "" {
+			notice += " " + b.why
+		}
+		lines = append(lines, warnStyle.Width(width-2).Render("⚠ "+notice))
+	}
+	if b.incomplete {
+		lines = append(lines, warnStyle.Render("⚠ The saved history is incomplete."))
 	}
 	if b.forgotten != "" {
 		lines = append(lines, "  "+warnStyle.Render("⚠ "+b.forgotten))

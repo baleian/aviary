@@ -27,7 +27,7 @@ export class Talk {
   // The messages on their way to each session, until the server has told
   // their turns, and the turns that are followed.
   readonly #sending = new Map<string, Set<Promise<unknown>>>();
-  readonly #followed = new Set<string>();
+  readonly #followed = new Map<string, symbol>();
 
   // read reads again what the server has of a session: it is called when
   // the server has taken a message to the session, and awaited when a turn
@@ -83,7 +83,7 @@ export class Talk {
         throw new Error("The agent told no turn for the message.");
       }
       this.#put(session, sent, first.value.turn);
-      this.#followed.add(first.value.turn.id);
+      this.#followed.set(first.value.turn.id, Symbol());
       return first.value.turn.id;
     })();
     const sending = this.#sending.get(session) ?? new Set();
@@ -111,7 +111,6 @@ export class Talk {
     }
     const { turn, session } = first.value;
     this.#put(session, turn.id, turn);
-    this.#followed.add(turn.id);
     void this.#read(session).catch(() => {});
     void this.#watch(agent, session, turn.id, stream);
     return session;
@@ -124,7 +123,6 @@ export class Talk {
     // The turn may be that of a message that is on its way.
     await Promise.allSettled(this.#sending.get(session) ?? []);
     if (this.#followed.has(turn)) return;
-    this.#followed.add(turn);
     await this.#watch(agent, session, turn);
   }
 
@@ -144,7 +142,6 @@ export class Talk {
       throw new Error("The agent told no turn for the answer.");
     }
     // A turn that waits has no stream, so none follows it but this one.
-    this.#followed.add(turn);
     this.#put(session, turn, first.value.turn);
     void this.#watch(agent, session, turn, stream);
   }
@@ -170,7 +167,6 @@ export class Talk {
       throw new Error("The agent told no turn for the answer.");
     }
     // A turn that waits has no stream, so none follows it but this one.
-    this.#followed.add(turn);
     this.#put(session, turn, first.value.turn);
     void this.#watch(agent, session, turn, stream);
   }
@@ -192,9 +188,16 @@ export class Talk {
     id: string,
     stream?: AsyncGenerator<Told>,
   ) {
-    for (let failed = 0; failed < tries;) {
+    // Answering can start a new stream while the old one is reading back
+    // the session. Only the current stream may replace or drop its turn.
+    const token = Symbol();
+    this.#followed.set(id, token);
+    const current = () => this.#followed.get(id) === token;
+    for (let failed = 0; failed < tries && current();) {
+      let lost = false;
       try {
         for await (const told of stream ?? this.#a2a.follow(agent, id)) {
+          if (!current()) return;
           const turn = this.#turn(session, id);
           if ("turn" in told) this.#put(session, id, told.turn);
           else if (told.event.type === "session.update") {
@@ -208,21 +211,31 @@ export class Talk {
           }
         }
       } catch {
-        // The stream was lost, or the server gave none.
+        lost = true;
       }
+      if (!current()) return;
       stream = undefined;
-      if (this.#over(session, id)) break;
+      if (!lost && this.#over(session, id)) break;
       // The stream is over, and not the turn, for all that it told: the
       // server is asked how the turn is, and for another stream in a while.
       const turn = await this.#a2a.turn(agent, id).catch(() => undefined);
-      if (turn) this.#put(session, id, turn);
-      if (this.#over(session, id)) break;
+      if (!current()) return;
+      if (turn) {
+        this.#put(session, id, turn);
+        if (this.#over(session, id)) break;
+      }
       failed = turn ? 0 : failed + 1;
       await wait(again.ms * Math.min(2 ** failed, 30));
     }
-    await this.#read(session).catch(() => {});
-    this.#put(session, id, null);
+    if (!current()) return;
+    const refreshed = await this.#read(session).then(
+      () => true,
+      () => false,
+    );
+    if (!current()) return;
     this.#followed.delete(id);
+    const last = this.#turn(session, id);
+    if (refreshed || !last || !ended(last)) this.#put(session, id, null);
   }
 
   #turn(session: string, id: string): Turn | undefined {

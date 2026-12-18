@@ -377,7 +377,8 @@ function turnOf(
     turn: {
       ...turn,
       // The record lists the requests that wait for a person.
-      ...((approvals?.length || turn.surfaces?.length) && { waiting: true }),
+      ...(!turn.execution &&
+        (approvals?.length || turn.surfaces?.length) && { waiting: true }),
       message: sent ?? {
         messageId: began?.messageId ?? "",
         role: "ROLE_USER",
