@@ -609,8 +609,8 @@ type IdleSandbox struct {
 
 // IdleSandboxes returns up to limit sessions whose sandboxes are recorded
 // awake and that have no unfinished turn, the longest idle first. A session
-// whose running turn waits for a person is idle too, since the turn began to
-// wait, unless the turn is asked to stop: also with turns queued behind it.
+// waiting only for a person is idle too, even with turns queued behind it.
+// A pending answer, replay or stop still needs the sandbox.
 // A sandbox that UseSandbox records in use is not idle until its use ends.
 func (s *Store) IdleSandboxes(ctx context.Context, limit int) ([]IdleSandbox, error) {
 	rows, err := s.queries.IdleSandboxes(ctx, int32(limit))

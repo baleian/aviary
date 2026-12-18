@@ -419,7 +419,7 @@ func (d *Driver) sweep(ctx context.Context) {
 		if turn.Cancelling > 0 {
 			d.tell(turn.ID, func(f *follower) chan struct{} { return f.stop })
 		}
-		if turn.Waiting {
+		if turn.CheckInput {
 			d.tell(turn.ID, func(f *follower) chan struct{} { return f.answers })
 		}
 	}

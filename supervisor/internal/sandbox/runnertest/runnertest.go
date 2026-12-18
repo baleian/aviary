@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -156,6 +157,7 @@ type Turn struct {
 	mu          sync.Mutex
 	events      []event
 	ended       bool
+	waiting     []string
 	// stops counts the cancellations, answers holds the request and the
 	// option of each answer, and replies the request and the body of each
 	// answer on a surface. seenStops, seenAnswers and seenReplies count those
@@ -350,6 +352,21 @@ func (t *Turn) Tell(name string, data any) {
 		return
 	}
 	t.events = append(t.events, event{name, encoded})
+	switch name {
+	case "approval.requested", "approval.resolved", "surface.waiting", "surface.answered", "surface.cancelled":
+		var q struct{ ID, Request string }
+		if json.Unmarshal(encoded, &q) == nil {
+			id := q.ID
+			if strings.HasPrefix(name, "surface.") {
+				id = q.Request
+			}
+			if name == "approval.requested" || name == "surface.waiting" {
+				t.waiting = append(t.waiting, id)
+			} else if i := slices.Index(t.waiting, id); i >= 0 {
+				t.waiting = slices.Delete(t.waiting, i, i+1)
+			}
+		}
+	}
 	t.ended = name == "finished" || name == "failed"
 	t.change()
 }
@@ -377,6 +394,13 @@ func (t *Turn) Stopped(tb testing.TB) {
 			tb.Fatalf("turn %s was not cancelled", t.ID)
 		}
 	}
+}
+
+// AnswerCount counts both approval and surface commands, including retries.
+func (t *Turn) AnswerCount() int {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return len(t.answers) + len(t.replies)
 }
 
 // Answered waits for the next answer to an approval request of the turn, and

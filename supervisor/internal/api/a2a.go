@@ -278,6 +278,19 @@ func takes(message *a2a.Message) error {
 	return a2a.NewError(a2a.ErrInvalidParams, "message has no content")
 }
 
+func (h a2aHandler) answerTurn(ctx context.Context, message *a2a.Message) (store.Turn, error) {
+	turn, err := h.turnToAct(ctx, message.TaskID)
+	switch {
+	case err != nil:
+		return store.Turn{}, err
+	case message.ContextID != "" && message.ContextID != turn.SessionID.String():
+		return store.Turn{}, a2a.NewError(a2a.ErrInvalidParams, "message.contextId is not the context of the task")
+	case turn.EndedAt != nil:
+		return store.Turn{}, errTaskEnded
+	}
+	return turn, nil
+}
+
 // answer takes the message as the answer to a request for which the turn of
 // the message's task waits, and returns the turn: to the request that the
 // message names, or else to the oldest. The request is an approval request,
@@ -285,80 +298,33 @@ func takes(message *a2a.Message) error {
 // does not answer the request, answer also returns the status that asks
 // again.
 func (h a2aHandler) answer(ctx context.Context, message *a2a.Message) (store.Turn, *a2a.TaskStatus, error) {
-	turn, err := h.turnToAct(ctx, message.TaskID)
-	switch {
-	case err != nil:
+	turn, err := h.answerTurn(ctx, message)
+	if err != nil {
 		return store.Turn{}, nil, err
-	case message.ContextID != "" && message.ContextID != turn.SessionID.String():
-		return store.Turn{}, nil, a2a.NewError(a2a.ErrInvalidParams, "message.contextId is not the context of the task")
-	case turn.EndedAt != nil:
-		return store.Turn{}, nil, errTaskEnded
 	}
 	record, _, err := h.events.Record(ctx, turn.ID)
 	if err != nil {
 		return store.Turn{}, nil, err
 	}
-	waiting, err := addressed(turn, record, message)
-	switch {
-	case err != nil:
-		return store.Turn{}, nil, err
-	case waiting == nil:
-		return store.Turn{}, nil, a2a.NewError(a2a.ErrUnsupportedOperation, "the task waits for no answer")
+	requests := waitingIn(record)
+	target := addressed(requests, message)
+	if target == nil && len(requests) != 0 {
+		// The log-backed protocol lets the oldest request ask again.
+		target = &requests[0]
 	}
-	task := &a2a.Task{ID: a2a.TaskID(turn.ID.String()), ContextID: turn.SessionID.String()}
-	by := events.PersonOf(personOf(ctx), h.nameOf(ctx))
-	if waiting.surface != "" {
-		reply, again, err := waiting.heard(task, message)
-		if err != nil || again != nil {
-			return turn, again, err
-		}
-		sent, err := sentOf(message)
-		if err != nil {
-			return store.Turn{}, nil, err
-		}
-		return turn, nil, h.events.Reply(ctx, turn.ID, waiting.ID, reply, sent, by)
-	}
-	option, again, err := waiting.chosen(ctx, task, message)
+	answer, again, err := answerFor(ctx, turn, target, message)
 	if err != nil || again != nil {
 		return turn, again, err
 	}
-	sent, err := sentOf(message)
+	answer.Message, err = sentOf(message)
 	if err != nil {
 		return store.Turn{}, nil, err
 	}
-	if err := h.events.Answer(ctx, turn.ID, waiting.ID, option, sent, by); err != nil {
-		return store.Turn{}, nil, err
+	answer.By = events.PersonOf(personOf(ctx), h.nameOf(ctx))
+	if target.Surface != "" {
+		return turn, nil, h.events.Reply(ctx, turn.ID, target.ID, answer.Reply, answer.Message, answer.By)
 	}
-	return turn, nil, nil
-}
-
-// addressed returns the request that the message answers, of those that
-// wait: the one with the ID of the message's structured input, or the call
-// that waits on the surface of the message's A2UI action, or else the
-// oldest. A message that names a request which does not wait is for the
-// oldest, which refuses it. addressed returns nil if no request waits.
-func addressed(turn store.Turn, record *turnrecord.Record, message *a2a.Message) (*asked, error) {
-	requests := waitingIn(record)
-	for _, part := range message.Parts {
-		input, tagged := structuredinput.GetPartMetadata(part)
-		if !tagged || input.Type != structuredinput.PartTypeStructuredInput || input.ID == "" {
-			continue
-		}
-		if at := slices.IndexFunc(requests, func(request turnrecord.Request) bool { return request.ID == input.ID }); at >= 0 {
-			return askingFor(requests[at], waitedSince(turn))
-		}
-		break
-	}
-	for _, action := range actionsIn(message) {
-		surface, _ := action["surfaceId"].(string)
-		if at := slices.IndexFunc(requests, func(request turnrecord.Request) bool { return request.Surface == surface }); surface != "" && at >= 0 {
-			return askingFor(requests[at], waitedSince(turn))
-		}
-	}
-	if len(requests) == 0 {
-		return nil, nil
-	}
-	return askingFor(requests[0], waitedSince(turn))
+	return turn, nil, h.events.Answer(ctx, turn.ID, target.ID, answer.OptionID, answer.Message, answer.By)
 }
 
 // sessionIn returns the session that the context ID names, if it names a

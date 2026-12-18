@@ -50,6 +50,48 @@ func (s *Store) OpenTurnRequests(ctx context.Context, turnID uuid.UUID) ([]turnr
 	return requestsFrom(rows)
 }
 
+type TurnInput struct {
+	Clock      TurnClock
+	Checkpoint TurnCheckpoint
+	Requests   []turnrecord.Request
+}
+
+// ReadTurnInput reads the clock and open requests at one revision, without
+// reading the history. Only the writer at the same event position can use it.
+func (s *Store) ReadTurnInput(ctx context.Context, from TurnCheckpoint, execution uuid.UUID) (TurnInput, error) {
+	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return TurnInput{}, err
+	}
+	defer tx.Rollback(ctx)
+	q := s.queries.WithTx(tx)
+	row, err := q.GetTurn(ctx, from.turnID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return TurnInput{}, ErrChanged
+	}
+	if err != nil {
+		return TurnInput{}, err
+	}
+	if row.State != TurnRunning || row.EndedAt != nil || row.FailureReason != nil ||
+		row.ExecutionID == nil || *row.ExecutionID != execution || from.WriterID == uuid.Nil ||
+		row.RecordRevision < from.revision {
+		return TurnInput{}, ErrChanged
+	}
+	from.revision = row.RecordRevision
+	if checkpointOf(row, from.count) != from {
+		return TurnInput{}, ErrChanged
+	}
+	rows, err := q.ListOpenTurnRequests(ctx, from.turnID)
+	if err != nil {
+		return TurnInput{}, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return TurnInput{}, err
+	}
+	requests, err := requestsFrom(rows)
+	return TurnInput{Clock: clockOf(row), Checkpoint: from, Requests: requests}, err
+}
+
 // SaveTurnRequest commits a runner request or its resolution at the same
 // boundary as the items and the runner position.
 func (s *Store) SaveTurnRequest(ctx context.Context, writer uuid.UUID, from TurnCheckpoint, progress TurnProgress, request turnrecord.Request) (TurnCheckpoint, error) {

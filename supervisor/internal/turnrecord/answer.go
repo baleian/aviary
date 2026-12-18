@@ -67,6 +67,35 @@ func (a Answer) Validate() error {
 // Accept records a user's answer without resolving the runner's request.
 // An approval shows the message immediately. A surface waits for confirmation.
 func (r *Record) Accept(id string, answer Answer) error {
+	return r.accept(id, answer, false)
+}
+
+// MergeAnswers imports answers committed since the last checkpoint. The
+// stored approval already shows its answer, so it needs no second write.
+func (r *Record) MergeAnswers(open []Request) (int64, error) {
+	var added int64
+	for _, stored := range open {
+		q := r.requests[stored.ID]
+		if q == nil || q.Resolved || stored.Resolved || q.Surface != stored.Surface ||
+			q.ItemSeq != stored.ItemSeq || !sameValue(q.Question, stored.Question) {
+			return 0, conflict(stored.ID)
+		}
+		if stored.Pending() {
+			if q.Waiting() {
+				added++
+			}
+			if err := r.accept(stored.ID, stored.Answer, true); err != nil {
+				return 0, err
+			}
+		}
+		if q.AnswerMessageID != stored.AnswerMessageID {
+			return 0, conflict(stored.ID)
+		}
+	}
+	return added, nil
+}
+
+func (r *Record) accept(id string, answer Answer, saved bool) error {
 	q := r.requests[id]
 	if q == nil || q.Resolved || (q.Surface == "") != (answer.OptionID != "") {
 		return conflict(id)
@@ -89,7 +118,7 @@ func (r *Record) Accept(id string, answer Answer) error {
 	}
 	if q.Surface == "" {
 		shown := r.items[q.ItemSeq-1]
-		if answer.show(shown.fields) {
+		if answer.show(shown.fields) && !saved {
 			r.edited(shown)
 		}
 	}

@@ -157,6 +157,7 @@ func (rn *Runner) command(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	state, through := "prepared", 0
+	waiting := []string{}
 	if op == "stop" && c.held != nil {
 		c.held, c.aborted = nil, true
 	}
@@ -194,6 +195,9 @@ func (rn *Runner) command(w http.ResponseWriter, r *http.Request) {
 		if t.ended {
 			state = "finished"
 		}
+		if state == "active" {
+			waiting = append(waiting, t.waiting...)
+		}
 	}
-	answer(w, 200, map[string]any{"execution": c.execution, "state": state, "after": 0, "through": through, "waiting": []string{}})
+	answer(w, 200, map[string]any{"execution": c.execution, "state": state, "after": 0, "through": through, "waiting": waiting})
 }

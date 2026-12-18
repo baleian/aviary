@@ -1,0 +1,105 @@
+package driver
+
+import (
+	"context"
+	"fmt"
+	"time"
+
+	"aviary/supervisor/internal/sandbox"
+	"aviary/supervisor/internal/store"
+	"aviary/supervisor/internal/turnrecord"
+)
+
+// A parked follower needs only the open requests to decide whether to wake.
+// A connected one must first verify the history on its own stream.
+func (d *Driver) handleRecordedInput(ctx context.Context, r *run, c *connection) error {
+	rec := c.recording
+	if r.givenUp != nil || r.turn.Checkpoint.WriterID != r.follower.id {
+		return store.ErrChanged
+	}
+	if c.runner != nil && (rec == nil || !rec.caughtUp() || rec.execution != r.execution()) {
+		return store.ErrChanged
+	}
+	read, done := context.WithTimeout(ctx, storeTimeout)
+	defer done()
+	input, err := d.store.ReadTurnInput(read, r.turn.Checkpoint, r.turn.ExecutionID)
+	if err != nil {
+		return err
+	}
+	r.turn.Clock, r.turn.Checkpoint = input.Clock, input.Checkpoint
+	if r.cancelled() {
+		c.parked = false
+		return nil
+	}
+	if input.Clock.Replay.Through != 0 {
+		return store.ErrChanged
+	}
+	if rec != nil {
+		if _, err := rec.current.record.MergeAnswers(input.Requests); err != nil {
+			return err
+		}
+		rec.saved = input.Checkpoint
+		rec.requestsChanged = false
+	}
+	asked := r.classify(input.Requests)
+	r.waitOnSurface(asked.surface, c.parked)
+	if r.awaiting != awaitingUser {
+		c.parked = false
+	}
+	// MaxTurn can be paused by a different question. Start the absolute
+	// confirmation deadline before even attempting to wake the sandbox.
+	if r.awaiting == awaitingRunner && input.Clock.Waiting != nil && input.Clock.Deadline == nil {
+		until := time.Now().Add(d.config.CancelGrace).Truncate(time.Microsecond)
+		next, err := d.store.SetRecoveryDeadline(read, input.Checkpoint, &until)
+		if err != nil {
+			return err
+		}
+		r.turn.Checkpoint, r.turn.Clock.Deadline = next, &until
+		if rec != nil {
+			rec.saved = next
+		}
+	}
+	if c.runner == nil || len(asked.pending) == 0 && !r.sleepDue(d.config) {
+		return nil
+	}
+	ready, err := d.checkRequests(ctx, r, c, input.Requests)
+	if err != nil || !ready {
+		return err
+	}
+	return d.actOnInput(ctx, r, c, asked.pending)
+}
+
+// A resolution can already be queued on SSE. If Inspect sees a newer
+// position, verify it before delivering an answer or suspending the actor.
+func (d *Driver) checkRequests(ctx context.Context, r *run, c *connection, open []turnrecord.Request) (bool, error) {
+	var status sandbox.ExecutionStatus
+	err := d.command(ctx, r, func(cmd context.Context, state *run) error {
+		var err error
+		status, err = c.runner.Inspect(cmd, state.execution())
+		return err
+	})
+	if err != nil {
+		return false, err
+	}
+	rec := c.recording
+	if err := status.CheckReplay(int64(rec.current.through)); err != nil {
+		return false, err
+	}
+	if uint64(status.Through) > rec.current.through {
+		rec.target = store.ReplayTarget{Through: uint64(status.Through), Finished: status.State == sandbox.Finished}
+		rec.progressAt = time.Now()
+		c.input = true
+		write, done := context.WithTimeout(ctx, storeTimeout)
+		defer done()
+		return false, rec.beginReplay(write)
+	}
+	if status.State != sandbox.Active || len(status.Waiting) != len(open) {
+		return false, fmt.Errorf("%w: inconsistent runner requests at event %d", turnrecord.ErrConflict, status.Through)
+	}
+	for i, q := range open {
+		if status.Waiting[i] != q.ID {
+			return false, fmt.Errorf("%w: runner no longer awaits request %q", turnrecord.ErrConflict, q.ID)
+		}
+	}
+	return true, nil
+}

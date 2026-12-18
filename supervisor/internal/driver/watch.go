@@ -196,7 +196,7 @@ func (c *connection) plan(r *run, config Config, now time.Time) (action, time.Ti
 			return replayStalled, at
 		}
 		return waitForInput, sooner(sooner(at, until), c.recording.flushAt)
-	case !r.cancelled() && c.input && r.turn.Clock.Replay.Through == 0:
+	case !r.cancelled() && (c.input || c.recording != nil && c.recording.requestsChanged) && r.turn.Clock.Replay.Through == 0:
 		return readInput, at
 	case c.runner == nil && !c.parked:
 		return attachRunner, at

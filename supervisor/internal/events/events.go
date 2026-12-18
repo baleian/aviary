@@ -292,7 +292,7 @@ func (s *Streams) Answer(ctx context.Context, turnID uuid.UUID, request, optionI
 	if err := s.Append(ctx, turnID, ApprovalAnswered, answer); err != nil {
 		return err
 	}
-	return s.log.Announce(ctx, answerChannel, turnID)
+	return s.AnnounceAnswer(ctx, turnID)
 }
 
 // Reply keeps a person's answer on the surface on which a call of the turn's
@@ -305,10 +305,15 @@ func (s *Streams) Reply(ctx context.Context, turnID uuid.UUID, request string, r
 	if err := s.Append(ctx, turnID, SurfaceReplied, replied); err != nil {
 		return err
 	}
+	return s.AnnounceAnswer(ctx, turnID)
+}
+
+// AnnounceAnswer wakes the follower after the answer commits.
+func (s *Streams) AnnounceAnswer(ctx context.Context, turnID uuid.UUID) error {
 	return s.log.Announce(ctx, answerChannel, turnID)
 }
 
-// WatchAnswers calls answered for every turn announced by Answer or Reply,
+// WatchAnswers calls answered for every turn announced by AnnounceAnswer,
 // until ctx is done. Like WatchCancels, it misses announcements while the log is
 // unreachable.
 func (s *Streams) WatchAnswers(ctx context.Context, answered func(turnID uuid.UUID)) {

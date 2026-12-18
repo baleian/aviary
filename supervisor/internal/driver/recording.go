@@ -109,6 +109,9 @@ type turnRecorder struct {
 	progressAt time.Time
 	interval   time.Duration
 	flushAt    time.Time
+
+	requestsChanged bool
+
 	// Keep one bounded batch to reapply over an answer racing the save.
 	batch []sandbox.Event
 	bytes int
@@ -275,8 +278,12 @@ func (r *turnRecorder) commit(ctx context.Context, b boundary) (recordChange, er
 	case b.start:
 		next, result.startup, err = r.db.StartTurnRecord(ctx, r.writer, r.saved, p, b.remembered)
 	case b.request != nil:
-		if b.request.Waiting() && p.Through < r.target.Through {
-			until := r.progressAt.Add(r.grace)
+		if b.request.Waiting() {
+			since := time.Now()
+			if p.Through < r.target.Through {
+				since = r.progressAt
+			}
+			until := since.Add(r.grace)
 			p.RecoveryDeadline = &until
 		}
 		next, err = r.db.SaveTurnRequest(ctx, r.writer, r.saved, p, *b.request)

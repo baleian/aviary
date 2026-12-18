@@ -804,10 +804,15 @@ with advanced as (
            record_digest = sqlc.narg(digest)::bytea,
            replay_through = case when @through::bigint >= replay_through then 0 else replay_through end,
            control_deadline = case
-               when replay_through > @through::bigint and cancel_requested_at is null
-                   then coalesce(control_deadline, sqlc.narg(recovery_deadline)::timestamptz)
+               -- A new question can pause MaxTurn before an earlier answer settles.
+               when sqlc.narg(recovery_deadline)::timestamptz is not null and cancel_requested_at is null
+                    and failure_reason is null and (replay_through > @through::bigint or exists (
+                        select 1 from turn_requests r where r.turn_id = turns.id
+                          and r.answered_at is not null and r.resolved_seq is null
+                    )) then coalesce(control_deadline, sqlc.narg(recovery_deadline)::timestamptz)
                -- The request transition follows this update in the same transaction.
-               when replay_through = @through::bigint and control_deadline is not null and not exists (
+               when (replay_through = @through::bigint or (replay_through = 0 and @resolving::text <> ''))
+                    and failure_reason is null and control_deadline > clock_timestamp() and not exists (
                    select 1 from turn_requests r where r.turn_id = turns.id
                      and r.answered_at is not null and r.resolved_seq is null
                      and r.request_id <> @resolving::text
@@ -990,13 +995,17 @@ select sessions.id, coalesce(sessions.sandbox, '') as sandbox, coalesce(sessions
        extract(epoch from now() - greatest(coalesce(oldest.waiting_since, last.ended_at, sessions.created_at),
                                            sessions.sandbox_used_until))::float8 as idle
 from sessions
-left join lateral (select turns.id, turns.waiting_since, turns.cancel_requested_at, turns.failure_reason, turns.control_deadline from turns
+left join lateral (select turns.id, turns.waiting_since, turns.cancel_requested_at, turns.failure_reason,
+                          turns.control_deadline, turns.replay_through from turns
                    where turns.session_id = sessions.id and turns.ended_at is null
                    order by turns.seq limit 1) as oldest on true
 left join lateral (select turns.ended_at from turns
                    where turns.session_id = sessions.id order by turns.seq desc limit 1) as last on true
 where sessions.sandbox is not null and sessions.sandbox_state = 'awake'
-  and (oldest.id is null or (oldest.waiting_since is not null and oldest.cancel_requested_at is null and oldest.failure_reason is null and oldest.control_deadline is null))
+  and (oldest.id is null or (oldest.waiting_since is not null and oldest.cancel_requested_at is null and oldest.failure_reason is null
+       and oldest.control_deadline is null and oldest.replay_through = 0
+       and not exists (select 1 from turn_requests r where r.turn_id = oldest.id
+                       and r.answered_at is not null and r.resolved_seq is null)))
   and sessions.ended_at is null
   and (sessions.sandbox_used_until is null or sessions.sandbox_used_until <= now())
   and (sessions.sandbox_sleep_lease_until is null or sessions.sandbox_sleep_lease_until <= now())
@@ -1017,7 +1026,9 @@ where sessions.id = @id and sandbox_uid = @uid::text and sessions.ended_at is nu
   and (sandbox_used_until is null or sandbox_used_until <= clock_timestamp())
   and (sandbox_sleep_lease_until is null or sandbox_sleep_lease_until <= clock_timestamp())
   and coalesce((select waiting_since is not null and cancel_requested_at is null
-                       and failure_reason is null and control_deadline is null
+                       and failure_reason is null and control_deadline is null and replay_through = 0
+                       and not exists (select 1 from turn_requests r where r.turn_id = turns.id
+                                       and r.answered_at is not null and r.resolved_seq is null)
                 from turns where session_id = sessions.id and ended_at is null order by seq limit 1), true)
 returning sandbox_sleep_lease_until;
 
@@ -1033,7 +1044,11 @@ where id = @id and state = 'queued';
 
 -- name: DispatchedTurns :many
 select id, coalesce(extract(epoch from now() - cancel_requested_at), 0)::float8 as cancelling,
-       (waiting_since is not null)::boolean as waiting,
+       -- Only log-backed turns need a poll when a user has yet to answer.
+       ((recorded_seq = 0 and waiting_since is not null) or exists (
+           select 1 from turn_requests r where r.turn_id = turns.id
+             and r.answered_at is not null and r.resolved_seq is null
+       ))::boolean as check_input,
        (failure_reason is not null and control_deadline <= now())::boolean as quarantined
 from turns where ended_at is null and state in ('dispatching', 'running');
 

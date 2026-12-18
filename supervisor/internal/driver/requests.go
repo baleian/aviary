@@ -21,6 +21,7 @@ const (
 type requests struct {
 	pending  []turnrecord.Request
 	surface  bool
+	waiting  bool
 	resolved bool
 }
 
@@ -41,17 +42,8 @@ func (d *Driver) requests(ctx context.Context, r *run) (requests, error) {
 	}
 	r.lastRead = after
 	asked := record.Requests()
-	waiting := false
-	for _, q := range asked {
-		switch {
-		case q.Pending():
-			result.pending = append(result.pending, q)
-		case q.Waiting():
-			waiting = true
-			result.surface = result.surface || q.Surface != ""
-		}
-	}
-	if wait.Active && len(asked) > 0 && !waiting {
+	result = r.classify(asked)
+	if wait.Active && len(asked) > 0 && !result.waiting {
 		// Another request may already be waiting in the store but not
 		// yet visible in the log.
 		lasted, waited, err := d.store.EndWaiting(ctx, wait, asked[len(asked)-1].ID)
@@ -62,16 +54,30 @@ func (d *Driver) requests(ctx context.Context, r *run) (requests, error) {
 			d.metrics.Approved(r.turn.Harness, record.LastAnswerKind(), lasted)
 		}
 	}
+	return result, nil
+}
+
+func (r *run) classify(asked []turnrecord.Request) requests {
+	var result requests
+	for _, q := range asked {
+		switch {
+		case q.Pending():
+			result.pending = append(result.pending, q)
+		case q.Waiting():
+			result.waiting = true
+			result.surface = result.surface || q.Surface != ""
+		}
+	}
 	switch {
 	case len(result.pending) != 0:
 		r.awaiting = awaitingRunner
-	case waiting:
+	case result.waiting:
 		r.awaiting = awaitingUser
 	default:
 		r.awaiting = noWait
 		result.resolved = len(asked) != 0
 	}
-	return result, nil
+	return result
 }
 
 // Keep only the stream position while parked. Sweeps need not rebuild
@@ -90,12 +96,16 @@ func (d *Driver) inputs(ctx context.Context, r *run, parked bool) ([]turnrecord.
 	if err := r.refresh(ctx, d); err != nil {
 		return nil, err
 	}
-	if !asked.surface || r.awaiting != awaitingUser {
+	r.waitOnSurface(asked.surface, parked)
+	return asked.pending, nil
+}
+
+func (r *run) waitOnSurface(surface, parked bool) {
+	if !surface || r.awaiting != awaitingUser {
 		r.surface = time.Time{}
 	} else if r.surface.IsZero() && !parked && r.turn.Clock.Waiting != nil {
 		r.surface = *r.turn.Clock.Waiting
 	}
-	return asked.pending, nil
 }
 
 func (d *Driver) canCommand(ctx context.Context, r *run) error {
@@ -152,12 +162,25 @@ func (d *Driver) handleInput(ctx context.Context, r *run, c *connection) error {
 	if err := d.checkAnswers(ctx, r); err != nil || c.runner == nil {
 		return err
 	}
+	return d.actOnInput(ctx, r, c, pending)
+}
+
+func (r *run) sleepDue(config Config) bool {
+	return r.awaiting == awaitingUser && !r.surface.IsZero() && due(time.Now(), r.surface.Add(config.SurfaceAwake))
+}
+
+func (d *Driver) actOnInput(ctx context.Context, r *run, c *connection, pending []turnrecord.Request) error {
 	if len(pending) != 0 {
 		return d.command(ctx, r, func(cmd context.Context, state *run) error {
 			return d.deliver(cmd, state, c.runner, pending)
 		})
 	}
-	if r.awaiting == awaitingUser && !r.surface.IsZero() && due(time.Now(), r.surface.Add(d.config.SurfaceAwake)) {
+	if r.sleepDue(d.config) {
+		if c.recording != nil {
+			if err := c.recording.flush(ctx); err != nil {
+				return err
+			}
+		}
 		err := d.command(ctx, r, func(cmd context.Context, state *run) error {
 			if err := d.canCommand(cmd, state); err != nil {
 				return err

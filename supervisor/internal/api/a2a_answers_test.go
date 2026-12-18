@@ -1,0 +1,163 @@
+package api
+
+import (
+	"context"
+	"errors"
+	"testing"
+	"time"
+
+	"github.com/a2aproject/a2a-go/v2/a2a"
+	"github.com/a2aproject/a2a-go/v2/a2aext/structuredinput"
+	"github.com/google/uuid"
+
+	"aviary/supervisor/internal/auth"
+	"aviary/supervisor/internal/events"
+	"aviary/supervisor/internal/events/memory"
+	"aviary/supervisor/internal/store"
+	"aviary/supervisor/internal/store/storetest"
+	"aviary/supervisor/internal/turnrecord"
+)
+
+type lostAnnouncement struct{ events.Log }
+
+func (lostAnnouncement) Announce(context.Context, string, uuid.UUID) error {
+	return errors.New("announcement lost")
+}
+
+func TestRecordedAnswer(t *testing.T) {
+	ctx := t.Context()
+	st := storetest.Open(t, storetest.New(t))
+	provider, err := st.CreateProvider(ctx, store.Provider{Name: "provider", URL: "https://api.example.com/v1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	agent, err := st.CreateAgent(ctx, store.Agent{Name: "agent", Harness: "opencode", Provider: provider.ID, Model: "model"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx = context.WithValue(ctx, agentKey{}, agent)
+	session, turn, _, err := st.CreateSession(ctx, agent.ID, uuid.New(), nil, 0, nil, store.Person{}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := st.DispatchTurn(ctx, turn.ID); err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+	grant := store.Grant{SessionID: session.ID, Sandbox: "sandbox", SandboxUID: uuid.NewString(), ExecutionID: uuid.New()}
+	if ok, err := st.SetSandbox(ctx, session.ID, grant.Sandbox, grant.SandboxUID); err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+	saved, err := st.FollowTurn(ctx, turn.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writer := uuid.New()
+	cp, err := st.ClaimTurnWriter(ctx, saved.Checkpoint, writer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cp, err = st.GrantTurn(ctx, writer, cp, grant, time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	record := turnrecord.New()
+	var seq uint64
+	push := func(kind, body string) {
+		t.Helper()
+		seq++
+		delta, err := record.Add(kind, body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if delta.Request == nil {
+			return
+		}
+		items, err := record.ChangedItems()
+		if err != nil {
+			t.Fatal(err)
+		}
+		cp, err = st.SaveTurnRequest(ctx, writer, cp, store.TurnProgress{Through: seq, LastOutput: seq, Digest: [32]byte{byte(seq)}, Items: items}, *delta.Request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		record.MarkSaved()
+	}
+	push("approval.requested", `{"id":"1","options":[{"id":"once"}]}`)
+	push("approval.requested", `{"id":"2","options":[{"id":"once"}]}`)
+	push("surface.update", `{"id":"form","message":{}}`)
+	push("surface.waiting", `{"id":"form","request":"3"}`)
+	log := lostAnnouncement{memory.New()}
+	h := a2aHandler{&api{store: st, events: events.New(log, time.Hour)}}
+	task := &a2a.Task{ID: a2a.TaskID(turn.ID.String()), ContextID: session.ID.String()}
+	send := func(message *a2a.Message) error {
+		t.Helper()
+		_, again, err := h.answerRecorded(ctx, message)
+		if again != nil {
+			t.Fatal("unexpected retry", again)
+		}
+		return err
+	}
+	text := func(value string) *a2a.Message {
+		return a2a.NewMessageForTask(a2a.MessageRoleUser, task, a2a.NewTextPart(value))
+	}
+	msg := text("once")
+	h.callers.People = &auth.People{}
+	if err := send(msg); !errors.Is(err, errNotOwnContext) {
+		t.Fatal(err)
+	}
+	h.callers.People = nil
+	if _, again, err := h.answerRecorded(ctx, text("unknown")); err != nil || again == nil {
+		t.Fatal(again, err)
+	}
+	part, err := structuredinput.NewResponsePart("2", map[string]string{"option": "once"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	chosen := a2a.NewMessageForTask(a2a.MessageRoleUser, task, part)
+	chosen.Extensions = []string{structuredinput.URI}
+	if err := send(chosen); err != nil {
+		t.Fatal(err)
+	}
+	if err := send(chosen); err != nil {
+		t.Fatal(err)
+	}
+	changed := text("once")
+	changed.ID = chosen.ID
+	if err := send(changed); err == nil {
+		t.Fatal("accepted a different message for the same ID")
+	}
+	action := func(id string) *a2a.Message {
+		p := a2a.NewDataPart([]any{map[string]any{"action": map[string]any{"name": "submit", "surfaceId": id}}})
+		p.MediaType = a2uiType
+		return a2a.NewMessageForTask(a2a.MessageRoleUser, task, p, a2a.NewTextPart("once"))
+	}
+	if err := send(action("other")); err == nil {
+		t.Fatal("an unknown surface answered the first question")
+	}
+	if err := send(action("form")); err != nil {
+		t.Fatal(err)
+	}
+	open, err := st.OpenTurnRequests(ctx, turn.ID)
+	if err != nil || len(open) != 3 || !open[0].Waiting() || open[1].AnswerMessageID != chosen.ID || !open[2].Pending() {
+		t.Fatal(open, err)
+	}
+	if err := send(msg); err != nil {
+		t.Fatal(err)
+	}
+	if err := send(msg); err != nil {
+		t.Fatal(err)
+	}
+	savedRecord, err := st.ReadTurnCheckpoint(ctx, turn.ID)
+	if err != nil || savedRecord.Checkpoint.Revision() != cp.Revision()+3 || savedRecord.Clock.Waiting != nil || len(savedRecord.Items) != 3 || savedRecord.Requests[0].AnswerMessageID != msg.ID {
+		t.Fatal(savedRecord, err)
+	}
+	if batch, err := log.Read(ctx, turn.ID, "", 0); err != nil || len(batch) != 0 {
+		t.Fatal("also wrote the log", batch, err)
+	}
+	if _, err := st.FinishTurnRecord(ctx, writer, savedRecord.Checkpoint, nil, store.Outcome{Failure: store.Failure{Reason: store.FailureRunner, Message: "lost"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := send(msg); !errors.Is(err, errTaskEnded) {
+		t.Fatal(err)
+	}
+}

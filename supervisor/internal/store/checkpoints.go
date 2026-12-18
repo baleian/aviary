@@ -174,7 +174,7 @@ type TurnProgress struct {
 	Through, LastOutput uint64
 	Digest              [32]byte
 	Items               []turnrecord.Item
-	// RecoveryDeadline bounds a replay that opens a wait before reaching its target.
+	// RecoveryDeadline bounds outstanding replay or delivery when a wait opens.
 	RecoveryDeadline *time.Time
 }
 
