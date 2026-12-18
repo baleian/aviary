@@ -139,15 +139,12 @@ type Turn struct {
 	CachedWriteTokens  *int64
 	SenderIssuer       *string
 	SenderSubject      *string
-	RecordedAt         *time.Time
 	RecordIncomplete   bool
 	ForgottenAt        *time.Time
 	ForgottenAfter     *string
 	CancelledByIssuer  *string
 	CancelledBySubject *string
 	FailureData        []byte
-	WaitingEvent       *int64
-	WaitingRequest     *string
 	RecordedSeq        int64
 	LastOutputSeq      int64
 	WriterID           *uuid.UUID

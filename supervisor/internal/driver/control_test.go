@@ -20,6 +20,8 @@ import (
 	"aviary/supervisor/internal/sandbox"
 	"aviary/supervisor/internal/sandbox/sandboxtest"
 	"aviary/supervisor/internal/store"
+	"aviary/supervisor/internal/store/storetest"
+	"aviary/supervisor/internal/turnrecord"
 )
 
 type delayedRunner struct {
@@ -71,7 +73,8 @@ func TestStopDeadlineQuarantinesOnlyOneSession(t *testing.T) {
 	turn := i.send(first, session, "one")
 	given := i.service.Turn(t)
 	given.Tell("started", started)
-	i.eventually("started", func() bool { return i.turn(turn.ID).StartedAt != nil })
+	given.Tell("approval.requested", asks)
+	i.eventually("waiting for approval", func() bool { return i.turn(turn.ID).WaitingSince != nil })
 	i.cancel(turn.ID, true)
 	i.eventually("stop in flight", func() bool { return stops.Load() == 1 })
 	queued := i.send(first, session, "behind")
@@ -98,6 +101,13 @@ func TestStopDeadlineQuarantinesOnlyOneSession(t *testing.T) {
 	if _, err := first.Workspace(ctx, session.ID); !errors.Is(err, store.ErrSessionBusy) {
 		t.Fatalf("workspace during quarantine: %v", err)
 	}
+	if _, err := first.Fork(ctx, session.ID, store.Person{}, nil); !errors.Is(err, store.ErrSessionBusy) {
+		t.Fatalf("fork during quarantine: %v", err)
+	}
+	answer := turnrecord.Answer{OptionID: "once", Message: json.RawMessage(`{"messageId":"late"}`)}
+	if _, _, err := i.store.AnswerTurnRequest(ctx, turn.ID, "1", answer); !errors.Is(err, store.ErrChanged) {
+		t.Fatalf("answer during quarantine: %v", err)
+	}
 	before, seen := commands.Load(), probes.Load()
 	next := makeDriver()
 	next.sweep(t.Context())
@@ -111,12 +121,27 @@ func TestStopDeadlineQuarantinesOnlyOneSession(t *testing.T) {
 		t.Fatalf("quarantine sent commands: inspect %d stop %d other %d", probes.Load()-seen, stops.Load(), commands.Load()-before)
 	}
 	given.Tell("finished", map[string]string{"stop_reason": "cancelled"})
+	// Even successful inspection cannot release the session if the final write fails.
+	storetest.Exec(t, i.database, "alter table turns add constraint refuse_end check (ended_at is null) not valid")
+	refused := makeDriver()
+	refused.sweep(t.Context())
+	i.left(refused, turn.ID)
+	if open := i.turn(turn.ID); open.EndedAt != nil || !open.Quarantined {
+		t.Fatalf("failed end released turn: %+v", open)
+	}
+	if next, err := i.store.NextTurns(ctx, 10); err != nil || len(next) != 0 {
+		t.Fatalf("ready before commit: %+v %v", next, err)
+	}
+	storetest.Exec(t, i.database, "alter table turns drop constraint refuse_end")
 	recovered := makeDriver()
 	recovered.sweep(t.Context())
 	if ended := i.ended(turn.ID); ended.State != store.TurnCancelled || !ended.OutcomeUnknown || stops.Load() != 1 || commands.Load() != before {
 		t.Fatalf("confirmation: %+v, stops %d, commands %d", ended, stops.Load(), commands.Load()-before)
 	}
 	i.left(recovered, turn.ID)
+	if next, err := i.store.NextTurns(ctx, 10); err != nil || len(next) != 1 || next[0].TurnID != queued.ID {
+		t.Fatalf("ready after commit: %+v %v", next, err)
+	}
 }
 
 func TestSleepingTakeoverWaitsForInput(t *testing.T) {
@@ -147,9 +172,7 @@ func TestSleepingTakeoverWaitsForInput(t *testing.T) {
 	if got := i.service.Woken(given.Sandbox); got != prior {
 		t.Fatalf("woke for an unanswered request: %d -> %d", prior, got)
 	}
-	if err := i.events.Answer(ctx, turn.ID, "2", "once", nil, nil); err != nil {
-		t.Fatal(err)
-	}
+	i.answer(turn.ID, "2", nil)
 	if id, option := given.Answered(t); id != "2" || option != "once" {
 		t.Fatalf("got %q %q", id, option)
 	}
@@ -170,7 +193,7 @@ func TestUnconfirmedAnswerAcrossHandoff(t *testing.T) {
 func testAnswerHandoff(t *testing.T, failFirst bool) {
 	i := install(t, func(c *Config) { c.CancelGrace = time.Second })
 	target := i.service.Runners.Runner("actor")
-	var answers, streams atomic.Int32
+	var answers, streams, answerStream atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		body, _ := io.ReadAll(req.Body)
 		req.Body = io.NopCloser(bytes.NewReader(body))
@@ -185,9 +208,12 @@ func testAnswerHandoff(t *testing.T, failFirst bool) {
 		if cmd.Events != nil {
 			streams.Add(1)
 		}
-		if cmd.Answer != nil && answers.Add(1) == 1 && failFirst {
-			w.WriteHeader(http.StatusServiceUnavailable)
-			return
+		if cmd.Answer != nil {
+			if answers.Add(1) == 1 && failFirst {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			answerStream.Store(streams.Load())
 		}
 		target.ServeHTTP(w, req)
 	}))
@@ -203,9 +229,7 @@ func testAnswerHandoff(t *testing.T, failFirst bool) {
 	given.Tell("approval.requested", asks)
 	given.Tell("approval.requested", map[string]any{"id": "2", "options": asks["options"]})
 	i.eventually("two requests", func() bool { return len(i.told(turn.ID)) == 3 })
-	if err := i.events.Answer(ctx, turn.ID, "1", "once", nil, nil); err != nil {
-		t.Fatal(err)
-	}
+	i.answer(turn.ID, "1", nil)
 	given.Answered(t)
 	before, err := i.store.FollowTurn(ctx, turn.ID)
 	if err != nil || before.Clock.Waiting == nil || before.Clock.Deadline == nil {
@@ -214,10 +238,10 @@ func testAnswerHandoff(t *testing.T, failFirst bool) {
 	if !failFirst {
 		given.Cut()
 	}
-	i.eventually("reconnected and retried", func() bool { return streams.Load() >= 2 && answers.Load() >= 2 })
+	i.eventually("reconnected and retried", func() bool { return answerStream.Load() >= 2 })
 	leave()
 	retried, err := i.store.FollowTurn(ctx, turn.ID)
-	if err != nil || retried.Checkpoint != before.Checkpoint || retried.Clock.Deadline == nil || !retried.Clock.Deadline.Equal(*before.Clock.Deadline) {
+	if err != nil || retried.Checkpoint.RecordedSeq != before.Checkpoint.RecordedSeq || retried.Checkpoint.Digest != before.Checkpoint.Digest || retried.Clock.Replay.Through != 0 || retried.Clock.Deadline == nil || !retried.Clock.Deadline.Equal(*before.Clock.Deadline) {
 		t.Fatalf("retry rewrote recovery: %+v, %v", retried.Clock, err)
 	}
 	sent := answers.Load()
@@ -285,10 +309,13 @@ func TestUnconfirmedAnswerOnHealthyStream(t *testing.T) {
 	driver := New(i.config, startService{i.service, sandbox.RunnerAt(server.URL)}, i.store, i.events, metrics.New(nil))
 	i.start(driver)
 	turn := i.send(driver, i.session(store.Agent{}), "questions")
+	// Inspect must describe the same questions as the keepalive stream.
+	given := i.service.Turn(t)
+	given.Tell("started", started)
+	given.Tell("approval.requested", asks)
+	given.Tell("approval.requested", map[string]any{"id": "2", "options": asks["options"]})
 	i.eventually("two requests", func() bool { return len(i.told(turn.ID)) == 3 })
-	if err := i.events.Answer(ctx, turn.ID, "1", "once", nil, nil); err != nil {
-		t.Fatal(err)
-	}
+	i.answer(turn.ID, "1", nil)
 	i.eventually("HTTP 204 on both send and retry", func() bool { return answers.Load() >= 2 })
 	before, err := i.store.FollowTurn(ctx, turn.ID)
 	if err != nil || before.Clock.Waiting == nil || before.Clock.Deadline == nil || before.Clock.Deadline.After((<-firstSend).Add(i.config.CancelGrace)) {
@@ -319,11 +346,9 @@ func TestUnconfirmedAnswerWithOverlappingRequests(t *testing.T) {
 	given.Tell("approval.requested", asks)
 	i.eventually("first question", func() bool { return len(i.told(turn.ID)) == 2 })
 	original := current()
-	if err := i.events.Answer(ctx, turn.ID, "1", "once", nil, nil); err != nil {
-		t.Fatal(err)
-	}
+	i.answer(turn.ID, "1", nil)
 	given.Answered(t)
-	if single := current(); single.Clock.Waiting != nil || single.Clock.Deadline != nil || single.Checkpoint != original.Checkpoint {
+	if single := current(); single.Clock.Waiting != nil || single.Clock.Deadline != nil || single.Checkpoint.Revision() != original.Checkpoint.Revision()+1 {
 		t.Fatalf("MaxTurn already bounds the only answer: %+v", single.Clock)
 	}
 
@@ -334,9 +359,7 @@ func TestUnconfirmedAnswerWithOverlappingRequests(t *testing.T) {
 	given.Tell("surface.update", map[string]any{"id": "mail", "message": map[string]string{}})
 	given.Tell("surface.waiting", map[string]string{"id": "mail", "request": "3"})
 	i.eventually("surface request", func() bool { return len(i.told(turn.ID)) == 5 })
-	if err := i.events.Reply(ctx, turn.ID, "3", json.RawMessage(`{"text":"Send"}`), nil, nil); err != nil {
-		t.Fatal(err)
-	}
+	i.answer(turn.ID, "3", json.RawMessage(`{"text":"Send"}`))
 	given.Replied(t)
 	given.Tell("approval.resolved", map[string]string{"id": "1", "outcome": "selected", "option_id": "once"})
 	given.Tell("message.delta", map[string]string{"text": "after approval"})
@@ -344,13 +367,14 @@ func TestUnconfirmedAnswerWithOverlappingRequests(t *testing.T) {
 		told := i.told(turn.ID)
 		return told[len(told)-1] == "message.delta"
 	})
-	if partial := current(); partial.Checkpoint != before.Checkpoint || partial.Clock.Deadline == nil || !partial.Clock.Deadline.Equal(*before.Clock.Deadline) {
+	if partial := current(); partial.Checkpoint.RecordedSeq != 7 || partial.Clock.Deadline == nil || !partial.Clock.Deadline.Equal(*before.Clock.Deadline) {
 		t.Fatalf("lost the pending surface answer: %+v", partial.Clock)
 	}
 	given.Tell("surface.answered", map[string]string{"id": "mail", "request": "3", "text": "Send"})
 	i.eventually("all answers confirmed", func() bool { return current().Clock.Deadline == nil })
+	confirmed := current()
 	time.Sleep(time.Until(*before.Clock.Deadline) + i.config.Sweep)
-	if waiting := current(); waiting.Clock.Waiting == nil || waiting.Clock.Deadline != nil || waiting.Checkpoint.Revision() != original.Checkpoint.Revision()+2 {
+	if waiting := current(); waiting.Clock.Waiting == nil || waiting.Clock.Deadline != nil || waiting.Checkpoint != confirmed.Checkpoint || waiting.Checkpoint.RecordedSeq != 8 {
 		t.Fatalf("only human input remains: %+v, revision %d", waiting.Clock, waiting.Checkpoint.Revision())
 	}
 	given.Tell("approval.resolved", map[string]string{"id": "2", "outcome": "cancelled"})
@@ -378,7 +402,7 @@ func TestStreamBackpressureAndShutdown(t *testing.T) {
 	e := sandbox.Execution{Owner: sandbox.Owner{SessionID: uuid.New(), TurnID: uuid.New(), TurnSeq: 1, ControlSeq: 1}, ExecutionID: uuid.New()}
 	reading, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	s := replay(reading, sandbox.RunnerAt(server.URL), e, 0)
+	s := replay(reading, sandbox.RunnerAt(server.URL), e)
 	if cap(s.events) != 0 {
 		t.Fatal("buffered stream bypasses backpressure")
 	}

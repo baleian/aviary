@@ -32,19 +32,8 @@ const (
 	SessionResources = "session.resources"
 	// TurnStarted reports that the turn's harness is ready for the message.
 	TurnStarted = "turn.started"
-	// TurnRewound reports that the turn's events follow again from the
-	// first, because the log lost some of them.
-	TurnRewound = "turn.rewound"
-	// ApprovalAnswered holds a person's answer to an approval request of
-	// the turn's harness, until the harness has it. It is not told to
-	// clients.
-	ApprovalAnswered = "approval.answered"
-	// SurfaceReplied holds a person's answer on the surface on which a call
-	// of the turn's harness waits, until the harness has it. It is not told
-	// to clients.
-	SurfaceReplied = "surface.replied"
 	// TurnCompleted, TurnFailed, TurnCancelled and TurnExpired report how
-	// the turn ended. One of them is the last event of every turn.
+	// the turn ended.
 	TurnCompleted = "turn.completed"
 	TurnFailed    = "turn.failed"
 	TurnCancelled = "turn.cancelled"
@@ -54,7 +43,7 @@ const (
 // cancelChannel announces cancel requests.
 const cancelChannel = "turns:cancel"
 
-// answerChannel announces answers to approval requests.
+// answerChannel announces answers to waiting requests.
 const answerChannel = "turns:answer"
 
 // Kept is the default retention of an event stream.
@@ -67,22 +56,13 @@ type Streams struct {
 }
 
 // New keeps session streams and published outputs for kept after the
-// last new entry. Log-backed turn records still expire at Retire.
+// last new entry.
 func New(log Log, kept time.Duration) *Streams {
 	return &Streams{log: log, kept: kept}
 }
 
 func (s *Streams) Close() {
 	s.log.Close()
-}
-
-// Append appends an event to the turn's stream, with data encoded as JSON.
-func (s *Streams) Append(ctx context.Context, turnID uuid.UUID, eventType string, data any) error {
-	encoded, err := json.Marshal(data)
-	if err != nil {
-		return err
-	}
-	return s.log.Append(ctx, turnID, eventType, string(encoded))
 }
 
 // PersonOf returns the person with the name, or nil for no one.
@@ -179,41 +159,6 @@ func (s *Streams) ReadSession(ctx context.Context, sessionID uuid.UUID, after st
 	return s.log.Read(ctx, sessionID, after, wait)
 }
 
-// Receive records message seq of the turn's runner and, if eventType is not
-// empty, appends its event to the turn's stream. A message that is already
-// recorded is ignored, and one that does not follow the last recorded one
-// returns ErrGap.
-func (s *Streams) Receive(ctx context.Context, turnID uuid.UUID, seq uint64, eventType string, data any) error {
-	var encoded []byte
-	if eventType != "" {
-		var err error
-		if encoded, err = json.Marshal(data); err != nil {
-			return err
-		}
-	}
-	return s.log.Receive(ctx, turnID, seq, eventType, string(encoded))
-}
-
-// Received returns the sequence number of the last recorded message of the
-// turn's runner, or 0 if there is none.
-func (s *Streams) Received(ctx context.Context, turnID uuid.UUID) (uint64, error) {
-	return s.log.Received(ctx, turnID)
-}
-
-// Rewind deletes the turn's data from the log and appends TurnRewound, so
-// that the runner's messages are recorded again from the first.
-func (s *Streams) Rewind(ctx context.Context, turnID uuid.UUID) error {
-	if err := s.log.Expire(ctx, turnID, 0); err != nil {
-		return err
-	}
-	return s.Append(ctx, turnID, TurnRewound, struct{}{})
-}
-
-// Forget deletes the turn's data from the log at once.
-func (s *Streams) Forget(ctx context.Context, turnID uuid.UUID) error {
-	return s.log.Expire(ctx, turnID, 0)
-}
-
 // Follow acquires or renews follower's lease on the turn, and reports whether
 // follower holds it. The follower drives the turn and records its outcome,
 // and renews the lease before it expires; otherwise it is taken to be gone,
@@ -276,32 +221,6 @@ func (s *Streams) WatchCancels(ctx context.Context, cancel func(turnID uuid.UUID
 	s.log.Watch(ctx, cancelChannel, cancel)
 }
 
-// Answer keeps a person's answer to the approval request of the turn's
-// harness that the runner numbered request: the option, the message that
-// chose it, as its sender sent it, and who sent it, if callers sign in. It
-// tells every Supervisor of it, since any of them may follow the turn. The
-// first answer to a request stands.
-func (s *Streams) Answer(ctx context.Context, turnID uuid.UUID, request, optionID string, message json.RawMessage, by *turnrecord.Person) error {
-	answer := answered{ID: request, OptionID: optionID, Message: message, By: by}
-	if err := s.Append(ctx, turnID, ApprovalAnswered, answer); err != nil {
-		return err
-	}
-	return s.AnnounceAnswer(ctx, turnID)
-}
-
-// Reply keeps a person's answer on the surface on which a call of the turn's
-// harness waits, which the runner numbered request: the reply that the call
-// returns, the message that answered, as its sender sent it, and who sent
-// it, if callers sign in. It tells every Supervisor of it, as Answer does.
-// The first answer to a request stands.
-func (s *Streams) Reply(ctx context.Context, turnID uuid.UUID, request string, reply, message json.RawMessage, by *turnrecord.Person) error {
-	replied := replied{Request: request, Reply: reply, Message: message, By: by}
-	if err := s.Append(ctx, turnID, SurfaceReplied, replied); err != nil {
-		return err
-	}
-	return s.AnnounceAnswer(ctx, turnID)
-}
-
 // AnnounceAnswer wakes the follower after the answer commits.
 func (s *Streams) AnnounceAnswer(ctx context.Context, turnID uuid.UUID) error {
 	return s.log.Announce(ctx, answerChannel, turnID)
@@ -354,20 +273,6 @@ func IsLast(eventType string) bool {
 		return true
 	}
 	return false
-}
-
-// AppendLast appends the turn's last event, as Last returns it. The log
-// keeps the turn's data until Retire.
-func (s *Streams) AppendLast(ctx context.Context, turn store.Turn, canceller string) error {
-	eventType, data := Last(turn, canceller)
-	return s.Append(ctx, turn.ID, eventType, data)
-}
-
-// Retire schedules the deletion of the ended turn's data from the log, once
-// the store has the turn's record. Until then, clients that follow the turn
-// read its events from the log.
-func (s *Streams) Retire(ctx context.Context, turnID uuid.UUID) error {
-	return s.log.Expire(ctx, turnID, s.kept)
 }
 
 // Read returns the turn's events after the position after, oldest first. If

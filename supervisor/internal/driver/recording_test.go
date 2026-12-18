@@ -18,7 +18,7 @@ import (
 func recordingTurn(t *testing.T) (*installation, *Driver, *run, *sandbox.Runner) {
 	t.Helper()
 	i := install(t, func(c *Config) { c.Sweep = time.Minute })
-	d, r, _ := i.follow(i.log)
+	d, r := i.follow(i.log)
 	runner := d.sandboxes.Runner(r.turn.Sandbox)
 	if _, err := runner.Activate(ctx, r.execution()); err != nil {
 		t.Fatal(err)
@@ -157,7 +157,7 @@ func TestRecordingAnswerRace(t *testing.T) {
 	}
 	applyPacket(t, rec, packet(3, "plan.update", `{"entries":[]}`))
 	answer := turnrecord.Answer{OptionID: "once", Message: json.RawMessage(`{"messageId":"m"}`), By: &turnrecord.Person{Issuer: "issuer", Subject: "ada"}}
-	if _, err := i.store.AnswerTurnRequest(ctx, r.turn.ID, "1", answer); err != nil {
+	if _, _, err := i.store.AnswerTurnRequest(ctx, r.turn.ID, "1", answer); err != nil {
 		t.Fatal(err)
 	}
 	applyPacket(t, rec, packet(4, "approval.resolved", `{"id":"1","outcome":"selected","option_id":"once"}`))
@@ -211,7 +211,7 @@ func TestRecordingConflictingAnswer(t *testing.T) {
 	applyPacket(t, rec, packet(1, "started", "{}"))
 	applyPacket(t, rec, packet(2, "approval.requested", `{"id":"1","options":[{"id":"once"},{"id":"always"}]}`))
 	answer := turnrecord.Answer{OptionID: "once", Message: json.RawMessage(`{"messageId":"m"}`)}
-	if _, err := i.store.AnswerTurnRequest(ctx, r.turn.ID, "1", answer); err != nil {
+	if _, _, err := i.store.AnswerTurnRequest(ctx, r.turn.ID, "1", answer); err != nil {
 		t.Fatal(err)
 	}
 	before := checkpoint(t, i, r, 2, 2)

@@ -169,11 +169,7 @@ func (h a2aHandler) acted(ctx context.Context, message *a2a.Message, session uui
 	case turn.SessionID != session || turn.EndedAt == nil:
 		return invalid("referenceTaskIds names an ended task of the message's context")
 	}
-	record, _, err := h.events.Record(ctx, turn.ID)
-	if err != nil {
-		return err
-	}
-	items, err := itemsOf(ctx, h.store, turn, record)
+	items, err := h.store.TurnItems(ctx, turn.ID)
 	if err != nil {
 		return err
 	}

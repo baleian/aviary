@@ -156,7 +156,7 @@ func TestReadFailsWithoutTheServer(t *testing.T) {
 	}
 	t.Cleanup(log.Close)
 	turn := uuid.New()
-	if err := log.Append(ctx, turn, "message.delta", `{"text":"hello"}`); err != nil {
+	if err := log.AppendSession(ctx, turn, "message.delta", `{"text":"hello"}`, time.Hour); err != nil {
 		t.Fatal(err)
 	}
 	if recorded, err := log.Read(ctx, turn, events.Start, 0); err != nil || len(recorded) != 1 {

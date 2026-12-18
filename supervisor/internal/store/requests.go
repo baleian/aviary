@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -93,14 +94,15 @@ func (s *Store) ReadTurnInput(ctx context.Context, from TurnCheckpoint, executio
 }
 
 // SaveTurnRequest commits a runner request or its resolution at the same
-// boundary as the items and the runner position.
-func (s *Store) SaveTurnRequest(ctx context.Context, writer uuid.UUID, from TurnCheckpoint, progress TurnProgress, request turnrecord.Request) (TurnCheckpoint, error) {
+// boundary as the items and the runner position. The duration is nonzero
+// only if this transition closed a wait.
+func (s *Store) SaveTurnRequest(ctx context.Context, writer uuid.UUID, from TurnCheckpoint, progress TurnProgress, request turnrecord.Request) (TurnCheckpoint, time.Duration, error) {
 	if progress.LastOutput != progress.Through {
-		return TurnCheckpoint{}, errors.New("request is not the last output")
+		return TurnCheckpoint{}, 0, errors.New("request is not the last output")
 	}
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
-		return TurnCheckpoint{}, err
+		return TurnCheckpoint{}, 0, err
 	}
 	defer tx.Rollback(ctx)
 	q := s.queries.WithTx(tx)
@@ -110,18 +112,28 @@ func (s *Store) SaveTurnRequest(ctx context.Context, writer uuid.UUID, from Turn
 	}
 	next, err := saveTurnCheckpoint(ctx, q, writer, from, progress, resolving)
 	if err != nil {
-		return TurnCheckpoint{}, err
+		return TurnCheckpoint{}, 0, err
 	}
 	if err := saveRequest(ctx, q, next, progress.Through, request); err != nil {
-		return TurnCheckpoint{}, err
+		return TurnCheckpoint{}, 0, err
 	}
-	if err := q.UpdateRequestWait(ctx, from.turnID); err != nil {
-		return TurnCheckpoint{}, err
+	waited, err := updateWait(ctx, q, from.turnID)
+	if err != nil {
+		return TurnCheckpoint{}, 0, err
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return TurnCheckpoint{}, err
+		return TurnCheckpoint{}, 0, err
 	}
-	return next, nil
+	return next, waited, nil
+}
+
+// Only the transaction closing the last open question reports a wait.
+func updateWait(ctx context.Context, q *db.Queries, id uuid.UUID) (time.Duration, error) {
+	duration, err := q.UpdateRequestWait(ctx, id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, nil
+	}
+	return seconds(duration), err
 }
 
 func saveRequest(ctx context.Context, q *db.Queries, next TurnCheckpoint, seq uint64, request turnrecord.Request) error {
@@ -176,14 +188,15 @@ func answeredRequest(ctx context.Context, q *db.Queries, turnID uuid.UUID, messa
 
 // AnswerTurnRequest accepts a validated answer for exactly requestID.
 // A retry returns the ID it originally answered, even if the caller has
-// since selected another request. A conflicting answer returns ErrChanged.
-func (s *Store) AnswerTurnRequest(ctx context.Context, turnID uuid.UUID, requestID string, answer turnrecord.Answer) (string, error) {
+// since selected another request. Only the acceptance that ends a wait
+// returns its duration. A conflicting answer returns ErrChanged.
+func (s *Store) AnswerTurnRequest(ctx context.Context, turnID uuid.UUID, requestID string, answer turnrecord.Answer) (string, time.Duration, error) {
 	messageID, hash, err := turnrecord.AnswerIdentity(answer.Message, answer.By)
 	if err != nil {
-		return "", err
+		return "", 0, err
 	}
 	if err := answer.Validate(); err != nil {
-		return "", err
+		return "", 0, err
 	}
 	params := db.AcceptTurnAnswerParams{
 		TurnID: turnID, RequestID: requestID, MessageID: messageID, AnswerHash: hash,
@@ -194,40 +207,41 @@ func (s *Store) AnswerTurnRequest(ctx context.Context, turnID uuid.UUID, request
 	}
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
-		return "", err
+		return "", 0, err
 	}
 	defer tx.Rollback(ctx)
 	q := s.queries.WithTx(tx)
 	if _, err := q.LockTurnForAnswer(ctx, turnID); errors.Is(err, pgx.ErrNoRows) {
-		return "", ErrChanged
+		return "", 0, ErrChanged
 	} else if err != nil {
-		return "", err
+		return "", 0, err
 	}
 	accepted, err := q.AcceptTurnAnswer(ctx, params)
 	if errors.Is(err, pgx.ErrNoRows) {
 		prior, err := answeredRequest(ctx, q, turnID, messageID, hash)
 		if err == nil && prior == "" {
-			return "", ErrChanged
+			return "", 0, ErrChanged
 		}
-		return prior, err
+		return prior, 0, err
 	}
 	if err != nil {
-		return "", err
+		return "", 0, err
 	}
 	if answer.OptionID != "" {
 		item, err := answer.ApplyApproval(requestID, accepted.Request, accepted.Item)
 		if err != nil {
-			return "", err
+			return "", 0, err
 		}
 		if err := q.UpdateApprovalItem(ctx, db.UpdateApprovalItemParams{TurnID: turnID, Seq: accepted.ItemSeq, Item: item}); err != nil {
-			return "", err
+			return "", 0, err
 		}
 	}
-	if err := q.UpdateRequestWait(ctx, turnID); err != nil {
-		return "", err
+	waited, err := updateWait(ctx, q, turnID)
+	if err != nil {
+		return "", 0, err
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return "", err
+		return "", 0, err
 	}
-	return requestID, nil
+	return requestID, waited, nil
 }

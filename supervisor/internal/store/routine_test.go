@@ -1,7 +1,6 @@
 package store_test
 
 import (
-	"encoding/json"
 	"errors"
 	"math"
 	"strconv"
@@ -42,13 +41,13 @@ func routine(t *testing.T, st supervisor, session uuid.UUID) {
 	_, err = st.SetSandbox(ctx, session, "sandbox-1", "uid-1")
 	must("SetSandbox", err)
 	must("SetSandboxState", st.SetSandboxState(ctx, session, "uid-1", 1, store.SandboxAwake))
-	_, err = st.GrantTurn(ctx, writer, claimed, store.Grant{SessionID: session, Sandbox: "sandbox-1", SandboxUID: "uid-1", ExecutionID: uuid.New()}, time.Minute)
+	granted, err := st.GrantTurn(ctx, writer, claimed, store.Grant{SessionID: session, Sandbox: "sandbox-1", SandboxUID: "uid-1", ExecutionID: uuid.New()}, time.Minute)
 	must("GrantTurn", err)
 	// The runner tells the turn before, which it left.
 	before, err := st.Turns(ctx, session, turn.Seq, 1)
 	must("Turns", err)
-	_, _, err = st.StartTurn(ctx, turn.ID, writer, &store.Remembered{Turn: before[0].ID, Left: true, Waiting: "1"})
-	must("StartTurn", err)
+	_, _, err = st.StartTurnRecord(ctx, writer, granted, progress(1, 1, nil), &store.Remembered{Turn: before[0].ID, Left: true, Waiting: "1"})
+	must("StartTurnRecord", err)
 	// A message while the turn runs waits behind it, from someone who signed
 	// in.
 	ada := store.Person{Issuer: "https://idp.example.com", Subject: "ada"}
@@ -69,16 +68,16 @@ func routine(t *testing.T, st supervisor, session uuid.UUID) {
 	must("SessionMcpServers", err)
 	_, _, err = st.SandboxOrigin(ctx, session)
 	must("SandboxOrigin", err)
-	_, err = st.BeginWaiting(ctx, turn.ID, writer, 2, "1")
-	must("BeginWaiting", err)
+	st.request(turn.ID, writer, "approval.requested", `{"id":"1"}`)
 	_, err = st.IdleSandboxes(ctx, 10)
 	must("IdleSandboxes", err)
 	_, err = st.UseSandbox(ctx, session, "uid-1", time.Second)
 	must("UseSandbox", err)
 	_, err = st.Waited(ctx, turn.ID)
 	must("Waited", err)
-	_, _, err = st.EndWaiting(ctx, st.wait(turn.ID), "1")
-	must("EndWaiting", err)
+	_, _, err = st.AnswerTurnRequest(ctx, turn.ID, "1", choice("m"))
+	must("AnswerTurnRequest", err)
+	st.request(turn.ID, writer, "approval.resolved", `{"id":"1","outcome":"selected","option_id":"once"}`)
 	_, err = st.DispatchedTurns(ctx)
 	must("DispatchedTurns", err)
 	_, err = st.UnfinishedTurns(ctx)
@@ -123,17 +122,13 @@ func routine(t *testing.T, st supervisor, session uuid.UUID) {
 	_, err = st.Turn(ctx, turn.ID)
 	must("Turn", err)
 	must("SetSessionTitle", st.SetSessionTitle(ctx, session, "A title"))
-	st.endAs(turn.ID, writer, store.Outcome{StopReason: "end_turn", Usage: &store.Usage{TotalTokens: 3, InputTokens: 2, OutputTokens: 1}})
-	_, err = st.UnrecordedTurns(ctx, time.Now(), 10)
-	must("UnrecordedTurns", err)
+	st.finishRecord(turn.ID, writer, store.Outcome{StopReason: "end_turn", Usage: &store.Usage{TotalTokens: 3, InputTokens: 2, OutputTokens: 1}})
 	_, err = st.Files(ctx, []uuid.UUID{uuid.New()})
 	must("Files", err)
 	_, err = st.UnnamedFiles(ctx, time.Now(), 10)
 	must("UnnamedFiles", err)
 	_, err = st.ExpiredSnapshots(ctx, 10)
 	must("ExpiredSnapshots", err)
-	_, err = st.RecordTurn(ctx, turn.ID, []json.RawMessage{json.RawMessage(`{"type": "message", "text": "Hi!"}`)}, false)
-	must("RecordTurn", err)
 	_, err = st.TurnItems(ctx, turn.ID)
 	must("TurnItems", err)
 	_, err = st.ItemsOf(ctx, []uuid.UUID{turn.ID, behind.ID})

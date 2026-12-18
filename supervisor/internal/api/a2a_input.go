@@ -137,9 +137,13 @@ func (a *asked) status(turn store.Turn, task *a2a.Task) a2a.TaskStatus {
 		message.Extensions = []string{structuredinput.URI}
 	}
 	// The same request has the same message, however often it is read.
-	message.ID = uuid.NewSHA1(turn.ID, []byte("input "+a.ID)).String()
+	message.ID = a.messageID(turn)
 	at := a.since
 	return a2a.TaskStatus{State: a2a.TaskStateInputRequired, Message: message, Timestamp: &at}
+}
+
+func (a *asked) messageID(turn store.Turn) string {
+	return uuid.NewSHA1(turn.ID, []byte("input "+a.ID)).String()
 }
 
 // chosen returns the ID of the option that the message chooses: with a

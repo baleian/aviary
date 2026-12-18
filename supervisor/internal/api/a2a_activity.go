@@ -128,9 +128,7 @@ func telling(told a2a.Event, eventType, data string, begins bool) a2a.Event {
 	return told
 }
 
-// lastOf returns the last event of the ended turn, which is made of the
-// turn's record, as the event log has it unless it lost the event. canceller
-// is the name of who cancelled the turn, if anyone did.
+// Reconstruct the final event from the committed outcome, even after stream expiry.
 func lastOf(turn store.Turn, canceller string) (eventType, data string) {
 	eventType, fields := events.Last(turn, canceller)
 	fields.Execution = executionOf(turn)

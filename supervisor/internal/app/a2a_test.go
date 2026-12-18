@@ -15,6 +15,7 @@ import (
 	"github.com/a2aproject/a2a-go/v2/a2a"
 	"github.com/google/uuid"
 
+	"aviary/supervisor/internal/events/eventstest"
 	"aviary/supervisor/internal/store/storetest"
 )
 
@@ -139,7 +140,9 @@ func TestAMessageReachesTheHarnessAsItIs(t *testing.T) {
 // turn: the store has the turn's record once the turn has ended.
 func TestAnEndedTaskIsReadFromTheStore(t *testing.T) {
 	t.Parallel()
-	s := install(t).supervisor()
+	i := install(t)
+	i.retention = 400 * time.Millisecond
+	s := i.supervisor()
 	remote := s.remote(s.agent(), a2a.TransportProtocolHTTPJSON, activity)
 	sent := tell(t, remote, saying("", "hello"))
 	given := s.service.TurnWith(t, string(sent.ID))
@@ -150,12 +153,9 @@ func TestAnEndedTaskIsReadFromTheStore(t *testing.T) {
 	id := uuid.MustParse(string(sent.ID))
 	eventually(t, "the turn's record is written", func() bool {
 		turn, err := s.store.Turn(context.Background(), id)
-		return err == nil && turn.RecordedAt != nil
+		return err == nil && turn.EndedAt != nil
 	})
-	if err := s.log.Expire(context.Background(), id, 0); err != nil {
-		t.Fatal(err)
-	}
-
+	eventstest.WaitEmpty(t, s.log, id)
 	read := task(t, remote, sent.ID)
 	record, _ := read.Metadata[activity].(map[string]any)
 	items, _ := record["items"].([]any)
@@ -462,12 +462,11 @@ func TestListingTasksByStatusAcrossPages(t *testing.T) {
 	// between, one task was cancelled within the cutoff millisecond
 	// and a full batch expired after it.
 	storetest.Exec(t, s.database, `
-		insert into turns (id, session_id, seq, state, created_at, ended_at, recorded_at)
+		insert into turns (id, session_id, seq, state, created_at, ended_at)
 		select case n when 1 then $2::uuid when 103 then $3::uuid else gen_random_uuid() end,
 		       $1, n, case when n in (1, 2, 103) then 'cancelled' else 'expired' end,
 		       $4::timestamptz - interval '1 second',
-		       $4::timestamptz + case when n = 2 then interval '500 microseconds' else interval '1 millisecond' end,
-		       now()
+		       $4::timestamptz + case when n = 2 then interval '500 microseconds' else interval '1 millisecond' end
 		from generate_series(1, 103) n`, session, first, last, after)
 
 	request := &a2a.ListTasksRequest{ContextID: session.String(), Status: a2a.TaskStateCanceled, StatusTimestampAfter: &after, PageSize: 1}

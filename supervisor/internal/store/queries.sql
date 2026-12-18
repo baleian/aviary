@@ -560,11 +560,8 @@ order by snapshot_until limit @max;
 update sessions set snapshot = null, snapshot_until = null where id = @id and snapshot = @snapshot::text;
 
 -- name: ForkPoint :one
--- Returns the seq of the session's last turn, how many of its turns have not
--- ended, and how many have no record yet.
 select coalesce(max(seq), 0)::integer as seq,
-       (count(*) filter (where ended_at is null))::integer as unfinished,
-       (count(*) filter (where recorded_at is null))::integer as unrecorded
+       (count(*) filter (where ended_at is null))::integer as unfinished
 from turns where session_id = @session_id;
 
 -- name: ListTurnIDs :many
@@ -591,13 +588,13 @@ insert into turns (id, session_id, seq, state, created_at, dispatched_at, starte
                    waiting_since, waited, stop_reason, failure_reason, failure_message, failure_data,
                    total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens,
                    sender_issuer, sender_subject, cancelled_by_issuer, cancelled_by_subject,
-                   recorded_at, record_incomplete, outcome_unknown, copied_after_grant, forgotten_at, forgotten_after)
+                   record_incomplete, outcome_unknown, copied_after_grant, forgotten_at, forgotten_after)
 select copied.id, @session_id::uuid, turns.seq, turns.state, turns.created_at, turns.dispatched_at, turns.started_at,
        turns.cancel_requested_at, turns.ended_at, turns.waiting_since, turns.waited, turns.stop_reason,
        turns.failure_reason, turns.failure_message, turns.failure_data, turns.total_tokens, turns.input_tokens,
        turns.output_tokens, turns.thought_tokens, turns.cached_read_tokens, turns.cached_write_tokens,
        turns.sender_issuer, turns.sender_subject, turns.cancelled_by_issuer, turns.cancelled_by_subject,
-       turns.recorded_at, turns.record_incomplete, turns.outcome_unknown,
+       turns.record_incomplete, turns.outcome_unknown,
        turns.execution_id is not null or turns.copied_after_grant, turns.forgotten_at, turns.forgotten_after
 from unnest(@from_ids::uuid[]) with ordinality as source(id, n)
 join unnest(@to_ids::uuid[]) with ordinality as copied(id, n) on copied.n = source.n
@@ -901,28 +898,20 @@ left join turn_items i on a.request is not null and i.turn_id = a.turn_id and i.
 -- name: UpdateApprovalItem :exec
 update turn_items set item = @item where turn_id = @turn_id and seq = @seq;
 
--- name: UpdateRequestWait :exec
+-- name: UpdateRequestWait :one
 -- The caller holds the turn lock. Overlapping requests share one wait,
 -- which ends at the last person's answer, even before delivery.
 with pending as (
-    select exists (select 1 from turn_requests
-                   where turn_id = @turn_id and resolved_seq is null and answered_at is null) as waiting
+    select waiting_since as since, exists (
+        select 1 from turn_requests where turn_id = @turn_id and resolved_seq is null and answered_at is null
+    ) as waiting from turns where id = @turn_id
 )
 update turns set waiting_since = case when pending.waiting then statement_timestamp() end,
        waited = waited + coalesce(extract(epoch from statement_timestamp() - waiting_since), 0)::float8
 from pending
 where turns.id = @turn_id and (turns.waiting_since is not null) <> pending.waiting
-  and (not pending.waiting or (turns.cancel_requested_at is null and turns.failure_reason is null));
-
--- name: RecordTurn :execrows
--- Records that the items of the ended turn are written, unless they are.
-update turns set recorded_at = now(), record_incomplete = record_incomplete or @incomplete::bool
-where id = @id and ended_at is not null and recorded_at is null;
-
--- name: CreateTurnItems :exec
-insert into turn_items (turn_id, seq, item)
-select @turn_id::uuid, item.seq::integer, item.value
-from unnest(@items::json[]) with ordinality as item(value, seq);
+  and (not pending.waiting or (turns.cancel_requested_at is null and turns.failure_reason is null))
+returning coalesce(extract(epoch from statement_timestamp() - pending.since), 0)::float8 as duration;
 
 -- name: ListTurnItems :many
 select item from turn_items where turn_id = @turn_id order by seq;
@@ -932,14 +921,6 @@ select turn_id, message from turn_messages where turn_id = any(@turn_ids::uuid[]
 
 -- name: ListTurnsItems :many
 select turn_id, item from turn_items where turn_id = any(@turn_ids::uuid[]) order by turn_id, seq;
-
--- name: ListUnrecordedTurns :many
--- Lists the turns that ended before @before and whose items are yet to be
--- written, the earliest ended first, with whether their harness had the
--- message.
-select id, (started_at is not null)::boolean as started from turns
-where ended_at is not null and recorded_at is null and ended_at < @before::timestamptz
-order by ended_at limit @max;
 
 -- name: ListTurns :many
 select * from turns
@@ -1047,11 +1028,10 @@ where id = @id and state = 'queued';
 
 -- name: DispatchedTurns :many
 select id, coalesce(extract(epoch from now() - cancel_requested_at), 0)::float8 as cancelling,
-       -- Only log-backed turns need a poll when a user has yet to answer.
-       ((recorded_seq = 0 and waiting_since is not null) or exists (
+       exists (
            select 1 from turn_requests r where r.turn_id = turns.id
              and r.answered_at is not null and r.resolved_seq is null
-       ))::boolean as check_input,
+       ) as check_input,
        (failure_reason is not null and control_deadline <= now())::boolean as quarantined
 from turns where ended_at is null and state in ('dispatching', 'running');
 
@@ -1059,7 +1039,7 @@ from turns where ended_at is null and state in ('dispatching', 'running');
 -- Lists the turns that have not ended. age is the seconds since the turn left
 -- the queue or, for a queued turn, since its message.
 select agents.harness, turns.state, (turns.started_at is not null)::boolean as started,
-       (turns.waiting_since is not null)::boolean as waiting,
+       (turns.waiting_since is not null and turns.cancel_requested_at is null and turns.failure_reason is null)::boolean as waiting,
        extract(epoch from now() - coalesce(turns.dispatched_at, turns.created_at))::float8 as age
 from turns
 join sessions on sessions.id = turns.session_id
@@ -1152,7 +1132,7 @@ where turns.id = @turn_id and turns.session_id = parent.id and state = 'running'
   and writer_id = @writer::uuid and recorded_seq = @previous_seq::bigint
   and (not replay_finished or @through::bigint < replay_through)
   and (last_output_seq = @last_output::bigint or recorded_seq < @last_output::bigint)
-  and (sqlc.narg(revision)::bigint is null or record_revision = sqlc.narg(revision))
+  and record_revision = @revision::bigint
 returning turns.session_id, turns.seq, turns.record_revision,
           coalesce(extract(epoch from statement_timestamp() - dispatched_at), 0)::float8 as startup;
 
@@ -1174,45 +1154,6 @@ where session_id = @session_id and seq > @after::integer and seq < @before::inte
 -- already forgotten the turn.
 update turns set forgotten_at = now(), forgotten_after = sqlc.narg(request)
 where id = @id and forgotten_at is null;
-
--- name: BeginWaiting :execrows
--- Overlapping requests count as a single wait. An earlier follower may
--- still be recording an older request.
-update turns set waiting_since = coalesce(waiting_since, now()),
-       waiting_event = @event_seq::bigint, waiting_request = @request_id::text
-where id = @id and writer_id = @writer::uuid and ended_at is null and failure_reason is null
-  and (waiting_event is null or waiting_event < @event_seq::bigint);
-
--- name: Waiting :one
--- A replay can restore the same request with the same event number.
--- Use the row version only across the read of the log, never as a cursor.
-select writer_id, xmin::text as revision, coalesce(waiting_event, 0)::bigint as event_seq,
-       (waiting_since is not null)::boolean as active
-from turns where id = @id and ended_at is null;
-
--- name: RestoreWaiting :execrows
-update turns set waiting_since = coalesce(waiting_since, now()), waiting_request = @request_id::text
-where id = @id and ended_at is null and waiting_event = @event_seq::bigint and xmin::text = @revision::text;
-
--- name: EndWaiting :one
--- A wait begun by an older Supervisor may have no request ID.
-with waiting as (
-    select id, waiting_since from turns
-    where turns.id = @id and waiting_since is not null and xmin::text = @revision::text
-      and (waiting_request = @request_id::text or waiting_request is null)
-    for update
-)
-update turns set waiting_since = null, waiting_request = null,
-       waited = turns.waited + extract(epoch from now() - waiting.waiting_since)::float8
-from waiting
-where turns.id = waiting.id
-returning extract(epoch from now() - waiting.waiting_since)::float8 as lasted;
-
--- name: ConfirmWaiting :exec
--- Once the runner has closed every request, none of them can need an
--- answer on replay, even if the log loses the answers.
-update turns set waiting_event = @event_seq::bigint
-where id = @id and writer_id = @writer::uuid and ended_at is null and waiting_since is null and waiting_event < @event_seq::bigint;
 
 -- name: Waited :one
 -- Returns the seconds that the turn has waited for people, including the
@@ -1249,8 +1190,7 @@ returning *;
 
 -- name: EndTurn :one
 -- The usage trigger updates the session. Lock it first, then decide
--- cancellation from the locked turn. Only the stream-only writer leaves
--- recorded_at empty for RecordTurn.
+-- cancellation from the locked turn.
 with parent as (
     select s.id from sessions s join turns t on t.session_id = s.id
     where t.id = @id for no key update of s
@@ -1273,7 +1213,7 @@ with parent as (
           else @through::bigint > t.replay_through
       end
       and (t.last_output_seq = @last_output::bigint or t.recorded_seq < @last_output::bigint)
-      and (sqlc.narg(revision)::bigint is null or t.record_revision = sqlc.narg(revision))
+      and t.record_revision = @revision::bigint
       and (t.state = 'running' or (t.state = 'dispatching' and @through::bigint = 0
            and @stop_reason::text = '' and not @unknown::bool))
     for no key update of t
@@ -1282,7 +1222,6 @@ update turns set ended_at = statement_timestamp(), state = ending.state, control
        writer_id = null, record_revision = turns.record_revision + 1,
        recorded_seq = @through::bigint, last_output_seq = @last_output::bigint,
        record_digest = sqlc.narg(digest)::bytea,
-       recorded_at = case when sqlc.narg(revision)::bigint is not null then statement_timestamp() end,
        replay_through = 0, replay_finished = false, outcome_unknown = @unknown::bool,
        record_incomplete = turns.record_incomplete or @incomplete::bool
            or turns.replay_through > @through::bigint
@@ -1297,7 +1236,7 @@ update turns set ended_at = statement_timestamp(), state = ending.state, control
        failure_data = case when ending.keep_failure then turns.failure_data
                            when ending.state = 'failed' or @unknown::bool then sqlc.narg(data)::jsonb end,
        waited = turns.waited + coalesce(extract(epoch from statement_timestamp() - turns.waiting_since), 0)::float8,
-       waiting_since = null, waiting_request = null, waiting_event = null
+       waiting_since = null
 from ending
 where turns.id = ending.id and turns.ended_at is null
 returning turns.*;

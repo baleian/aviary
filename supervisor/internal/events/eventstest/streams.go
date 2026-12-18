@@ -33,7 +33,7 @@ func streams(t *testing.T, open func(*testing.T) events.Log) {
 		publish(log, a, first, events.ErrLeaseLost)
 		follow(t, log, id, a)
 		publish(other, b, first, events.ErrLeaseLost)
-		for _, kind := range []string{events.TurnRewound, events.ApprovalAnswered, events.SurfaceReplied, "context.update", "resources.update", "unknown"} {
+		for _, kind := range []string{"turn.rewound", "approval.answered", "surface.replied", "context.update", "resources.update", "unknown"} {
 			publish(log, a, events.Output{Seq: 1, Type: kind, Data: "{}"}, events.ErrConflict)
 		}
 		publish(log, a, next, events.ErrGap)
@@ -75,9 +75,7 @@ func streams(t *testing.T, open func(*testing.T) events.Log) {
 		if suffix, err := other.Read(ctx, id, events.OutputID(4), time.Second); err != nil || !slices.Equal(suffix, got[2:]) {
 			t.Fatal(suffix, err)
 		}
-		if seq, err := other.Received(ctx, id); err != nil || seq != 0 {
-			t.Fatal("created a second cursor", seq, err)
-		}
+
 	})
 
 	t.Run("empty final and invalid lifetime", func(t *testing.T) {
@@ -223,7 +221,7 @@ func expiry(t *testing.T, open func(*testing.T) events.Log) {
 	if err := long.TellResources(ctx, session, events.ResourcesTold{}); err != nil {
 		t.Fatal(err)
 	}
-	waitEmpty(t, reader, id)
+	WaitEmpty(t, reader, id)
 	if batch, err := long.ReadSession(ctx, session, head, 0); err != nil || len(batch) != 1 || batch[0].Type != events.SessionResources || batch[0].Prev != "" {
 		t.Fatal(batch, err)
 	}
@@ -246,11 +244,12 @@ func expiry(t *testing.T, open func(*testing.T) events.Log) {
 	if err := long.PublishLast(ctx, turn, writer, 9, ""); err != nil {
 		t.Fatal(err)
 	}
-	waitEmpty(t, reader, id)
-	waitEmpty(t, reader, session)
+	WaitEmpty(t, reader, id)
+	WaitEmpty(t, reader, session)
 }
 
-func waitEmpty(t *testing.T, log events.Log, id uuid.UUID) {
+// WaitEmpty waits until a stream expires in both Tail and Read.
+func WaitEmpty(t *testing.T, log events.Log, id uuid.UUID) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
 	defer cancel()

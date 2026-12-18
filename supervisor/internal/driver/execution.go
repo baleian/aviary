@@ -56,7 +56,7 @@ func (d *Driver) samePreparation(ctx context.Context, r *run, generation int32) 
 
 // Keep the input stable across a lost Prepare reply. After a grant attempt
 // only this stack frame knows that Activate has not yet been sent.
-func (d *Driver) prepare(ctx context.Context, r *run, runner *sandbox.Runner, generation int32, input sandbox.Turn) (*sandbox.Runner, error) {
+func (d *Driver) prepare(ctx context.Context, r *run, runner *sandbox.Runner, generation int32, input sandbox.Turn) (*attachment, error) {
 	for !r.cancelled() && ctx.Err() == nil {
 		if err := d.samePreparation(ctx, r, generation); err != nil {
 			return nil, err
@@ -105,7 +105,7 @@ func (d *Driver) prepare(ctx context.Context, r *run, runner *sandbox.Runner, ge
 
 // A grant response can be lost on either side of COMMIT. Require its exact
 // successor in the database even when the response arrived.
-func (d *Driver) activate(ctx context.Context, r *run, runner *sandbox.Runner, generation int32, grant store.Grant) (*sandbox.Runner, error) {
+func (d *Driver) activate(ctx context.Context, r *run, runner *sandbox.Runner, generation int32, grant store.Grant) (*attachment, error) {
 	if r.turn.State != store.TurnDispatching {
 		return nil, store.ErrChanged
 	}
@@ -117,11 +117,12 @@ func (d *Driver) activate(ctx context.Context, r *run, runner *sandbox.Runner, g
 		return nil, nil
 	}
 	r.turn.ExecutionID, r.turn.State = grant.ExecutionID, store.TurnRunning
-	if _, err := runner.Activate(ctx, r.execution()); err != nil {
+	status, err := runner.Activate(ctx, r.execution())
+	if err != nil {
 		slog.WarnContext(ctx, "activation unconfirmed", "turn", r.turn.ID, "error", err)
 		return nil, err
 	}
-	return runner, nil
+	return &attachment{runner: runner, status: status}, nil
 }
 
 // Busy identifies a possible remnant, never permission to stop it. A turn
@@ -158,7 +159,7 @@ func refused(err error, reason sandbox.Rejection) bool {
 
 // Adopt also fences a late activation of a reservation that returned after
 // a restore. A successor never has evidence that activation was not tried.
-func (d *Driver) adopt(ctx context.Context, r *run, runner *sandbox.Runner) (*sandbox.Runner, error) {
+func (d *Driver) adopt(ctx context.Context, r *run, runner *sandbox.Runner) (*attachment, error) {
 	if err := d.checkLease(ctx, r.follower); err != nil {
 		return nil, err
 	}
@@ -175,17 +176,7 @@ func (d *Driver) adopt(ctx context.Context, r *run, runner *sandbox.Runner) (*sa
 	case s.State == sandbox.Prepared || s.State == sandbox.Aborted:
 		r.giveUp(store.Failure{Reason: store.FailureRunner, Message: "activation cannot be confirmed after recovery"})
 	default:
-		// A snapshot can be older than the event log. Do not deliver
-		// answers to an execution that cannot replay from our cursor.
-		after, err := d.events.Received(ctx, r.turn.ID)
-		if err != nil {
-			return nil, err
-		}
-		if err := s.CheckReplay(int64(after)); err != nil {
-			r.giveUp(store.Failure{Reason: store.FailureRunner, Message: err.Error()})
-			return nil, nil
-		}
-		return runner, nil
+		return &attachment{runner: runner, status: s}, nil
 	}
 	return nil, nil
 }

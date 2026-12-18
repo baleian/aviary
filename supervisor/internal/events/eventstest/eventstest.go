@@ -4,7 +4,6 @@ package eventstest
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"os"
 	"slices"
@@ -53,15 +52,6 @@ func all(t *testing.T, log events.Log, turn uuid.UUID) []events.Event {
 	}
 }
 
-// texts returns the type and the data of each event.
-func texts(batch []events.Event) []string {
-	texts := []string{}
-	for _, event := range batch {
-		texts = append(texts, event.Type+" "+event.Data)
-	}
-	return texts
-}
-
 // words returns the event data {"text":"w<i> "} for each i from from to to.
 func words(from, to int) []string {
 	var words []string
@@ -105,80 +95,11 @@ func Run(t *testing.T, open func(t *testing.T) events.Log) {
 			t.Errorf("Kept after the value's time = %q, %t, %v", kept, found, err)
 		}
 	})
-	t.Run("receive records each message once and in order", func(t *testing.T) {
-		t.Parallel()
-		log, turn := open(t), uuid.New()
-		if received, err := log.Received(ctx, turn); err != nil || received != 0 {
-			t.Fatalf("Received of a new turn = %d, %v; want 0", received, err)
-		}
-		for _, step := range []struct {
-			seq      uint64
-			text     string
-			gap      bool
-			received uint64
-		}{
-			{seq: 1, text: "one", received: 1},
-			// A message received again, as when the turn's events are read
-			// again.
-			{seq: 1, text: "one", received: 1},
-			// A message without an event, such as the one that ends the
-			// turn.
-			{seq: 2, received: 2},
-			{seq: 4, text: "four", gap: true, received: 2},
-			{seq: 3, text: "three", received: 3},
-			{seq: 2, received: 3},
-		} {
-			var err error
-			if step.text == "" {
-				err = log.Receive(ctx, turn, step.seq, "", "")
-			} else {
-				err = log.Receive(ctx, turn, step.seq, "message.delta", step.text)
-			}
-			if errors.Is(err, events.ErrGap) != step.gap || err != nil && !step.gap {
-				t.Fatalf("message %d: %v", step.seq, err)
-			}
-			if received, err := log.Received(ctx, turn); err != nil || received != step.received {
-				t.Fatalf("after message %d: Received = %d, %v", step.seq, received, err)
-			}
-		}
-		recorded := all(t, log, turn)
-		if expected := []string{"message.delta one", "message.delta three"}; !slices.Equal(texts(recorded), expected) {
-			t.Errorf("events = %q, want %q", texts(recorded), expected)
-		}
-	})
-
-	// A Supervisor that takes a turn over reads its runner's events again,
-	// while the one it took over from may still be recording them.
-	t.Run("concurrent receive records each message once", func(t *testing.T) {
-		t.Parallel()
-		turn, answer := uuid.New(), words(1, 300)
-		var receiving sync.WaitGroup
-		for range 3 {
-			log := open(t)
-			receiving.Go(func() {
-				for i, word := range answer {
-					if err := log.Receive(ctx, turn, uint64(i+1), "message.delta", word); err != nil {
-						t.Errorf("message %d: %v", i+1, err)
-						return
-					}
-				}
-			})
-		}
-		receiving.Wait()
-		var recorded []string
-		for _, event := range all(t, open(t), turn) {
-			recorded = append(recorded, event.Data)
-		}
-		if !slices.Equal(recorded, answer) {
-			t.Errorf("recorded %d events for %d messages: %q", len(recorded), len(answer), recorded)
-		}
-	})
-
 	t.Run("read resumes after an ID and waits for new events", func(t *testing.T) {
 		t.Parallel()
 		log, turn, said := open(t), uuid.New(), words(1, 2500)
 		for _, word := range said {
-			if err := log.Append(ctx, turn, "message.delta", word); err != nil {
+			if err := log.AppendSession(ctx, turn, "message.delta", word, time.Hour); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -210,7 +131,7 @@ func Run(t *testing.T, open func(t *testing.T) events.Log) {
 		// even through another connection.
 		go func() {
 			time.Sleep(50 * time.Millisecond)
-			if err := open(t).Append(ctx, turn, "turn.completed", "{}"); err != nil {
+			if err := open(t).AppendSession(ctx, turn, "turn.completed", "{}", time.Hour); err != nil {
 				t.Error(err)
 			}
 		}()
@@ -237,103 +158,6 @@ func Run(t *testing.T, open func(t *testing.T) events.Log) {
 		began = time.Now()
 		if batch, err := log.Read(short, uuid.New(), events.Start, time.Microsecond); err != nil || len(batch) != 0 || time.Since(began) > time.Second {
 			t.Errorf("Read with a 1µs wait = %v after %s, %v; want nothing at once", batch, time.Since(began), err)
-		}
-	})
-
-	t.Run("a reader keeps its place when the turn's data is deleted", func(t *testing.T) {
-		t.Parallel()
-		log, turn := open(t), uuid.New()
-		for _, word := range words(1, 3) {
-			if err := log.Append(ctx, turn, "message.delta", word); err != nil {
-				t.Fatal(err)
-			}
-		}
-		read := all(t, log, turn)
-		// The IDs of a log may follow the clock, by the millisecond.
-		time.Sleep(2 * time.Millisecond)
-		if err := log.Expire(ctx, turn, 0); err != nil {
-			t.Fatal(err)
-		}
-		again := []string{"turn.rewound {}", "message.delta " + words(1, 1)[0]}
-		for _, event := range [][2]string{{"turn.rewound", "{}"}, {"message.delta", words(1, 1)[0]}} {
-			if err := log.Append(ctx, turn, event[0], event[1]); err != nil {
-				t.Fatal(err)
-			}
-		}
-		// A reader that has read the deleted events gets the ones that
-		// follow, as a reader that starts does.
-		for reader, after := range map[string]string{"a reader of the deleted events": read[len(read)-1].ID, "a new reader": events.Start} {
-			if batch, err := log.Read(ctx, turn, after, 0); err != nil || !slices.Equal(texts(batch), again) {
-				t.Errorf("%s read %q, %v; want %q", reader, texts(batch), err, again)
-			}
-		}
-
-		// So does a reader that waits while the data is deleted.
-		waited := all(t, log, turn)
-		go func() {
-			time.Sleep(50 * time.Millisecond)
-			if err := log.Expire(ctx, turn, 0); err != nil {
-				t.Error(err)
-			}
-			if err := log.Append(ctx, turn, "turn.rewound", "{}"); err != nil {
-				t.Error(err)
-			}
-		}()
-		began := time.Now()
-		batch, err := log.Read(ctx, turn, waited[len(waited)-1].ID, 10*time.Second)
-		if err != nil || !slices.Equal(texts(batch), again[:1]) || time.Since(began) > 5*time.Second {
-			t.Errorf("a waiting reader read %q after %s, %v; want %q promptly", texts(batch), time.Since(began), err, again[:1])
-		}
-	})
-
-	t.Run("expire deletes the turn after the duration", func(t *testing.T) {
-		t.Parallel()
-		log := open(t)
-		// held reports whether the log holds anything of the turn.
-		held := func(turn uuid.UUID) bool {
-			t.Helper()
-			received, err := log.Received(ctx, turn)
-			if err != nil {
-				t.Fatal(err)
-			}
-			return received != 0 || len(all(t, log, turn)) != 0
-		}
-		begin := func() uuid.UUID {
-			t.Helper()
-			turn := uuid.New()
-			if err := log.Receive(ctx, turn, 1, "message.delta", `{"text":"hello"}`); err != nil {
-				t.Fatal(err)
-			}
-			return turn
-		}
-
-		kept, soon, gone := begin(), begin(), begin()
-		if err := log.Expire(ctx, kept, time.Hour); err != nil {
-			t.Fatal(err)
-		}
-		if err := log.Expire(ctx, soon, 200*time.Millisecond); err != nil {
-			t.Fatal(err)
-		}
-		if err := log.Expire(ctx, gone, 0); err != nil {
-			t.Fatal(err)
-		}
-		if held(gone) || !held(soon) || !held(kept) {
-			t.Errorf("held: expired at once %v, expiring soon %v, kept %v; want false, true, true",
-				held(gone), held(soon), held(kept))
-		}
-		deadline := time.Now().Add(10 * time.Second)
-		for held(soon) {
-			if time.Now().After(deadline) {
-				t.Fatal("turn not deleted after it expired")
-			}
-			time.Sleep(20 * time.Millisecond)
-		}
-		if !held(kept) {
-			t.Error("turn deleted before it expired")
-		}
-		// Expiring a turn that the log does not hold is not an error.
-		if err := log.Expire(ctx, uuid.New(), time.Hour); err != nil {
-			t.Errorf("Expire of an unknown turn: %v", err)
 		}
 	})
 

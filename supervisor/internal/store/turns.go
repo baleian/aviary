@@ -369,35 +369,6 @@ func (s *Store) FollowTurn(ctx context.Context, turnID uuid.UUID) (FollowedTurn,
 	return followed, nil
 }
 
-// RecordTurn writes the items of the ended turn, what the agent said and did
-// in it in the order in which each item began, unless they are written.
-// incomplete reports that the event log had lost the turn's events, so that
-// items are missing. It reports whether it wrote the items.
-func (s *Store) RecordTurn(ctx context.Context, id uuid.UUID, items []json.RawMessage, incomplete bool) (bool, error) {
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return false, err
-	}
-	defer tx.Rollback(ctx)
-	queries := s.queries.WithTx(tx)
-	recorded, err := queries.RecordTurn(ctx, db.RecordTurnParams{ID: id, Incomplete: incomplete})
-	if err != nil || recorded == 0 {
-		return false, err
-	}
-	if len(items) > 0 {
-		encoded := make([][]byte, len(items))
-		for i, item := range items {
-			encoded[i] = withoutNUL(item)
-		}
-		if err := queries.CreateTurnItems(ctx, db.CreateTurnItemsParams{TurnID: id, Items: encoded}); err != nil {
-			return false, err
-		}
-	}
-	return true, tx.Commit(ctx)
-}
-
-// nulEscape is how JSON writes the NUL character, which PostgreSQL cannot
-// store in text or jsonb.
 var nulEscape = []byte(`\u0000`)
 
 // withoutNUL returns the JSON value with the NUL characters removed from its
@@ -443,7 +414,7 @@ func (s *Store) TurnMessage(ctx context.Context, id uuid.UUID) (json.RawMessage,
 	return message, err
 }
 
-// TurnItems returns the items of the turn as RecordTurn wrote them.
+// TurnItems returns the saved items in the order they began.
 func (s *Store) TurnItems(ctx context.Context, id uuid.UUID) ([]json.RawMessage, error) {
 	rows, err := s.queries.ListTurnItems(ctx, id)
 	if err != nil {
@@ -470,7 +441,7 @@ func (s *Store) MessagesOf(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID]
 	return messages, nil
 }
 
-// ItemsOf returns the items of the turns as RecordTurn wrote them, by turn.
+// ItemsOf returns the saved items grouped by turn.
 func (s *Store) ItemsOf(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID][]json.RawMessage, error) {
 	rows, err := s.queries.ListTurnsItems(ctx, ids)
 	if err != nil {
@@ -481,14 +452,6 @@ func (s *Store) ItemsOf(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID][]j
 		items[row.TurnID] = append(items[row.TurnID], row.Item)
 	}
 	return items, nil
-}
-
-// UnrecordedTurn is an ended turn whose items are yet to be written.
-type UnrecordedTurn struct {
-	ID uuid.UUID
-	// Started reports whether the turn's harness had the message, so that
-	// the turn may have items.
-	Started bool
 }
 
 // Remembered is what the harness of a session remembers, as the runner tells
@@ -535,20 +498,6 @@ func forget(ctx context.Context, q *db.Queries, turn db.StartTurnRow, remembered
 		}
 	}
 	return q.ForgetTurns(ctx, db.ForgetTurnsParams{SessionID: turn.SessionID, After: after, Before: turn.Seq})
-}
-
-// UnrecordedTurns returns up to limit turns that ended before before and
-// whose items are yet to be written, the earliest ended first.
-func (s *Store) UnrecordedTurns(ctx context.Context, before time.Time, limit int) ([]UnrecordedTurn, error) {
-	rows, err := s.queries.ListUnrecordedTurns(ctx, db.ListUnrecordedTurnsParams{Before: before, Max: int32(limit)})
-	if err != nil {
-		return nil, err
-	}
-	turns := make([]UnrecordedTurn, len(rows))
-	for i, row := range rows {
-		turns[i] = UnrecordedTurn{ID: row.ID, Started: row.Started}
-	}
-	return turns, nil
 }
 
 // Origin identifies the source of a request from a sandbox: a turn of the
@@ -630,16 +579,6 @@ func (s *Store) SandboxOrigin(ctx context.Context, sessionID uuid.UUID) (origin 
 	return origin, row.Held, nil
 }
 
-// StartTurn records the first report of harness readiness and what the
-// harness remembers together. Replaying the report changes neither.
-func (s *Store) StartTurn(ctx context.Context, turnID, writer uuid.UUID, remembered *Remembered) (time.Duration, bool, error) {
-	turn, err := s.startTurn(ctx, db.StartTurnParams{TurnID: turnID, Writer: writer}, db.UpsertTurnItemsParams{}, remembered)
-	if errors.Is(err, ErrChanged) {
-		return 0, false, nil
-	}
-	return seconds(turn.Startup), err == nil, err
-}
-
 // TurnHarness returns the harness of the turn's agent, or ErrNotFound if
 // there is no such turn.
 func (s *Store) TurnHarness(ctx context.Context, turnID uuid.UUID) (string, error) {
@@ -648,61 +587,6 @@ func (s *Store) TurnHarness(ctx context.Context, turnID uuid.UUID) (string, erro
 		return "", ErrNotFound
 	}
 	return harness, err
-}
-
-// BeginWaiting records a new request without restarting an ongoing wait.
-// It reports whether the request was new.
-func (s *Store) BeginWaiting(ctx context.Context, turnID, writer uuid.UUID, seq uint64, request string) (bool, error) {
-	n, err := s.queries.BeginWaiting(ctx, db.BeginWaitingParams{ID: turnID, Writer: writer, EventSeq: int64(seq), RequestID: request})
-	return n != 0, err
-}
-
-// Wait is the state before reading the log. Event is the latest request
-// or the runner event confirming that all requests have been resolved.
-type Wait struct {
-	WriterID uuid.UUID
-	turnID   uuid.UUID
-	revision string
-	Event    uint64
-	Active   bool
-}
-
-// Waiting returns the latest wait, including one that has already ended.
-func (s *Store) Waiting(ctx context.Context, turnID uuid.UUID) (Wait, error) {
-	row, err := s.queries.Waiting(ctx, turnID)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return Wait{}, nil
-	}
-	wait := Wait{turnID: turnID, revision: row.Revision, Event: uint64(row.EventSeq), Active: row.Active}
-	if row.WriterID != nil {
-		wait.WriterID = *row.WriterID
-	}
-	return wait, err
-}
-
-// RestoreWaiting records a request again after the log lost it. If the
-// turn changed in the meantime, the caller must check the log again.
-func (s *Store) RestoreWaiting(ctx context.Context, wait Wait, request string) (bool, error) {
-	n, err := s.queries.RestoreWaiting(ctx, db.RestoreWaitingParams{
-		ID: wait.turnID, Revision: wait.revision, EventSeq: int64(wait.Event), RequestID: request,
-	})
-	return n != 0, err
-}
-
-// EndWaiting ends the wait only if the caller saw its latest request and
-// the turn has not changed since. It returns the duration and whether this
-// call ended the wait.
-func (s *Store) EndWaiting(ctx context.Context, wait Wait, request string) (time.Duration, bool, error) {
-	lasted, err := s.queries.EndWaiting(ctx, db.EndWaitingParams{ID: wait.turnID, Revision: wait.revision, RequestID: request})
-	if errors.Is(err, pgx.ErrNoRows) {
-		return 0, false, nil
-	}
-	return seconds(lasted), err == nil, err
-}
-
-// ConfirmWaiting records that the runner has resolved all requests through seq.
-func (s *Store) ConfirmWaiting(ctx context.Context, turnID, writer uuid.UUID, seq uint64) error {
-	return s.queries.ConfirmWaiting(ctx, db.ConfirmWaitingParams{ID: turnID, Writer: writer, EventSeq: int64(seq)})
 }
 
 // Waited returns how long the turn has waited for people in all, including
@@ -750,17 +634,6 @@ type Outcome struct {
 	Failure             Failure
 }
 
-// EndTurn records the outcome and counts the usage once. A cancellation
-// takes precedence unless the harness stopped for a reason of its own.
-// It reports false for a missing, ended, checkpointed or differently owned turn.
-func (s *Store) EndTurn(ctx context.Context, turnID, writer uuid.UUID, outcome Outcome) (Turn, bool, error) {
-	row, err := s.queries.EndTurn(ctx, endParams(turnID, writer, outcome))
-	if errors.Is(err, pgx.ErrNoRows) {
-		return Turn{}, false, nil
-	}
-	return turnFrom(row), err == nil, err
-}
-
 func endParams(turnID, writer uuid.UUID, outcome Outcome) db.EndTurnParams {
 	params := db.EndTurnParams{ID: turnID, Writer: writer, StopReason: outcome.StopReason, Unknown: outcome.Unknown, Incomplete: outcome.Incomplete}
 	if outcome.StopReason == "" || outcome.Unknown {
@@ -780,8 +653,8 @@ func turnFrom(row db.Turn) Turn {
 		ID: row.ID, SessionID: row.SessionID, Seq: int(row.Seq), State: row.State,
 		CreatedAt: row.CreatedAt, StartedAt: row.StartedAt, CancelRequestedAt: row.CancelRequestedAt,
 		EndedAt: row.EndedAt, WaitingSince: row.WaitingSince, StopReason: row.StopReason,
-		RecordedAt: row.RecordedAt, RecordIncomplete: row.RecordIncomplete,
-		ForgottenAt: row.ForgottenAt, ForgottenAfter: row.ForgottenAfter,
+		RecordIncomplete: row.RecordIncomplete,
+		ForgottenAt:      row.ForgottenAt, ForgottenAfter: row.ForgottenAfter,
 	}
 	turn.OutcomeUnknown = row.OutcomeUnknown
 	turn.Granted = row.ExecutionID != nil || row.CopiedAfterGrant

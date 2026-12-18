@@ -25,15 +25,19 @@ const responseArtifact = "response"
 // more than history of the latest messages of its history, or with all of
 // them if history is nil.
 func (h a2aHandler) task(ctx context.Context, turn store.Turn, artifacts bool, history *int) (*a2a.Task, error) {
-	record, _, err := h.events.Record(ctx, turn.ID)
+	// Ended turns are immutable except for the memory markers on the turn itself.
+	if turn.EndedAt != nil {
+		items, err := h.store.TurnItems(ctx, turn.ID)
+		if err != nil {
+			return nil, err
+		}
+		return h.taskView(ctx, &turnView{turn: turn, items: items}, artifacts, history)
+	}
+	view, err := h.readTurn(ctx, turn.ID)
 	if err != nil {
 		return nil, err
 	}
-	items, err := itemsOf(ctx, h.store, turn, record)
-	if err != nil {
-		return nil, err
-	}
-	return h.taskView(ctx, &turnView{turn: turn, items: items, record: record}, artifacts, history)
+	return h.taskView(ctx, view, artifacts, history)
 }
 
 // named are the names of the people whom the record of a turn names: its
@@ -93,25 +97,7 @@ func historyLength(request *a2a.SendMessageRequest) *int {
 	return request.Config.HistoryLength
 }
 
-// itemsOf returns the items of the turn: from the store once the turn's
-// record is written there, and else as the turn's events in the log have
-// them so far.
-func itemsOf(ctx context.Context, st *store.Store, turn store.Turn, record *turnrecord.Record) ([]json.RawMessage, error) {
-	if turn.RecordedAt != nil {
-		return st.TurnItems(ctx, turn.ID)
-	}
-	return record.Items()
-}
-
-// taskOf returns the turn as an A2A task in the context of its session, with
-// the names of the people whom its record names, the turn's message, as the
-// client sent it, the turn's items, and its approval requests that wait as
-// the record of its events has them. The
-// task's history is the message, and then a message for each of the agent's
-// messages. What the agent said is also the task's response artifact, if
-// artifacts: a part for each of the agent's messages, which read as one
-// text, and one for each block of a message that is not text. For a caller
-// of the activity extension, the task has the turn's record in its metadata.
+// taskOf projects the same turn and items into A2A history, status and artifacts.
 func taskOf(ctx context.Context, turn store.Turn, names named, items []json.RawMessage, record *turnrecord.Record, message json.RawMessage, artifacts bool) (*a2a.Task, error) {
 	task := &a2a.Task{ID: a2a.TaskID(turn.ID.String()), ContextID: turn.SessionID.String()}
 	var waiting *asked

@@ -266,7 +266,7 @@ func (d *Driver) Cancel(ctx context.Context, id uuid.UUID, by store.Person, name
 		return turn, err
 	}
 	if turn.EndedAt != nil {
-		d.Ended(ctx, turn)
+		d.ended(ctx, turn, uuid.Nil)
 		return turn, nil
 	}
 	// If this fails, the next sweep of the turn's follower signals it.
@@ -381,19 +381,15 @@ func (d *Driver) expire(ctx context.Context) {
 		return
 	}
 	for _, turn := range turns {
-		d.Ended(ctx, turn)
+		d.ended(ctx, turn, uuid.Nil)
 	}
 }
 
 // lookEvery is the maintenance interval in units of Sweep.
 const lookEvery = 6
 
-// unrecorded caps the number of turns whose records one look writes.
-const unrecorded = 100
-
 func (d *Driver) maintain(ctx context.Context) {
 	d.look(ctx)
-	d.rewrite(ctx)
 	d.prune(ctx)
 }
 
@@ -429,37 +425,29 @@ func (d *Driver) sweep(ctx context.Context) {
 func (d *Driver) end(ctx context.Context, r *run, outcome store.Outcome) bool {
 	turnID := r.turn.ID
 	write, done := context.WithTimeout(ctx, storeTimeout)
-	turn, changed, err := d.store.EndTurn(write, turnID, r.follower.id, outcome)
+	turn, err := d.store.FinishTurnRecord(write, r.follower.id, r.turn.Checkpoint, nil, outcome)
 	done()
 	if err != nil {
 		slog.ErrorContext(ctx, "end turn", "turn", turnID, "error", err)
 		return false
 	}
-	if changed {
-		d.Ended(ctx, turn)
-		// The session's sandbox can make room for a queued turn now.
-		d.Wake()
-	}
-	return changed
+	d.ended(ctx, turn, r.follower.id)
+	return true
 }
 
-// Ended publishes the last event of a turn that has ended, writes the turn's
-// record to the store, records the turn in the metrics, and has the driver
-// dispatch soon, for the session's next turn.
-func (d *Driver) Ended(ctx context.Context, turn store.Turn) {
+// ended runs only after the outcome and final checkpoint commit.
+// A queued turn has no writer and subscribers reconcile it from the database.
+func (d *Driver) ended(ctx context.Context, turn store.Turn, writer uuid.UUID) {
 	slog.InfoContext(ctx, "turn ended", "turn", turn.ID, "state", turn.State)
 	// The next turn of the session, if one is queued, may leave the queue.
 	d.Wake()
 	if turn.StartedAt == nil {
 		d.readied(ctx, turn.SessionID, turn.ID, events.SandboxEnded)
 	}
-	// If this fails, clients learn how the turn ended from its record.
-	if err := d.events.AppendLast(ctx, turn, d.cancellerOf(ctx, turn)); err != nil {
-		slog.ErrorContext(ctx, "publish turn event", "turn", turn.ID, "error", err)
-	}
-	// If this fails, maintenance retries the write.
-	if err := d.write(ctx, turn.ID, turn.StartedAt != nil); err != nil {
-		slog.ErrorContext(ctx, "write the record of a turn", "turn", turn.ID, "error", err)
+	if writer != uuid.Nil {
+		if err := d.events.PublishLast(ctx, turn, writer, turn.LastOutputSeq, d.cancellerOf(ctx, turn)); err != nil {
+			slog.WarnContext(ctx, "publish turn end", "turn", turn.ID, "error", err)
+		}
 	}
 	harness, err := d.store.TurnHarness(ctx, turn.ID)
 	if err != nil {
@@ -480,45 +468,6 @@ func (d *Driver) cancellerOf(ctx context.Context, turn store.Turn) string {
 		slog.ErrorContext(ctx, "read the name of who cancelled a turn", "turn", turn.ID, "error", err)
 	}
 	return name
-}
-
-// write writes the record of the ended turn to the store from the turn's
-// events, and then lets the event log forget the turn. started reports
-// whether the turn's harness had the message: if the log no longer has
-// anything from the turn's runner, the record is incomplete.
-func (d *Driver) write(ctx context.Context, turnID uuid.UUID, started bool) error {
-	record, _, err := d.events.Record(ctx, turnID)
-	if err != nil {
-		return err
-	}
-	items, err := record.Items()
-	if err != nil {
-		return err
-	}
-	received, err := d.events.Received(ctx, turnID)
-	if err != nil {
-		return err
-	}
-	if _, err := d.store.RecordTurn(ctx, turnID, items, started && received == 0); err != nil {
-		return err
-	}
-	return d.events.Retire(ctx, turnID)
-}
-
-// rewrite writes the records of the turns that ended over a lease ago and
-// whose records are not written, as when the store was unreachable when they
-// ended or their Supervisor stopped.
-func (d *Driver) rewrite(ctx context.Context) {
-	turns, err := d.store.UnrecordedTurns(ctx, time.Now().Add(-d.lease()), unrecorded)
-	if err != nil {
-		slog.ErrorContext(ctx, "list unrecorded turns", "error", err)
-		return
-	}
-	for _, turn := range turns {
-		if err := d.write(ctx, turn.ID, turn.Started); err != nil {
-			slog.ErrorContext(ctx, "write the record of a turn", "turn", turn.ID, "error", err)
-		}
-	}
 }
 
 // poke signals told without blocking. A pending signal covers this one.

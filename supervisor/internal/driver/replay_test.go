@@ -215,7 +215,7 @@ func TestRecordReplayWireGap(t *testing.T) {
 	if !errors.Is(err, sandbox.ErrInvalidEvent) || !errors.Is(err, turnrecord.ErrConflict) {
 		t.Fatal(err)
 	}
-	if err := d.disconnected(ctx, r, &c.cursor, err); err != nil || r.givenUp == nil {
+	if err := disconnected(r, err); err != nil || r.givenUp == nil {
 		t.Fatal("kept retrying a gap", err)
 	}
 	checkpoint(t, i, r, 1, 1)
@@ -239,7 +239,7 @@ func TestRecordReplayRequests(t *testing.T) {
 	}
 	c.disconnect()
 	answer := turnrecord.Answer{OptionID: "once", Message: json.RawMessage(`{"messageId":"m"}`), By: &turnrecord.Person{Issuer: "i", Subject: "ada"}}
-	if _, err := i.store.AnswerTurnRequest(ctx, r.turn.ID, "1", answer); err != nil {
+	if _, _, err := i.store.AnswerTurnRequest(ctx, r.turn.ID, "1", answer); err != nil {
 		t.Fatal(err)
 	}
 	given.Tell("approval.resolved", map[string]string{"id": "1", "outcome": "selected", "option_id": "once"})
@@ -318,9 +318,6 @@ data: {"id":"1","options":[{"id":"once"}]}
 		}
 		before := checkpoint(t, i, r, 2, 2).Checkpoint
 		r.awaiting = awaitingUser
-		if err := d.checkAnswers(ctx, r); err != nil {
-			t.Fatal(err)
-		}
 		status := sandbox.ExecutionStatus{Execution: r.execution(), State: sandbox.Active, Through: 3}
 		if err := c.openRecord(t.Context(), d, r, sandbox.RunnerAt(server.URL), status, time.Minute); err != nil {
 			t.Fatal(err)
@@ -350,7 +347,7 @@ data: {"id":"1","options":[{"id":"once"}]}
 			t.Fatal(err)
 		}
 		c.disconnect()
-		if err := d.disconnected(ctx, r, &c.cursor, err); err != nil {
+		if err := disconnected(r, err); err != nil {
 			t.Fatal(err)
 		}
 		if err := d.startRecovery(ctx, r, time.Now()); err != nil {
@@ -463,7 +460,7 @@ func TestRecordReplayKeepsAnswerDeadline(t *testing.T) {
 		readRecording(t, c, r)
 	}
 	c.disconnect()
-	if _, err := i.store.AnswerTurnRequest(ctx, r.turn.ID, "1", turnrecord.Answer{OptionID: "once", Message: json.RawMessage(`{"messageId":"m"}`)}); err != nil {
+	if _, _, err := i.store.AnswerTurnRequest(ctx, r.turn.ID, "1", turnrecord.Answer{OptionID: "once", Message: json.RawMessage(`{"messageId":"m"}`)}); err != nil {
 		t.Fatal(err)
 	}
 	until := time.Now().Add(10 * time.Second).Truncate(time.Microsecond)

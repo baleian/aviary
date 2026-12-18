@@ -337,9 +337,12 @@ func TestTheRecordOfASession(t *testing.T) {
 		s.refused(http.StatusNotFound, "GET", path, "")
 	}
 	s.refused(http.StatusNotFound, "DELETE", record, "")
-	if read, _ := s.download(file.URL, ""); read.StatusCode != http.StatusNotFound || len(s.objects.Keys("aviary", "spaces/")) != 0 {
-		t.Errorf("the file of the deleted session: status %d, %v in the object storage, want neither", read.StatusCode, s.objects.Keys("aviary", "spaces/"))
+	if read, _ := s.download(file.URL, ""); read.StatusCode != http.StatusNotFound {
+		t.Errorf("the file of the deleted session: status %d, want 404", read.StatusCode)
 	}
+	eventually(t, "the deleted session's file is removed", func() bool {
+		return len(s.objects.Keys("aviary", "spaces/")) == 0
+	})
 	var listed v1.Sessions
 	if s.request("GET", "/v1/agents/"+agent+"/sessions", "", &listed); len(listed.Sessions) != 1 || listed.Sessions[0].ID != other.ContextID {
 		t.Errorf("the sessions after the deletion = %+v, want the other alone", listed.Sessions)

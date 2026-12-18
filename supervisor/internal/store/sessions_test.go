@@ -502,9 +502,7 @@ func TestForkRewritesOnlyAttachmentURLs(t *testing.T) {
 		if _, _, err := st.CancelTurn(ctx, turn.ID, store.Person{}, ""); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := st.RecordTurn(ctx, turn.ID, nil, false); err != nil {
-			t.Fatal(err)
-		}
+
 	}
 	a, b := uuid.New(), uuid.New()
 	fork := store.Fork{SandboxUID: uuid.NewString(), ID: uuid.New(), Seq: second.Seq, Sandbox: "fork", Files: map[uuid.UUID]uuid.UUID{one: a, two: b}}
@@ -558,14 +556,8 @@ func TestForkSession(t *testing.T) {
 	}
 	st.dispatch()
 	st.authorize(first.ID)
-	st.end(first.ID, store.Outcome{StopReason: "end_turn"})
-	if _, err := st.ForkPoint(ctx, session.ID); !errors.Is(err, store.ErrUnrecorded) {
-		t.Errorf("ForkPoint before the turn's record = %v, want ErrUnrecorded", err)
-	}
 	said := []json.RawMessage{json.RawMessage(`{"type": "message", "text": "Read."}`)}
-	if _, err := st.RecordTurn(ctx, first.ID, said, false); err != nil {
-		t.Fatal(err)
-	}
+	st.finishRecord(first.ID, st.writer, store.Outcome{StopReason: "end_turn"}, said...)
 	seq, err := st.ForkPoint(ctx, session.ID)
 	if err != nil || seq != 1 {
 		t.Fatalf("ForkPoint = %d, %v; want 1", seq, err)
@@ -592,7 +584,7 @@ func TestForkSession(t *testing.T) {
 	}
 	turns, err := st.Turns(ctx, fork.ID, math.MaxInt32, 10)
 	if err != nil || len(turns) != 1 || turns[0].ID == first.ID || turns[0].Seq != 1 || turns[0].State != st.turn(first.ID).State ||
-		turns[0].Sender != ada || turns[0].RecordedAt == nil || !turns[0].Granted || turns[0].ExecutionID != uuid.Nil || st.turn(first.ID).ExecutionID == uuid.Nil {
+		turns[0].Sender != ada || turns[0].EndedAt == nil || !turns[0].Granted || turns[0].ExecutionID != uuid.Nil || st.turn(first.ID).ExecutionID == uuid.Nil {
 		t.Fatalf("turns of the fork = %+v, %v; want a copy of the turn", turns, err)
 	}
 	if copiedMessage, err := st.TurnMessage(ctx, turns[0].ID); err != nil ||
@@ -994,16 +986,12 @@ func TestIdleSandboxes(t *testing.T) {
 	waits := st.session()
 	st.sandbox(waits, "waits", store.SandboxAwake)
 	waiting := st.running(waits)
-	if _, err := st.BeginWaiting(ctx, waiting.ID, st.writer, 2, "1"); err != nil {
-		t.Fatal(err)
-	}
+	st.request(waiting.ID, st.writer, "approval.requested", `{"id":"1"}`)
 	st.queue(waits)
 	stopping := st.session()
 	st.sandbox(stopping, "stopping", store.SandboxAwake)
 	stopped := st.running(stopping)
-	if _, err := st.BeginWaiting(ctx, stopped.ID, st.writer, 2, "1"); err != nil {
-		t.Fatal(err)
-	}
+	st.request(stopped.ID, st.writer, "approval.requested", `{"id":"1"}`)
 	if _, _, err := st.CancelTurn(ctx, stopped.ID, store.Person{}, ""); err != nil {
 		t.Fatal(err)
 	}

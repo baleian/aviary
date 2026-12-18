@@ -195,9 +195,11 @@ func TestForkAnEndedSession(t *testing.T) {
 	if status := s.request("DELETE", "/v1/sessions/"+session.ID+"/record", "", nil); status != http.StatusNoContent {
 		t.Fatalf("delete the record: status %d", status)
 	}
-	if tags := s.service.Tags(); len(tags) != 0 {
-		t.Errorf("tags after the record's deletion: %v, want none", tags)
-	}
+	s.refused(http.StatusNotFound, "GET", "/v1/sessions/"+session.ID, "")
+	s.refused(http.StatusNotFound, "POST", "/v1/sessions/"+session.ID+"/fork", "{}")
+	eventually(t, "the deleted session's snapshot is removed", func() bool {
+		return len(s.service.Tags()) == 0
+	})
 	// Keeping the snapshot of a session that ends waits for another operation
 	// on its sandbox to end.
 	s.service.Operate(copied, 2)

@@ -26,9 +26,6 @@ var (
 	ErrQueueFull    = errors.New("turn queue is full")
 	ErrTurnEnded    = errors.New("turn has ended")
 	ErrAgentDeleted = errors.New("agent is deleted")
-	// ErrUnrecorded means that a turn has ended but has no record yet, which
-	// it gets right after.
-	ErrUnrecorded = errors.New("a turn has no record yet")
 	// ErrInUse means that a provider cannot be deleted because an agent uses
 	// it.
 	ErrInUse = errors.New("in use")
@@ -342,10 +339,7 @@ type Turn struct {
 	Sender Person
 	// CancelledBy is the person or service that first asked the turn to
 	// stop, where callers sign in. It is zero if no one did.
-	CancelledBy Person
-	// RecordedAt is when the items of the ended turn were written, and
-	// RecordIncomplete reports a gap in the saved history.
-	RecordedAt       *time.Time
+	CancelledBy      Person
 	RecordIncomplete bool
 	// ForgottenAt is when the Supervisor learned that the agent no longer
 	// remembers the turn, as after the session's sandbox went back to an

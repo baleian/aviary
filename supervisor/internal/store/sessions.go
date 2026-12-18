@@ -355,8 +355,7 @@ type Fork struct {
 
 // ForkPoint returns the seq of the last turn of a session, from which the
 // session can be forked now. It returns ErrNotFound if there is no such
-// session, ErrSessionBusy if one of its turns has not ended, and
-// ErrUnrecorded if one has no record yet.
+// session, ErrSessionBusy if one of its turns has not ended.
 func (s *Store) ForkPoint(ctx context.Context, id uuid.UUID) (int, error) {
 	if _, err := s.Session(ctx, id); err != nil {
 		return 0, err
@@ -369,11 +368,8 @@ func forkPoint(ctx context.Context, queries *db.Queries, id uuid.UUID) (int, err
 	if err != nil {
 		return 0, err
 	}
-	switch {
-	case point.Unfinished > 0:
+	if point.Unfinished > 0 {
 		return 0, ErrSessionBusy
-	case point.Unrecorded > 0:
-		return 0, ErrUnrecorded
 	}
 	return int(point.Seq), nil
 }
@@ -398,7 +394,7 @@ func (s *Store) ForkSession(ctx context.Context, id uuid.UUID, fork Fork) (Sessi
 		return Session{}, err
 	}
 	seq, err := forkPoint(ctx, queries, id)
-	if errors.Is(err, ErrUnrecorded) || err == nil && seq != fork.Seq {
+	if err == nil && seq != fork.Seq {
 		err = ErrSessionBusy
 	}
 	if err != nil {

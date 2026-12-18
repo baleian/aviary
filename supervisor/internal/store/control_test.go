@@ -25,8 +25,8 @@ func TestRecoveryDeadlineSurvivesWriterChanges(t *testing.T) {
 	if _, err := st.SetRecoveryDeadline(ctx, saved, nil); !errors.Is(err, store.ErrChanged) {
 		t.Fatalf("old writer cleared recovery: %v", err)
 	}
-	if began, err := st.BeginWaiting(ctx, turn.ID, first.WriterID, 1, "late"); err != nil || began {
-		t.Fatalf("old writer changed wait: %v %v", began, err)
+	if _, _, err := st.StartTurnRecord(ctx, first.WriterID, saved, progress(1, 1, nil), nil); !errors.Is(err, store.ErrChanged) {
+		t.Fatalf("old writer changed readiness: %v", err)
 	}
 	seen, err := other.FollowTurn(ctx, turn.ID)
 	if err != nil || seen.Clock.Deadline == nil || !seen.Clock.Deadline.Equal(until) {

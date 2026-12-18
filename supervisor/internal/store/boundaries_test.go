@@ -107,9 +107,6 @@ func TestFinishTurnRecord(t *testing.T) {
 		}
 	}
 	other := st.another()
-	if _, changed, err := other.EndTurn(ctx, turn.ID, st.writer, outcome); err != nil || changed {
-		t.Fatalf("legacy end: %t %v", changed, err)
-	}
 	behind := st.queue(turn.SessionID)
 	before := st.record(turn.ID)
 	storetest.Exec(t, st.database, "alter table turn_items add constraint reject_last check (seq <> 2)")
@@ -142,15 +139,12 @@ func TestFinishTurnRecord(t *testing.T) {
 	}
 	got := other.record(turn.ID)
 	ended, cp := got.Turn, got.Checkpoint
-	if ended.State != store.TurnCompleted || ended.EndedAt == nil || ended.RecordedAt == nil || !ended.EndedAt.Equal(*ended.RecordedAt) || !reflect.DeepEqual(ended.Usage, &usage) ||
+	if ended.State != store.TurnCompleted || ended.EndedAt == nil || !reflect.DeepEqual(ended.Usage, &usage) ||
 		cp.WriterID != uuid.Nil || cp.Revision() != from.Revision()+1 || cp.RecordedSeq != 6 || cp.LastOutputSeq != 4 || !reflect.DeepEqual(got.Items, final.Items) {
 		t.Fatalf("read back end: %+v", got)
 	}
 	if _, err := other.FinishTurnRecord(ctx, st.writer, from, &final, outcome); !errors.Is(err, store.ErrChanged) {
 		t.Fatalf("repeated end: %v", err)
-	}
-	if written, err := other.RecordTurn(ctx, turn.ID, []json.RawMessage{final.Items[0].Item}, true); err != nil || written {
-		t.Fatalf("legacy record: %t %v", written, err)
 	}
 	if after := other.record(turn.ID); !reflect.DeepEqual(after, got) {
 		t.Fatal("a retry changed the record")
@@ -168,7 +162,7 @@ func TestFinishTurnRecordResolutions(t *testing.T) {
 	id, writer := turn.ID, st.writer
 	st.request(id, writer, turnrecord.ApprovalRequested, `{"id":"a","options":[{"id":"once"}]}`)
 	beforeAnswer := st.request(id, writer, turnrecord.ApprovalRequested, `{"id":"b"}`)
-	if _, err := st.AnswerTurnRequest(ctx, id, "a", choice("m")); err != nil {
+	if _, _, err := st.AnswerTurnRequest(ctx, id, "a", choice("m")); err != nil {
 		t.Fatal(err)
 	}
 	storetest.Age(t, st.database, time.Hour, id)
@@ -226,7 +220,7 @@ func TestFinishTurnRecordAfterStop(t *testing.T) {
 	turn := st.running(st.session())
 	id, writer := turn.ID, st.writer
 	st.request(id, writer, turnrecord.ApprovalRequested, `{"id":"a","options":[{"id":"once"}]}`)
-	if _, err := st.AnswerTurnRequest(ctx, id, "a", choice("m")); err != nil {
+	if _, _, err := st.AnswerTurnRequest(ctx, id, "a", choice("m")); err != nil {
 		t.Fatal(err)
 	}
 	failure := store.Failure{Reason: store.FailureRunner, Message: "runner lost", Data: json.RawMessage(`{"status":503}`)}
@@ -273,7 +267,7 @@ func TestFinishTurnRecordWithoutEvents(t *testing.T) {
 		t.Fatalf("output before grant: %v", err)
 	}
 	failed := st.finishRecord(turn.ID, st.writer, store.Outcome{Failure: store.Failure{Reason: store.FailureStartup}})
-	if failed.State != store.TurnFailed || failed.RecordedAt == nil || failed.OutcomeUnknown || failed.RecordIncomplete || failed.Usage != nil {
+	if failed.State != store.TurnFailed || failed.EndedAt == nil || failed.OutcomeUnknown || failed.RecordIncomplete || failed.Usage != nil {
 		t.Fatalf("before grant: %+v", failed)
 	}
 	running := st.running(session)

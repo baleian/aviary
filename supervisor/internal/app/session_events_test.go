@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/a2aproject/a2a-go/v2/a2a"
-	"github.com/google/uuid"
 
 	v1 "aviary/api/v1"
 	"aviary/supervisor/internal/auth"
@@ -205,11 +204,7 @@ func TestSessionEvents(t *testing.T) {
 		t.Errorf("the event after the first, for a client that comes back = %+v, want mia's turn", later)
 	}
 
-	// The task's record names the sender, also after the event log forgets
-	// the turn.
-	if err := s.log.Expire(context.Background(), uuid.MustParse(string(behind.ID)), 0); err != nil {
-		t.Fatal(err)
-	}
+	// A queued turn has no output stream. Its record names the sender.
 	read := task(t, administering, behind.ID)
 	record, _ := read.Metadata[activity].(map[string]any)
 	if sender, _ := record["sender"].(map[string]any); sender["name"] != "Ada" || sender["subject"] != "ada" {

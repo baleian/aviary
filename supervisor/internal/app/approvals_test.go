@@ -2,14 +2,17 @@ package app
 
 import (
 	"context"
+	"io"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/a2aproject/a2a-go/v2/a2a"
 	"github.com/a2aproject/a2a-go/v2/a2aext/structuredinput"
+	"github.com/google/uuid"
 
 	"aviary/supervisor/internal/driver"
+	"aviary/supervisor/internal/events/eventstest"
 	"aviary/supervisor/internal/sandbox"
 )
 
@@ -180,4 +183,73 @@ func TestApprovalsInStreams(t *testing.T) {
 		t.Errorf("last status = %+v", last.Status)
 	}
 	resumed.ended()
+}
+
+func TestAnswersAfterStreamExpiry(t *testing.T) {
+	t.Parallel()
+	i := install(t)
+	i.retention = 400 * time.Millisecond
+	s := i.supervisor()
+	remote := s.remote(s.agent(), a2a.TransportProtocolHTTPJSON, activity)
+	queued := tell(t, remote, saying("", "questions"))
+	id := uuid.MustParse(string(queued.ID))
+	given := s.service.TurnWith(t, string(queued.ID))
+	given.Tell("started", started)
+	given.Tell("approval.requested", asks)
+	given.Tell("approval.requested", map[string]any{"id": "2", "options": asks["options"]})
+	eventually(t, "both questions published", func() bool {
+		last, err := s.log.Tail(t.Context(), id)
+		return err == nil && last == "3-0"
+	})
+	eventstest.WaitEmpty(t, s.log, id)
+	waiting := task(t, remote, queued.ID)
+	if waiting.Status.State != a2a.TaskStateInputRequired {
+		t.Fatal(waiting.Status)
+	}
+	deliveries := 0
+	for _, request := range []string{"2", "1"} {
+		answer := answering(t, waiting, request, "once")
+		want := a2a.TaskStateInputRequired
+		if request == "1" {
+			want = a2a.TaskStateWorking
+		}
+		if got := tell(t, remote, answer); got.Status.State != want {
+			t.Fatalf("answer %s: %+v", request, got.Status)
+		}
+		checkDelivery := func() {
+			t.Helper()
+			if got, option := given.Answered(t); got != request || option != "once" {
+				t.Fatalf("answer %s reached %s with %s", request, got, option)
+			}
+			deliveries++
+		}
+		checkDelivery()
+		given.Tell("approval.resolved", map[string]string{"id": request, "outcome": "selected", "option_id": "once"})
+		eventually(t, "confirmation", func() bool {
+			open, err := s.store.OpenTurnRequests(t.Context(), id)
+			return err == nil && (len(open) == 0 || len(open) == 1 && open[0].ID == "1" && request == "2")
+		})
+		// A sweep may have delivered the same answer again before the
+		// confirmation committed. Check those attempts before retrying.
+		for deliveries < given.AnswerCount() {
+			checkDelivery()
+		}
+		if got := tell(t, remote, answer); got.Status.State != want {
+			t.Fatalf("retry %s: %+v", request, got.Status)
+		}
+	}
+	given.Tell("finished", finished)
+	eventually(t, "turn ended", func() bool { return s.recorded(queued.ID) })
+	if got := given.AnswerCount(); got != deliveries {
+		t.Fatalf("deliveries after confirmation: %d", got-deliveries)
+	}
+	response, err := httpClient.Get(s.metrics + "/metrics")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	exposed, err := io.ReadAll(response.Body)
+	if err != nil || !strings.Contains(string(exposed), `aviary_approval_wait_seconds_count{harness="opencode",outcome="allow_once"} 1`+"\n") {
+		t.Fatalf("expected one shared wait after retries and confirmations: %v", err)
+	}
 }

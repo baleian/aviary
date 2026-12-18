@@ -102,7 +102,7 @@ func (a *api) merge(ctx context.Context, view *turnView, through uint64) error {
 		if committedEvent(event) {
 			return events.ErrGap
 		}
-		_, err := event.Apply(view.record)
+		_, err := view.record.Add(event.Type, event.Data)
 		return err
 	}); err != nil {
 		return err

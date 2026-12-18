@@ -1,14 +1,18 @@
 package driver
 
 import (
+	"context"
 	"errors"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"aviary/supervisor/internal/events"
 	"aviary/supervisor/internal/events/eventstest"
 	"aviary/supervisor/internal/events/resp"
+	"aviary/supervisor/internal/sandbox"
 	"aviary/supervisor/internal/store"
 )
 
@@ -29,7 +33,7 @@ func TestRecordingOutputExpiry(t *testing.T) {
 				log = client
 			}
 			streams := events.New(log, 400*time.Millisecond)
-			d, r, _ := i.follow(log)
+			d, r := i.follow(log)
 			runner := d.sandboxes.Runner(r.turn.Sandbox)
 			if _, err := runner.Activate(ctx, r.execution()); err != nil {
 				t.Fatal(err)
@@ -117,5 +121,53 @@ func TestRecordingOutputExpiry(t *testing.T) {
 				t.Fatalf("lost confirmation or reactivated: %+v", final)
 			}
 		})
+	}
+}
+
+type missedOutput struct {
+	events.Log
+	attempts []uint64
+}
+
+func (l *missedOutput) Publish(ctx context.Context, id, writer uuid.UUID, out events.Output, ttl time.Duration) error {
+	l.attempts = append(l.attempts, out.Seq)
+	if out.Seq == 3 {
+		return errors.New("unavailable")
+	}
+	return l.Log.Publish(ctx, id, writer, out, ttl)
+}
+
+func TestMissedOutputUsesNormalCheckpoints(t *testing.T) {
+	i, d, r, runner := recordingTurn(t)
+	c := openRecording(t, d, r, runner, time.Minute)
+	log := &missedOutput{Log: i.log}
+	d.events = events.New(log, time.Minute)
+	for _, event := range []sandbox.Event{
+		packet(1, "started", "{}"),
+		packet(2, "message.delta", `{"text":"a"}`),
+		packet(3, "message.delta", `{"text":"b"}`),
+		packet(4, "message.delta", `{"text":"c"}`),
+	} {
+		if ended, err := d.consume(ctx, c.recording, event); err != nil || ended != nil {
+			t.Fatal(ended, err)
+		}
+	}
+	checkpoint(t, i, r, 2, 2)
+	if len(log.attempts) != 3 {
+		t.Fatal(log.attempts)
+	}
+	if err := c.recording.flush(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.consume(ctx, c.recording, packet(5, "message.delta", `{"text":"d"}`)); err != nil {
+		t.Fatal(err)
+	}
+	batch, err := d.events.Read(ctx, r.turn.ID, events.OutputID(2), 0)
+	if err != nil || len(batch) != 1 || batch[0].Prev != "4" || batch[0].ID != "5-0" {
+		t.Fatal(batch, err)
+	}
+	ended, err := d.consume(ctx, c.recording, packet(6, "finished", `{"stop_reason":"end_turn"}`))
+	if err != nil || ended == nil || ended.RecordIncomplete || i.items(r.turn.ID) != `[{"text":"abcd","type":"message"}]` {
+		t.Fatal(ended, err, i.items(r.turn.ID))
 	}
 }

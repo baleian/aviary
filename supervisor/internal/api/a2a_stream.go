@@ -13,9 +13,9 @@ import (
 	"aviary/supervisor/internal/turnrecord"
 )
 
-// untilRecorded waits for database state only. Missing notifications cost
+// until waits for database state only. Missing notifications cost
 // at most one poll, even if the turn stream is unavailable.
-func (h a2aHandler) untilRecorded(ctx context.Context, turn store.Turn, asks bool) (store.Turn, error) {
+func (h a2aHandler) until(ctx context.Context, turn store.Turn, asks bool) (store.Turn, error) {
 	changed, unwatch := h.watching.watchTurns(turn.SessionID)
 	defer unwatch()
 	poll := time.NewTicker(keepalive)
@@ -45,7 +45,7 @@ type taskStream struct {
 	yield          func(a2a.Event, error) bool
 }
 
-func (h a2aHandler) streamRecorded(ctx context.Context, turn store.Turn, history *int, yield func(a2a.Event, error) bool) {
+func (h a2aHandler) stream(ctx context.Context, turn store.Turn, history *int, yield func(a2a.Event, error) bool) {
 	changed, unwatch := h.watching.watchTurns(turn.SessionID)
 	defer unwatch()
 	view, err := h.readTurn(ctx, turn.ID)
@@ -164,7 +164,7 @@ func (s *taskStream) reconcile(ctx context.Context) (bool, error) {
 		if requesting(event) {
 			pending[requestOf(event)] = len(questions)
 			questions = append(questions, event)
-			_, err := event.Apply(s.record)
+			_, err := s.record.Add(event.Type, event.Data)
 			return err
 		}
 		switch event.Type {
@@ -204,7 +204,8 @@ func (s *taskStream) reconcile(ctx context.Context) (bool, error) {
 	}
 	previous := s.turn
 	s.turn = current
-	if executionOf(previous) != executionOf(current) || stateOf(previous) != stateOf(current) {
+	// The started event already announces the transition to working.
+	if executionOf(previous) != executionOf(current) {
 		update := statusEvent(current, s.task, nil)
 		if s.activity {
 			data, _ := json.Marshal(turnShown(current))
@@ -272,7 +273,7 @@ func (s *taskStream) history(event events.Event) error {
 }
 
 func (s *taskStream) tell(event events.Event) error {
-	delta, err := event.Apply(s.record)
+	delta, err := s.record.Add(event.Type, event.Data)
 	if err != nil {
 		return err
 	}

@@ -30,7 +30,6 @@ type run struct {
 	holdup           string
 	givenUp          *store.Failure
 	surface          time.Time
-	lastRead         string
 	awaiting         requestWait
 	stopAcknowledged bool
 }
@@ -71,7 +70,7 @@ func (d *Driver) run(ctx context.Context, f *follower) {
 			return
 		}
 		if result != nil {
-			d.end(ctx, r, *result)
+			d.ended(ctx, *result, f.id)
 			return
 		}
 	}
@@ -84,7 +83,6 @@ type connection struct {
 	recording    *turnRecorder
 	runner       *sandbox.Runner
 	stream       stream
-	cursor       cursor
 	parked       bool
 	retry        time.Time
 	backoff      time.Duration
@@ -108,10 +106,10 @@ func (c *connection) retryLater(d *Driver) {
 
 // The same path handles initial dispatch, takeover and a broken stream.
 func (d *Driver) connect(ctx context.Context, r *run, c *connection) error {
-	var runner *sandbox.Runner
+	var attached *attachment
 	err := d.command(ctx, r, func(cmd context.Context, state *run) error {
 		var err error
-		runner, err = d.attempt(cmd, state)
+		attached, err = d.attempt(cmd, state)
 		return err
 	})
 	if errors.Is(err, errParked) {
@@ -119,24 +117,13 @@ func (d *Driver) connect(ctx context.Context, r *run, c *connection) error {
 		r.surface = time.Time{}
 		return nil
 	}
-	if err != nil {
+	if err != nil || r.givenUp != nil {
 		return err
 	}
-	if runner == nil {
+	if attached == nil {
 		return store.ErrChanged
 	}
-	if !c.cursor.rewinding {
-		read, done := context.WithTimeout(ctx, storeTimeout)
-		defer done()
-		after, err := d.events.Received(read, r.turn.ID)
-		if err != nil {
-			return err
-		}
-		c.cursor.after = after
-	}
-	c.runner = runner
-	c.stream = replay(ctx, runner, r.execution(), c.cursor.after)
-	return nil
+	return c.openRecord(ctx, d, r, attached.runner, attached.status, d.events.Retention())
 }
 
 // Re-read authorization after interrupting a command. Grant may have
@@ -156,7 +143,7 @@ func (d *Driver) reconcile(ctx context.Context, r *run) error {
 	return nil
 }
 
-func (d *Driver) track(ctx context.Context, r *run) (*store.Outcome, error) {
+func (d *Driver) track(ctx context.Context, r *run) (*store.Turn, error) {
 	var c connection
 	defer c.disconnect()
 	timer := time.NewTimer(0)
@@ -184,7 +171,7 @@ func (d *Driver) track(ctx context.Context, r *run) (*store.Outcome, error) {
 		var err error
 		switch action {
 		case endCancelled:
-			return &store.Outcome{}, nil
+			r.giveUp(store.Failure{})
 		case checkLimit:
 			if err := r.refresh(ctx, d); err != nil {
 				return nil, err
@@ -207,8 +194,8 @@ func (d *Driver) track(ctx context.Context, r *run) (*store.Outcome, error) {
 			})
 		case applyEvent:
 			read, done := context.WithDeadline(ctx, sooner(wake, time.Now().Add(storeTimeout)))
-			var result *store.Outcome
-			result, err = d.consume(read, r, &c.cursor, c.next)
+			var result *store.Turn
+			result, err = d.consume(read, c.recording, c.next)
 			done()
 			c.next = sandbox.Event{}
 			if result != nil {
@@ -243,13 +230,24 @@ func (d *Driver) track(ctx context.Context, r *run) (*store.Outcome, error) {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
+		if errors.Is(err, store.ErrChanged) {
+			return nil, err
+		}
+		if flushErr := c.flush(ctx); flushErr != nil {
+			err = errors.Join(err, flushErr)
+		}
+		// A failed save can have committed. A fresh claim must read
+		// the durable position before consuming any further events.
+		if c.recording != nil && c.recording.err != nil && !errors.Is(err, turnrecord.ErrConflict) {
+			return nil, err
+		}
 		c.disconnect()
 		if errors.Is(err, errInterrupted) || errors.Is(err, context.DeadlineExceeded) {
 			if err := d.reconcile(ctx, r); err != nil {
 				return nil, err
 			}
 		}
-		if err := d.disconnected(ctx, r, &c.cursor, err); err != nil {
+		if err := disconnected(r, err); err != nil {
 			return nil, err
 		}
 		if r.givenUp != nil {
@@ -264,7 +262,19 @@ func (d *Driver) track(ctx context.Context, r *run) (*store.Outcome, error) {
 		c.retryLater(d)
 		c.input = r.turn.State == store.TurnRunning
 	}
+	if ctx.Err() == nil {
+		if err := c.flush(ctx); err != nil {
+			slog.WarnContext(ctx, "flush turn before stop", "turn", r.turn.ID, "error", err)
+		}
+	}
 	return nil, ctx.Err()
+}
+
+func (c *connection) flush(ctx context.Context) error {
+	if c.recording != nil && c.recording.err == nil {
+		return c.recording.flush(ctx)
+	}
+	return nil
 }
 
 func (c *connection) wait(ctx context.Context, f *follower, timer *time.Timer, wake time.Time) error {

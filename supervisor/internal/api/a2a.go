@@ -5,11 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"iter"
-	"log/slog"
 	"math"
 	"mime"
 	"net/http"
-	"slices"
 	"strconv"
 	"time"
 
@@ -160,10 +158,17 @@ func (h a2aHandler) SendMessage(ctx context.Context, request *a2a.SendMessageReq
 		}
 	}
 	task, err := h.task(ctx, turn, true, historyLength(request))
-	if err == nil && again != nil {
-		task.Status = *again
+	if err == nil {
+		retryStatus(task, again)
 	}
 	return task, err
+}
+
+// Another client may have answered or cancelled before the refresh.
+func retryStatus(task *a2a.Task, again *a2a.TaskStatus) {
+	if again != nil && again.Message != nil && task.Status.State == a2a.TaskStateInputRequired && task.Status.Message != nil && task.Status.Message.ID == again.Message.ID {
+		task.Status = *again
+	}
 }
 
 // SendStreamingMessage takes the message as accept does, and streams the
@@ -179,7 +184,7 @@ func (h a2aHandler) SendStreamingMessage(ctx context.Context, request *a2a.SendM
 		if again != nil {
 			task, err := h.task(ctx, turn, true, historyLength(request))
 			if err == nil {
-				task.Status = *again
+				retryStatus(task, again)
 			}
 			yield(task, err)
 			return
@@ -291,42 +296,6 @@ func (h a2aHandler) answerTurn(ctx context.Context, message *a2a.Message) (store
 	return turn, nil
 }
 
-// answer takes the message as the answer to a request for which the turn of
-// the message's task waits, and returns the turn: to the request that the
-// message names, or else to the oldest. The request is an approval request,
-// or a call that waits on a surface. The first answer stands. If the message
-// does not answer the request, answer also returns the status that asks
-// again.
-func (h a2aHandler) answer(ctx context.Context, message *a2a.Message) (store.Turn, *a2a.TaskStatus, error) {
-	turn, err := h.answerTurn(ctx, message)
-	if err != nil {
-		return store.Turn{}, nil, err
-	}
-	record, _, err := h.events.Record(ctx, turn.ID)
-	if err != nil {
-		return store.Turn{}, nil, err
-	}
-	requests := waitingIn(record)
-	target := addressed(requests, message)
-	if target == nil && len(requests) != 0 {
-		// The log-backed protocol lets the oldest request ask again.
-		target = &requests[0]
-	}
-	answer, again, err := answerFor(ctx, turn, target, message)
-	if err != nil || again != nil {
-		return turn, again, err
-	}
-	answer.Message, err = sentOf(message)
-	if err != nil {
-		return store.Turn{}, nil, err
-	}
-	answer.By = events.PersonOf(personOf(ctx), h.nameOf(ctx))
-	if target.Surface != "" {
-		return turn, nil, h.events.Reply(ctx, turn.ID, target.ID, answer.Reply, answer.Message, answer.By)
-	}
-	return turn, nil, h.events.Answer(ctx, turn.ID, target.ID, answer.OptionID, answer.Message, answer.By)
-}
-
 // sessionIn returns the session that the context ID names, if it names a
 // session of the agent, or nil. Whoever may call the agent reads its
 // sessions.
@@ -393,249 +362,6 @@ func (a *api) untilStopping(ctx context.Context) (context.Context, context.Cance
 	return waiting, cancel
 }
 
-func (h a2aHandler) stopping() bool {
-	select {
-	case <-h.closing:
-		return true
-	default:
-		return false
-	}
-}
-
-// read returns the turn's events after the position after, oldest first,
-// waiting up to keepalive for the first. Events that ask a person are read
-// with all the events that follow them by then, so that a request whose
-// answer is there is seen with it.
-func (h a2aHandler) read(ctx context.Context, turnID uuid.UUID, after string) ([]events.Event, error) {
-	batch, err := h.events.Read(ctx, turnID, after, keepalive)
-	if err != nil || !slices.ContainsFunc(batch, requesting) {
-		return batch, err
-	}
-	for {
-		more, err := h.events.Read(ctx, turnID, batch[len(batch)-1].ID, 0)
-		if err != nil || len(more) == 0 {
-			return batch, err
-		}
-		batch = append(batch, more...)
-	}
-}
-
-// add adds the event to the turn's record. An event that cannot be read is
-// skipped, so that the rest of the turn can still be read.
-func add(ctx context.Context, record *turnrecord.Record, turnID uuid.UUID, event events.Event) turnrecord.Delta {
-	delta, err := event.Apply(record)
-	if err != nil {
-		slog.WarnContext(ctx, "skip invalid turn event", "turn", turnID, "event", event.ID, "error", err)
-	}
-	return delta
-}
-
-// until waits until the turn has ended, or, if asks, until it waits for the
-// answer to an approval request, and returns the turn as it is then. It
-// returns the turn as it is if the Supervisor stops first.
-func (h a2aHandler) until(ctx context.Context, turn store.Turn, asks bool) (store.Turn, error) {
-	waiting, cancel := h.untilStopping(ctx)
-	defer cancel()
-	record := turnrecord.New()
-	after := events.Start
-	for turn.EndedAt == nil {
-		batch, err := h.read(waiting, turn.ID, after)
-		stopping := h.stopping()
-		if err != nil && !stopping {
-			return turn, err
-		}
-		// Nothing more follows a turn's last event, and a silent turn may
-		// have ended without one.
-		over := stopping || len(batch) == 0
-		for _, event := range batch {
-			after = event.ID
-			if event.Type == events.TurnRewound {
-				record = turnrecord.New()
-			}
-			over = over || events.IsLast(event.Type)
-			add(ctx, record, turn.ID, event)
-		}
-		asked := asks && len(waitingIn(record)) > 0
-		if !over && !asked {
-			continue
-		}
-		// A turn ends in the store before its last event is written, and has
-		// ended even if the event log lacks that event.
-		if turn, err = h.store.Turn(ctx, turn.ID); err != nil || stopping || asked {
-			return turn, err
-		}
-	}
-	return turn, nil
-}
-
-// stream sends the turn's task as it is, with no more than historyLength of
-// the messages of its history, and then what happens in the turn until it
-// has ended or waits for a person: the task's status as it changes, and what
-// the agent says as chunks of the response artifact, which a client appends
-// to what the task has. A caller of the activity extension also gets
-// each event of the turn that clients are told: with the event of the stream
-// that tells it, or else with one that repeats the task's status. The stream
-// ends early if the Supervisor stops.
-func (h a2aHandler) stream(ctx context.Context, turn store.Turn, historyLength *int, yield func(a2a.Event, error) bool) {
-	activity := tellsActivity(ctx)
-	record, after, err := h.events.Record(ctx, turn.ID)
-	if err != nil {
-		yield(nil, err)
-		return
-	}
-	// The turn is read after its events, so that its state is not older
-	// than they are.
-	if turn, err = h.store.Turn(ctx, turn.ID); err != nil {
-		yield(nil, err)
-		return
-	}
-	items, err := itemsOf(ctx, h.store, turn, record)
-	if err != nil {
-		yield(nil, err)
-		return
-	}
-	message, err := h.messageOf(ctx, turn, historyLength)
-	if err != nil {
-		yield(nil, err)
-		return
-	}
-	names, err := h.namesOf(ctx, turn)
-	if err != nil {
-		yield(nil, err)
-		return
-	}
-	task, err := taskOf(ctx, turn, names, items, record, message, true)
-	if err != nil {
-		yield(nil, err)
-		return
-	}
-	if !yield(trimmed(task, historyLength), nil) || turn.EndedAt != nil || task.Status.State == a2a.TaskStateInputRequired {
-		return
-	}
-	said := len(task.Artifacts) > 0
-
-	waiting, cancel := h.untilStopping(ctx)
-	defer cancel()
-	for {
-		batch, err := h.read(waiting, turn.ID, after)
-		if waiting.Err() != nil {
-			// The client is gone, or it subscribes to the task again, at a
-			// Supervisor that does not stop.
-			return
-		}
-		if err != nil {
-			yield(nil, err)
-			return
-		}
-		over := len(batch) == 0
-		answered := answeredIn(batch)
-		// held is the first request of the batch that waits for a person:
-		// the status that asks for it tells it.
-		var held *events.Event
-		for _, event := range batch {
-			after = event.ID
-			// told is the event of the stream that tells the turn's event,
-			// if one does, and begins whether the turn's event begins an
-			// item.
-			var told a2a.Event
-			begins := false
-			switch {
-			case events.IsLast(event.Type):
-				// The task's last status tells it.
-				over = true
-				continue
-			case event.Type == events.ApprovalAnswered, event.Type == events.SurfaceReplied:
-				add(ctx, record, turn.ID, event)
-				continue
-			case event.Type == events.TurnRewound:
-				// What the agent said follows again, and replaces what the
-				// task has.
-				record, said = turnrecord.New(), false
-			case event.Type == events.TurnStarted:
-				started, err := h.store.Turn(ctx, turn.ID)
-				if err != nil {
-					yield(nil, err)
-					return
-				}
-				// The turn may have ended by now. Its status here is that of
-				// when it ran, and its last one ends the stream.
-				started.State, started.EndedAt = store.TurnRunning, nil
-				turn = started
-				told = statusEvent(turn, task, nil)
-			case event.Type == turnrecord.SurfaceUpdate:
-				add(ctx, record, turn.ID, event)
-				// The agent drew on a surface: a message of the task, which
-				// goes on working.
-				var update struct {
-					Message json.RawMessage `json:"message"`
-				}
-				// The record has read the event.
-				_ = json.Unmarshal([]byte(event.Data), &update)
-				shown := statusEvent(turn, task, nil)
-				shown.Status.Message = drawn(turn, task, "event "+event.ID, []json.RawMessage{update.Message})
-				told = shown
-			case requesting(event) && !answered[requestOf(event)]:
-				add(ctx, record, turn.ID, event)
-				if held == nil {
-					held = &event
-				}
-				continue
-			default:
-				delta := add(ctx, record, turn.ID, event)
-				begins = delta.Begins
-				told = responseChunk(task, delta, &said)
-			}
-			if activity {
-				if told == nil {
-					// The turn's event has none of its own in the stream.
-					told = statusEvent(turn, task, nil)
-				}
-				told = telling(told, event.Type, event.Data, begins)
-			}
-			if told != nil && !yield(told, nil) {
-				return
-			}
-		}
-		if over {
-			// A turn ends in the store before its last event is written, and
-			// has ended even if the event log lacks that event.
-			ended, err := h.store.Turn(ctx, turn.ID)
-			if err != nil {
-				yield(nil, err)
-				return
-			}
-			if ended.EndedAt != nil {
-				var last a2a.Event = statusEvent(ended, task, nil)
-				if activity {
-					names, err := h.namesOf(ctx, ended)
-					if err != nil {
-						yield(nil, err)
-						return
-					}
-					eventType, data := lastOf(ended, names.canceller)
-					last = telling(last, eventType, data, false)
-				}
-				yield(last, nil)
-				return
-			}
-		}
-		if requests := waitingIn(record); canAnswer(turn) && len(requests) > 0 {
-			// The stream of a task ends where the task waits for a person.
-			request, err := askingFor(requests[0], waitedSince(turn))
-			if err != nil {
-				yield(nil, err)
-				return
-			}
-			var asks a2a.Event = statusEvent(turn, task, request)
-			if activity && held != nil {
-				asks = telling(asks, held.Type, held.Data, false)
-			}
-			yield(asks, nil)
-			return
-		}
-	}
-}
-
 func responseChunk(task *a2a.Task, delta turnrecord.Delta, said *bool) a2a.Event {
 	var piece *a2a.Part
 	switch {
@@ -663,19 +389,6 @@ func requesting(event events.Event) bool {
 	return event.Type == turnrecord.ApprovalRequested || event.Type == turnrecord.SurfaceWaiting
 }
 
-// answeredIn returns the IDs of the requests that the events answer or
-// resolve.
-func answeredIn(batch []events.Event) map[string]bool {
-	answered := map[string]bool{}
-	for _, event := range batch {
-		switch event.Type {
-		case events.ApprovalAnswered, turnrecord.ApprovalResolved, events.SurfaceReplied, turnrecord.SurfaceAnswered, turnrecord.SurfaceCancelled:
-			answered[requestOf(event)] = true
-		}
-	}
-	return answered
-}
-
 // requestOf returns the ID of the request that an event of one is about:
 // the id of an approval request's events, and the request of the others.
 func requestOf(event events.Event) string {
@@ -686,7 +399,7 @@ func requestOf(event events.Event) string {
 	// An event that cannot be read is about no request.
 	_ = json.Unmarshal([]byte(event.Data), &request)
 	switch event.Type {
-	case turnrecord.ApprovalRequested, events.ApprovalAnswered, turnrecord.ApprovalResolved:
+	case turnrecord.ApprovalRequested, turnrecord.ApprovalResolved:
 		return request.ID
 	}
 	return request.Request

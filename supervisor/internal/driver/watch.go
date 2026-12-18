@@ -80,26 +80,6 @@ func (d *Driver) startRecovery(ctx context.Context, r *run, since time.Time) err
 	return d.setRecoveryDeadline(ctx, r, &until)
 }
 
-// A new question can pause MaxTurn after an earlier answer was sent.
-// Conversely, a confirmation only ends recovery if no other answer is pending.
-func (d *Driver) checkAnswers(ctx context.Context, r *run) error {
-	if r.turn.Clock.Replay.Through != 0 {
-		return nil
-	}
-	if r.awaiting == awaitingRunner {
-		return d.startRecovery(ctx, r, time.Now())
-	}
-	c := r.turn.Clock
-	if r.cancelled() || c.Deadline == nil {
-		return nil
-	}
-	// A missing log cannot account for an open wait.
-	if c.Waiting != nil && r.awaiting == noWait {
-		return nil
-	}
-	return d.setRecoveryDeadline(ctx, r, nil)
-}
-
 func (d *Driver) setRecoveryDeadline(ctx context.Context, r *run, deadline *time.Time) error {
 	write, done := context.WithTimeout(ctx, storeTimeout)
 	defer done()

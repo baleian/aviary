@@ -5,20 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"time"
 
 	"github.com/google/uuid"
 
 	"aviary/supervisor/internal/objects"
 	"aviary/supervisor/internal/sandbox"
 	"aviary/supervisor/internal/store"
-)
-
-const (
-	// recording is how long a fork waits for the record of a turn that has
-	// just ended, and recorded how often it looks.
-	recording = 5 * time.Second
-	recorded  = 50 * time.Millisecond
 )
 
 // ErrNoSnapshot means that an ended session's snapshot is no longer kept.
@@ -41,7 +33,7 @@ func (d *Driver) Fork(ctx context.Context, id uuid.UUID, owner store.Person, tit
 	if err != nil {
 		return store.Session{}, err
 	}
-	seq, err := d.forkPoint(ctx, id)
+	seq, err := d.store.ForkPoint(ctx, id)
 	if err != nil {
 		return store.Session{}, err
 	}
@@ -143,26 +135,6 @@ func (d *Driver) snapshotOf(ctx context.Context, session store.Session, fork uui
 		return "", false, ErrNoSandbox
 	}
 	return tag, err == nil, err
-}
-
-// forkPoint returns the session's last turn as store.ForkPoint does. A turn
-// that has just ended may still be getting its record: forkPoint waits for it
-// for a while, and then returns store.ErrSessionBusy.
-func (d *Driver) forkPoint(ctx context.Context, id uuid.UUID) (int, error) {
-	patience := time.After(recording)
-	for {
-		seq, err := d.store.ForkPoint(ctx, id)
-		if !errors.Is(err, store.ErrUnrecorded) {
-			return seq, err
-		}
-		select {
-		case <-time.After(recorded):
-		case <-patience:
-			return 0, store.ErrSessionBusy
-		case <-ctx.Done():
-			return 0, ctx.Err()
-		}
-	}
 }
 
 // rest wakes the sandbox and puts it to sleep, durably. Idle sandboxes are put

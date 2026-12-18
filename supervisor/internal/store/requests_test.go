@@ -48,7 +48,7 @@ func (s supervisor) request(id, writer uuid.UUID, input ...string) store.TurnChe
 	if err != nil {
 		s.t.Fatal(err)
 	}
-	next, err := s.SaveTurnRequest(ctx, writer, saved.Checkpoint, progress(seq, seq, changes), *delta.Request)
+	next, _, err := s.SaveTurnRequest(ctx, writer, saved.Checkpoint, progress(seq, seq, changes), *delta.Request)
 	if err != nil {
 		s.t.Fatal(err)
 	}
@@ -94,8 +94,8 @@ func TestTurnRequests(t *testing.T) {
 	if len(requests) != 2 || requests[0].ID != "9" || requests[1].Surface != "mail" || requests[1].ItemSeq != 3 {
 		t.Fatalf("requests = %+v", requests)
 	}
-	if _, err := other.AnswerTurnRequest(ctx, id, "9", choice("m1")); err != nil {
-		t.Fatal(err)
+	if _, duration, err := other.AnswerTurnRequest(ctx, id, "9", choice("m1")); err != nil || duration != 0 {
+		t.Fatalf("overlapping wait = %v, %v", duration, err)
 	}
 	if got := st.turn(id).WaitingSince; got == nil || since == nil || !got.Equal(*since) {
 		t.Fatalf("second wait began at %v, want %v", got, since)
@@ -111,8 +111,11 @@ func TestTurnRequests(t *testing.T) {
 		Message: json.RawMessage(`{"messageId":"m2","parts":[{"text":"Send"}]}`),
 		Reply:   json.RawMessage(`{"text":"Send","data":{"body":"Hi"}}`), By: choice("m1").By,
 	}
-	if _, err := other.AnswerTurnRequest(ctx, id, "10", reply); err != nil {
-		t.Fatal(err)
+	if _, duration, err := other.AnswerTurnRequest(ctx, id, "10", reply); err != nil || duration < 48*time.Hour {
+		t.Fatalf("last wait = %v, %v", duration, err)
+	}
+	if _, duration, err := other.AnswerTurnRequest(ctx, id, "10", reply); err != nil || duration != 0 {
+		t.Fatalf("duplicated wait = %v, %v", duration, err)
 	}
 	waited, err := st.Waited(ctx, id)
 	if err != nil || waited < 48*time.Hour || waited >= 49*time.Hour || st.turn(id).WaitingSince != nil {
@@ -157,7 +160,7 @@ func TestTurnRequestRetries(t *testing.T) {
 	st.claim(id, writer)
 	st.request(id, writer, turnrecord.ApprovalRequested, `{"id":"A"}`)
 	st.request(id, writer, turnrecord.ApprovalRequested, `{"id":"B"}`)
-	if accepted, err := st.AnswerTurnRequest(ctx, id, "A", choice("m")); err != nil || accepted != "A" {
+	if accepted, _, err := st.AnswerTurnRequest(ctx, id, "A", choice("m")); err != nil || accepted != "A" {
 		t.Fatalf("answer = %q, %v", accepted, err)
 	}
 	st.request(id, writer, turnrecord.ApprovalResolved, `{"id":"A","outcome":"selected","option_id":"once"}`)
@@ -171,7 +174,7 @@ func TestTurnRequestRetries(t *testing.T) {
 	if got, err := other.AnsweredRequest(ctx, id, retry.Message, retry.By); err != nil || got != "A" {
 		t.Fatalf("lookup after confirmation = %q, %v", got, err)
 	}
-	if got, err := other.AnswerTurnRequest(ctx, id, "B", retry); err != nil || got != "A" {
+	if got, _, err := other.AnswerTurnRequest(ctx, id, "B", retry); err != nil || got != "A" {
 		t.Fatalf("retry = %q, %v", got, err)
 	}
 	different := choice("m")
@@ -179,14 +182,14 @@ func TestTurnRequestRetries(t *testing.T) {
 	someone := choice("m")
 	someone.By.Subject = "bob"
 	for _, answer := range []turnrecord.Answer{different, someone} {
-		if _, err := other.AnswerTurnRequest(ctx, id, "B", answer); !errors.Is(err, store.ErrChanged) {
+		if _, _, err := other.AnswerTurnRequest(ctx, id, "B", answer); !errors.Is(err, store.ErrChanged) {
 			t.Fatalf("conflicting message: %v", err)
 		}
 	}
 	if got := st.record(id); !reflect.DeepEqual(got, before) || got.Requests[1].Answered() {
 		t.Fatalf("retry changed the record: %+v", got)
 	}
-	if _, err := st.AnswerTurnRequest(ctx, id, "B", choice("new")); err != nil {
+	if _, _, err := st.AnswerTurnRequest(ctx, id, "B", choice("new")); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -204,7 +207,7 @@ func TestConcurrentTurnAnswers(t *testing.T) {
 	// different views of the oldest request.
 	atOnce(len(peers), func(i int) {
 		var err error
-		accepted[i], err = peers[i].AnswerTurnRequest(ctx, id, []string{"A", "B"}[i%2], choice("same"))
+		accepted[i], _, err = peers[i].AnswerTurnRequest(ctx, id, []string{"A", "B"}[i%2], choice("same"))
 		if err != nil {
 			t.Error(err)
 		}
@@ -221,7 +224,7 @@ func TestConcurrentTurnAnswers(t *testing.T) {
 	// Distinct messages compete for the last request.
 	results := make([]error, len(peers))
 	atOnce(len(peers), func(i int) {
-		_, results[i] = peers[i].AnswerTurnRequest(ctx, id, left, choice(fmt.Sprint(i)))
+		_, _, results[i] = peers[i].AnswerTurnRequest(ctx, id, left, choice(fmt.Sprint(i)))
 	})
 	won := 0
 	for _, err := range results {
@@ -247,7 +250,7 @@ func TestTurnRequestCancellation(t *testing.T) {
 	var accepted, cancelled error
 	atOnce(2, func(i int) {
 		if i == 0 {
-			_, accepted = st.AnswerTurnRequest(ctx, id, "1", choice("m"))
+			_, _, accepted = st.AnswerTurnRequest(ctx, id, "1", choice("m"))
 		} else {
 			_, _, cancelled = other.CancelTurn(ctx, id, store.Person{}, "")
 		}
@@ -259,7 +262,7 @@ func TestTurnRequestCancellation(t *testing.T) {
 	if got.Requests[0].Answered() != (accepted == nil) || len(st.openRequests(id)) != 0 {
 		t.Fatalf("answer after cancellation = %+v", got.Requests)
 	}
-	if _, err := other.AnswerTurnRequest(ctx, id, "1", choice("late")); !errors.Is(err, store.ErrChanged) {
+	if _, _, err := other.AnswerTurnRequest(ctx, id, "1", choice("late")); !errors.Is(err, store.ErrChanged) {
 		t.Fatalf("late answer: %v", err)
 	}
 	st.request(id, writer, turnrecord.ApprovalResolved, `{"id":"1","outcome":"cancelled"}`)
@@ -292,7 +295,7 @@ func TestTurnRequestRollback(t *testing.T) {
 	original := st.record(id)
 	// An item failure must roll back acceptance, delivery and the version.
 	storetest.Exec(t, st.database, `alter table turn_items add constraint reject_answer check (seq <> 1) not valid`)
-	if _, err := st.AnswerTurnRequest(ctx, id, "1", choice("m")); err == nil || errors.Is(err, store.ErrChanged) {
+	if _, _, err := st.AnswerTurnRequest(ctx, id, "1", choice("m")); err == nil || errors.Is(err, store.ErrChanged) {
 		t.Fatalf("answer with rejected item: %v", err)
 	}
 	if got := st.record(id); !reflect.DeepEqual(got, original) || st.turn(id).WaitingSince == nil {
@@ -302,7 +305,7 @@ func TestTurnRequestRollback(t *testing.T) {
 	item := turnrecord.Item{Seq: 2, Item: original.Items[0].Item}
 	duplicate := original.Requests[0]
 	duplicate.ItemSeq = 2
-	if _, err := st.SaveTurnRequest(ctx, writer, before, progress(2, 2, []turnrecord.Item{item}), duplicate); !errors.Is(err, store.ErrChanged) {
+	if _, _, err := st.SaveTurnRequest(ctx, writer, before, progress(2, 2, []turnrecord.Item{item}), duplicate); !errors.Is(err, store.ErrChanged) {
 		t.Fatalf("duplicate request: %v", err)
 	}
 	if got := st.record(id); !reflect.DeepEqual(got, original) {

@@ -37,32 +37,19 @@ func (q Request) Waiting() bool { return !q.Resolved && !q.Answered() }
 // Pending means the answer was accepted but the runner has not confirmed it.
 func (q Request) Pending() bool { return !q.Resolved && q.Answered() }
 
-// LastAnswerKind reports the choice for the last answered request in
-// request order. A confirmed choice only remains on the public item.
-func (r *Record) LastAnswerKind() string {
-	for i := len(r.asked) - 1; i >= 0; i-- {
-		q := r.asked[i]
-		if q.Waiting() || q.Cancelled {
-			continue
-		}
-		if q.Surface != "" {
-			return "answered"
-		}
-		fields := r.items[q.ItemSeq-1].fields
-		choice := q.OptionID
-		if q.Resolved {
-			_ = json.Unmarshal(fields["option_id"], &choice)
-		}
-		var options []struct{ ID, Kind string }
-		_ = json.Unmarshal(fields["options"], &options)
-		for _, option := range options {
-			if option.ID == choice {
-				return option.Kind
-			}
-		}
-		return ""
+// AnswerKind is the metric label for the choice that ended a wait.
+func (q Request) AnswerKind(choice string) string {
+	if q.Surface != "" {
+		return "answered"
 	}
-	return "cancelled"
+	var question struct{ Options []struct{ ID, Kind string } }
+	_ = json.Unmarshal(q.Question, &question)
+	for _, option := range question.Options {
+		if option.ID == choice {
+			return option.Kind
+		}
+	}
+	return ""
 }
 
 func (q *Request) resolve(cancelled bool) Delta {

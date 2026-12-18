@@ -19,7 +19,7 @@ func acceptOption(t *testing.T, i *installation, r *run, request string) {
 	t.Helper()
 	message, _ := json.Marshal(map[string]string{"messageId": "answer-" + request})
 	answer := turnrecord.Answer{OptionID: "once", Message: message}
-	if got, err := i.store.AnswerTurnRequest(ctx, r.turn.ID, request, answer); err != nil || got != request {
+	if got, _, err := i.store.AnswerTurnRequest(ctx, r.turn.ID, request, answer); err != nil || got != request {
 		t.Fatalf("answer %s = %s, %v", request, got, err)
 	}
 }
@@ -27,7 +27,7 @@ func acceptOption(t *testing.T, i *installation, r *run, request string) {
 func readAnswers(t *testing.T, d *Driver, r *run, c *connection) {
 	t.Helper()
 	c.input = false
-	if err := d.handleRecordedInput(ctx, r, c); err != nil {
+	if err := d.handleInput(ctx, r, c); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -115,7 +115,7 @@ func TestRecordReplayAnswerFences(t *testing.T) {
 			if _, err := c.recording.accept(ctx, c.next, time.Now()); !errors.Is(err, store.ErrChanged) {
 				t.Fatalf("completion = %v", err)
 			}
-			if err := d.handleRecordedInput(ctx, r, c); err == nil || given.AnswerCount() != 0 || checkpoint(t, i, r, 2, 2).Clock.Replay.Through == 0 {
+			if err := d.handleInput(ctx, r, c); err == nil || given.AnswerCount() != 0 || checkpoint(t, i, r, 2, 2).Clock.Replay.Through == 0 {
 				t.Fatal("accepted a stale replay or delivered after a conflict")
 			}
 		})
@@ -182,7 +182,7 @@ func TestRecordedInputSweep(t *testing.T) {
 		t.Fatal(err)
 	}
 	c = openRecording(t, next, owner, runner, time.Minute)
-	if err := next.handleRecordedInput(ctx, owner, c); err == nil || given.AnswerCount() != 3 {
+	if err := next.handleInput(ctx, owner, c); err == nil || given.AnswerCount() != 3 {
 		t.Fatal("sent before verification")
 	}
 	for range 3 {
@@ -250,24 +250,24 @@ func sleepingHandoff(t *testing.T, keep bool) {
 	}
 	c.parked = true
 	reply := turnrecord.Answer{Reply: json.RawMessage(`{"text":"yes"}`), Message: json.RawMessage(`{"messageId":"surface-message"}`)}
-	if _, err := i.store.AnswerTurnRequest(ctx, r.turn.ID, "2", reply); err != nil {
+	if _, _, err := i.store.AnswerTurnRequest(ctx, r.turn.ID, "2", reply); err != nil {
 		t.Fatal(err)
 	}
 	readAnswers(t, next, owner, c)
 	if c.parked || owner.awaiting != awaitingRunner || owner.turn.Clock.Deadline == nil {
 		t.Fatal("did not schedule wake")
 	}
-	runner, err := next.attempt(ctx, owner)
+	err := next.connect(t.Context(), owner, c)
 	if !keep {
-		if err != nil || runner != nil || owner.givenUp == nil || given.AnswerCount() != 0 || i.service.Activations() != 1 || !checkpoint(t, i, owner, 5, 4).Requests[1].Pending() {
+		if err != nil || c.runner != nil || owner.givenUp == nil || given.AnswerCount() != 0 || i.service.Activations() != 1 || !checkpoint(t, i, owner, 5, 4).Requests[1].Pending() {
 			t.Fatal("restarted or confirmed a lost execution", err)
 		}
 		return
 	}
-	if err != nil || runner == nil {
+	if err != nil || c.runner == nil {
 		t.Fatal("resume", err)
 	}
-	c = openRecording(t, next, owner, runner, time.Minute)
+	defer c.disconnect()
 	for range 5 {
 		readRecording(t, c, owner)
 	}
@@ -390,7 +390,7 @@ func TestRecordedInputGuards(t *testing.T) {
 			case "different waiting ID":
 				want = turnrecord.ErrConflict
 			}
-			if err := d.handleRecordedInput(ctx, r, c); !errors.Is(err, want) || given.AnswerCount() != 0 {
+			if err := d.handleInput(ctx, r, c); !errors.Is(err, want) || given.AnswerCount() != 0 {
 				t.Fatal("unsafe delivery", given.AnswerCount(), err)
 			}
 		})

@@ -5,10 +5,21 @@ import (
 	"errors"
 	"time"
 
+	"github.com/google/uuid"
+
 	"aviary/supervisor/internal/sandbox"
-	"aviary/supervisor/internal/store"
 	"aviary/supervisor/internal/turnrecord"
 )
+
+// Answer records an already validated choice. Only the commit that
+// closes the shared wait observes its duration, including across retries.
+func (d *Driver) Answer(ctx context.Context, turn uuid.UUID, harness string, request turnrecord.Request, answer turnrecord.Answer) error {
+	_, waited, err := d.store.AnswerTurnRequest(ctx, turn, request.ID, answer)
+	if err == nil && waited > 0 {
+		d.metrics.Approved(harness, request.AnswerKind(answer.OptionID), waited)
+	}
+	return err
+}
 
 type requestWait uint8
 
@@ -19,42 +30,9 @@ const (
 )
 
 type requests struct {
-	pending  []turnrecord.Request
-	surface  bool
-	waiting  bool
-	resolved bool
-}
-
-// A person can still be deciding while another answer needs delivery.
-// Only the former pauses MaxTurn. The latter takes priority over sleep.
-func (d *Driver) requests(ctx context.Context, r *run) (requests, error) {
-	var result requests
-	wait, err := d.store.Waiting(ctx, r.turn.ID)
-	if err != nil {
-		return result, err
-	}
-	if wait.WriterID != r.follower.id {
-		return result, store.ErrChanged
-	}
-	record, after, err := d.events.Record(ctx, r.turn.ID)
-	if err != nil {
-		return result, err
-	}
-	r.lastRead = after
-	asked := record.Requests()
-	result = r.classify(asked)
-	if wait.Active && len(asked) > 0 && !result.waiting {
-		// Another request may already be waiting in the store but not
-		// yet visible in the log.
-		lasted, waited, err := d.store.EndWaiting(ctx, wait, asked[len(asked)-1].ID)
-		if err != nil {
-			return result, err
-		}
-		if waited {
-			d.metrics.Approved(r.turn.Harness, record.LastAnswerKind(), lasted)
-		}
-	}
-	return result, nil
+	pending []turnrecord.Request
+	surface bool
+	waiting bool
 }
 
 func (r *run) classify(asked []turnrecord.Request) requests {
@@ -75,29 +53,8 @@ func (r *run) classify(asked []turnrecord.Request) requests {
 		r.awaiting = awaitingUser
 	default:
 		r.awaiting = noWait
-		result.resolved = len(asked) != 0
 	}
 	return result
-}
-
-// Keep only the stream position while parked. Sweeps need not rebuild
-// days of history when the user has supplied no new input.
-func (d *Driver) inputs(ctx context.Context, r *run, parked bool) ([]turnrecord.Request, error) {
-	if parked && r.lastRead != "" {
-		batch, err := d.events.Read(ctx, r.turn.ID, r.lastRead, 0)
-		if err != nil || len(batch) == 0 {
-			return nil, err
-		}
-	}
-	asked, err := d.requests(ctx, r)
-	if err != nil {
-		return nil, err
-	}
-	if err := r.refresh(ctx, d); err != nil {
-		return nil, err
-	}
-	r.waitOnSurface(asked.surface, parked)
-	return asked.pending, nil
 }
 
 func (r *run) waitOnSurface(surface, parked bool) {
@@ -141,28 +98,6 @@ func (d *Driver) deliver(ctx context.Context, r *run, runner *sandbox.Runner, pe
 		}
 	}
 	return nil
-}
-
-func (d *Driver) handleInput(ctx context.Context, r *run, c *connection) error {
-	read, done := context.WithTimeout(ctx, storeTimeout)
-	pending, err := d.inputs(read, r, c.parked)
-	done()
-	if err != nil {
-		return err
-	}
-	if r.cancelled() {
-		c.parked = false
-		return nil
-	}
-	if r.awaiting != awaitingUser {
-		c.parked = false
-	}
-	// Start the clock before waking or sending. HTTP 204 alone cannot
-	// confirm that the runner handled an answer.
-	if err := d.checkAnswers(ctx, r); err != nil || c.runner == nil {
-		return err
-	}
-	return d.actOnInput(ctx, r, c, pending)
 }
 
 func (r *run) sleepDue(config Config) bool {

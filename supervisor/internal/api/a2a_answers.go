@@ -68,10 +68,13 @@ func answerFor(ctx context.Context, turn store.Turn, target *turnrecord.Request,
 	} else {
 		answer.OptionID, again, err = waiting.chosen(ctx, task, message)
 	}
+	if again != nil && again.Message != nil {
+		again.Message.ID = waiting.messageID(turn)
+	}
 	return answer, again, err
 }
 
-func (h a2aHandler) answerRecorded(ctx context.Context, message *a2a.Message) (store.Turn, *a2a.TaskStatus, error) {
+func (h a2aHandler) answer(ctx context.Context, message *a2a.Message) (store.Turn, *a2a.TaskStatus, error) {
 	turn, err := h.answerTurn(ctx, message)
 	if err != nil {
 		return store.Turn{}, nil, err
@@ -96,13 +99,19 @@ func (h a2aHandler) answerRecorded(ctx context.Context, message *a2a.Message) (s
 	}
 	if prior == "" {
 		target := addressed(requests, message)
+		// With just one surface, explain a misaddressed action without
+		// accepting its accompanying text as an answer.
+		if target == nil && len(requests) == 1 && requests[0].Waiting() && requests[0].Surface != "" {
+			if actions := actionsIn(message); len(actions) == 1 && actions[0]["surfaceId"] != requests[0].Surface {
+				target = &requests[0]
+			}
+		}
 		answer, again, err := answerFor(ctx, turn, target, message)
 		if err != nil || again != nil {
 			return turn, again, err
 		}
 		answer.Message, answer.By = sent, by
-		_, err = h.store.AnswerTurnRequest(ctx, turn.ID, target.ID, answer)
-		if err != nil {
+		if err := h.driver.Answer(ctx, turn.ID, agentOf(ctx).Harness, *target, answer); err != nil {
 			return store.Turn{}, nil, answerError(err)
 		}
 	}

@@ -111,34 +111,16 @@ func TestSurfaceConfirmation(t *testing.T) {
 	checkRecord(t, r, restored)
 }
 
-func TestLastAnswerKindSurvivesConfirmation(t *testing.T) {
-	r := New()
-	addEvent(t, r, ApprovalRequested, `{"id":"1","options":[{"id":"once","kind":"allow_once"}]}`)
-	if err := r.Accept("1", Answer{OptionID: "once", Message: json.RawMessage(`{"messageId":"a"}`)}); err != nil {
-		t.Fatal(err)
+func TestAnswerKind(t *testing.T) {
+	q := Request{Question: json.RawMessage(`{"options":[{"id":"once","kind":"allow_once"}]}`)}
+	if got := q.AnswerKind("once"); got != "allow_once" {
+		t.Fatal(got)
 	}
-	if got := r.LastAnswerKind(); got != "allow_once" {
-		t.Fatalf("accepted: %q", got)
+	if got := q.AnswerKind("missing"); got != "" {
+		t.Fatal(got)
 	}
-	addEvent(t, r, ApprovalResolved, `{"id":"1","outcome":"selected","option_id":"once"}`)
-	addEvent(t, r, SurfaceUpdate, `{"id":"s","message":{}}`)
-	addEvent(t, r, SurfaceWaiting, `{"id":"s","request":"2"}`)
-	addEvent(t, r, SurfaceCancelled, `{"id":"s","request":"2"}`)
-	items, err := r.ChangedItems()
-	if err != nil {
-		t.Fatal(err)
-	}
-	resumed, err := Restore(items, r.Requests())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := resumed.LastAnswerKind(); got != "allow_once" {
-		t.Fatalf("confirmed after restore: %q", got)
-	}
-	addEvent(t, resumed, SurfaceWaiting, `{"id":"s","request":"3"}`)
-	addEvent(t, resumed, SurfaceAnswered, `{"id":"s","request":"3","text":"Send"}`)
-	if got := resumed.LastAnswerKind(); got != "answered" {
-		t.Fatalf("confirmed surface: %q", got)
+	if got := (Request{Surface: "form"}).AnswerKind(""); got != "answered" {
+		t.Fatal(got)
 	}
 }
 

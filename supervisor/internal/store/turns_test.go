@@ -7,7 +7,6 @@ import (
 	"maps"
 	"reflect"
 	"slices"
-	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -263,71 +262,16 @@ func TestFollowTurnWithoutItsMessage(t *testing.T) {
 	}
 }
 
-// The record of an ended turn is written once, with its items in order. The
-// ended turns whose records are not written are listed, the earliest ended
-// first.
-func TestRecordTurn(t *testing.T) {
-	t.Parallel()
-	st := open(t)
-	session, turn := st.begin("opencode")
-	st.dispatch()
-	st.authorize(turn.ID)
-	items := []json.RawMessage{
-		json.RawMessage(`{"type": "thought", "text": "Greet back."}`),
-		json.RawMessage(`{"type": "message", "text": "Hi!"}`),
-	}
-	if recorded, err := st.RecordTurn(ctx, turn.ID, items, false); err != nil || recorded {
-		t.Errorf("RecordTurn of a running turn = %t, %v, want nothing written", recorded, err)
-	}
-	st.end(turn.ID, store.Outcome{StopReason: "end_turn"})
-	other := st.running(session)
-	st.end(other.ID, store.Outcome{Failure: store.Failure{Reason: store.FailureHarness}})
-	unrecorded, err := st.UnrecordedTurns(ctx, time.Now().Add(time.Minute), 10)
-	if err != nil || len(unrecorded) != 2 || unrecorded[0] != (store.UnrecordedTurn{ID: turn.ID, Started: false}) || unrecorded[1].ID != other.ID {
-		t.Errorf("UnrecordedTurns = %+v, %v, want both turns, the earliest ended first", unrecorded, err)
-	}
-	if none, err := st.UnrecordedTurns(ctx, time.Now().Add(-time.Minute), 10); err != nil || len(none) != 0 {
-		t.Errorf("UnrecordedTurns that ended a minute ago = %+v, %v, want none", none, err)
-	}
-
-	if recorded, err := st.RecordTurn(ctx, turn.ID, items, false); err != nil || !recorded {
-		t.Fatalf("RecordTurn = %t, %v", recorded, err)
-	}
-	if again, err := st.another().RecordTurn(ctx, turn.ID, items[:1], true); err != nil || again {
-		t.Errorf("RecordTurn of a recorded turn = %t, %v, want nothing written", again, err)
-	}
-	written, err := st.TurnItems(ctx, turn.ID)
-	if err != nil || len(written) != 2 || !strings.Contains(string(written[0]), "Greet back.") || !strings.Contains(string(written[1]), "Hi!") {
-		t.Errorf("TurnItems = %s, %v", written, err)
-	}
-	if read := st.turn(turn.ID); read.RecordedAt == nil || read.RecordIncomplete {
-		t.Errorf("the recorded turn = %+v", read)
-	}
-	if recorded, err := st.RecordTurn(ctx, other.ID, nil, true); err != nil || !recorded {
-		t.Fatalf("RecordTurn without items = %t, %v", recorded, err)
-	}
-	if read := st.turn(other.ID); read.RecordedAt == nil || !read.RecordIncomplete {
-		t.Errorf("the turn recorded as incomplete = %+v", read)
-	}
-	if unrecorded, err := st.UnrecordedTurns(ctx, time.Now().Add(time.Minute), 10); err != nil || len(unrecorded) != 0 {
-		t.Errorf("UnrecordedTurns after both were written = %+v, %v", unrecorded, err)
-	}
-}
-
-// What a tool printed may hold NUL characters, which the record leaves out.
-func TestRecordTurnWithNUL(t *testing.T) {
+func TestTurnItemsPreserveNUL(t *testing.T) {
 	t.Parallel()
 	st := open(t)
 	_, turn := st.begin("opencode")
 	st.dispatch()
 	st.authorize(turn.ID)
-	st.end(turn.ID, store.Outcome{StopReason: "end_turn"})
 	items := []json.RawMessage{
 		json.RawMessage(`{"type": "tool_call", "output": "<\u0000h\u0000t\u0000m\u0000l\u0000>\u0000", "\u0000": "\\u0000"}`),
 	}
-	if recorded, err := st.RecordTurn(ctx, turn.ID, items, false); err != nil || !recorded {
-		t.Fatalf("RecordTurn = %t, %v", recorded, err)
-	}
+	st.finishRecord(turn.ID, st.writer, store.Outcome{StopReason: "end_turn"}, items...)
 	written, err := st.TurnItems(ctx, turn.ID)
 	if err != nil || len(written) != 1 {
 		t.Fatalf("TurnItems = %s, %v", written, err)
@@ -336,7 +280,7 @@ func TestRecordTurnWithNUL(t *testing.T) {
 	if err := json.Unmarshal(written[0], &item); err != nil {
 		t.Fatal(err)
 	}
-	want := map[string]string{"type": "tool_call", "output": "<html>", "": `\u0000`}
+	want := map[string]string{"type": "tool_call", "output": "<\x00h\x00t\x00m\x00l\x00>\x00", "\x00": `\u0000`}
 	if !maps.Equal(item, want) {
 		t.Errorf("item = %q, want %q", item, want)
 	}
@@ -354,11 +298,8 @@ func TestMessagesAndItemsOfTurns(t *testing.T) {
 	}
 	st.dispatch()
 	st.authorize(first.ID)
-	st.end(first.ID, store.Outcome{Failure: store.Failure{Reason: store.FailureHarness}})
 	items := []json.RawMessage{json.RawMessage(`{"type": "thought", "text": "Greet back."}`), json.RawMessage(`{"type": "message", "text": "Hi!"}`)}
-	if _, err := st.RecordTurn(ctx, first.ID, items, false); err != nil {
-		t.Fatal(err)
-	}
+	st.finishRecord(first.ID, st.writer, store.Outcome{Failure: store.Failure{Reason: store.FailureHarness}}, items...)
 	second := st.queue(session)
 	ids := []uuid.UUID{first.ID, second.ID}
 
@@ -390,7 +331,7 @@ func TestForget(t *testing.T) {
 	ran := func(remembered *store.Remembered) store.Turn {
 		t.Helper()
 		turn := st.running(session)
-		if _, _, err := st.StartTurn(ctx, turn.ID, st.writer, remembered); err != nil {
+		if _, _, err := st.StartTurnRecord(ctx, st.writer, turn.Checkpoint, progress(1, 1, nil), remembered); err != nil {
 			t.Fatal(err)
 		}
 		return st.end(turn.ID, store.Outcome{Failure: store.Failure{Reason: store.FailureHarness}})
@@ -463,18 +404,12 @@ func TestStartTurn(t *testing.T) {
 	st := open(t)
 	turn := st.running(st.session())
 	storetest.Age(t, st.database, time.Minute, turn.ID)
-	startup, first, err := st.StartTurn(ctx, turn.ID, st.writer, nil)
-	if err != nil || !first || startup < time.Minute {
-		t.Errorf("StartTurn = %s, %t, %v, want the time since dispatch", startup, first, err)
+	_, startup, err := st.StartTurnRecord(ctx, st.writer, turn.Checkpoint, progress(1, 1, nil), nil)
+	if err != nil || startup < time.Minute || st.turn(turn.ID).StartedAt == nil {
+		t.Fatalf("startup = %s, %v", startup, err)
 	}
-	if kept := st.turn(turn.ID); kept.StartedAt == nil {
-		t.Error("the turn has no start time")
-	}
-	if _, first, err := st.another().StartTurn(ctx, turn.ID, st.writer, nil); err != nil || first {
-		t.Errorf("second StartTurn = %t, %v, want no change", first, err)
-	}
-	if _, first, err := st.StartTurn(ctx, uuid.New(), st.writer, nil); err != nil || first {
-		t.Errorf("StartTurn of none = %t, %v, want no change", first, err)
+	if _, _, err := st.another().StartTurnRecord(ctx, st.writer, turn.Checkpoint, progress(1, 1, nil), nil); !errors.Is(err, store.ErrChanged) {
+		t.Fatalf("repeated readiness: %v", err)
 	}
 	if harness, err := st.TurnHarness(ctx, turn.ID); err != nil || harness != "opencode" {
 		t.Errorf("TurnHarness = %q, %v", harness, err)
@@ -495,8 +430,8 @@ func TestEndTurnWithUsage(t *testing.T) {
 	}
 	// A later report cannot change the reason or tokens that were counted.
 	late := store.Outcome{StopReason: "cancelled", Usage: &store.Usage{TotalTokens: 99}}
-	if _, changed, err := st.another().EndTurn(ctx, turn.ID, st.writer, late); err != nil || changed {
-		t.Errorf("late EndTurn = %t, %v", changed, err)
+	if _, err := st.another().FinishTurnRecord(ctx, st.writer, turn.Checkpoint, nil, late); !errors.Is(err, store.ErrChanged) {
+		t.Fatal(err)
 	}
 	if kept := st.turn(turn.ID); kept.StopReason == nil || *kept.StopReason != "end_turn" || !reflect.DeepEqual(kept.Usage, &usage) {
 		t.Errorf("turn after late report = %+v, usage = %+v", kept, kept.Usage)
@@ -635,9 +570,8 @@ func TestEndTurn(t *testing.T) {
 				t.Errorf("failure = %+v, want %+v", ended.Failure, test.failure)
 			}
 			// A turn ends once. Later calls change nothing.
-			again, changed, err := st.another().EndTurn(ctx, turn.ID, st.writer, store.Outcome{StopReason: "end_turn"})
-			if err != nil || changed || again.ID != uuid.Nil {
-				t.Errorf("second EndTurn = %+v, %t, %v", again, changed, err)
+			if _, err := st.another().FinishTurnRecord(ctx, st.writer, turn.Checkpoint, nil, test.outcome); !errors.Is(err, store.ErrChanged) {
+				t.Fatal(err)
 			}
 			if kept := st.turn(turn.ID); kept.State != ended.State {
 				t.Errorf("state after the second EndTurn = %s, want %s", kept.State, ended.State)
@@ -648,9 +582,6 @@ func TestEndTurn(t *testing.T) {
 			}
 			st.dispatch()
 		})
-	}
-	if _, changed, err := st.EndTurn(ctx, uuid.New(), st.writer, store.Outcome{StopReason: "end_turn"}); err != nil || changed {
-		t.Errorf("EndTurn of none = %t, %v, want no change", changed, err)
 	}
 	// What the harness gave may hold NUL characters, which the turn leaves
 	// out.
@@ -674,11 +605,11 @@ func TestConcurrentEndTurn(t *testing.T) {
 		if i%2 == 0 {
 			outcome = store.Outcome{StopReason: "end_turn", Usage: &store.Usage{TotalTokens: int64(i + 1)}}
 		}
-		_, changed, err := supervisors[i].EndTurn(ctx, turn.ID, st.writer, outcome)
-		if err != nil {
+		_, err := supervisors[i].FinishTurnRecord(ctx, st.writer, turn.Checkpoint, nil, outcome)
+		if err != nil && !errors.Is(err, store.ErrChanged) {
 			t.Error(err)
 		}
-		if changed {
+		if err == nil {
 			winners <- outcome
 		}
 	})
@@ -735,8 +666,8 @@ func TestUsage(t *testing.T) {
 	finish(first, &store.Usage{TotalTokens: 30, InputTokens: 10, OutputTokens: 20, ThoughtTokens: new(int64(3)), CachedReadTokens: new(int64(6))})
 	finish(st.running(session).ID, nil)
 	finish(st.running(session).ID, &store.Usage{TotalTokens: 5, InputTokens: 4, OutputTokens: 1, CachedReadTokens: new(int64(2))})
-	if _, changed, err := st.EndTurn(ctx, first, st.writer, store.Outcome{Failure: store.Failure{Reason: store.FailureRunner}}); err != nil || changed {
-		t.Fatalf("EndTurn of an ended turn = %t, %v", changed, err)
+	if _, err := st.FinishTurnRecord(ctx, st.writer, st.record(first).Checkpoint, nil, store.Outcome{}); !errors.Is(err, store.ErrChanged) {
+		t.Fatal(err)
 	}
 	want := store.Usage{TotalTokens: 35, InputTokens: 14, OutputTokens: 21, ThoughtTokens: new(int64(3)), CachedReadTokens: new(int64(8))}
 	if used := usageOf(session); !reflect.DeepEqual(used, want) {
@@ -757,154 +688,6 @@ func TestUsage(t *testing.T) {
 	}
 	if none, err := st.AgentUsage(ctx, st.agentOf("opencode").ID); err != nil || !reflect.DeepEqual(none, store.Usage{}) {
 		t.Errorf("the usage of an agent without sessions = %+v, %v, want none", none, err)
-	}
-}
-
-func (st supervisor) wait(id uuid.UUID) store.Wait {
-	st.t.Helper()
-	wait, err := st.Waiting(ctx, id)
-	if err != nil {
-		st.t.Fatal(err)
-	}
-	return wait
-}
-
-// The time that a turn waits for people adds up over its waits, and a wait
-// that goes on when the turn ends is over.
-func TestWaiting(t *testing.T) {
-	t.Parallel()
-	st := open(t)
-	turn := st.running(st.session())
-	if waited, err := st.Waited(ctx, turn.ID); err != nil || waited != 0 {
-		t.Errorf("Waited before any wait = %s, %v", waited, err)
-	}
-	if _, waiting, err := st.EndWaiting(ctx, st.wait(turn.ID), "1"); err != nil || waiting {
-		t.Errorf("EndWaiting of a turn that does not wait = %t, %v", waiting, err)
-	}
-	if _, err := st.BeginWaiting(ctx, turn.ID, st.writer, 2, "1"); err != nil {
-		t.Fatal(err)
-	}
-	since := st.turn(turn.ID).WaitingSince
-	if since == nil {
-		t.Fatal("the turn does not wait")
-	}
-	// A wait that has begun keeps its beginning.
-	if _, err := st.another().BeginWaiting(ctx, turn.ID, st.writer, 2, "1"); err != nil {
-		t.Fatal(err)
-	}
-	if kept := st.turn(turn.ID).WaitingSince; kept == nil || !kept.Equal(*since) {
-		t.Errorf("WaitingSince after a second BeginWaiting = %v, want %v", kept, since)
-	}
-	storetest.Age(t, st.database, time.Minute, turn.ID)
-	if waited, err := st.Waited(ctx, turn.ID); err != nil || waited < time.Minute {
-		t.Errorf("Waited during a wait = %s, %v, want at least a minute", waited, err)
-	}
-	lasted, waiting, err := st.EndWaiting(ctx, st.wait(turn.ID), "1")
-	if err != nil || !waiting || lasted < time.Minute {
-		t.Errorf("EndWaiting = %s, %t, %v, want at least a minute", lasted, waiting, err)
-	}
-	if kept := st.turn(turn.ID); kept.WaitingSince != nil {
-		t.Errorf("WaitingSince after the wait = %v", kept.WaitingSince)
-	}
-
-	if _, err := st.BeginWaiting(ctx, turn.ID, st.writer, 5, "2"); err != nil {
-		t.Fatal(err)
-	}
-	storetest.Age(t, st.database, time.Minute, turn.ID)
-	if ended := st.end(turn.ID, store.Outcome{Failure: store.Failure{Reason: store.FailureTimedOut}}); ended.WaitingSince != nil {
-		t.Errorf("WaitingSince of an ended turn = %v", ended.WaitingSince)
-	}
-	if waited, err := st.Waited(ctx, turn.ID); err != nil || waited < 2*time.Minute || waited > 3*time.Minute {
-		t.Errorf("Waited in all = %s, %v, want the two waits of a minute", waited, err)
-	}
-	if _, err := st.BeginWaiting(ctx, turn.ID, st.writer, 5, "2"); err != nil {
-		t.Fatal(err)
-	}
-	if kept := st.turn(turn.ID); kept.WaitingSince != nil {
-		t.Error("an ended turn began to wait")
-	}
-	if _, err := st.Waited(ctx, uuid.New()); !errors.Is(err, store.ErrNotFound) {
-		t.Errorf("Waited of none: %v, want ErrNotFound", err)
-	}
-}
-
-func TestOnlyTheLatestRequestCanEndAWait(t *testing.T) {
-	t.Parallel()
-	first := open(t)
-	second := first.another()
-	turn := first.running(first.session())
-	if _, err := first.BeginWaiting(ctx, turn.ID, first.writer, 2, "a"); err != nil {
-		t.Fatal(err)
-	}
-	storetest.Age(t, first.database, time.Minute, turn.ID)
-	since := first.turn(turn.ID).WaitingSince
-	if since == nil {
-		t.Fatal("the first request did not start a wait")
-	}
-	if _, err := second.BeginWaiting(ctx, turn.ID, first.writer, 4, "b"); err != nil {
-		t.Fatal(err)
-	}
-	// The first follower retries the earlier request and acts on its answer.
-	if _, err := first.BeginWaiting(ctx, turn.ID, first.writer, 2, "a"); err != nil {
-		t.Fatal(err)
-	}
-	if _, ended, err := first.EndWaiting(ctx, first.wait(turn.ID), "a"); err != nil || ended {
-		t.Fatalf("older request ended the wait = %t, %v", ended, err)
-	}
-	if kept := second.turn(turn.ID).WaitingSince; kept == nil || !kept.Equal(*since) {
-		t.Fatalf("wait began at %v, want %v", kept, since)
-	}
-	if lasted, ended, err := second.EndWaiting(ctx, second.wait(turn.ID), "b"); err != nil || !ended || lasted < time.Minute {
-		t.Fatalf("latest request ended the wait = %s, %t, %v", lasted, ended, err)
-	}
-	if _, err := first.BeginWaiting(ctx, turn.ID, first.writer, 4, "b"); err != nil {
-		t.Fatal(err)
-	}
-	if first.turn(turn.ID).WaitingSince != nil {
-		t.Error("a repeated request reopened the wait")
-	}
-	if _, ended, err := first.EndWaiting(ctx, first.wait(turn.ID), "b"); err != nil || ended {
-		t.Errorf("repeated answer ended the wait = %t, %v", ended, err)
-	}
-	if waited, err := first.Waited(ctx, turn.ID); err != nil || waited < time.Minute || waited >= 2*time.Minute {
-		t.Errorf("waited = %s, %v, want one minute", waited, err)
-	}
-}
-
-func TestEndWaitingAfterAnOlderSupervisor(t *testing.T) {
-	t.Parallel()
-	st := open(t)
-	turn := st.running(st.session())
-	storetest.Exec(t, st.database, "update turns set waiting_since = now() where id = $1", turn.ID)
-	if _, ended, err := st.EndWaiting(ctx, st.wait(turn.ID), "1"); err != nil || !ended {
-		t.Errorf("ended wait without a stored request ID = %t, %v", ended, err)
-	}
-}
-
-func TestRestoringAWaitRequiresTheSameTurnState(t *testing.T) {
-	t.Parallel()
-	first := open(t)
-	second := first.another()
-	id := first.running(first.session()).ID
-	if began, err := first.BeginWaiting(ctx, id, first.writer, 2, "a"); err != nil || !began {
-		t.Fatalf("began = %t, %v", began, err)
-	}
-	since := first.turn(id).WaitingSince
-	before := first.wait(id)
-	if restored, err := second.RestoreWaiting(ctx, second.wait(id), "a"); err != nil || !restored {
-		t.Fatalf("restored = %t, %v", restored, err)
-	}
-	if kept := first.turn(id).WaitingSince; kept == nil || since == nil || !kept.Equal(*since) {
-		t.Fatalf("restoring the wait changed its beginning from %v to %v", since, kept)
-	}
-	if _, ended, err := first.EndWaiting(ctx, before, "a"); err != nil || ended {
-		t.Fatalf("a stale answer ended the restored wait = %t, %v", ended, err)
-	}
-	if _, ended, err := second.EndWaiting(ctx, second.wait(id), "a"); err != nil || !ended {
-		t.Fatalf("ended = %t, %v", ended, err)
-	}
-	if restored, err := first.RestoreWaiting(ctx, before, "a"); err != nil || restored {
-		t.Fatalf("a stale replay restored the wait = %t, %v", restored, err)
 	}
 }
 
@@ -952,12 +735,10 @@ func TestUnfinishedTurns(t *testing.T) {
 		t.Fatalf("DispatchTurn = %t, %v", taken, err)
 	}
 	st.authorize(running.ID)
-	if _, _, err := st.StartTurn(ctx, running.ID, st.writer, nil); err != nil {
+	if _, _, err := st.StartTurnRecord(ctx, st.writer, st.record(running.ID).Checkpoint, progress(1, 1, nil), nil); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.BeginWaiting(ctx, running.ID, st.writer, 2, "1"); err != nil {
-		t.Fatal(err)
-	}
+	st.request(running.ID, st.writer, "approval.requested", `{"id":"1"}`)
 	if _, _, err := st.CancelTurn(ctx, dispatched.ID, store.Person{}, ""); err != nil {
 		t.Fatal(err)
 	}

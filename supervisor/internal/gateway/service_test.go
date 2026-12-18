@@ -121,6 +121,17 @@ func (in *installation) grant() store.Grant {
 	return store.Grant{SessionID: in.session, Sandbox: "session-" + in.session.String(), SandboxUID: "uid", ExecutionID: uuid.New()}
 }
 
+func (in *installation) finish(outcome store.Outcome) {
+	in.t.Helper()
+	turn, err := in.store.FollowTurn(ctx, in.turn)
+	if err != nil {
+		in.t.Fatal(err)
+	}
+	if _, err := in.store.FinishTurnRecord(ctx, in.writer, turn.Checkpoint, nil, outcome); err != nil {
+		in.t.Fatal(err)
+	}
+}
+
 func (in *installation) run() {
 	in.t.Helper()
 	from := in.prepare()
@@ -250,9 +261,7 @@ func TestFetchSecret(t *testing.T) {
 	}
 
 	// Nothing is given once the turn has ended.
-	if _, ended, err := in.store.EndTurn(ctx, in.turn, in.writer, store.Outcome{Failure: store.Failure{Reason: store.FailureRunner}}); err != nil || !ended {
-		t.Fatalf("EndTurn = %t, %v", ended, err)
-	}
+	in.finish(store.Outcome{Failure: store.Failure{Reason: store.FailureRunner}})
 	if _, err := in.fetch(key); status.Code(err) != codes.PermissionDenied {
 		t.Errorf("the key after the turn ended: %v, want PermissionDenied", err)
 	}
@@ -357,9 +366,7 @@ func TestOriginOfAConnection(t *testing.T) {
 	if answer.GetRequestHeaders().GetResponse() != nil {
 		t.Errorf("a request that names no MCP server was changed: %v", answer)
 	}
-	if _, _, err := in.store.EndTurn(ctx, in.turn, in.writer, store.Outcome{Failure: store.Failure{Reason: store.FailureRunner}}); err != nil {
-		t.Fatal(err)
-	}
+	in.finish(store.Outcome{Failure: store.Failure{Reason: store.FailureRunner}})
 	if answer, err = in.process(connect); err != nil || !maps.Equal(origin(answer), session) {
 		t.Errorf("origin after the turn ended = %v, %v, want %v", origin(answer), err, session)
 	}
@@ -507,9 +514,7 @@ func TestHeadersOfAnMcpServer(t *testing.T) {
 		t.Fatal(err)
 	}
 	without("after cancellation", to(in.unused.ID))
-	if _, _, err := in.store.EndTurn(ctx, in.turn, in.writer, store.Outcome{Failure: store.Failure{Reason: store.FailureRunner}}); err != nil {
-		t.Fatal(err)
-	}
+	in.finish(store.Outcome{Failure: store.Failure{Reason: store.FailureRunner}})
 	without("after the turn ended", to(in.unused.ID))
 }
 
@@ -562,9 +567,7 @@ func TestUserTokens(t *testing.T) {
 	}
 
 	// bob's turn in alice's session gets bob's token.
-	if _, _, err := in.store.EndTurn(ctx, in.turn, in.writer, store.Outcome{StopReason: "end_turn"}); err != nil {
-		t.Fatal(err)
-	}
+	in.finish(store.Outcome{StopReason: "end_turn"})
 	in.tokens[bob] = secrettest.Sealed(t, in.keys, "bobs-token", bob.TokenPlace()).Sealed
 	in.next(bob)
 	if value, err := in.fetch(key); err != nil || value != "bobs-token" {

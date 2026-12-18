@@ -161,16 +161,7 @@ func (s supervisor) turn(id uuid.UUID) store.Turn {
 // end ends the turn, which has not ended.
 func (s supervisor) end(id uuid.UUID, outcome store.Outcome) store.Turn {
 	s.t.Helper()
-	return s.endAs(id, s.writer, outcome)
-}
-
-func (s supervisor) endAs(id, writer uuid.UUID, outcome store.Outcome) store.Turn {
-	s.t.Helper()
-	turn, changed, err := s.EndTurn(ctx, id, writer, outcome)
-	if err != nil || !changed {
-		s.t.Fatalf("EndTurn = %t, %v", changed, err)
-	}
-	return turn
+	return s.finishRecord(id, s.writer, outcome)
 }
 
 // sandbox gives the session a sandbox in the state.

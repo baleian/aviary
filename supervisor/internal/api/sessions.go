@@ -508,10 +508,8 @@ func (a *api) deleteSession(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
-// listTurns lists the session's turns, newest first, a page at a time: limit
-// turns with numbers below before. Each has its message, as its sender sent
-// it, and its items: from the store once the turn's record is written there,
-// and else as the turn's events in the log have them so far.
+// listTurns reads saved history in bulk. Only the active turn can have
+// more output beyond its checkpoint.
 func (a *api) listTurns(w http.ResponseWriter, r *http.Request) error {
 	session, err := a.session(r)
 	if err != nil {
@@ -531,14 +529,18 @@ func (a *api) listTurns(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	ids := make([]uuid.UUID, len(turns))
+	ended := make([]uuid.UUID, 0, len(turns))
 	for i, turn := range turns {
 		ids[i] = turn.ID
+		if turn.EndedAt != nil {
+			ended = append(ended, turn.ID)
+		}
 	}
 	messages, err := a.store.MessagesOf(ctx, ids)
 	if err != nil {
 		return err
 	}
-	items, err := a.store.ItemsOf(ctx, ids)
+	items, err := a.store.ItemsOf(ctx, ended)
 	if err != nil {
 		return err
 	}
@@ -546,14 +548,12 @@ func (a *api) listTurns(w http.ResponseWriter, r *http.Request) error {
 	shown := make([]v1.Turn, len(turns))
 	for i, turn := range turns {
 		view := &turnView{turn: turn, items: items[turn.ID]}
-		if turn.RecordedAt == nil {
-			view.record, _, err = a.events.Record(ctx, turn.ID)
+		if turn.EndedAt == nil && turn.State != store.TurnQueued {
+			view, err = a.readTurn(ctx, turn.ID)
 			if err != nil {
 				return err
 			}
-			if view.items, err = view.record.Items(); err != nil {
-				return err
-			}
+			turn = view.turn
 		}
 		shown[i] = view.shown()
 		if shown[i].Message, err = addressedFiles(ctx, messages[turn.ID]); err != nil {

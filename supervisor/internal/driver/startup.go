@@ -14,8 +14,14 @@ import (
 	"aviary/supervisor/internal/store"
 )
 
-// attempt returns a runner, an error to retry, or neither to stop following.
-func (d *Driver) attempt(ctx context.Context, r *run) (*sandbox.Runner, error) {
+// The replay bound must come from the control command that attached this writer.
+type attachment struct {
+	runner *sandbox.Runner
+	status sandbox.ExecutionStatus
+}
+
+// attempt returns an attachment, an error to retry, or neither to stop following.
+func (d *Driver) attempt(ctx context.Context, r *run) (*attachment, error) {
 	turn := r.turn
 	running := turn.State == store.TurnRunning
 	id := r.turn.Sandbox

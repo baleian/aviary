@@ -19,43 +19,35 @@ func (s *Store) StartTurnRecord(ctx context.Context, writer uuid.UUID, from Turn
 	if err != nil {
 		return TurnCheckpoint{}, 0, err
 	}
-	turn, err := s.startTurn(ctx, db.StartTurnParams{
-		TurnID: from.turnID, Writer: writer, Revision: &from.revision, PreviousSeq: int64(from.RecordedSeq),
-		Through: int64(next.RecordedSeq), LastOutput: int64(next.LastOutputSeq), Digest: next.Digest[:],
-	}, items, remembered)
+	tx, err := s.pool.Begin(ctx)
 	if err != nil {
+		return TurnCheckpoint{}, 0, err
+	}
+	defer tx.Rollback(ctx)
+	q := s.queries.WithTx(tx)
+	turn, err := q.StartTurn(ctx, db.StartTurnParams{
+		TurnID: from.turnID, Writer: writer, Revision: from.revision, PreviousSeq: int64(from.RecordedSeq),
+		Through: int64(next.RecordedSeq), LastOutput: int64(next.LastOutputSeq), Digest: next.Digest[:],
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return TurnCheckpoint{}, 0, ErrChanged
+	}
+	if err != nil {
+		return TurnCheckpoint{}, 0, err
+	}
+	if len(items.Seqs) != 0 {
+		if err := q.UpsertTurnItems(ctx, items); err != nil {
+			return TurnCheckpoint{}, 0, err
+		}
+	}
+	if err := forget(ctx, q, turn, remembered); err != nil {
+		return TurnCheckpoint{}, 0, err
+	}
+	if err := tx.Commit(ctx); err != nil {
 		return TurnCheckpoint{}, 0, err
 	}
 	next.revision = turn.RecordRevision
 	return next, seconds(turn.Startup), nil
-}
-
-func (s *Store) startTurn(ctx context.Context, params db.StartTurnParams, items db.UpsertTurnItemsParams, remembered *Remembered) (db.StartTurnRow, error) {
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return db.StartTurnRow{}, err
-	}
-	defer tx.Rollback(ctx)
-	q := s.queries.WithTx(tx)
-	turn, err := q.StartTurn(ctx, params)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return db.StartTurnRow{}, ErrChanged
-	}
-	if err != nil {
-		return db.StartTurnRow{}, err
-	}
-	if len(items.Seqs) != 0 {
-		if err := q.UpsertTurnItems(ctx, items); err != nil {
-			return db.StartTurnRow{}, err
-		}
-	}
-	if err := forget(ctx, q, turn, remembered); err != nil {
-		return db.StartTurnRow{}, err
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return db.StartTurnRow{}, err
-	}
-	return turn, nil
 }
 
 // TurnResolution is a runner confirmation or cancellation in the final batch.
@@ -73,7 +65,7 @@ func (s *Store) FinishTurnRecord(ctx context.Context, writer uuid.UUID, from Tur
 		return Turn{}, err
 	}
 	params := endParams(from.turnID, writer, outcome)
-	params.Revision, params.PreviousSeq = &from.revision, int64(from.RecordedSeq)
+	params.Revision, params.PreviousSeq = from.revision, int64(from.RecordedSeq)
 	params.Through, params.LastOutput = int64(next.RecordedSeq), int64(next.LastOutputSeq)
 	if next.RecordedSeq != 0 {
 		params.Digest = next.Digest[:]

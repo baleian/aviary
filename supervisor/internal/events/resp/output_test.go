@@ -88,7 +88,7 @@ func TestStreamKeys(t *testing.T) {
 			if err := client.Do(ctx, client.B().Persist().Key(key).Build()).Error(); err != nil {
 				t.Fatal(err)
 			}
-			defer log.Expire(ctx, id, 0)
+			defer client.Do(ctx, client.B().Del().Key(key).Build())
 			if err := log.Publish(ctx, id, writer, out, time.Minute); !errors.Is(err, events.ErrPersistent) {
 				t.Fatal("silent missing expiry", err)
 			}

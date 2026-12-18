@@ -12,7 +12,7 @@ import (
 
 // A parked follower needs only the open requests to decide whether to wake.
 // A connected one must first verify the history on its own stream.
-func (d *Driver) handleRecordedInput(ctx context.Context, r *run, c *connection) error {
+func (d *Driver) handleInput(ctx context.Context, r *run, c *connection) error {
 	rec := c.recording
 	if r.givenUp != nil || r.turn.Checkpoint.WriterID != r.follower.id {
 		return store.ErrChanged

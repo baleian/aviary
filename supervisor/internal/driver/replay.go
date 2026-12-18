@@ -51,7 +51,7 @@ func (c *connection) openRecord(ctx context.Context, d *Driver, r *run, runner *
 	c.recording = rec
 	c.input = c.input || rec.saved.RecordedSeq != 0
 	c.runner = runner
-	c.stream = replay(ctx, runner, status.Execution, 0)
+	c.stream = replay(ctx, runner, status.Execution)
 	return nil
 }
 

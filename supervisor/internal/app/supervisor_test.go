@@ -62,11 +62,12 @@ func TestMain(m *testing.M) {
 
 // installation is what the Supervisors of a test share.
 type installation struct {
-	t        *testing.T
-	database string
-	store    *store.Store
-	log      events.Log
-	service  *sandboxtest.Service
+	t         *testing.T
+	database  string
+	store     *store.Store
+	log       events.Log
+	retention time.Duration
+	service   *sandboxtest.Service
 	// objects is the object storage of the installation.
 	objects *objectstest.Server
 	config  driver.Config
@@ -121,7 +122,7 @@ func install(t *testing.T, changes ...func(*driver.Config)) *installation {
 		change(&config)
 	}
 	return &installation{
-		t: t, database: database, store: storetest.Open(t, database), log: memorylog.New(),
+		t: t, database: database, store: storetest.Open(t, database), log: memorylog.New(), retention: time.Hour,
 		service: sandboxtest.New(t), objects: kept, config: config, keys: secrettest.Keys(t),
 	}
 }
@@ -164,7 +165,7 @@ func (i *installation) supervisor() *supervisor {
 	}
 	ctx, stop := context.WithCancel(context.Background())
 	stopped := make(chan error, 1)
-	ev := events.New(i.log, time.Hour)
+	ev := events.New(i.log, i.retention)
 	go func() {
 		callers := api.Callers{
 			Sandboxes: i.tokens, Atespace: atespace, People: i.people, Admins: i.admins, DefaultSpace: i.defaultSpace,

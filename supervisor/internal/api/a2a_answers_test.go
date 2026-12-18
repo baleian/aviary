@@ -11,8 +11,10 @@ import (
 	"github.com/google/uuid"
 
 	"aviary/supervisor/internal/auth"
+	"aviary/supervisor/internal/driver"
 	"aviary/supervisor/internal/events"
 	"aviary/supervisor/internal/events/memory"
+	"aviary/supervisor/internal/metrics"
 	"aviary/supervisor/internal/store"
 	"aviary/supervisor/internal/store/storetest"
 	"aviary/supervisor/internal/turnrecord"
@@ -68,6 +70,12 @@ func newRecordedTurn(t *testing.T) (context.Context, *store.Store, store.Turn, s
 	return ctx, st, turn, cp
 }
 
+func answerHandler(st *store.Store, log events.Log) a2aHandler {
+	ev := events.New(log, time.Hour)
+	d := driver.New(driver.Config{}, nil, st, ev, metrics.New(nil))
+	return a2aHandler{&api{store: st, events: ev, driver: d, watching: newWatching()}}
+}
+
 func TestRecordedAnswer(t *testing.T) {
 	ctx, st, turn, cp := newRecordedTurn(t)
 	writer := cp.WriterID
@@ -87,7 +95,7 @@ func TestRecordedAnswer(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		cp, err = st.SaveTurnRequest(ctx, writer, cp, store.TurnProgress{Through: seq, LastOutput: seq, Digest: [32]byte{byte(seq)}, Items: items}, *delta.Request)
+		cp, _, err = st.SaveTurnRequest(ctx, writer, cp, store.TurnProgress{Through: seq, LastOutput: seq, Digest: [32]byte{byte(seq)}, Items: items}, *delta.Request)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -98,11 +106,11 @@ func TestRecordedAnswer(t *testing.T) {
 	push("surface.update", `{"id":"form","message":{}}`)
 	push("surface.waiting", `{"id":"form","request":"3"}`)
 	log := &observedLog{Log: lostAnnouncement{memory.New()}}
-	h := a2aHandler{&api{store: st, events: events.New(log, time.Hour)}}
+	h := answerHandler(st, log)
 	task := &a2a.Task{ID: a2a.TaskID(turn.ID.String()), ContextID: turn.SessionID.String()}
 	send := func(message *a2a.Message) error {
 		t.Helper()
-		_, again, err := h.answerRecorded(ctx, message)
+		_, again, err := h.answer(ctx, message)
 		if again != nil {
 			t.Fatal("unexpected retry", again)
 		}
@@ -117,7 +125,7 @@ func TestRecordedAnswer(t *testing.T) {
 		t.Fatal(err)
 	}
 	h.callers.People = nil
-	if _, again, err := h.answerRecorded(ctx, text("unknown")); err != nil || again == nil {
+	if _, again, err := h.answer(ctx, text("unknown")); err != nil || again == nil {
 		t.Fatal(again, err)
 	}
 	part, err := structuredinput.NewResponsePart("2", map[string]string{"option": "once"})

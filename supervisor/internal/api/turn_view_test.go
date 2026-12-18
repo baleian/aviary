@@ -66,7 +66,7 @@ func TestTurnReadBounded(t *testing.T) {
 func checkTurnRead(t *testing.T, backend events.Log) {
 	ctx, st, turn, cp := newRecordedTurn(t)
 	log := &observedLog{Log: backend}
-	h := a2aHandler{&api{store: st, events: events.New(log, time.Hour)}}
+	h := a2aHandler{&api{store: st, events: events.New(log, time.Second)}}
 	writer := cp.WriterID
 	if ok, err := h.events.Follow(ctx, turn.ID, writer, time.Minute); err != nil || !ok {
 		t.Fatal(ok, err)
@@ -110,9 +110,7 @@ func checkTurnRead(t *testing.T, backend events.Log) {
 	}
 	log.tail = nil
 	check("ABCDE", 13)
-	if err := log.Expire(ctx, turn.ID, 0); err != nil {
-		t.Fatal(err)
-	}
+	eventstest.WaitEmpty(t, log, turn.ID)
 	check("A", 2)
 	// A missed publication is a hole until the checkpoint catches up.
 	if err := h.events.Publish(ctx, turn.ID, writer, events.Output{Seq: 13, Prev: 11, PrevSaved: true, Type: "message.delta", Data: `{"text":"E"}`}); err != nil {
@@ -149,7 +147,7 @@ func TestTurnReadSubscription(t *testing.T) {
 			var got string
 			var last a2a.TaskState
 			var lost error
-			h.streamRecorded(ctx, turn, nil, func(event a2a.Event, err error) bool {
+			h.stream(ctx, turn, nil, func(event a2a.Event, err error) bool {
 				if err != nil {
 					lost = err
 					return false
@@ -213,7 +211,7 @@ func TestTurnReadStop(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cp, err = st.SaveTurnRequest(ctx, cp.WriterID, cp, store.TurnProgress{Through: 1, LastOutput: 1, Items: items}, *delta.Request)
+	cp, _, err = st.SaveTurnRequest(ctx, cp.WriterID, cp, store.TurnProgress{Through: 1, LastOutput: 1, Items: items}, *delta.Request)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -266,7 +264,7 @@ func TestTurnReadStop(t *testing.T) {
 		t.Fatal(err)
 	}
 	check(v1.ExecutionQuarantined, a2a.TaskStateWorking)
-	if current, err := h.untilRecorded(ctx, turn, true); err != nil || !current.Quarantined {
+	if current, err := h.until(ctx, turn, true); err != nil || !current.Quarantined {
 		t.Fatal(current, err)
 	}
 }
@@ -304,7 +302,7 @@ func TestTurnReadOutcome(t *testing.T) {
 
 func TestTurnReadAnswerWhileStreaming(t *testing.T) {
 	ctx, st, turn, cp := newRecordedTurn(t)
-	h := a2aHandler{&api{store: st, events: events.New(memory.New(), time.Hour), watching: newWatching()}}
+	h := answerHandler(st, memory.New())
 	view, err := h.readTurn(ctx, turn.ID)
 	if err != nil {
 		t.Fatal(err)
@@ -329,7 +327,7 @@ func TestTurnReadAnswerWhileStreaming(t *testing.T) {
 		}
 		progress := store.TurnProgress{Through: seq, LastOutput: seq, Items: items}
 		if delta.Request != nil {
-			cp, err = st.SaveTurnRequest(ctx, cp.WriterID, cp, progress, *delta.Request)
+			cp, _, err = st.SaveTurnRequest(ctx, cp.WriterID, cp, progress, *delta.Request)
 		} else {
 			cp, err = st.SaveTurnCheckpoint(ctx, cp.WriterID, cp, progress)
 		}
@@ -349,7 +347,7 @@ func TestTurnReadAnswerWhileStreaming(t *testing.T) {
 		switch update := event.(type) {
 		case *a2a.TaskArtifactUpdateEvent:
 			msg := a2a.NewMessageForTask(a2a.MessageRoleUser, task, a2a.NewTextPart("once"))
-			if _, again, err := h.answerRecorded(ctx, msg); again != nil || err != nil {
+			if _, again, err := h.answer(ctx, msg); again != nil || err != nil {
 				t.Fatal(again, err)
 			}
 		case *a2a.TaskStatusUpdateEvent:

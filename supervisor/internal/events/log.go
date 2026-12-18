@@ -37,25 +37,11 @@ type Log interface {
 	// Tail returns the last stream ID or Start for an empty stream.
 	Tail(ctx context.Context, id uuid.UUID) (string, error)
 
-	// Append appends an event to the turn's events.
-	Append(ctx context.Context, turnID uuid.UUID, eventType, data string) error
-	// Receive atomically records message seq of the turn's runner and, if
-	// eventType is not empty, appends its event. Sequence numbers start at 1.
-	// A message that is already recorded is ignored, even when several
-	// Supervisors receive it at once, and one that does not follow the last
-	// recorded one returns ErrGap.
-	Receive(ctx context.Context, turnID uuid.UUID, seq uint64, eventType, data string) error
-	// Received returns the sequence number of the last recorded message of
-	// the turn's runner, or 0 if there is none.
-	Received(ctx context.Context, turnID uuid.UUID) (uint64, error)
 	// Read returns the events of the turn after the position after, which is
 	// Start or an event ID, oldest first. It may return only the first few.
 	// If none follow, it waits up to wait for one, and returns none if
 	// nothing arrives.
 	Read(ctx context.Context, turnID uuid.UUID, after string, wait time.Duration) ([]Event, error)
-	// Expire deletes the turn's data from the log after the given duration,
-	// or at once if it is zero.
-	Expire(ctx context.Context, turnID uuid.UUID, after time.Duration) error
 	// Follow grants follower the lease on the turn for the given duration,
 	// and reports whether it did. It grants the lease if no one holds it, or
 	// renews it if follower does. While a lease is held, no other follower

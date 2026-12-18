@@ -3,6 +3,7 @@ package driver
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"time"
 
 	"aviary/supervisor/internal/events"
@@ -19,14 +20,12 @@ type stream struct {
 
 // The reader may hold one more event (bounded by the parser's 8 MiB
 // limit). Backpressure reaches the HTTP body while the owner is busy.
-func replay(ctx context.Context, runner *sandbox.Runner, execution sandbox.Execution, after uint64) stream {
+func replay(ctx context.Context, runner *sandbox.Runner, execution sandbox.Execution) stream {
 	reading, cancel := context.WithCancel(ctx)
 	input := make(chan sandbox.Event)
 	done := make(chan error, 1)
 	go func() {
-		received := false
 		send := func(event sandbox.Event) error {
-			received = true
 			select {
 			case input <- event:
 				return nil
@@ -34,16 +33,7 @@ func replay(ctx context.Context, runner *sandbox.Runner, execution sandbox.Execu
 				return reading.Err()
 			}
 		}
-		err := runner.Replay(reading, execution, int64(after), send)
-		if err == nil && !received && after > 0 && reading.Err() == nil {
-			// An older writer could count the terminal event before EndTurn.
-			err = runner.Replay(reading, execution, int64(after-1), func(event sandbox.Event) error {
-				if event.Seq == after && event.Name != "finished" && event.Name != "failed" {
-					return nil
-				}
-				return send(event)
-			})
-		}
+		err := runner.Replay(reading, execution, 0, send)
 		close(input)
 		done <- err
 	}()
@@ -60,46 +50,52 @@ func (s *stream) close() error {
 	return err
 }
 
-type cursor struct {
-	after     uint64
-	rewinding bool
-}
-
-func (d *Driver) consume(ctx context.Context, r *run, pos *cursor, event sandbox.Event) (*store.Outcome, error) {
-	if pos.rewinding {
-		// Keep any surviving history until the runner can supply the first event.
-		if err := d.events.Rewind(ctx, r.turn.ID); err != nil {
-			return nil, err
-		}
-		pos.rewinding = false
-	}
-	outcome, err := d.record(ctx, r, event)
-	if err != nil {
+func (d *Driver) consume(ctx context.Context, rec *turnRecorder, event sandbox.Event) (*store.Turn, error) {
+	change, err := rec.accept(ctx, event, time.Now())
+	if err != nil || change.replayed {
 		return nil, err
 	}
-	if outcome != nil {
-		// Only EndTurn commits the outcome. A successor may still need this event.
-		received, err := d.events.Received(ctx, r.turn.ID)
-		if err != nil {
-			return nil, err
-		}
-		if received < event.Seq-1 {
-			return nil, events.ErrGap
-		}
-		return outcome, nil
+	turn := rec.owner.turn
+	if change.waited > 0 {
+		d.metrics.Approved(turn.Harness, "cancelled", change.waited)
 	}
-	pos.after = event.Seq
 	switch event.Name {
-	case "started", "approval.requested", "approval.resolved", "surface.waiting", "surface.answered", "surface.cancelled":
-		if err := r.refresh(ctx, d); err != nil {
-			return nil, err
+	case "started":
+		d.metrics.Started(turn.Harness, change.startup)
+		d.readied(ctx, turn.SessionID, turn.ID, events.SandboxReady)
+	case "context.update":
+		err = d.tellContext(ctx, turn, event.Data)
+	case "resources.update":
+		err = d.tellResources(ctx, turn, event.Data)
+	case "finished":
+		if change.report != nil {
+			err = d.tellContext(ctx, turn, change.report)
 		}
-		return nil, d.checkAnswers(ctx, r)
 	}
-	return nil, nil
+	if err != nil {
+		slog.WarnContext(ctx, "publish session observation", "turn", turn.ID, "error", err)
+	}
+	if change.output != nil {
+		// After a missed publication, resume only when the database covers
+		// the missing output. A log outage must not turn every delta into a write.
+		if rec.missed && !change.output.PrevSaved {
+			return nil, nil
+		}
+		err = d.events.Publish(ctx, turn.ID, rec.writer, *change.output)
+		rec.missed = err != nil
+		switch {
+		case errors.Is(err, events.ErrLeaseLost):
+			return nil, store.ErrChanged
+		case errors.Is(err, events.ErrConflict):
+			return nil, turnrecord.ErrConflict
+		case err != nil:
+			slog.WarnContext(ctx, "publish turn output", "turn", turn.ID, "error", err)
+		}
+	}
+	return change.ended, nil
 }
 
-func (d *Driver) disconnected(ctx context.Context, r *run, pos *cursor, err error) error {
+func disconnected(r *run, err error) error {
 	switch {
 	case errors.Is(err, store.ErrChanged), refused(err, sandbox.StaleControl), refused(err, sandbox.StaleTurn):
 		return store.ErrChanged
@@ -107,13 +103,6 @@ func (d *Driver) disconnected(ctx context.Context, r *run, pos *cursor, err erro
 		r.giveUp(store.Failure{Reason: store.FailureRunner, Message: err.Error()})
 	case errors.Is(err, turnrecord.ErrConflict):
 		r.giveUp(store.Failure{Reason: store.FailureRunner, Message: "the runner history conflicts with the turn record"})
-	case errors.Is(err, events.ErrGap):
-		check, done := context.WithTimeout(ctx, min(time.Second, d.config.Sweep))
-		defer done()
-		if err := d.checkLease(check, r.follower); err != nil {
-			return err
-		}
-		*pos = cursor{rewinding: true}
 	}
 	return nil
 }

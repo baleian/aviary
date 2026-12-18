@@ -45,10 +45,9 @@ type lease struct {
 }
 
 type turn struct {
-	events   []events.Event
-	received uint64
-	until    time.Time
-	expiry   *time.Timer
+	events []events.Event
+	until  time.Time
+	expiry *time.Timer
 }
 
 type readers struct {
@@ -116,39 +115,6 @@ func (l *Log) add(id uuid.UUID, t *turn, event events.Event) {
 	}
 }
 
-func (l *Log) Append(_ context.Context, turnID uuid.UUID, eventType, data string) error {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	l.add(turnID, l.of(turnID), events.Event{Type: eventType, Data: data})
-	return nil
-}
-
-func (l *Log) Receive(_ context.Context, turnID uuid.UUID, seq uint64, eventType, data string) error {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	held := l.of(turnID)
-	switch {
-	case seq <= held.received:
-		return nil
-	case seq > held.received+1:
-		return events.ErrGap
-	}
-	if eventType != "" {
-		l.add(turnID, held, events.Event{Type: eventType, Data: data})
-	}
-	held.received = seq
-	return nil
-}
-
-func (l *Log) Received(_ context.Context, turnID uuid.UUID) (uint64, error) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if held := l.current(turnID); held != nil {
-		return held.received, nil
-	}
-	return 0, nil
-}
-
 // Both the automatic IDs and output IDs here have a single suffix digit.
 func before(a, b string) bool {
 	return len(a) < len(b) || len(a) == len(b) && a < b
@@ -195,22 +161,6 @@ func (l *Log) Read(ctx context.Context, id uuid.UUID, after string, wait time.Du
 			return nil, ctx.Err()
 		}
 	}
-}
-
-func (l *Log) Expire(_ context.Context, id uuid.UUID, after time.Duration) error {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if t := l.current(id); t != nil {
-		if after <= 0 {
-			if t.expiry != nil {
-				t.expiry.Stop()
-			}
-			delete(l.turns, id)
-		} else {
-			l.expire(id, t, after)
-		}
-	}
-	return nil
 }
 
 func (l *Log) expire(id uuid.UUID, t *turn, ttl time.Duration) {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -53,6 +54,7 @@ type boundary struct {
 	remembered *store.Remembered
 	request    *turnrecord.Request
 	outcome    *store.Outcome
+	report     json.RawMessage
 	flush      bool
 }
 
@@ -74,11 +76,11 @@ func (a *assembly) add(event sandbox.Event) (boundary, error) {
 		a.started = true
 		a.output = event.Seq
 	case "finished", "failed":
-		outcome, _, err := runnerOutcome(event)
+		outcome, report, err := runnerOutcome(event)
 		if err != nil {
 			return b, err
 		}
-		b.outcome, b.flush = outcome, true
+		b.outcome, b.report = outcome, report
 	default:
 		if events.RunnerOutput(event.Name) {
 			delta, err := a.record.Add(event.Name, string(event.Data))
@@ -112,6 +114,7 @@ type turnRecorder struct {
 	flushAt    time.Time
 
 	requestsChanged bool
+	missed          bool
 
 	// Keep one bounded batch to reapply over an answer racing the save.
 	batch []sandbox.Event
@@ -172,6 +175,11 @@ func (r *turnRecorder) accept(ctx context.Context, event sandbox.Event, now time
 	r.batch = append(r.batch, event)
 	r.bytes += len(event.Name) + len(event.Data)
 	var change recordChange
+	if b.outcome != nil {
+		change.ended, err = r.finish(ctx, *b.outcome)
+		change.report = b.report
+		return change, err
+	}
 	if b.flush || event.Seq == r.target.Through || r.bytes >= checkpointBytes || len(r.batch) >= checkpointEvents || due(now, r.flushAt) {
 		change, err = r.save(ctx, b)
 		if err != nil {
@@ -192,6 +200,8 @@ type recordChange struct {
 	output   *events.Output
 	replayed bool
 	startup  time.Duration
+	waited   time.Duration
+	report   json.RawMessage
 	ended    *store.Turn
 }
 
@@ -300,7 +310,7 @@ func (r *turnRecorder) commit(ctx context.Context, b boundary) (recordChange, er
 			until := since.Add(r.grace)
 			p.RecoveryDeadline = &until
 		}
-		next, err = r.db.SaveTurnRequest(ctx, r.writer, r.saved, p, *b.request)
+		next, result.waited, err = r.db.SaveTurnRequest(ctx, r.writer, r.saved, p, *b.request)
 	default:
 		next, err = r.db.SaveTurnCheckpoint(ctx, r.writer, r.saved, p)
 	}

@@ -71,7 +71,7 @@ func TestTurnRequestRestore(t *testing.T) {
 			output = cp.LastOutputSeq
 		}
 		if delta.Request != nil {
-			_, err = st.SaveTurnRequest(ctx, writer, cp, progress(seq, seq, edits), *delta.Request)
+			_, _, err = st.SaveTurnRequest(ctx, writer, cp, progress(seq, seq, edits), *delta.Request)
 		} else {
 			_, err = st.SaveTurnCheckpoint(ctx, writer, cp, progress(seq, output, edits))
 		}
@@ -85,7 +85,7 @@ func TestTurnRequestRestore(t *testing.T) {
 		if err := live.Accept(request, a); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := st.AnswerTurnRequest(ctx, id, request, a); err != nil {
+		if _, _, err := st.AnswerTurnRequest(ctx, id, request, a); err != nil {
 			t.Fatal(err)
 		}
 		restore(cp.RecordedSeq, cp.LastOutputSeq)
@@ -152,7 +152,7 @@ func TestTurnRequestConstraints(t *testing.T) {
 	} {
 		reject(fields, "23514")
 	}
-	if _, err := st.AnswerTurnRequest(ctx, id, "1", choice("m")); err != nil {
+	if _, _, err := st.AnswerTurnRequest(ctx, id, "1", choice("m")); err != nil {
 		t.Fatal(err)
 	}
 	for _, fields := range []string{"message=null", "answer_hash=null", "answer_hash='short'", "option_id=''", "option_id=null", "reply='{}'", "resolved_seq=2,request=null"} {
@@ -171,7 +171,7 @@ func TestTurnRequestDivergentApproval(t *testing.T) {
 	if _, err := turnrecord.Restore(before.Items, before.Requests); !errors.Is(err, turnrecord.ErrConflict) {
 		t.Fatalf("restored a different question: %v", err)
 	}
-	if _, err := st.AnswerTurnRequest(ctx, id, "1", choice("m")); !errors.Is(err, turnrecord.ErrConflict) {
+	if _, _, err := st.AnswerTurnRequest(ctx, id, "1", choice("m")); !errors.Is(err, turnrecord.ErrConflict) {
 		t.Fatalf("accepted a different question: %v", err)
 	}
 	if after := st.record(id); !reflect.DeepEqual(before, after) {
@@ -185,7 +185,7 @@ func TestTurnRequestStop(t *testing.T) {
 	id, writer := st.running(st.session()).ID, uuid.New()
 	st.claim(id, writer)
 	st.request(id, writer, turnrecord.ApprovalRequested, `{"id":"1"}`)
-	if _, err := st.AnswerTurnRequest(ctx, id, "1", choice("m")); err != nil {
+	if _, _, err := st.AnswerTurnRequest(ctx, id, "1", choice("m")); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := st.RequestStop(ctx, st.record(id).Checkpoint, store.StopDecision{Failure: store.Failure{Reason: store.FailureRunner, Message: "stop"}, Deadline: time.Now().Add(time.Minute), ControlSeq: 1}); err != nil {
@@ -195,7 +195,7 @@ func TestTurnRequestStop(t *testing.T) {
 	if len(st.openRequests(id)) != 0 || st.turn(id).WaitingSince != nil {
 		t.Fatal("stopped turn resumed input")
 	}
-	if _, err := st.AnswerTurnRequest(ctx, id, "2", choice("late")); !errors.Is(err, store.ErrChanged) {
+	if _, _, err := st.AnswerTurnRequest(ctx, id, "2", choice("late")); !errors.Is(err, store.ErrChanged) {
 		t.Fatalf("late answer: %v", err)
 	}
 }
