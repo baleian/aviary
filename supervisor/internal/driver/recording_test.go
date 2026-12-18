@@ -154,14 +154,21 @@ func TestRecordingAnswerRace(t *testing.T) {
 	if checkpoint(t, i, r, 2, 2).Turn.WaitingSince == nil {
 		t.Fatal("question not waiting")
 	}
-	applyPacket(t, c, packet(3, "plan.update", `{"entries":[]}`))
+	applyPacket(t, c, packet(3, "message.delta", `{"text":"a"}`))
+	middle := strings.Repeat("가", 24<<10)
+	applyPacket(t, c, packet(4, "message.delta", `{"text":"`+middle+`"}`))
+	applyPacket(t, c, packet(5, "message.delta", `{"text":"b"}`))
+	applyPacket(t, c, packet(6, "plan.update", `{"entries":[]}`))
 	answer := turnrecord.Answer{OptionID: "once", Message: json.RawMessage(`{"messageId":"m"}`), By: &turnrecord.Person{Issuer: "issuer", Subject: "ada"}}
 	if _, _, err := i.store.AnswerTurnRequest(ctx, r.turn.ID, "1", answer); err != nil {
 		t.Fatal(err)
 	}
-	applyPacket(t, c, packet(4, "approval.resolved", `{"id":"1","outcome":"selected","option_id":"once"}`))
-	s := checkpoint(t, i, r, 4, 4)
-	if s.Turn.WaitingSince != nil || len(s.Requests) != 1 || !s.Requests[0].Resolved || s.Requests[0].AnswerMessageID != "m" || len(s.Items) != 2 || !strings.Contains(string(s.Items[0].Item), `"ada"`) {
+	applyPacket(t, c, packet(7, "approval.resolved", `{"id":"1","outcome":"selected","option_id":"once"}`))
+	s := checkpoint(t, i, r, 7, 7)
+	if len(s.Items) != 3 || string(s.Items[1].Item) != `{"type":"message","text":"a`+middle+`b"}` {
+		t.Fatalf("rebased continuation = %+v", s.Items)
+	}
+	if s.Turn.WaitingSince != nil || len(s.Requests) != 1 || !s.Requests[0].Resolved || s.Requests[0].AnswerMessageID != "m" || !strings.Contains(string(s.Items[0].Item), `"ada"`) {
 		t.Fatalf("request = %+v, items = %+v", s.Requests, s.Items)
 	}
 }

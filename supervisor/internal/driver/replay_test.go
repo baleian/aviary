@@ -36,11 +36,13 @@ func TestRecordReplayHandoff(t *testing.T) {
 	given := i.service.Turn(t)
 	given.Tell("started", started)
 	given.Tell("message.delta", map[string]string{"text": "he", "message_id": "m"})
+	middle := strings.Repeat("가", 24<<10)
+	given.Tell("message.delta", map[string]string{"text": middle, "message_id": "m"})
 	given.Tell("message.delta", map[string]string{"text": "llo", "message_id": "m"})
-	for range 3 {
+	for range 4 {
 		readRecording(t, c, r)
 	}
-	before := checkpoint(t, i, r, 2, 2)
+	before := checkpoint(t, i, r, 3, 3)
 	c.disconnect()
 	if err := i.log.Leave(ctx, r.turn.ID, r.follower.id); err != nil {
 		t.Fatal(err)
@@ -53,17 +55,17 @@ func TestRecordReplayHandoff(t *testing.T) {
 	given.Tell("resources.update", map[string]int{"used": 1})
 	given.Tell("finished", map[string]any{"stop_reason": "end_turn", "usage": store.Usage{TotalTokens: 5, InputTokens: 3, OutputTokens: 2}})
 	other := openRecording(t, next, owner, runner, time.Minute)
-	claimed := checkpoint(t, i, owner, 2, 2).Checkpoint
+	claimed := checkpoint(t, i, owner, 3, 3).Checkpoint
 	other.input = true
-	for j := 1; j <= 4; j++ {
+	for j := 1; j <= 5; j++ {
 		if step, _ := other.plan(owner, next.config, time.Now()); step != waitForInput {
 			t.Fatalf("step before catch-up = %v", step)
 		}
 		got := readRecording(t, other, owner)
-		if got.replayed != (j <= 2) || got.ended != nil || got.startup != 0 {
+		if got.replayed != (j <= 3) || got.ended != nil || got.startup != 0 {
 			t.Fatalf("event %d: %+v", j, got)
 		}
-		if s := checkpoint(t, i, owner, 2, 2); s.Checkpoint != claimed || !s.Turn.StartedAt.Equal(*before.Turn.StartedAt) {
+		if s := checkpoint(t, i, owner, 3, 3); s.Checkpoint != claimed || !s.Turn.StartedAt.Equal(*before.Turn.StartedAt) {
 			t.Fatal("replayed committed events")
 		}
 	}
@@ -71,11 +73,11 @@ func TestRecordReplayHandoff(t *testing.T) {
 	if got.ended == nil || got.ended.State != store.TurnCompleted || got.ended.Usage == nil || got.ended.Usage.TotalTokens != 5 {
 		t.Fatalf("end = %+v", got.ended)
 	}
-	s := checkpoint(t, i, owner, 5, 3)
-	if s.Turn.RecordIncomplete || len(s.Items) != 1 || !strings.Contains(string(s.Items[0].Item), `"hello"`) || i.service.Activations() != 1 {
+	s := checkpoint(t, i, owner, 6, 4)
+	if s.Turn.RecordIncomplete || len(s.Items) != 1 || string(s.Items[0].Item) != `{"type":"message","text":"he`+middle+`llo"}` || i.service.Activations() != 1 {
 		t.Fatal("wrong replay or activation count")
 	}
-	if _, err := other.accept(ctx, packet(6, "resources.update", "{}"), time.Now()); !errors.Is(err, store.ErrTurnEnded) {
+	if _, err := other.accept(ctx, packet(7, "resources.update", "{}"), time.Now()); !errors.Is(err, store.ErrTurnEnded) {
 		t.Fatal(err)
 	}
 }
@@ -581,5 +583,37 @@ func TestRecordReplayTerminalState(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestRecordReplayMissingLastPart(t *testing.T) {
+	i, d, r, runner := recordingTurn(t)
+	c := openRecording(t, d, r, runner, time.Minute)
+	given := i.service.Turn(t)
+	given.Tell("started", started)
+	given.Tell("message.delta", map[string]string{"text": "prefix"})
+	given.Tell("message.delta", map[string]string{"text": strings.Repeat("a", 64<<10)})
+	for range 3 {
+		readRecording(t, c, r)
+	}
+	checkpoint(t, i, r, 3, 3)
+	c.disconnect()
+
+	// Simulate damage outside the save transaction. The digest still
+	// matches the runner, so only the assembled item exposes this loss.
+	storetest.Exec(t, i.database, "delete from turn_item_parts where turn_id = $1", r.turn.ID)
+	c = openRecording(t, d, r, runner, time.Minute)
+	readRecording(t, c, r)
+	readRecording(t, c, r)
+	timer := time.NewTimer(time.Hour)
+	defer timer.Stop()
+	if err := c.wait(t.Context(), r.follower, timer, time.Now().Add(3*time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.accept(ctx, c.next, time.Now()); !errors.Is(err, turnrecord.ErrConflict) {
+		t.Fatalf("verified truncated history: %v", err)
+	}
+	if _, err := c.recording.finish(ctx, store.Outcome{StopReason: "end_turn"}); !errors.Is(err, turnrecord.ErrConflict) {
+		t.Fatalf("finished after failed replay: %v", err)
 	}
 }

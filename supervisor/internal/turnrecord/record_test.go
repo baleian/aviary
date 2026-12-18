@@ -321,6 +321,12 @@ func checkChanges(t *testing.T, record, resumed *Record, saved []Item) []Item {
 		t.Fatalf("changes = %+v, want positions %v", changes, want)
 	}
 	for i, change := range changes {
+		if change.StartAt != 0 {
+			change, err = Join([]Item{saved[change.Seq-1], change})
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
 		if change.Seq != want[i] || !bytes.Equal(change.Item, all[want[i]-1]) {
 			t.Fatalf("change = %+v, want item %d: %s", change, want[i], all[want[i]-1])
 		}
@@ -405,7 +411,7 @@ func TestRecordPendingChanges(t *testing.T) {
 	}
 
 	add(messageDelta, `{"text":"!"}`)
-	if got := pending(); len(got) != 1 || got[0].Seq != 4 || string(got[0].Item) != `{"type":"message","text":"Hello!"}` {
+	if got := pending(); len(got) != 1 || got[0].Seq != 4 || got[0].StartAt != 5 || string(got[0].Item) != `"!"` {
 		t.Fatalf("continued message = %v", got)
 	}
 }
@@ -548,7 +554,7 @@ func TestReleaseSavedText(t *testing.T) {
 	addEvent(t, r, thoughtDelta, `{"text":"next"}`)
 	r.ReleaseSavedText()
 	changes, err := r.ChangedItems()
-	if err != nil || len(changes) != 3 || changes[0].Seq != 1 || changes[1].Seq != 3 || string(changes[1].Item) != `{"type":"message","text":"ab"}` || changes[2].Seq != 4 {
+	if err != nil || len(changes) != 3 || changes[0].Seq != 1 || changes[1].Seq != 3 || changes[1].StartAt != 1 || string(changes[1].Item) != `"b"` || changes[2].Seq != 4 {
 		t.Fatalf("changes = %+v, %v", changes, err)
 	}
 	r.MarkSaved()

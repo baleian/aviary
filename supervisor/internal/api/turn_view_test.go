@@ -75,9 +75,13 @@ func TestTurnReadCheckpointInFlight(t *testing.T) {
 	})
 }
 
-func messageProgress(last uint64, text string) store.TurnProgress {
+func messageProgress(last uint64, startAt int64, text string) store.TurnProgress {
+	body := json.RawMessage(`"` + text + `"`)
+	if startAt == 0 {
+		body = json.RawMessage(`{"type":"message","text":"` + text + `"}`)
+	}
 	return store.TurnProgress{Through: last + 1, LastOutput: last, Digest: [32]byte{byte(last)}, Items: []turnrecord.Item{
-		{Seq: 1, Item: json.RawMessage(`{"type":"message","text":"` + text + `"}`)},
+		{Seq: 1, StartAt: startAt, Item: body},
 	}}
 }
 
@@ -103,7 +107,8 @@ func checkTurnRead(t *testing.T, backend events.Log) {
 	if ok, err := h.events.Follow(ctx, turn.ID, writer, time.Minute); err != nil || !ok {
 		t.Fatal(ok, err)
 	}
-	cp, err := st.SaveTurnCheckpoint(ctx, writer, cp, messageProgress(2, "A"))
+	prefix := strings.Repeat("A", 1024)
+	cp, err := st.SaveTurnCheckpoint(ctx, writer, cp, messageProgress(2, 0, prefix))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -136,30 +141,30 @@ func checkTurnRead(t *testing.T, backend events.Log) {
 			t.Fatalf("session item %s, want %q", shown.Items[0], want)
 		}
 	}
-	check("ABCD", 11)
+	check(prefix+"BCD", 11)
 	if log.reads != 2 {
 		t.Fatal(log.reads)
 	}
 	log.tail = nil
-	check("ABCDE", 13)
+	check(prefix+"BCDE", 13)
 	eventstest.WaitEmpty(t, log, turn.ID)
-	check("A", 2)
+	check(prefix, 2)
 	// A missed publication is a hole until the checkpoint catches up.
 	if err := h.events.Publish(ctx, turn.ID, writer, events.Output{Seq: 13, Prev: 11, PrevSaved: true, Type: "message.delta", Data: `{"text":"E"}`}); err != nil {
 		t.Fatal(err)
 	}
-	check("A", 2)
-	cp, err = st.SaveTurnCheckpoint(ctx, writer, cp, messageProgress(11, "ABCD"))
+	check(prefix, 2)
+	cp, err = st.SaveTurnCheckpoint(ctx, writer, cp, messageProgress(11, int64(len(prefix)), "BCD"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	check("ABCDE", 13)
+	check(prefix+"BCDE", 13)
 	log.tail = func() { t.Fatal("ended turn touched the stream") }
-	final := messageProgress(13, "ABCDE")
+	final := messageProgress(13, int64(len(prefix)+3), "E")
 	if _, err := st.FinishTurnRecord(ctx, writer, cp, &final, store.Outcome{StopReason: "end_turn"}); err != nil {
 		t.Fatal(err)
 	}
-	check("ABCDE", 13)
+	check(prefix+"BCDE", 13)
 }
 
 func TestTurnReadSubscription(t *testing.T) {
@@ -187,7 +192,7 @@ func TestTurnReadSubscription(t *testing.T) {
 				switch e := event.(type) {
 				case *a2a.Task:
 					got = e.Artifacts[0].Parts[0].Text()
-					final := messageProgress(5, "AB")
+					final := messageProgress(5, 0, "AB")
 					if _, err := st.FinishTurnRecord(ctx, writer, cp, &final, store.Outcome{StopReason: "end_turn"}); err != nil {
 						t.Fatal(err)
 					}

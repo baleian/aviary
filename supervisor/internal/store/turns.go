@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"aviary/supervisor/internal/store/internal/db"
+	"aviary/supervisor/internal/turnrecord"
 )
 
 // CreateSession creates a session of the agent with its first turn, queued
@@ -338,7 +339,8 @@ type FollowedTurn struct {
 }
 
 // FollowTurn reads a dispatched turn without claiming it or authorizing
-// execution. It returns ErrNotFound for queued or missing turns.
+// execution. It returns ErrNotFound for queued or missing turns. To
+// continue saved output, load the history with ReadTurnCheckpoint first.
 func (s *Store) FollowTurn(ctx context.Context, turnID uuid.UUID) (FollowedTurn, error) {
 	row, err := s.queries.FollowedTurn(ctx, turnID)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -356,7 +358,7 @@ func (s *Store) FollowTurn(ctx context.Context, turnID uuid.UUID) (FollowedTurn,
 		return FollowedTurn{}, ErrTurnEnded
 	}
 	followed := FollowedTurn{Clock: clockOf(row.Turn),
-		Checkpoint: checkpointOf(row.Turn, int(row.ItemCount)),
+		Checkpoint: checkpointOf(row.Turn, int(row.ItemCount), turnrecord.Tail{}),
 		Turn:       turn, AgentID: row.AgentID, Harness: row.Harness, Instructions: row.Instructions, Model: row.Model,
 		Atespace: row.Atespace, Dispatched: seconds(row.Dispatched),
 	}
@@ -422,9 +424,19 @@ func (s *Store) TurnItems(ctx context.Context, id uuid.UUID) ([]json.RawMessage,
 	if err != nil {
 		return nil, err
 	}
-	items := make([]json.RawMessage, len(rows))
+	items := make([]json.RawMessage, 0, len(rows))
+	var parts []turnrecord.Item
 	for i, row := range rows {
-		items[i] = row
+		parts = append(parts, turnrecord.Item{Seq: int(row.Seq), Item: row.Item, StartAt: row.StartAt})
+		if i+1 < len(rows) && rows[i+1].Seq == row.Seq {
+			continue
+		}
+		item, err := turnrecord.Join(parts)
+		if err != nil {
+			return nil, err
+		}
+		items = append(items, item.Item)
+		parts = parts[:0]
 	}
 	return items, nil
 }
@@ -450,8 +462,14 @@ func (s *Store) ItemsOf(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID][]j
 		return nil, err
 	}
 	items := make(map[uuid.UUID][]json.RawMessage, len(ids))
-	for _, row := range rows {
-		items[row.TurnID] = append(items[row.TurnID], row.Item)
+	for len(rows) > 0 {
+		item, n, err := readItem(rows)
+		if err != nil {
+			return nil, err
+		}
+		id := rows[0].TurnID
+		items[id] = append(items[id], item.Item)
+		rows = rows[n:]
 	}
 	return items, nil
 }

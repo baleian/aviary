@@ -625,11 +625,16 @@ join turn_messages as m on m.turn_id = source.id
 cross join paths;
 
 -- name: CopyTurnItems :exec
-insert into turn_items (turn_id, seq, item)
-select copied.id, turn_items.seq, turn_items.item
-from unnest(@from_ids::uuid[]) with ordinality as source(id, n)
-join unnest(@to_ids::uuid[]) with ordinality as copied(id, n) on copied.n = source.n
-join turn_items on turn_items.turn_id = source.id;
+with copies as (
+    select source.id as original, copied.id as copy_id
+    from unnest(@from_ids::uuid[]) with ordinality as source(id, n)
+    join unnest(@to_ids::uuid[]) with ordinality as copied(id, n) on copied.n = source.n
+), items as (
+    insert into turn_items (turn_id, seq, item)
+    select copy_id, seq, item from copies join turn_items on turn_id = original
+)
+insert into turn_item_parts (turn_id, seq, start_at, body)
+select copy_id, seq, start_at, body from copies join turn_item_parts on turn_id = original;
 
 -- name: CopyFiles :exec
 -- Copies files under the IDs that @to_ids pairs with theirs, each named first
@@ -696,9 +701,6 @@ select name from people where issuer = @issuer and subject = @subject;
 
 -- name: GetTurnMessage :one
 select message from turn_messages where turn_id = @turn_id;
-
--- name: ListCheckpointItems :many
-select seq, item, message_id from turn_items where turn_id = @turn_id order by seq;
 
 -- name: ClaimTurnWriter :one
 -- Only the version observed before renewing the lease can be claimed.
@@ -827,6 +829,10 @@ with advanced as (
            (control_deadline is null or control_deadline > clock_timestamp())))
       and (last_output_seq = @last_output::bigint or recorded_seq < @last_output::bigint)
     returning id, record_revision
+), extended as (
+    insert into turn_item_parts (turn_id, seq, start_at, body)
+    select id, @part_seq::integer, @start_at::bigint, sqlc.narg(body)::json
+    from advanced where @part_seq::integer > 0
 ), saved as (
     insert into turn_items (turn_id, seq, item, message_id)
     select id, unnest(@seqs::integer[]), unnest(@items::json[]), unnest(@message_ids::text[])
@@ -837,6 +843,11 @@ select record_revision from advanced;
 
 -- name: UpsertTurnItems :exec
 -- The start or end update has already claimed this version in the same transaction.
+with extended as (
+    insert into turn_item_parts (turn_id, seq, start_at, body)
+    select @turn_id::uuid, @part_seq::integer, @start_at::bigint, sqlc.narg(body)::json
+    where @part_seq::integer > 0
+)
 insert into turn_items (turn_id, seq, item, message_id)
 select @turn_id::uuid, unnest(@seqs::integer[]), unnest(@items::json[]), unnest(@message_ids::text[])
 on conflict (turn_id, seq) do update set item = excluded.item, message_id = excluded.message_id;
@@ -914,13 +925,21 @@ where turns.id = @turn_id and (turns.waiting_since is not null) <> pending.waiti
 returning coalesce(extract(epoch from statement_timestamp() - pending.since), 0)::float8 as duration;
 
 -- name: ListTurnItems :many
-select item from turn_items where turn_id = @turn_id order by seq;
+select seq, item, 0::bigint as start_at from turn_items where turn_items.turn_id = @turn_id
+union all
+select seq, body, start_at from turn_item_parts where turn_item_parts.turn_id = @turn_id
+order by seq, start_at;
 
 -- name: ListTurnsMessages :many
 select turn_id, message from turn_messages where turn_id = any(@turn_ids::uuid[]);
 
 -- name: ListTurnsItems :many
-select turn_id, item from turn_items where turn_id = any(@turn_ids::uuid[]) order by turn_id, seq;
+select turn_id, seq, item, message_id, 0::bigint as start_at
+from turn_items where turn_id = any(@turn_ids::uuid[])
+union all
+select turn_id, seq, body, '', start_at
+from turn_item_parts where turn_id = any(@turn_ids::uuid[])
+order by turn_id, seq, start_at;
 
 -- name: ListTurns :many
 select * from turns

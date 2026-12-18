@@ -14,7 +14,7 @@ func Restore(items []Item, requests []Request) (*Record, error) {
 	r := New()
 	r.items = make([]*item, 0, len(items))
 	for i, saved := range items {
-		if saved.Seq != i+1 {
+		if saved.Seq != i+1 || saved.StartAt != 0 {
 			return nil, fmt.Errorf("turn item %d at position %d", saved.Seq, i+1)
 		}
 		if err := r.restoreItem(saved); err != nil {
@@ -157,7 +157,7 @@ func (r *Record) restoreItem(saved Item) error {
 				return fmt.Errorf("invalid message ID: %w", err)
 			}
 		}
-		return it.restoreContent(fields)
+		return it.restoreContent(fields["text"], fields["content"])
 	}
 	if saved.MessageID != "" {
 		return fmt.Errorf("unexpected message ID on %s", kind)
@@ -195,8 +195,7 @@ func (it *item) indexByID(index map[string]*item) error {
 	return nil
 }
 
-func (it *item) restoreContent(fields map[string]json.RawMessage) error {
-	text, content := fields["text"], fields["content"]
+func (it *item) restoreContent(text, content json.RawMessage) error {
 	if (text == nil) == (content == nil) {
 		return errors.New("expected either text or content")
 	}

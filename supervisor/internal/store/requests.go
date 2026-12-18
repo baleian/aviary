@@ -79,7 +79,7 @@ func (s *Store) ReadTurnInput(ctx context.Context, from TurnCheckpoint, executio
 		return TurnInput{}, ErrChanged
 	}
 	from.revision = row.RecordRevision
-	if checkpointOf(row, from.count) != from {
+	if checkpointOf(row, from.count, from.tail) != from {
 		return TurnInput{}, ErrChanged
 	}
 	rows, err := q.ListOpenTurnRequests(ctx, from.turnID)

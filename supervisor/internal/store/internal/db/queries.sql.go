@@ -459,11 +459,16 @@ func (q *Queries) CopySessionMcpServers(ctx context.Context, arg CopySessionMcpS
 }
 
 const copyTurnItems = `-- name: CopyTurnItems :exec
-insert into turn_items (turn_id, seq, item)
-select copied.id, turn_items.seq, turn_items.item
-from unnest($1::uuid[]) with ordinality as source(id, n)
-join unnest($2::uuid[]) with ordinality as copied(id, n) on copied.n = source.n
-join turn_items on turn_items.turn_id = source.id
+with copies as (
+    select source.id as original, copied.id as copy_id
+    from unnest($1::uuid[]) with ordinality as source(id, n)
+    join unnest($2::uuid[]) with ordinality as copied(id, n) on copied.n = source.n
+), items as (
+    insert into turn_items (turn_id, seq, item)
+    select copy_id, seq, item from copies join turn_items on turn_id = original
+)
+insert into turn_item_parts (turn_id, seq, start_at, body)
+select copy_id, seq, start_at, body from copies join turn_item_parts on turn_id = original
 `
 
 type CopyTurnItemsParams struct {
@@ -2605,36 +2610,6 @@ func (q *Queries) ListAgents(ctx context.Context, spaceID *uuid.UUID) ([]Agent, 
 	return items, nil
 }
 
-const listCheckpointItems = `-- name: ListCheckpointItems :many
-select seq, item, message_id from turn_items where turn_id = $1 order by seq
-`
-
-type ListCheckpointItemsRow struct {
-	Seq       int32
-	Item      []byte
-	MessageID string
-}
-
-func (q *Queries) ListCheckpointItems(ctx context.Context, turnID uuid.UUID) ([]ListCheckpointItemsRow, error) {
-	rows, err := q.db.Query(ctx, listCheckpointItems, turnID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []ListCheckpointItemsRow
-	for rows.Next() {
-		var i ListCheckpointItemsRow
-		if err := rows.Scan(&i.Seq, &i.Item, &i.MessageID); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const listCheckpointRequests = `-- name: ListCheckpointRequests :many
 select turn_id, request_id, request_seq, item_seq, surface_id, request, answered_at, answer_message_id, answer_hash, message, answered_by, option_id, reply, resolved_seq, cancelled from turn_requests where turn_id = $1 order by request_seq
 `
@@ -3847,22 +3822,31 @@ func (q *Queries) ListTurnIDs(ctx context.Context, arg ListTurnIDsParams) ([]uui
 }
 
 const listTurnItems = `-- name: ListTurnItems :many
-select item from turn_items where turn_id = $1 order by seq
+select seq, item, 0::bigint as start_at from turn_items where turn_items.turn_id = $1
+union all
+select seq, body, start_at from turn_item_parts where turn_item_parts.turn_id = $1
+order by seq, start_at
 `
 
-func (q *Queries) ListTurnItems(ctx context.Context, turnID uuid.UUID) ([][]byte, error) {
+type ListTurnItemsRow struct {
+	Seq     int32
+	Item    []byte
+	StartAt int64
+}
+
+func (q *Queries) ListTurnItems(ctx context.Context, turnID uuid.UUID) ([]ListTurnItemsRow, error) {
 	rows, err := q.db.Query(ctx, listTurnItems, turnID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items [][]byte
+	var items []ListTurnItemsRow
 	for rows.Next() {
-		var item []byte
-		if err := rows.Scan(&item); err != nil {
+		var i ListTurnItemsRow
+		if err := rows.Scan(&i.Seq, &i.Item, &i.StartAt); err != nil {
 			return nil, err
 		}
-		items = append(items, item)
+		items = append(items, i)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -3951,12 +3935,20 @@ func (q *Queries) ListTurns(ctx context.Context, arg ListTurnsParams) ([]Turn, e
 }
 
 const listTurnsItems = `-- name: ListTurnsItems :many
-select turn_id, item from turn_items where turn_id = any($1::uuid[]) order by turn_id, seq
+select turn_id, seq, item, message_id, 0::bigint as start_at
+from turn_items where turn_id = any($1::uuid[])
+union all
+select turn_id, seq, body, '', start_at
+from turn_item_parts where turn_id = any($1::uuid[])
+order by turn_id, seq, start_at
 `
 
 type ListTurnsItemsRow struct {
-	TurnID uuid.UUID
-	Item   []byte
+	TurnID    uuid.UUID
+	Seq       int32
+	Item      []byte
+	MessageID string
+	StartAt   int64
 }
 
 func (q *Queries) ListTurnsItems(ctx context.Context, turnIds []uuid.UUID) ([]ListTurnsItemsRow, error) {
@@ -3968,7 +3960,13 @@ func (q *Queries) ListTurnsItems(ctx context.Context, turnIds []uuid.UUID) ([]Li
 	var items []ListTurnsItemsRow
 	for rows.Next() {
 		var i ListTurnsItemsRow
-		if err := rows.Scan(&i.TurnID, &i.Item); err != nil {
+		if err := rows.Scan(
+			&i.TurnID,
+			&i.Seq,
+			&i.Item,
+			&i.MessageID,
+			&i.StartAt,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -4899,9 +4897,13 @@ with advanced as (
            (control_deadline is null or control_deadline > clock_timestamp())))
       and (last_output_seq = $2::bigint or recorded_seq < $2::bigint)
     returning id, record_revision
+), extended as (
+    insert into turn_item_parts (turn_id, seq, start_at, body)
+    select id, $10::integer, $11::bigint, $12::json
+    from advanced where $10::integer > 0
 ), saved as (
     insert into turn_items (turn_id, seq, item, message_id)
-    select id, unnest($10::integer[]), unnest($11::json[]), unnest($12::text[])
+    select id, unnest($13::integer[]), unnest($14::json[]), unnest($15::text[])
     from advanced
     on conflict (turn_id, seq) do update set item = excluded.item, message_id = excluded.message_id
 )
@@ -4918,6 +4920,9 @@ type SaveTurnCheckpointParams struct {
 	Writer           uuid.UUID
 	Revision         int64
 	PreviousSeq      int64
+	PartSeq          int32
+	StartAt          int64
+	Body             []byte
 	Seqs             []int32
 	Items            [][]byte
 	MessageIds       []string
@@ -4935,6 +4940,9 @@ func (q *Queries) SaveTurnCheckpoint(ctx context.Context, arg SaveTurnCheckpoint
 		arg.Writer,
 		arg.Revision,
 		arg.PreviousSeq,
+		arg.PartSeq,
+		arg.StartAt,
+		arg.Body,
 		arg.Seqs,
 		arg.Items,
 		arg.MessageIds,
@@ -5466,6 +5474,11 @@ func (q *Queries) UprootSessions(ctx context.Context, id *uuid.UUID) error {
 }
 
 const upsertTurnItems = `-- name: UpsertTurnItems :exec
+with extended as (
+    insert into turn_item_parts (turn_id, seq, start_at, body)
+    select $1::uuid, $5::integer, $6::bigint, $7::json
+    where $5::integer > 0
+)
 insert into turn_items (turn_id, seq, item, message_id)
 select $1::uuid, unnest($2::integer[]), unnest($3::json[]), unnest($4::text[])
 on conflict (turn_id, seq) do update set item = excluded.item, message_id = excluded.message_id
@@ -5476,6 +5489,9 @@ type UpsertTurnItemsParams struct {
 	Seqs       []int32
 	Items      [][]byte
 	MessageIds []string
+	PartSeq    int32
+	StartAt    int64
+	Body       []byte
 }
 
 // The start or end update has already claimed this version in the same transaction.
@@ -5485,6 +5501,9 @@ func (q *Queries) UpsertTurnItems(ctx context.Context, arg UpsertTurnItemsParams
 		arg.Seqs,
 		arg.Items,
 		arg.MessageIds,
+		arg.PartSeq,
+		arg.StartAt,
+		arg.Body,
 	)
 	return err
 }

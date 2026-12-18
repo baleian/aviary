@@ -32,7 +32,7 @@ func (r *Record) CheckReplay(replay *Record) error {
 }
 
 func (it *item) matchesReplay(other *item) bool {
-	if it.kind != other.kind {
+	if it.kind != other.kind || it.discarded != 0 || other.discarded != 0 {
 		return false
 	}
 	fields := it.fields

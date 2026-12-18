@@ -45,9 +45,10 @@ type Record struct {
 	items []*item
 	// New items are the suffix after saved. Only edits to older items
 	// need tracking, so readers never have to build this index.
-	saved    int
-	released int
-	edits    map[int]bool
+	saved     int
+	savedBody int // Retained prefix of the last saved item, in bytes or blocks.
+	released  int
+	edits     map[int]bool
 	// Tools and surfaces can be updated after other items have begun.
 	tools    map[string]*item
 	surfaces map[string]*item
@@ -63,13 +64,16 @@ func New() *Record {
 	}
 }
 
-// Item is one item at its original, one-based position in the turn.
+// Item is a full item or a continuation at its one-based position in the turn.
 type Item struct {
 	Seq  int
 	Item json.RawMessage
 	// MessageID is the runner's JSON message_id, empty when omitted.
 	// It determines whether a later delta continues this item.
 	MessageID string
+	// A positive StartAt makes Item a continuation, encoded as a JSON
+	// string or array, after this many text bytes or content blocks.
+	StartAt int64
 }
 
 type item struct {
@@ -80,6 +84,7 @@ type item struct {
 	messageID json.RawMessage
 	text      strings.Builder
 	blocks    []json.RawMessage
+	discarded int64
 	// fields is set for all other kinds.
 	fields map[string]json.RawMessage
 	// messages and asked are set for surfaces.
@@ -284,8 +289,15 @@ func (r *Record) edited(it *item) {
 	}
 }
 
-// ChangedItems returns the latest value of each item added or edited since
-// MarkSaved, in the order the items began. Reading them does not clear them.
+func (it *item) bodyLen() int {
+	if it.blocks != nil {
+		return len(it.blocks)
+	}
+	return it.text.Len()
+}
+
+// ChangedItems returns one change per position since MarkSaved. Only the
+// last saved message or thought can grow, even if a new item has since begun.
 func (r *Record) ChangedItems() ([]Item, error) {
 	changes := make([]Item, 0, len(r.edits)+len(r.items)-r.saved)
 	for _, seq := range slices.Sorted(maps.Keys(r.edits)) {
@@ -296,12 +308,21 @@ func (r *Record) ChangedItems() ([]Item, error) {
 	}
 	for i, change := range changes {
 		it := r.items[change.Seq-1]
-		encoded, err := it.encode()
+		var err error
+		if change.Seq == r.saved && (it.discarded != 0 || r.savedBody != 0) {
+			changes[i].StartAt = it.discarded + int64(r.savedBody)
+			if it.blocks != nil {
+				changes[i].Item, err = json.Marshal(it.blocks[r.savedBody:])
+			} else {
+				changes[i].Item, err = json.Marshal(it.text.String()[r.savedBody:])
+			}
+		} else {
+			changes[i].Item, err = it.encode()
+			changes[i].MessageID = string(it.messageID)
+		}
 		if err != nil {
 			return nil, err
 		}
-		changes[i].Item = encoded
-		changes[i].MessageID = string(it.messageID)
 	}
 	return changes, nil
 }
@@ -310,6 +331,9 @@ func (r *Record) ChangedItems() ([]Item, error) {
 // before adding the next event.
 func (r *Record) MarkSaved() {
 	r.saved = len(r.items)
+	if r.saved > 0 {
+		r.savedBody = r.items[r.saved-1].bodyLen()
+	}
 	if r.edits == nil {
 		r.edits = make(map[int]bool)
 	} else {
@@ -317,9 +341,8 @@ func (r *Record) MarkSaved() {
 	}
 }
 
-// ReleaseSavedText drops committed message and thought bodies that can no
-// longer be extended. The writer can still read ChangedItems and Requests,
-// but full history and replay checks require a fresh snapshot.
+// ReleaseSavedText keeps only the identity and position needed to extend
+// the last saved body. Full history and replay checks need a fresh snapshot.
 func (r *Record) ReleaseSavedText() {
 	for r.released < r.saved-1 {
 		i := r.released
@@ -329,13 +352,22 @@ func (r *Record) ReleaseSavedText() {
 		}
 		r.released++
 	}
+	if r.savedBody > 0 && !r.edits[r.saved] {
+		last := r.items[r.saved-1]
+		last.discarded += int64(r.savedBody)
+		r.savedBody = 0
+		last.text.Reset()
+		if last.blocks != nil {
+			last.blocks = []json.RawMessage{}
+		}
+	}
 }
 
 // Items returns the items of the events so far.
 func (r *Record) Items() ([]json.RawMessage, error) {
 	encoded := make([]json.RawMessage, len(r.items))
 	for i, item := range r.items {
-		if item == nil {
+		if item == nil || item.discarded != 0 {
 			return nil, errors.New("turn text already released")
 		}
 		var err error
@@ -354,10 +386,7 @@ func (i *item) encode() (json.RawMessage, error) {
 				Content []json.RawMessage `json:"content"`
 			}{i.kind, i.blocks})
 		}
-		return json.Marshal(struct {
-			Type string `json:"type"`
-			Text string `json:"text"`
-		}{i.kind, i.text.String()})
+		return encodeText(i.kind, i.text.String())
 	}
 	fields := map[string]json.RawMessage{}
 	maps.Copy(fields, i.fields)
@@ -373,4 +402,11 @@ func (i *item) encode() (json.RawMessage, error) {
 		}
 	}
 	return json.Marshal(fields)
+}
+
+func encodeText(kind, text string) (json.RawMessage, error) {
+	return json.Marshal(struct {
+		Type string `json:"type"`
+		Text string `json:"text"`
+	}{kind, text})
 }
