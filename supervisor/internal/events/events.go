@@ -1,8 +1,5 @@
-// Package events keeps the events of running turns in a log that all
-// Supervisors share, so that any Supervisor can run a turn and stream it to a
-// client. The log forgets a turn a while after the store has the turn's
-// record. The Supervisors also send each other announcements through the
-// log.
+// Package events shares live turn and session streams, leases and
+// announcements between Supervisors.
 package events
 
 import (
@@ -60,8 +57,7 @@ const cancelChannel = "turns:cancel"
 // answerChannel announces answers to approval requests.
 const answerChannel = "turns:answer"
 
-// Kept is the default time for which a turn's events are kept after the
-// store has the turn's record.
+// Kept is the default retention of an event stream.
 const Kept = time.Hour
 
 // Streams are the event streams of the turns in a Log.
@@ -70,8 +66,8 @@ type Streams struct {
 	kept time.Duration
 }
 
-// New returns the streams of the turns in log, which keeps the events of a
-// turn for kept after the store has the turn's record.
+// New keeps session streams and published outputs for kept after the
+// last new entry. Log-backed turn records still expire at Retire.
 func New(log Log, kept time.Duration) *Streams {
 	return &Streams{log: log, kept: kept}
 }
@@ -168,14 +164,12 @@ func (s *Streams) TellResources(ctx context.Context, sessionID uuid.UUID, told R
 	return s.tell(ctx, sessionID, SessionResources, told)
 }
 
-// tell appends an event to the session's stream. The log keeps the stream
-// for as long after its last event as it keeps a turn's events after the
-// turn's record is in the store.
 func (s *Streams) tell(ctx context.Context, sessionID uuid.UUID, eventType string, data any) error {
-	if err := s.Append(ctx, sessionID, eventType, data); err != nil {
+	encoded, err := json.Marshal(data)
+	if err != nil {
 		return err
 	}
-	return s.log.Expire(ctx, sessionID, s.kept)
+	return s.log.AppendSession(ctx, sessionID, eventType, string(encoded), s.kept)
 }
 
 // ReadSession returns the events of the session's stream after the position

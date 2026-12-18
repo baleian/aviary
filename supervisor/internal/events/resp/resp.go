@@ -152,7 +152,7 @@ func (l *log) Read(ctx context.Context, turnID uuid.UUID, after string, wait tim
 	}
 	batch := make([]events.Event, len(entries))
 	for i, entry := range entries {
-		batch[i] = events.Event{ID: entry.ID, Type: entry.FieldValues["type"], Data: entry.FieldValues["data"]}
+		batch[i] = events.Event{ID: entry.ID, Prev: entry.FieldValues["prev"], Type: entry.FieldValues["type"], Data: entry.FieldValues["data"]}
 	}
 	return batch, nil
 }

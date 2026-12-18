@@ -1,0 +1,105 @@
+package events
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"math"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+
+	"aviary/supervisor/internal/store"
+)
+
+var (
+	ErrLeaseLost  = errors.New("turn stream lease lost")
+	ErrConflict   = errors.New("conflicting turn output")
+	ErrTTL        = errors.New("stream lifetime must be at least one millisecond")
+	ErrPersistent = errors.New("stream has no expiry")
+)
+
+// RunnerOutput is the allowlist of runner events passed directly to
+// clients. The supervisor supplies its own start and final notices.
+func RunnerOutput(kind string) bool {
+	switch kind {
+	case "message.delta", "thought.delta", "tool.call", "tool.update",
+		"plan.update", "session.update", "mcp.unsupported",
+		"approval.requested", "approval.resolved",
+		"surface.update", "surface.waiting", "surface.answered", "surface.cancelled":
+		return true
+	}
+	return false
+}
+
+// Output names an event in the runner's sequence. Session-only events can
+// separate two outputs, so Prev, not Seq-1, links them. The final notice
+// uses the last output's sequence and its own stream ID.
+type Output struct {
+	Seq, Prev  uint64
+	Type, Data string
+	// PrevSaved permits a new suffix when the database has the preceding
+	// output but the stream expired or missed its publication.
+	PrevSaved bool
+}
+
+func OutputID(seq uint64) string { return strconv.FormatUint(seq, 10) + "-0" }
+
+func (o Output) Event() (Event, error) {
+	if o.Seq > math.MaxInt64 || o.Type != TurnStarted && !RunnerOutput(o.Type) && !IsLast(o.Type) {
+		return Event{}, ErrConflict
+	}
+	prev := strconv.FormatUint(o.Prev, 10)
+	id := OutputID(o.Seq)
+	if IsLast(o.Type) {
+		if o.Seq != o.Prev {
+			return Event{}, ErrGap
+		}
+		id = prev + "-1"
+	} else if o.Seq <= o.Prev {
+		return Event{}, ErrGap
+	}
+	return Event{ID: id, Prev: prev, Type: o.Type, Data: o.Data}, nil
+}
+
+// SequenceAfter checks the link to a database snapshot or the previous
+// output before a reader applies this event.
+func (e Event) SequenceAfter(prev uint64) (uint64, error) {
+	number, _, _ := strings.Cut(e.ID, "-")
+	seq, err := strconv.ParseUint(number, 10, 63)
+	if err != nil {
+		return 0, ErrGap
+	}
+	want, err := (Output{Seq: seq, Prev: prev, Type: e.Type}).Event()
+	if err != nil || e.ID != want.ID || e.Prev != want.Prev {
+		return 0, ErrGap
+	}
+	return seq, nil
+}
+
+func (s *Streams) Publish(ctx context.Context, turnID, follower uuid.UUID, output Output) error {
+	if IsLast(output.Type) {
+		return ErrConflict
+	}
+	return s.log.Publish(ctx, turnID, follower, output, s.kept)
+}
+
+func (s *Streams) PublishLast(ctx context.Context, turn store.Turn, follower uuid.UUID, last uint64, canceller string) error {
+	if turn.EndedAt == nil {
+		return ErrConflict
+	}
+	kind, data := Last(turn, canceller)
+	encoded, err := json.Marshal(data)
+	if err != nil {
+		return err
+	}
+	return s.log.Publish(ctx, turn.ID, follower, Output{Seq: last, Prev: last, PrevSaved: true, Type: kind, Data: string(encoded)}, s.kept)
+}
+
+func (s *Streams) Tail(ctx context.Context, id uuid.UUID) (string, error) {
+	return s.log.Tail(ctx, id)
+}
+
+func (s *Streams) Retention() time.Duration { return s.kept }

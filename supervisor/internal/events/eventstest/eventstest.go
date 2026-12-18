@@ -76,6 +76,7 @@ func words(from, to int) []string {
 // own. The log may be shared with other tests, so each test uses its own
 // turns.
 func Run(t *testing.T, open func(t *testing.T) events.Log) {
+	t.Run("streams", func(t *testing.T) { streams(t, open) })
 	t.Run("a kept value lasts until its time", func(t *testing.T) {
 		t.Parallel()
 		log, name := open(t), uuid.NewString()

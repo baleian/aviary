@@ -16,24 +16,6 @@ import (
 	"aviary/supervisor/internal/store"
 )
 
-// passed are the runner events that are passed on to clients. Since the
-// sandbox is not trusted, no other event of the runner is.
-var passed = map[string]bool{
-	"message.delta":      true,
-	"thought.delta":      true,
-	"tool.call":          true,
-	"tool.update":        true,
-	"plan.update":        true,
-	"session.update":     true,
-	"mcp.unsupported":    true,
-	"approval.requested": true,
-	"approval.resolved":  true,
-	"surface.update":     true,
-	"surface.waiting":    true,
-	"surface.answered":   true,
-	"surface.cancelled":  true,
-}
-
 func rememberedBy(data json.RawMessage) (*store.Remembered, error) {
 	var told struct {
 		Before *store.Remembered
@@ -153,7 +135,7 @@ func (d *Driver) record(ctx context.Context, r *run, event sandbox.Event) (*stor
 		}
 		return nil, d.store.ConfirmWaiting(ctx, turn.ID, r.follower.id, event.Seq)
 	}
-	if !passed[event.Name] {
+	if !events.RunnerOutput(event.Name) {
 		return nil, d.events.Receive(ctx, turn.ID, event.Seq, "", nil)
 	}
 	return nil, d.events.Receive(ctx, turn.ID, event.Seq, event.Name, data)

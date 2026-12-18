@@ -18,6 +18,7 @@ var ErrGap = errors.New("previous message is not recorded")
 // resumes after an ID.
 type Event struct {
 	ID   string
+	Prev string // Previous public sequence in decimal. Empty for automatic IDs.
 	Type string
 	Data string // JSON
 }
@@ -27,6 +28,15 @@ type Event struct {
 // as a turn's, under the session's ID. All Supervisors of an installation
 // share one log.
 type Log interface {
+	// Publish writes a turn output under its follower's lease. Only a new
+	// entry extends the lifetime of the stream.
+	Publish(ctx context.Context, turnID, follower uuid.UUID, output Output, ttl time.Duration) error
+	// AppendSession assigns the next automatic ID and expires the stream
+	// in the same operation.
+	AppendSession(ctx context.Context, sessionID uuid.UUID, eventType, data string, ttl time.Duration) error
+	// Tail returns the last stream ID or Start for an empty stream.
+	Tail(ctx context.Context, id uuid.UUID) (string, error)
+
 	// Append appends an event to the turn's events.
 	Append(ctx context.Context, turnID uuid.UUID, eventType, data string) error
 	// Receive atomically records message seq of the turn's runner and, if

@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"math"
 	"net"
 	"net/http"
 	"net/netip"
@@ -848,6 +849,9 @@ func number(name string, least int64, what string) (int64, error) {
 // duration reads a number of seconds, as number does.
 func duration(name string, least int64, what string) (time.Duration, error) {
 	seconds, err := number(name, least, what)
+	if seconds > math.MaxInt64/int64(time.Second) {
+		return 0, fmt.Errorf("%s exceeds the maximum duration", name)
+	}
 	return time.Duration(seconds) * time.Second, err
 }
 

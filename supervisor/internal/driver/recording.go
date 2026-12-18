@@ -11,6 +11,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"aviary/supervisor/internal/events"
 	"aviary/supervisor/internal/sandbox"
 	"aviary/supervisor/internal/store"
 	"aviary/supervisor/internal/turnrecord"
@@ -79,7 +80,7 @@ func (a *assembly) add(event sandbox.Event) (boundary, error) {
 		}
 		b.outcome, b.flush = outcome, true
 	default:
-		if passed[event.Name] {
+		if events.RunnerOutput(event.Name) {
 			delta, err := a.record.Add(event.Name, string(event.Data))
 			if err != nil {
 				return b, err
@@ -159,6 +160,7 @@ func (r *turnRecorder) accept(ctx context.Context, event sandbox.Event, now time
 		r.err = r.verify(ctx, event)
 		return recordChange{replayed: true}, r.err
 	}
+	prev := r.current.output
 	b, err := r.current.add(event)
 	if err != nil {
 		r.err = fmt.Errorf("%w: invalid event %d: %w", turnrecord.ErrConflict, event.Seq, err)
@@ -169,13 +171,25 @@ func (r *turnRecorder) accept(ctx context.Context, event sandbox.Event, now time
 	}
 	r.batch = append(r.batch, event)
 	r.bytes += len(event.Name) + len(event.Data)
+	var change recordChange
 	if b.flush || event.Seq == r.target.Through || r.bytes >= checkpointBytes || len(r.batch) >= checkpointEvents || due(now, r.flushAt) {
-		return r.save(ctx, b)
+		change, err = r.save(ctx, b)
+		if err != nil {
+			return recordChange{}, err
+		}
 	}
-	return recordChange{}, nil
+	if r.current.output == event.Seq {
+		kind, data := event.Name, string(event.Data)
+		if b.start {
+			kind, data = events.TurnStarted, "{}"
+		}
+		change.output = &events.Output{Seq: event.Seq, Prev: prev, PrevSaved: prev <= r.saved.LastOutputSeq, Type: kind, Data: data}
+	}
+	return change, nil
 }
 
 type recordChange struct {
+	output   *events.Output
 	replayed bool
 	startup  time.Duration
 	ended    *store.Turn

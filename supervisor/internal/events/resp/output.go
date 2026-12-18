@@ -1,0 +1,104 @@
+package resp
+
+import (
+	"context"
+	"strconv"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/valkey-io/valkey-go"
+
+	"aviary/supervisor/internal/events"
+)
+
+// Sessions get automatic IDs. Turn outputs additionally require a lease
+// and a link to the preceding output. Compare decimal strings because Lua
+// numbers cannot distinguish adjacent sequence numbers above 2^53.
+var publish = valkey.NewLuaScript(`
+local ttl, kind, data = ARGV[1], ARGV[2], ARGV[3]
+local writer, id, prev, saved = ARGV[4], ARGV[5], ARGV[6], ARGV[7]
+local stream = KEYS[1]
+if KEYS[2] and redis.call('GET', KEYS[2]) ~= writer then return -1 end
+local t = redis.call('TYPE', stream).ok
+if t ~= 'none' and t ~= 'stream' then return redis.error_reply('expected stream') end
+if t == 'stream' and redis.call('PTTL', stream) == -1 then return -4 end
+
+local function canAppend()
+    local tail = redis.call('XREVRANGE', stream, '+', '-', 'COUNT', 1)[1]
+    if not tail then return prev == '0' or saved == '1' end
+    if tail[1] == prev .. '-0' then return true end
+    if saved ~= '1' or tail[1]:sub(-2) ~= '-0' then return false end
+    local last = tail[1]:sub(1, -3)
+    return #last < #prev or (#last == #prev and last < prev)
+end
+
+if KEYS[2] and not canAppend() then
+    local prior = redis.call('XRANGE', stream, id, id)[1]
+    if not prior then return -2 end
+    local fields = prior[2]
+    if fields[2] ~= kind or fields[4] ~= data or fields[6] ~= prev then return -3 end
+    return 0
+end
+
+-- Scripts do not roll back a successful XADD if the next command fails.
+if redis.acl_check_cmd and not redis.acl_check_cmd('PEXPIRE', stream, ttl) then
+    return redis.error_reply('cannot expire stream')
+end
+if KEYS[2] then
+    redis.call('XADD', stream, id, 'type', kind, 'data', data, 'prev', prev)
+else
+    redis.call('XADD', stream, '*', 'type', kind, 'data', data)
+end
+return redis.call('PEXPIRE', stream, ttl)
+`)
+
+func (l *log) Publish(ctx context.Context, turnID, follower uuid.UUID, output events.Output, ttl time.Duration) error {
+	if follower == uuid.Nil {
+		return events.ErrLeaseLost
+	}
+	e, err := output.Event()
+	if err != nil {
+		return err
+	}
+	saved := "0"
+	if output.PrevSaved {
+		saved = "1"
+	}
+	return l.write(ctx, []string{key(turnID), followerKey(turnID)}, ttl, e.Type, e.Data, follower.String(), e.ID, e.Prev, saved)
+}
+
+func (l *log) AppendSession(ctx context.Context, id uuid.UUID, eventType, data string, ttl time.Duration) error {
+	return l.write(ctx, []string{key(id)}, ttl, eventType, data)
+}
+
+func (l *log) write(ctx context.Context, keys []string, ttl time.Duration, args ...string) error {
+	if ttl < time.Millisecond {
+		return events.ErrTTL
+	}
+	args = append([]string{strconv.FormatInt(ttl.Milliseconds(), 10)}, args...)
+	code, err := publish.Exec(ctx, l.client, keys, args).AsInt64()
+	if err != nil {
+		return err
+	}
+	switch code {
+	case -1:
+		return events.ErrLeaseLost
+	case -2:
+		return events.ErrGap
+	case -3:
+		return events.ErrConflict
+	case -4:
+		return events.ErrPersistent
+	}
+	return nil
+}
+
+// Return only the ID across the network, even for a large final entry.
+var tail = valkey.NewLuaScript(`
+local last = redis.call('XREVRANGE', KEYS[1], '+', '-', 'COUNT', 1)[1]
+return last and last[1] or ''
+`)
+
+func (l *log) Tail(ctx context.Context, id uuid.UUID) (string, error) {
+	return tail.Exec(ctx, l.client, []string{key(id)}, nil).ToString()
+}
