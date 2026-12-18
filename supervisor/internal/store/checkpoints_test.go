@@ -462,6 +462,91 @@ func TestRunnerStartCancellation(t *testing.T) {
 	}
 }
 
+func TestConcurrentGrantAndCancel(t *testing.T) {
+	t.Parallel()
+	st := open(t)
+	st.begin("opencode")
+	id := st.dispatch().TurnID
+	from := st.claim(id, st.writer)
+	grant := st.grant(id)
+	other := st.another()
+	var grantErr error
+	var cancelled store.Turn
+	atOnce(2, func(i int) {
+		if i == 0 {
+			_, grantErr = st.GrantTurn(ctx, st.writer, from, grant, time.Minute)
+			return
+		}
+		var err error
+		cancelled, _, err = other.CancelTurn(ctx, id, store.Person{}, "")
+		if err != nil {
+			t.Error(err)
+		}
+	})
+
+	// Cancellation sees the committed grant or prevents it altogether.
+	final := st.turn(id)
+	if final.CancelRequestedAt == nil || cancelled.ExecutionID != final.ExecutionID || cancelled.State != final.State {
+		t.Fatalf("cancellation saw %+v, final turn %+v", cancelled, final)
+	}
+	switch {
+	case grantErr == nil:
+		if final.State != store.TurnRunning || final.ExecutionID != grant.ExecutionID {
+			t.Fatalf("lost grant: %+v", final)
+		}
+	case errors.Is(grantErr, store.ErrChanged):
+		if final.State != store.TurnDispatching || final.ExecutionID != uuid.Nil {
+			t.Fatalf("grant after cancellation: %+v", final)
+		}
+	default:
+		t.Fatal(grantErr)
+	}
+	if ok, err := st.CanActivate(ctx, from, grant, time.Minute); err != nil || ok {
+		t.Fatalf("activation after cancellation: %t, %v", ok, err)
+	}
+	if _, err := other.RunningTurn(ctx, grant.SessionID); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("turn still authorized after cancellation: %v", err)
+	}
+}
+
+// Loss of control must revoke access even when nobody requested cancellation.
+func TestQuarantineRevokesTurnAccess(t *testing.T) {
+	t.Parallel()
+	st := open(t)
+	session := st.session()
+	server, err := st.CreateMcpServer(ctx, store.McpServer{Name: "tools", Transport: store.TransportHTTP, URL: "https://tools.example.com"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetSessionMcpServer(ctx, session, server.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	other := st.another()
+	check := func(phase string, want error) {
+		t.Helper()
+		_, a2a := other.RunningTurn(ctx, session)
+		_, _, provider := other.RunningProvider(ctx, session)
+		_, _, mcp := other.RunningMcpServer(ctx, session, server.ID)
+		if !errors.Is(a2a, want) || !errors.Is(provider, want) || !errors.Is(mcp, want) {
+			t.Fatalf("%s: A2A %v, provider %v, MCP %v, want %v", phase, a2a, provider, mcp, want)
+		}
+	}
+	turn := st.running(session)
+	check("granted", nil)
+	stop, err := st.RequestStop(ctx, turn.Checkpoint, store.StopDecision{
+		Failure:  store.Failure{Reason: store.FailureRunner, Message: "lost contact"},
+		Deadline: time.Now().Add(time.Minute), ControlSeq: turn.Checkpoint.Revision(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	check("stopping", store.ErrNotFound)
+	if err := st.QuarantineTurn(ctx, stop); err != nil {
+		t.Fatal(err)
+	}
+	check("quarantined", store.ErrNotFound)
+}
+
 func TestStoppingRetainsTheGrantAndUnknownOutcome(t *testing.T) {
 	t.Parallel()
 	st := open(t)

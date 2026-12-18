@@ -48,17 +48,21 @@ func install(t *testing.T, changes ...func(*Config)) *installation {
 		t: t, database: database, store: storetest.Open(t, database), log: log,
 		events: events.New(log, time.Hour), service: sandboxtest.New(t),
 	}
-	i.config = Config{
+	i.config = testConfig()
+	for _, change := range changes {
+		change(&i.config)
+	}
+	return i
+}
+
+func testConfig() Config {
+	return Config{
 		Harnesses:  map[string]sandbox.Harness{"opencode": {Image: "registry.example.com/opencode@sha256:0123"}},
 		Hosts:      []sandbox.Host{{TLS: true, Name: "*", Port: 443}},
 		MaxStartup: time.Minute,
 		MaxTurn:    time.Hour,
 		Sweep:      50 * time.Millisecond,
 	}
-	for _, change := range changes {
-		change(&i.config)
-	}
-	return i
 }
 
 // supervisor starts a driver and returns it with a function that stops it.

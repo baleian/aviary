@@ -39,6 +39,9 @@ func TestAviary(t *testing.T) {
 	if !t.Run("the installation runs turns", installation) {
 		t.Fatal("the installation runs no turns; not running the other tests")
 	}
+	if os.Getenv("AVIARY_E2E_HANDOFF") == "1" {
+		t.Run("a turn outlives its Supervisor", handoff)
+	}
 	t.Run("turns", func(t *testing.T) {
 		for _, harness := range harnesses {
 			for name, test := range map[string]func(*testing.T, string){
@@ -105,6 +108,81 @@ func installation(t *testing.T) {
 			}
 			t.Logf("a %s turn ended as %s %v; retrying", harness, last.State, last.Failure)
 		}
+	}
+}
+
+// Run alone so the followed turn identifies exactly one pod.
+func handoff(t *testing.T) {
+	const supervisors = "app.kubernetes.io/name=aviary,app.kubernetes.io/component=supervisor"
+	c := talk(t, agentOf(t, harnesses[0]))
+	// A harness can make an additional model request to name a new session.
+	c.run("say ready")
+	words := unique("start") + strings.Repeat(" word", 24) + " " + unique("end")
+	task := c.send("drawl " + words)
+	eventually(t, patience, "no partial output before handoff", func() bool {
+		read, err := c.remote.GetTask(ctx, &a2a.GetTaskRequest{ID: task.ID})
+		return err == nil && read.Status.State == a2a.TaskStateWorking && len(read.Artifacts) > 0
+	})
+
+	var owner *corev1.Pod
+	for _, pod := range pods(t, system, supervisors) {
+		count := total(podMetrics(t, pod.Name), "aviary_turns_followed{")
+		if count == 0 {
+			continue
+		}
+		if count != 1 || owner != nil {
+			t.Fatal("cannot identify a single follower")
+		}
+		owner = &pod
+	}
+	if owner == nil {
+		t.Fatal("no Supervisor follows the running turn")
+	}
+	start := time.Now()
+	t.Logf("replacing %s while it follows %s", owner.Name, task.ID)
+	if err := cluster.CoreV1().Pods(system).Delete(ctx, owner.Name, metav1.DeleteOptions{
+		Preconditions: &metav1.Preconditions{UID: &owner.UID},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, patience, "the replacement Supervisors did not become ready", func() bool {
+		ready := 0
+		for _, pod := range pods(t, system, supervisors) {
+			if pod.UID == owner.UID {
+				return false
+			}
+			for _, condition := range pod.Status.Conditions {
+				if condition.Type == corev1.PodReady && condition.Status == corev1.ConditionTrue {
+					ready++
+				}
+			}
+		}
+		return ready == 2
+	})
+	end := c.end(task.ID)
+	if end.State != "completed" || end.Incomplete || strings.Join(strings.Fields(end.said()), " ") != words {
+		t.Fatalf("after replacement: %s %v, said %q", end.State, end.Failure, end.said())
+	}
+	eventually(t, soon, "no surviving Supervisor recorded the end of the turn", func() bool {
+		for _, line := range supervisorLog(t) {
+			if line["msg"] == "turn ended" && line["turn"] == end.ID {
+				return true
+			}
+		}
+		return false
+	})
+	calls := 0
+	for _, line := range logOf(t, "aviary-e2e", "app.kubernetes.io/name=mock-llm", "mock-llm") {
+		if line["msg"] == "answered" && line["text"] == words {
+			calls++
+		}
+	}
+	if calls != 1 {
+		t.Fatalf("the model received %d requests for %q, want 1", calls, words)
+	}
+	t.Logf("completed %s after %s with one model call", task.ID, time.Since(start))
+	if next := c.run("say next"); next.Seq != end.Seq+1 || strings.TrimSpace(next.said()) != "next" {
+		t.Fatalf("unexpected next turn: %+v", next)
 	}
 }
 

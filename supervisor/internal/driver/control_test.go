@@ -43,7 +43,7 @@ func TestStopDeadlineQuarantinesOnlyOneSession(t *testing.T) {
 	name := sandbox.ID("", session.ID)
 	target := i.service.Runners.Runner(name)
 	var stops, probes, commands atomic.Int32
-	var stopped atomic.Bool
+	var stopped, unreachable atomic.Bool
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		body, _ := io.ReadAll(req.Body)
 		req.Body = io.NopCloser(bytes.NewReader(body))
@@ -60,6 +60,9 @@ func TestStopDeadlineQuarantinesOnlyOneSession(t *testing.T) {
 			return
 		case cmd.Inspect != nil:
 			probes.Add(1)
+			if unreachable.Load() {
+				panic(http.ErrAbortHandler)
+			}
 		default:
 			commands.Add(1)
 		}
@@ -67,8 +70,11 @@ func TestStopDeadlineQuarantinesOnlyOneSession(t *testing.T) {
 	}))
 	t.Cleanup(server.Close)
 	service := delayedRunner{i.service, name, sandbox.RunnerAt(server.URL)}
-	makeDriver := func() *Driver { return New(i.config, service, i.store, i.events, metrics.New(nil)) }
+	makeDriver := func() *Driver {
+		return New(i.config, service, storetest.Open(t, i.database), redisStreams(t), metrics.New(nil))
+	}
 	first := makeDriver()
+	i.events = first.events
 	leave := i.start(first)
 	turn := i.send(first, session, "one")
 	given := i.service.Turn(t)
@@ -109,18 +115,21 @@ func TestStopDeadlineQuarantinesOnlyOneSession(t *testing.T) {
 		t.Fatalf("answer during quarantine: %v", err)
 	}
 	before, seen := commands.Load(), probes.Load()
+	unreachable.Store(true)
 	next := makeDriver()
 	next.sweep(t.Context())
 	i.left(next, turn.ID)
 	next.sweep(t.Context())
 	i.left(next, turn.ID)
-	if current, err := i.store.FollowTurn(ctx, turn.ID); err != nil || current.Checkpoint != blocked.Checkpoint {
-		t.Fatalf("probe changed writer: %+v, %v", current.Checkpoint, err)
+	if current, err := i.store.FollowTurn(ctx, turn.ID); err != nil || current.Checkpoint != blocked.Checkpoint ||
+		current.Clock.Deadline == nil || !current.Clock.Deadline.Equal(*blocked.Clock.Deadline) {
+		t.Fatalf("probe changed writer or deadline: %+v, %v", current, err)
 	}
 	if probes.Load() != seen+1 || stops.Load() != 1 || commands.Load() != before || i.turn(turn.ID).EndedAt != nil {
 		t.Fatalf("quarantine sent commands: inspect %d stop %d other %d", probes.Load()-seen, stops.Load(), commands.Load()-before)
 	}
 	given.Tell("finished", map[string]string{"stop_reason": "cancelled"})
+	unreachable.Store(false)
 	// Even successful inspection cannot release the session if the final write fails.
 	storetest.Exec(t, i.database, "alter table turns add constraint refuse_end check (ended_at is null) not valid")
 	refused := makeDriver()
@@ -141,6 +150,14 @@ func TestStopDeadlineQuarantinesOnlyOneSession(t *testing.T) {
 	i.left(recovered, turn.ID)
 	if next, err := i.store.NextTurns(ctx, 10); err != nil || len(next) != 1 || next[0].TurnID != queued.ID {
 		t.Fatalf("ready after commit: %+v %v", next, err)
+	}
+	i.start(recovered)
+	i.start(next)
+	after := i.service.Turn(t)
+	after.Tell("started", started)
+	after.Tell("finished", finished)
+	if after.ID != queued.ID.String() || i.ended(queued.ID).State != store.TurnCompleted || i.service.Activations() != 3 {
+		t.Fatalf("turns after release: %v, activations %d", i.service.Given(), i.service.Activations())
 	}
 }
 

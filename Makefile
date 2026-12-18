@@ -523,7 +523,7 @@ E2E_HARNESSES ?= $(HARNESSES)
 # KUBECONFIG=.out/e2e/aviary-e2e/host.kubeconfig kubectl get pods --all-namespaces
 # make e2e-run runs the tests again, and make e2e-down deletes the cluster.
 e2e: e2e-up
-	$(MAKE) e2e-run
+	$(MAKE) e2e-run E2E_HANDOFF=1
 	$(MAKE) keycloak CLUSTER=$(CLUSTER)
 	$(MAKE) e2e-run
 	$(MAKE) e2e-down
@@ -543,12 +543,14 @@ e2e-up: $(CHART_SUBSTRATE)
 	$(MAKE) gvisor CLUSTER=$(CLUSTER) DATA=
 	$(KUBECTL) --namespace aviary-e2e rollout status deployment/mock-llm --timeout 120s
 
+# E2E_HANDOFF=1 replaces the Supervisor pod following a running turn.
 # The tests run on the kind network and reach the API at the node port that
 # hack/kind/api.yaml opens, as a client would, and Keycloak at its own.
 e2e-run:
 	mkdir -p $(E2E_OUT)
 	kind get kubeconfig --internal --name $(CLUSTER) > $(E2E_OUT)/kubeconfig
 	$(call GO,--network kind --env AVIARY_E2E_KUBECONFIG=/src/$(E2E_OUT)/kubeconfig \
+		--env AVIARY_E2E_HANDOFF=$(E2E_HANDOFF) \
 		--env AVIARY_E2E_API=http://$(CLUSTER)-control-plane:30080 \
 		--env AVIARY_E2E_KEYCLOAK=http://$(CLUSTER)-control-plane:30081 \
 		--env AVIARY_E2E_HARNESSES="$(E2E_HARNESSES)") test -count=1 -timeout 30m -v ./test/e2e/... $(TESTS); \

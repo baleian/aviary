@@ -368,6 +368,43 @@ func TestChangingTheWorkspaceOfASession(t *testing.T) {
 	}
 }
 
+// The sandbox can already be asleep while the Supervisor is still saving
+// that state. Probe with a zero-length use until it releases the reservation.
+func (s *supervisor) waitForSleep(session, name string) {
+	s.t.Helper()
+	id, uid := uuid.MustParse(session), s.service.UID(name)
+	eventually(s.t, "the sandbox finishes going to sleep", func() bool {
+		if s.service.State(name) != "Asleep" {
+			return false
+		}
+		ready, err := s.store.UseSandbox(s.t.Context(), id, uid, 0)
+		if err != nil {
+			s.t.Fatal(err)
+		}
+		return ready
+	})
+}
+
+func TestWorkspaceDuringSuspension(t *testing.T) {
+	t.Parallel()
+	s := install(t).supervisor()
+	session, name := s.withWorkspace(nil)
+	id, uid := uuid.MustParse(session), s.service.UID(name)
+	until, err := s.store.BeginSandboxSleep(t.Context(), id, uid, patience)
+	if err != nil || until.IsZero() {
+		t.Fatalf("reserve sleep: %v, %v", until, err)
+	}
+	if got := s.asked("GET", session, "", nil); got.status != http.StatusServiceUnavailable || got.code != "sandbox_busy" {
+		t.Fatalf("during suspension: %d %s", got.status, got.body)
+	}
+	if err := s.store.EndSandboxSleep(t.Context(), id, uid, until); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.asked("GET", session, "", nil); got.status != http.StatusOK {
+		t.Fatalf("after release: %d %s", got.status, got.body)
+	}
+}
+
 // A request about a workspace wakes the session's sandbox, which is not
 // idle meanwhile. A session without a sandbox, or one that has ended, has no
 // workspace.
@@ -375,7 +412,7 @@ func TestTheWorkspaceIsOfASandbox(t *testing.T) {
 	t.Parallel()
 	s := install(t, func(config *driver.Config) { config.Idle = 500 * time.Millisecond }).supervisor()
 	session, sandbox := s.withWorkspace(map[string]string{"notes.md": "one"})
-	eventually(t, "the sandbox sleeps", func() bool { return s.service.State(sandbox) == "Asleep" })
+	s.waitForSleep(session, sandbox)
 
 	if got := s.asked("GET", session, "", nil); got.status != http.StatusOK {
 		t.Fatalf("list the workspace of a sandbox that sleeps: %d %s", got.status, got.body)
@@ -387,7 +424,7 @@ func TestTheWorkspaceIsOfASandbox(t *testing.T) {
 	if s.request("GET", "/v1/sessions/"+session, "", &read); read.Sandbox != "awake" {
 		t.Errorf("the session's sandbox is %q, want awake", read.Sandbox)
 	}
-	eventually(t, "the sandbox sleeps again", func() bool { return s.service.State(sandbox) == "Asleep" })
+	s.waitForSleep(session, sandbox)
 
 	// A session whose first turn has not run has no sandbox.
 	without, first, _, err := s.store.CreateSession(context.Background(), uuid.MustParse(s.agent()), uuid.New(), nil, 0, nil, store.Person{}, "")
