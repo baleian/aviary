@@ -2,6 +2,7 @@ package driver
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -62,11 +63,24 @@ func (d *Driver) handleInput(ctx context.Context, r *run, c *connection) error {
 	if c.runner == nil || len(asked.pending) == 0 && !r.sleepDue(d.config) {
 		return nil
 	}
-	ready, err := d.checkRequests(ctx, r, c, input.Requests)
-	if err != nil || !ready {
-		return err
+	// A lost control reply does not invalidate the event stream. Check
+	// for a queued resolution before one prompt retry, then let the sweep
+	// pick up any answer still unconfirmed.
+	for range 2 {
+		ready, err := d.checkRequests(ctx, r, c, input.Requests)
+		if err == nil && ready {
+			err = d.actOnInput(ctx, r, c, asked.pending)
+		}
+		if !errors.Is(err, sandbox.ErrControlUnavailable) {
+			return err
+		}
+		if len(asked.pending) == 0 {
+			// Defer the failed pre-sleep inspection until the next check.
+			r.surface = time.Now()
+			break
+		}
 	}
-	return d.actOnInput(ctx, r, c, asked.pending)
+	return nil
 }
 
 // A resolution can already be queued on SSE. If Inspect sees a newer

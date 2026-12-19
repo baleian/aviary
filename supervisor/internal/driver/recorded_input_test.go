@@ -32,6 +32,20 @@ func readAnswers(t *testing.T, d *Driver, r *run, c *connection) {
 	}
 }
 
+func checkQuietWait(t *testing.T, d *Driver, r *run, c *connection) {
+	t.Helper()
+	r.follower.answers = make(chan struct{}, 1)
+	d.following[r.turn.ID] = r.follower
+	before := r.turn.Checkpoint
+	for range 3 {
+		d.sweep(ctx)
+		step, _ := c.plan(r, d.config, time.Now())
+		if len(r.follower.answers) != 0 || step != waitForInput || r.turn.Checkpoint != before {
+			t.Fatalf("unanswered request triggered work: step %v, signals %d", step, len(r.follower.answers))
+		}
+	}
+}
+
 func TestRecordReplayAnswerRace(t *testing.T) {
 	i, d, r, runner := recordingTurn(t)
 	given := i.service.Turn(t)
@@ -135,12 +149,7 @@ func TestRecordedInputSweep(t *testing.T) {
 	if r.awaiting != awaitingUser || r.turn.Clock.Deadline != nil {
 		t.Fatal("timed a person")
 	}
-	r.follower.answers = make(chan struct{}, 1)
-	d.following[r.turn.ID] = r.follower
-	d.sweep(ctx)
-	if len(r.follower.answers) != 0 {
-		t.Fatal("polled an unanswered question")
-	}
+	checkQuietWait(t, d, r, c)
 	acceptOption(t, i, r, "1") // No announcement.
 	if checkpoint(t, i, r, 2, 2).Clock.Waiting != nil {
 		t.Fatal("wait still open")
@@ -237,6 +246,7 @@ func sleepingHandoff(t *testing.T, keep bool) {
 	if !c.parked || c.recording != nil || c.runner != nil {
 		t.Fatal("did not release sleeping turn")
 	}
+	checkQuietWait(t, d, r, c)
 	checkpoint(t, i, r, 5, 4)
 	if err := i.log.Leave(ctx, r.turn.ID, r.follower.id); err != nil {
 		t.Fatal(err)

@@ -289,9 +289,41 @@ func (r *turnRecorder) save(ctx context.Context, b boundary) (recordChange, erro
 	return change, nil
 }
 
-// A user can answer without advancing the runner position. In particular,
-// a confirmation may need the answer that just committed on another node.
+// ReadTurnInput checks the writer, execution and event position. Each
+// accepted answer accounts for exactly one revision at that position.
+func (r *turnRecorder) mergeNewAnswers(input store.TurnInput) error {
+	added, err := r.current.record.MergeAnswers(input.Requests)
+	if err != nil {
+		return err
+	}
+	if added == 0 || input.Checkpoint.Revision()-r.saved.Revision() != added {
+		return store.ErrChanged
+	}
+	return nil
+}
+
 func (r *turnRecorder) rebase(ctx context.Context, b boundary) (boundary, error) {
+	// A resolution already consumed its question and must be reapplied
+	// over the accepted answer. Stopping can hide open requests.
+	if b.request != nil && b.request.Resolved || b.outcome != nil && b.outcome.Unknown || r.owner.cancelled() {
+		return r.reapply(ctx, b)
+	}
+	input, err := r.db.ReadTurnInput(ctx, r.saved, r.execution.ExecutionID)
+	if err != nil {
+		return boundary{}, err
+	}
+	if input.Clock.Cancelled != nil {
+		return r.reapply(ctx, b)
+	}
+	if err := r.mergeNewAnswers(input); err != nil {
+		return boundary{}, err
+	}
+	r.saved, r.owner.turn.Clock = input.Checkpoint, input.Clock
+	r.requestsChanged = true
+	return b, nil
+}
+
+func (r *turnRecorder) reapply(ctx context.Context, b boundary) (boundary, error) {
 	candidate := *r
 	if err := candidate.restore(ctx, b.outcome != nil && b.outcome.Unknown); err != nil {
 		return boundary{}, err

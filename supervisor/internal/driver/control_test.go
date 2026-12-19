@@ -207,6 +207,75 @@ func TestUnconfirmedAnswerAcrossHandoff(t *testing.T) {
 	t.Run("every send accepted", func(t *testing.T) { testAnswerHandoff(t, false) })
 }
 
+func TestSurfaceInputWithLostReplies(t *testing.T) {
+	i, d, r, runner := recordingTurn(t)
+	c := openRecording(t, d, r, runner, time.Minute)
+	given := i.service.Turn(t)
+	given.Tell("started", started)
+	given.Tell("surface.update", map[string]any{"id": "form", "message": map[string]string{"name": "mail"}})
+	given.Tell("surface.waiting", map[string]string{"id": "form", "request": "1"})
+	for range 3 {
+		readRecording(t, c, r)
+	}
+	readAnswers(t, d, r, c)
+
+	execution := r.execution()
+	var inspections, answers atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		var command map[string]json.RawMessage
+		if err := json.NewDecoder(req.Body).Decode(&command); err != nil {
+			t.Error(err)
+			return
+		}
+		switch {
+		case command["inspect"] != nil:
+			if inspections.Add(1) == 1 {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			through, waiting := 3, []string{"1"}
+			if answers.Load() >= 3 {
+				through, waiting = 4, []string{}
+			}
+			json.NewEncoder(w).Encode(map[string]any{"execution": execution, "state": "active", "after": 0, "through": through, "waiting": waiting})
+		case command["answer_surface"] != nil:
+			if answers.Add(1) <= 2 {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			given.Tell("surface.answered", map[string]string{"id": "form", "request": "1", "text": "yes"})
+			panic(http.ErrAbortHandler)
+		default:
+			t.Errorf("unexpected command %v", command)
+		}
+	}))
+	defer server.Close()
+	c.runner = sandbox.RunnerAt(server.URL)
+	r.surface = time.Now().Add(-d.config.SurfaceAwake)
+	readAnswers(t, d, r, c)
+	if step, wake := c.plan(r, d.config, time.Now()); step != waitForInput || wake.IsZero() || c.parked {
+		t.Fatalf("failed inspection did not defer sleep: %v, %v", step, wake)
+	}
+	i.answer(r.turn.ID, "1", json.RawMessage(`{"text":"yes"}`))
+	readAnswers(t, d, r, c)
+	if step, _ := c.plan(r, d.config, time.Now()); step != waitForInput || answers.Load() != 2 {
+		t.Fatalf("persistent outage: step %v after %d attempts", step, answers.Load())
+	}
+	readAnswers(t, d, r, c)
+	// The prompt retry saw the resolution before its SSE event was applied.
+	c.runner = runner
+	if r.awaiting != awaitingRunner || c.recording.caughtUp() || answers.Load() != 3 {
+		t.Fatal("lost reply settled the answer or caused a duplicate delivery")
+	}
+	readRecording(t, c, r)
+	readAnswers(t, d, r, c)
+	s := checkpoint(t, i, r, 4, 4)
+	if !s.Requests[0].Resolved || len(s.Items) != 2 || r.awaiting != noWait || given.AnswerCount() != 0 {
+		t.Fatal("did not settle the answer exactly once")
+	}
+}
+
 func testAnswerHandoff(t *testing.T, failFirst bool) {
 	i := install(t, func(c *Config) { c.CancelGrace = time.Second })
 	target := i.service.Runners.Runner("actor")
@@ -252,9 +321,10 @@ func testAnswerHandoff(t *testing.T, failFirst bool) {
 	if err != nil || before.Clock.Waiting == nil || before.Clock.Deadline == nil {
 		t.Fatalf("no recovery deadline: %+v attempts %d, %v", before.Clock, answers.Load(), err)
 	}
-	if !failFirst {
-		given.Cut()
+	if streams.Load() != 1 {
+		t.Fatalf("a control reply restarted the event stream: %d streams", streams.Load())
 	}
+	given.Cut()
 	i.eventually("reconnected and retried", func() bool { return answerStream.Load() >= 2 })
 	leave()
 	retried, err := i.store.FollowTurn(ctx, turn.ID)

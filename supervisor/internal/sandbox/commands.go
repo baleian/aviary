@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"mime"
 	"net/http"
@@ -12,6 +13,10 @@ import (
 
 	"github.com/google/uuid"
 )
+
+// ErrControlUnavailable means the transport failed or returned a server
+// error. The command may already have taken effect.
+var ErrControlUnavailable = errors.New("runner control unavailable")
 
 // BindFork is only for a newly created child, before its own snapshot.
 // A session mismatch on an existing actor never authorizes this command.
@@ -156,12 +161,18 @@ func (r *Runner) sendControl(ctx context.Context, cmd command) (*http.Response, 
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	answer, err := client.Do(req)
 	if err != nil {
-		return nil, r.cut(ctx, err)
+		if ctx.Err() != nil {
+			return nil, r.cut(ctx, err)
+		}
+		return nil, fmt.Errorf("%w: %w", ErrControlUnavailable, err)
 	}
 	if answer.StatusCode == http.StatusOK || answer.StatusCode == http.StatusNoContent {
 		return answer, nil
 	}
 	defer answer.Body.Close()
+	if answer.StatusCode >= 500 && answer.StatusCode < 600 {
+		return nil, fmt.Errorf("%w: HTTP %d", ErrControlUnavailable, answer.StatusCode)
+	}
 	body, err = controlBody(answer)
 	if err != nil {
 		return nil, err

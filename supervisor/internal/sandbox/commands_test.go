@@ -114,7 +114,7 @@ func TestRunnerControlUncertainResponses(t *testing.T) {
 			}))
 			defer server.Close()
 			_, err := RunnerAt(server.URL).Activate(ctx, e)
-			if !errors.Is(err, errInvalidControl) || calls.Load() != 1 {
+			if !errors.Is(err, errInvalidControl) || errors.Is(err, ErrControlUnavailable) || calls.Load() != 1 {
 				t.Fatalf("activation: %v, requests: %d", err, calls.Load())
 			}
 		})
@@ -132,7 +132,7 @@ func TestRunnerControlLostActivationReply(t *testing.T) {
 	e, _ := executions()
 	_, err := RunnerAt(server.URL).Activate(ctx, e)
 	var refusal *ControlError
-	if err == nil || errors.As(err, &refusal) || calls.Load() != 1 {
+	if !errors.Is(err, ErrControlUnavailable) || errors.As(err, &refusal) || calls.Load() != 1 {
 		t.Fatalf("activation: %v, requests: %d", err, calls.Load())
 	}
 }
@@ -140,7 +140,7 @@ func TestRunnerControlLostActivationReply(t *testing.T) {
 func expectRefusal(t *testing.T, err error, reason Rejection) {
 	t.Helper()
 	var refusal *ControlError
-	if !errors.As(err, &refusal) || refusal.Reason != reason {
+	if !errors.As(err, &refusal) || refusal.Reason != reason || errors.Is(err, ErrControlUnavailable) {
 		t.Fatalf("got %v, want %s", err, reason)
 	}
 }

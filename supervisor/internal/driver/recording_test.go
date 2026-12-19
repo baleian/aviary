@@ -173,6 +173,55 @@ func TestRecordingAnswerRace(t *testing.T) {
 	}
 }
 
+func TestRecordingMergesAnswersDuringFlush(t *testing.T) {
+	i, d, r, runner := recordingTurn(t)
+	c := openRecording(t, d, r, runner, time.Minute)
+	applyPacket(t, c, packet(1, "started", "{}"))
+	applyPacket(t, c, packet(2, "approval.requested", `{"id":"1","options":[{"id":"once"}]}`))
+	applyPacket(t, c, packet(3, "surface.update", `{"id":"form","message":{}}`))
+	applyPacket(t, c, packet(4, "surface.waiting", `{"id":"form","request":"2"}`))
+	readAnswers(t, d, r, c)
+	applyPacket(t, c, packet(5, "message.delta", `{"text":"안"}`))
+	applyPacket(t, c, packet(6, "message.delta", `{"text":"녕"}`))
+	record := c.recording.current.record
+	acceptOption(t, i, r, "1")
+	i.answer(r.turn.ID, "2", json.RawMessage(`{"text":"yes"}`))
+	if err := c.flush(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if record != c.recording.current.record || r.turn.Clock.Waiting != nil {
+		t.Fatal("rebuilt the turn or kept waiting for answered requests")
+	}
+	if step, _ := c.plan(r, d.config, time.Now()); step != readInput {
+		t.Fatalf("answers not scheduled for delivery: %v", step)
+	}
+	applyPacket(t, c, packet(7, "approval.resolved", `{"id":"1","outcome":"selected","option_id":"once"}`))
+	applyPacket(t, c, packet(8, "surface.answered", `{"id":"form","request":"2","text":"yes"}`))
+	s := checkpoint(t, i, r, 8, 8)
+	if len(s.Items) != 4 || !strings.Contains(string(s.Items[0].Item), "answer-1") ||
+		!strings.Contains(string(s.Items[2].Item), "안녕") || !strings.Contains(string(s.Items[3].Item), "messageId") ||
+		!s.Requests[0].Resolved || !s.Requests[1].Resolved {
+		t.Fatalf("lost a continuation or an answer: %+v", s)
+	}
+}
+
+func TestRecordingRejectsUnexplainedRevision(t *testing.T) {
+	i, d, r, runner := recordingTurn(t)
+	c := openRecording(t, d, r, runner, time.Minute)
+	applyPacket(t, c, packet(1, "started", "{}"))
+	applyPacket(t, c, packet(2, "approval.requested", `{"id":"1","options":[{"id":"once"}]}`))
+	applyPacket(t, c, packet(3, "resources.update", "{}"))
+	until := time.Now().Add(time.Minute)
+	if _, err := i.store.SetRecoveryDeadline(ctx, c.recording.saved, &until); err != nil {
+		t.Fatal(err)
+	}
+	acceptOption(t, i, r, "1")
+	if err := c.flush(ctx); !errors.Is(err, store.ErrChanged) {
+		t.Fatalf("accepted a revision not accounted for by answers: %v", err)
+	}
+	checkpoint(t, i, r, 2, 2)
+}
+
 func TestRecordingLostWriter(t *testing.T) {
 	i, d, r, runner := recordingTurn(t)
 	c := openRecording(t, d, r, runner, time.Minute)

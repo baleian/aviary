@@ -100,12 +100,8 @@ func (r *turnRecorder) completeReplay(ctx context.Context) error {
 		due(time.Now(), *clock.Deadline) {
 		return store.ErrChanged
 	}
-	added, err := r.current.record.MergeAnswers(input.Requests)
-	if err != nil {
+	if err := r.mergeNewAnswers(input); err != nil {
 		return err
-	}
-	if added == 0 || input.Checkpoint.Revision()-r.saved.Revision() != added {
-		return store.ErrChanged
 	}
 	r.owner.turn.Clock = clock
 	return r.completeVerified(ctx, input.Checkpoint)
