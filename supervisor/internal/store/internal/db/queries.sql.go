@@ -2420,6 +2420,17 @@ func (q *Queries) GrantTurn(ctx context.Context, arg GrantTurnParams) (int64, er
 	return record_revision, err
 }
 
+const hasUnfinishedTurn = `-- name: HasUnfinishedTurn :one
+select exists (select 1 from turns where session_id = $1 and ended_at is null)
+`
+
+func (q *Queries) HasUnfinishedTurn(ctx context.Context, sessionID uuid.UUID) (bool, error) {
+	row := q.db.QueryRow(ctx, hasUnfinishedTurn, sessionID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
 const historyWindow = `-- name: HistoryWindow :one
 with recursive candidates as not materialized (
     select t.id, t.seq, t.failure_message, t.failure_data
@@ -3862,58 +3873,6 @@ func (q *Queries) ListSessionsByStatus(ctx context.Context, arg ListSessionsBySt
 		arg.Before,
 		arg.Count,
 	)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []Session
-	for rows.Next() {
-		var i Session
-		if err := rows.Scan(
-			&i.ID,
-			&i.AgentID,
-			&i.Title,
-			&i.Sandbox,
-			&i.SandboxState,
-			&i.CreatedAt,
-			&i.EndedAt,
-			&i.EndReason,
-			&i.ParentID,
-			&i.RootID,
-			&i.Depth,
-			&i.OwnerIssuer,
-			&i.OwnerSubject,
-			&i.ActiveAt,
-			&i.TotalTokens,
-			&i.InputTokens,
-			&i.OutputTokens,
-			&i.ThoughtTokens,
-			&i.CachedReadTokens,
-			&i.CachedWriteTokens,
-			&i.SandboxUsedUntil,
-			&i.ForkedFrom,
-			&i.Snapshot,
-			&i.SnapshotUntil,
-			&i.SandboxUid,
-			&i.SandboxVersion,
-			&i.SandboxSleepLeaseUntil,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const listSessionsWithSandbox = `-- name: ListSessionsWithSandbox :many
-select id, agent_id, title, sandbox, sandbox_state, created_at, ended_at, end_reason, parent_id, root_id, depth, owner_issuer, owner_subject, active_at, total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens, sandbox_used_until, forked_from, snapshot, snapshot_until, sandbox_uid, sandbox_version, sandbox_sleep_lease_until from sessions where sandbox is not null
-`
-
-func (q *Queries) ListSessionsWithSandbox(ctx context.Context) ([]Session, error) {
-	rows, err := q.db.Query(ctx, listSessionsWithSandbox)
 	if err != nil {
 		return nil, err
 	}

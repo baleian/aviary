@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"aviary/supervisor/internal/metrics"
 	"aviary/supervisor/internal/sandbox"
@@ -182,4 +183,71 @@ func TestWorkspaceAfterFailedSandboxSleep(t *testing.T) {
 	if got := i.sessionOf(session.ID); got.SandboxState != store.SandboxAwake {
 		t.Fatalf("unsuccessful suspend: %+v", got)
 	}
+}
+
+// A queued cancellation can finish a later turn before the current one.
+func TestSandboxMaintenanceLeavesUnfinishedTurnToItsWriter(t *testing.T) {
+	for _, state := range []sandbox.State{sandbox.Crashed, sandbox.Lost} {
+		t.Run(string(state), func(t *testing.T) {
+			i, d, session := runningSandbox(t)
+			first := i.send(d, &session, "running")
+			if _, err := i.store.DispatchTurn(ctx, first.ID); err != nil {
+				t.Fatal(err)
+			}
+			second := i.send(d, &session, "queued")
+			if turn, err := d.Cancel(ctx, second.ID, store.Person{}, ""); err != nil || turn.EndedAt == nil {
+				t.Fatalf("cancel queued turn = %+v, %v", turn, err)
+			}
+			if state == sandbox.Crashed {
+				i.service.Crash(session.Sandbox, "crash")
+			} else {
+				i.service.Lose(session.Sandbox)
+			}
+			d.look(ctx)
+			if got := i.sessionOf(session.ID); got.SandboxState != store.SandboxAwake {
+				t.Errorf("maintenance changed the unfinished turn's sandbox to %s", got.SandboxState)
+			}
+			if state == sandbox.Crashed && i.service.State(session.Sandbox) != sandbox.Crashed {
+				t.Error("maintenance reverted the unfinished turn's sandbox")
+			}
+		})
+	}
+}
+
+func TestSandboxMaintenanceRequiresCompleteListing(t *testing.T) {
+	i, d, changed := runningSandbox(t)
+	asleep, err := i.service.Suspend(ctx, changed.Sandbox, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	missing := i.idle()
+	name, _, err := d.create(ctx, missing.ID, "", "opencode", sandbox.Egress{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	i.service.Lose(name)
+	stray := i.idle()
+	if err := i.service.Create(ctx, sandbox.Request{Session: stray.ID}); err != nil {
+		t.Fatal(err)
+	}
+	i.service.Age(sandbox.Name(stray.ID), time.Hour)
+	orphan, err := i.service.Sandbox(ctx, sandbox.Name(stray.ID))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	partial := sandboxListing{Service: i.service, listed: []sandbox.Sandbox{asleep, orphan}, err: errors.New("next page unavailable")}
+	New(i.config, partial, i.store, i.events, metrics.New(nil)).look(ctx)
+	check := func(wantChanged, wantMissing, wantUID string) {
+		t.Helper()
+		got := i.sessionOf(changed.ID)
+		lost := i.sessionOf(missing.ID)
+		uid := i.service.UID(orphan.Name)
+		if got.SandboxState != wantChanged || lost.SandboxState != wantMissing || uid != wantUID {
+			t.Errorf("changed, missing, orphan UID = %q, %q, %q, want %q, %q, %q", got.SandboxState, lost.SandboxState, uid, wantChanged, wantMissing, wantUID)
+		}
+	}
+	check(store.SandboxAwake, store.SandboxAsleep, orphan.UID)
+	d.look(ctx)
+	check(store.SandboxAsleep, store.SandboxLost, "")
 }

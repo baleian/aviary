@@ -905,10 +905,26 @@ func TestSandboxes(t *testing.T) {
 	if _, err := st.EndSession(ctx, over, ""); err != nil {
 		t.Fatal(err)
 	}
+	if err := st.KeepSnapshot(ctx, over, "saved", time.Hour); err != nil {
+		t.Fatal(err)
+	}
 	st.session() // without a sandbox
 	with, err := st.SessionsWithSandbox(ctx)
 	if err != nil || len(with) != 3 {
 		t.Errorf("SessionsWithSandbox = %+v, %v, want the three with a sandbox, the ended one too", with, err)
+	}
+	for name, id := range map[string]uuid.UUID{"one": session, "asleep": asleep, "over": over} {
+		want, err := st.Session(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := with[name].Session(name)
+		if got.ID != id || got.AgentID != want.AgentID || !got.ActiveAt.Equal(want.ActiveAt) ||
+			(got.EndedAt == nil) != (want.EndedAt == nil) || got.Snapshot != want.Snapshot ||
+			got.Sandbox != want.Sandbox || got.SandboxUID != want.SandboxUID ||
+			got.SandboxState != want.SandboxState || got.SandboxVersion != want.SandboxVersion {
+			t.Errorf("sandbox %q = %+v, want fields from %+v", name, got, want)
+		}
 	}
 	counts, err := st.SandboxCounts(ctx)
 	if err != nil || counts[store.SandboxAwake] != 1 || counts[store.SandboxAsleep] != 1 || len(counts) != 2 {

@@ -919,15 +919,17 @@ func TestASessionThatIsNotAtWorkIsPutToSleep(t *testing.T) {
 	}
 }
 
-// earlier is a sandbox service whose list was read before the sandboxes
-// changed.
-type earlier struct {
+type sandboxListing struct {
 	*sandboxtest.Service
 	listed []sandbox.Sandbox
+	err    error
 }
 
-func (e earlier) Sandboxes(context.Context, []string) ([]sandbox.Sandbox, error) {
-	return e.listed, nil
+func (e sandboxListing) WalkSandboxes(_ context.Context, _ []string, visit func(sandbox.Sandbox)) error {
+	for _, made := range e.listed {
+		visit(made)
+	}
+	return e.err
 }
 
 // A session records whether its sandbox is awake or asleep: what a Supervisor
@@ -976,7 +978,7 @@ func TestASessionRecordsWhetherItsSandboxIsAsleep(t *testing.T) {
 
 	// Another Supervisor puts the sandbox to sleep after this one has listed
 	// the sandboxes. What the session records since then is kept.
-	listed, err := i.service.Sandboxes(ctx, nil)
+	listed, err := i.service.Sandbox(ctx, name)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -988,7 +990,7 @@ func TestASessionRecordsWhetherItsSandboxIsAsleep(t *testing.T) {
 	if err := i.store.SetSandboxState(ctx, session.ID, seen.UID, seen.Version, store.SandboxAsleep); err != nil {
 		t.Fatal(err)
 	}
-	New(i.config, earlier{i.service, listed}, i.store, i.events, metrics.New(nil)).look(ctx)
+	New(i.config, sandboxListing{Service: i.service, listed: []sandbox.Sandbox{listed}}, i.store, i.events, metrics.New(nil)).look(ctx)
 	recorded("a look at sandboxes that were listed earlier", store.SandboxAsleep)
 
 	// A turn wakes the sandbox, and giving the turn up puts it to sleep.
@@ -1064,7 +1066,7 @@ func TestASessionRecordsThatItsSandboxIsLost(t *testing.T) {
 	}
 
 	// The sandbox was created after this Supervisor listed the sandboxes.
-	New(i.config, earlier{i.service, nil}, i.store, i.events, metrics.New(nil)).look(ctx)
+	New(i.config, sandboxListing{Service: i.service}, i.store, i.events, metrics.New(nil)).look(ctx)
 	recorded("a look at sandboxes that were listed before the session's was created", store.SandboxAsleep)
 
 	// A queued turn has not ended.
@@ -1401,12 +1403,15 @@ func TestForkRetention(t *testing.T) {
 func TestForkRetentionAfterANewMessage(t *testing.T) {
 	i, driver, fork := forkOfOldSession(t)
 	i.ageSession(fork.ID, 25*time.Hour)
-	listed := i.sessionOf(fork.ID)
+	listed, err := i.store.SessionsWithSandbox(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
 	next := i.send(driver, &fork, "go on")
 	if _, err := driver.Cancel(ctx, next.ID, store.Person{}, ""); err != nil {
 		t.Fatal(err)
 	}
-	driver.compare(ctx, []store.Session{listed})
+	driver.compare(ctx, listed)
 	driver.look(ctx)
 	if kept := i.sessionOf(fork.ID); kept.EndedAt != nil || !kept.ActiveAt.Equal(next.CreatedAt) {
 		t.Errorf("fork that just received a message = %+v, want it still open", kept)

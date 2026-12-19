@@ -171,9 +171,6 @@ where id = @id and sandbox_uid = @uid::text and sandbox_version < @version::bigi
 update sessions set sandbox_state = 'lost'
 where id = @id and sandbox_uid = @uid::text and sandbox_state <> 'lost';
 
--- name: ListSessionsWithSandbox :many
-select * from sessions where sandbox is not null;
-
 -- name: CountSandboxes :many
 -- Counts the sandboxes of the sessions that have not ended, by state.
 select sandbox_state as state, count(*) as sandboxes from sessions
@@ -995,6 +992,9 @@ select id, session_id, seq, state, created_at, started_at, ended_at, waiting_sin
        cancel_requested_at, failure_reason, failure_message, control_deadline,
        execution_id, copied_after_grant, outcome_unknown, record_incomplete, last_output_seq
 from turns where id = any(@ids::uuid[]) order by seq desc;
+
+-- name: HasUnfinishedTurn :one
+select exists (select 1 from turns where session_id = @session_id and ended_at is null);
 
 -- name: ListTurns :many
 select * from turns

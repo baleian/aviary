@@ -2,12 +2,14 @@ package store
 
 import (
 	"context"
+	_ "embed"
 	"errors"
 	"strings"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 
 	"aviary/supervisor/internal/store/internal/db"
 )
@@ -598,16 +600,49 @@ func (s *Store) LoseSandbox(ctx context.Context, sessionID uuid.UUID, uid string
 	return s.queries.LoseSandbox(ctx, db.LoseSandboxParams{ID: sessionID, Uid: uid})
 }
 
-// SessionsWithSandbox returns the sessions that have a sandbox, in no
-// particular order. Sessions that have ended are among them.
-func (s *Store) SessionsWithSandbox(ctx context.Context) ([]Session, error) {
-	rows, err := s.queries.ListSessionsWithSandbox(ctx)
+//go:embed sandboxes.sql
+var listSandboxes string
+
+// SandboxSession holds only the fields used by sandbox maintenance,
+// including those needed to keep the snapshot of an ended session.
+type SandboxSession struct {
+	ID, AgentID uuid.UUID
+	ActiveAt    time.Time
+	EndedAt     *time.Time
+	Snapshot    string
+	UID, State  string
+	Version     int64
+}
+
+// Session supplies the recorded fields for a sandbox that needs attention.
+func (r SandboxSession) Session(name string) Session {
+	return Session{
+		ID: r.ID, AgentID: r.AgentID, ActiveAt: r.ActiveAt, EndedAt: r.EndedAt, Snapshot: r.Snapshot,
+		Sandbox: name, SandboxUID: r.UID, SandboxState: r.State, SandboxVersion: r.Version,
+	}
+}
+
+// SessionsWithSandbox indexes the sessions by sandbox name, including
+// those that ended before their sandbox could be deleted.
+func (s *Store) SessionsWithSandbox(ctx context.Context) (map[string]SandboxSession, error) {
+	rows, err := s.pool.Query(ctx, listSandboxes)
 	if err != nil {
 		return nil, err
 	}
-	sessions := make([]Session, len(rows))
-	for i, row := range rows {
-		sessions[i] = sessionFrom(row)
+	sessions := make(map[string]SandboxSession)
+	var r SandboxSession
+	var name string
+	var id, agent pgtype.UUID
+	_, err = pgx.ForEachRow(rows, []any{
+		&id, &agent, &r.ActiveAt, &r.EndedAt, &r.Snapshot,
+		&name, &r.UID, &r.Version, &r.State,
+	}, func() error {
+		r.ID, r.AgentID = id.Bytes, agent.Bytes
+		sessions[name] = r
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
 	return sessions, nil
 }

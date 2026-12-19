@@ -506,26 +506,26 @@ func (c *Client) Sandbox(ctx context.Context, id string) (Sandbox, error) {
 	return c.seen(actor), nil
 }
 
-// Sandboxes returns the sandboxes of all sessions: those in the
-// installation's atespace and in the atespaces of the spaces.
-func (c *Client) Sandboxes(ctx context.Context, atespaces []string) ([]Sandbox, error) {
-	var all []Sandbox
+// WalkSandboxes visits the installation's sandboxes and those of its spaces.
+// It omits snapshot histories. Only a successful walk establishes which
+// sandboxes were absent.
+func (c *Client) WalkSandboxes(ctx context.Context, atespaces []string, visit func(Sandbox)) error {
 	for _, atespace := range append([]string{c.settings.Atespace}, atespaces...) {
 		page := ""
 		for {
 			listed, err := c.control.ListActors(ctx, &ateapi.ListActorsRequest{
 				Atespace: atespace, Options: &ateapi.ListOptions{PageSize: pageSize, PageToken: page},
 			})
-			if status.Code(err) == codes.NotFound {
+			if page == "" && status.Code(err) == codes.NotFound {
 				// The atespace is made with the first sandbox, or is gone.
 				break
 			}
 			if err != nil {
-				return nil, err
+				return err
 			}
 			for _, actor := range listed.GetActors() {
 				if strings.HasPrefix(actor.GetMetadata().GetName(), prefix) {
-					all = append(all, c.seen(actor))
+					visit(c.summary(actor))
 				}
 			}
 			if page = listed.GetNextPageToken(); page == "" {
@@ -533,10 +533,10 @@ func (c *Client) Sandboxes(ctx context.Context, atespaces []string) ([]Sandbox, 
 			}
 		}
 	}
-	return all, nil
+	return nil
 }
 
-func (c *Client) seen(actor *ateapi.Actor) Sandbox {
+func (c *Client) summary(actor *ateapi.Actor) Sandbox {
 	metadata := actor.GetMetadata()
 	status := actor.GetStatus()
 	assignment := status.GetWorkerAssignment()
@@ -548,6 +548,24 @@ func (c *Client) seen(actor *ateapi.Actor) Sandbox {
 		Worker:                 assignment.GetWorker().GetName(),
 		WorkerEpoch:            assignment.GetWorkerEpoch(),
 	}
+	switch state := status.GetState(); {
+	case metadata.GetDeleteTime() != nil || state == ateapi.ActorState_ACTOR_STATE_DELETING:
+		sandbox.State, sandbox.Message = Lost, "it is being deleted"
+	case state == ateapi.ActorState_ACTOR_STATE_RUNNING:
+		sandbox.State = Running
+	case state == ateapi.ActorState_ACTOR_STATE_SUSPENDED || state == ateapi.ActorState_ACTOR_STATE_SUSPENDING:
+		sandbox.State = Asleep
+	case state == ateapi.ActorState_ACTOR_STATE_CRASHED || state == ateapi.ActorState_ACTOR_STATE_REVERTING:
+		sandbox.State, sandbox.Message = Crashed, status.GetCrash().GetMessage()
+	default:
+		sandbox.State = Starting
+	}
+	return sandbox
+}
+
+func (c *Client) seen(actor *ateapi.Actor) Sandbox {
+	sandbox := c.summary(actor)
+	status := actor.GetStatus()
 	if n := len(status.GetSnapshots()); n > 0 {
 		sandbox.Snapshots = make([]Snapshot, n)
 	}
@@ -566,18 +584,6 @@ func (c *Client) seen(actor *ateapi.Actor) Sandbox {
 			Durable: snapshot.GetDurableSnapshot().GetState() == ateapi.SnapshotStorageState_SNAPSHOT_STORAGE_STATE_COMPLETED,
 			FromTag: snapshot.GetOwner() == ateapi.SnapshotOwner_SNAPSHOT_OWNER_TAG,
 		}
-	}
-	switch state := status.GetState(); {
-	case metadata.GetDeleteTime() != nil || state == ateapi.ActorState_ACTOR_STATE_DELETING:
-		sandbox.State, sandbox.Message = Lost, "it is being deleted"
-	case state == ateapi.ActorState_ACTOR_STATE_RUNNING:
-		sandbox.State = Running
-	case state == ateapi.ActorState_ACTOR_STATE_SUSPENDED || state == ateapi.ActorState_ACTOR_STATE_SUSPENDING:
-		sandbox.State = Asleep
-	case state == ateapi.ActorState_ACTOR_STATE_CRASHED || state == ateapi.ActorState_ACTOR_STATE_REVERTING:
-		sandbox.State, sandbox.Message = Crashed, status.GetCrash().GetMessage()
-	default:
-		sandbox.State = Starting
 	}
 	return sandbox
 }

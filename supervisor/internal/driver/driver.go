@@ -56,7 +56,7 @@ type Sandboxes interface {
 	Create(ctx context.Context, request sandbox.Request) error
 	SetEgress(ctx context.Context, name string, egress sandbox.Egress) error
 	Sandbox(ctx context.Context, name string) (sandbox.Sandbox, error)
-	Sandboxes(ctx context.Context, atespaces []string) ([]sandbox.Sandbox, error)
+	WalkSandboxes(ctx context.Context, atespaces []string, visit func(sandbox.Sandbox)) error
 	Resume(ctx context.Context, name string) (sandbox.Sandbox, error)
 	Suspend(ctx context.Context, name string, durable bool) (sandbox.Sandbox, error)
 	Revert(ctx context.Context, name string) (sandbox.Sandbox, error)

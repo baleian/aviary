@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"log/slog"
-	"math"
 	"time"
 
 	"github.com/google/uuid"
@@ -20,18 +19,10 @@ func (d *Driver) orphaned() time.Duration {
 	return 30 * d.config.Sweep
 }
 
-// look compares the sandboxes with what the sessions record. It deletes the
-// sandboxes that their sessions do not reference and those of sessions that
-// have ended or expired, puts idle sandboxes to sleep, and reverts crashed
-// sandboxes. It also corrects the recorded state of a sandbox that something
-// else has put to sleep, woken or deleted, and puts to sleep the sandboxes
-// whose workers go away, and deletes the snapshots of ended sessions that are
-// no longer kept. Sandboxes of sessions that the store does not know are left
-// alone.
+// look reconciles the sessions with Substrate and retires idle resources.
 func (d *Driver) look(ctx context.Context) {
 	d.evacuate(ctx)
-	// The sessions are read first, so that a sandbox that is not listed is
-	// gone, not new.
+	// Read sessions first so a concurrent creation cannot appear to be a loss.
 	sessions, err := d.store.SessionsWithSandbox(ctx)
 	if err != nil {
 		slog.ErrorContext(ctx, "list sessions with a sandbox", "error", err)
@@ -44,49 +35,67 @@ func (d *Driver) look(ctx context.Context) {
 	d.drop(ctx)
 }
 
-// compare brings the sandboxes in line with sessions, the sessions that had
-// a sandbox when they were read.
-func (d *Driver) compare(ctx context.Context, sessions []store.Session) {
+// compare consumes the session index. Keep only discrepancies across
+// pages and act on them after every atespace has been listed successfully.
+func (d *Driver) compare(ctx context.Context, recorded map[string]store.SandboxSession) {
 	atespaces, err := d.store.SpaceAtespaces(ctx)
 	if err != nil {
 		slog.ErrorContext(ctx, "list the atespaces of spaces", "error", err)
 		return
 	}
-	sandboxes, err := d.sandboxes.Sandboxes(ctx, atespaces)
+	var pending []sandbox.Sandbox
+	err = d.sandboxes.WalkSandboxes(ctx, atespaces, func(made sandbox.Sandbox) {
+		if row, ok := recorded[made.Name]; ok && d.upToDate(row, made) {
+			delete(recorded, made.Name)
+			return
+		}
+		pending = append(pending, made)
+	})
 	if err != nil {
 		slog.ErrorContext(ctx, "list sandboxes", "error", err)
 		return
 	}
-	recorded := make(map[string]store.Session, len(sessions))
-	for _, session := range sessions {
-		recorded[session.Sandbox] = session
-	}
-	for _, made := range sandboxes {
-		session, found := recorded[made.Name]
-		delete(recorded, made.Name)
-		if !found {
-			// The session got the sandbox after the sessions were read, or
-			// does not reference it.
-			sessionID, err := uuid.Parse(made.Session)
-			if err != nil {
-				continue
-			}
-			session, err = d.store.Session(ctx, sessionID)
-			switch {
-			case errors.Is(err, store.ErrNotFound):
-				continue
-			case err != nil:
-				slog.ErrorContext(ctx, "read sandbox session", "sandbox", made.Name, "error", err)
-				continue
-			case session.Sandbox != made.Name:
-				d.reap(ctx, sessionID, made)
-				continue
-			}
+	for _, made := range pending {
+		if ctx.Err() != nil {
+			return
 		}
-		d.tend(ctx, session, made)
+		if row, ok := recorded[made.Name]; ok {
+			delete(recorded, made.Name)
+			d.tend(ctx, row.Session(made.Name), made)
+		} else {
+			d.unrecorded(ctx, made)
+		}
 	}
-	for _, session := range recorded {
-		d.tend(ctx, session, sandbox.Sandbox{Name: session.Sandbox, State: sandbox.Lost})
+	for name, row := range recorded {
+		if ctx.Err() != nil {
+			return
+		}
+		d.tend(ctx, row.Session(name), sandbox.Sandbox{Name: name, State: sandbox.Lost})
+	}
+}
+
+func (d *Driver) upToDate(row store.SandboxSession, made sandbox.Sandbox) bool {
+	return row.EndedAt == nil && !d.sessionExpired(row.ActiveAt) &&
+		made.UID == row.UID && made.Version <= row.Version && stateOf(made) != ""
+}
+
+// A session may have attached its sandbox since the scan. Never reap
+// sandboxes belonging to sessions this installation does not know.
+func (d *Driver) unrecorded(ctx context.Context, made sandbox.Sandbox) {
+	sessionID, err := uuid.Parse(made.Session)
+	if err != nil {
+		return
+	}
+	session, err := d.store.Session(ctx, sessionID)
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		return
+	case err != nil:
+		slog.ErrorContext(ctx, "read sandbox session", "sandbox", made.Name, "error", err)
+	case session.Sandbox != made.Name:
+		d.reap(ctx, sessionID, made)
+	default:
+		d.tend(ctx, session, made)
 	}
 }
 
@@ -127,6 +136,10 @@ func (d *Driver) evacuate(ctx context.Context) {
 	}
 }
 
+func (d *Driver) sessionExpired(active time.Time) bool {
+	return d.config.Retention > 0 && time.Since(active) >= d.config.Retention
+}
+
 // tend brings the session's sandbox and its recorded state in line. made is
 // the sandbox as it was listed, lost if it was not.
 func (d *Driver) tend(ctx context.Context, session store.Session, made sandbox.Sandbox) {
@@ -137,8 +150,7 @@ func (d *Driver) tend(ctx context.Context, session store.Session, made sandbox.S
 			return
 		}
 		slog.InfoContext(ctx, "sandbox of ended session deleted", "session", session.ID, "sandbox", made.Name)
-	case d.config.Retention > 0 && time.Since(session.ActiveAt) >= d.config.Retention &&
-		d.expireSession(ctx, session.ID, session.ActiveAt):
+	case d.sessionExpired(session.ActiveAt) && d.expireSession(ctx, session.ID, session.ActiveAt):
 	case made.State == sandbox.Lost || made.UID != session.SandboxUID:
 		d.lose(ctx, session)
 	case made.State == sandbox.Crashed:
@@ -172,16 +184,20 @@ func (d *Driver) expireSession(ctx context.Context, id uuid.UUID, lastActive tim
 	return true
 }
 
-// recover reverts a sandbox that crashed while no turn ran in it, so that it
-// sleeps at its last snapshot and the session's next turn wakes it. A session
-// with a turn that has not ended is left to that turn.
-func (d *Driver) recover(ctx context.Context, session store.Session, made sandbox.Sandbox) {
-	last, err := d.store.Turns(ctx, session.ID, math.MaxInt32, 1)
+// A later queued turn may have been cancelled while an earlier one is
+// still running. Leave recovery to that turn's writer.
+func (d *Driver) canRepair(ctx context.Context, sessionID uuid.UUID) bool {
+	busy, err := d.store.HasUnfinishedTurn(ctx, sessionID)
 	if err != nil {
-		slog.ErrorContext(ctx, "read last turn of session", "session", session.ID, "error", err)
-		return
+		slog.ErrorContext(ctx, "check for an unfinished turn", "session", sessionID, "error", err)
+		return false
 	}
-	if len(last) > 0 && last[0].EndedAt == nil {
+	return !busy
+}
+
+// recover reverts a crashed sandbox so the next turn wakes it at its last snapshot.
+func (d *Driver) recover(ctx context.Context, session store.Session, made sandbox.Sandbox) {
+	if !d.canRepair(ctx, session.ID) {
 		return
 	}
 	seen, err := d.lookupActor(ctx, made.Name, session.SandboxUID)
@@ -195,18 +211,8 @@ func (d *Driver) recover(ctx context.Context, session store.Session, made sandbo
 	slog.WarnContext(ctx, "crashed sandbox reverted to its last snapshot", "session", session.ID, "sandbox", made.Name, "crash", made.Message)
 }
 
-// lose records that the session's sandbox is lost. A session with a turn
-// that has not ended is left to that turn, which finds the sandbox gone.
 func (d *Driver) lose(ctx context.Context, session store.Session) {
-	if session.SandboxState == store.SandboxLost {
-		return
-	}
-	last, err := d.store.Turns(ctx, session.ID, math.MaxInt32, 1)
-	if err != nil {
-		slog.ErrorContext(ctx, "read last turn of session", "session", session.ID, "error", err)
-		return
-	}
-	if len(last) > 0 && last[0].EndedAt == nil {
+	if session.SandboxState == store.SandboxLost || !d.canRepair(ctx, session.ID) {
 		return
 	}
 	// A turn may have created the sandbox again since the sandboxes were

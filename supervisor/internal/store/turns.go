@@ -139,6 +139,10 @@ func (s *Store) Turn(ctx context.Context, id uuid.UUID) (Turn, error) {
 	return turnFrom(row), err
 }
 
+func (s *Store) HasUnfinishedTurn(ctx context.Context, sessionID uuid.UUID) (bool, error) {
+	return s.queries.HasUnfinishedTurn(ctx, sessionID)
+}
+
 // Turns returns up to limit turns of the session with sequence numbers below
 // before, newest first.
 func (s *Store) Turns(ctx context.Context, sessionID uuid.UUID, before, limit int) ([]Turn, error) {

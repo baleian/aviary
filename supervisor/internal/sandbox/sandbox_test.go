@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -540,12 +541,18 @@ func TestTagAndCreateFrom(t *testing.T) {
 	}
 }
 
-// Sandboxes lists the sandboxes of sessions over pages, and Delete deletes
+func listedSandboxes(ctx context.Context, c *Client) ([]Sandbox, error) {
+	var all []Sandbox
+	err := c.WalkSandboxes(ctx, nil, func(s Sandbox) { all = append(all, s) })
+	return all, err
+}
+
+// WalkSandboxes lists the sandboxes of sessions over pages, and Delete deletes
 // one only if it has the UID, when the UID is given.
 func TestSandboxesAndDelete(t *testing.T) {
 	c, api := served(t)
 	ctx := context.Background()
-	if all, err := c.Sandboxes(ctx, nil); err != nil || len(all) != 0 {
+	if all, err := listedSandboxes(ctx, c); err != nil || len(all) != 0 {
 		t.Errorf("Sandboxes before the atespace exists = %v, %v; want none", all, err)
 	}
 	sessions := []uuid.UUID{uuid.New(), uuid.New(), uuid.New()}
@@ -555,7 +562,7 @@ func TestSandboxesAndDelete(t *testing.T) {
 		}
 	}
 	api.actors["another-actor"] = &ateapi.Actor{Metadata: &ateapi.ResourceMetadata{Atespace: "aviary", Name: "another-actor"}}
-	all, err := c.Sandboxes(ctx, nil)
+	all, err := listedSandboxes(ctx, c)
 	if err != nil || len(all) != len(sessions) {
 		t.Fatalf("Sandboxes = %v, %v; want the %d of the sessions", all, err, len(sessions))
 	}
@@ -570,6 +577,27 @@ func TestSandboxesAndDelete(t *testing.T) {
 	}
 	if err := c.Delete(ctx, name, ""); err != nil {
 		t.Errorf("Delete of no sandbox = %v", err)
+	}
+}
+
+func TestWalkSandboxesRequiresEveryPage(t *testing.T) {
+	c, api := served(t)
+	for range 2 {
+		if err := c.Create(t.Context(), Request{Session: uuid.New(), Harness: "opencode"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// ListActors returns one actor per page. The atespace disappears
+	// between the first page and its continuation.
+	seen := 0
+	err := c.WalkSandboxes(t.Context(), nil, func(Sandbox) {
+		seen++
+		api.mu.Lock()
+		delete(api.atespaces, c.settings.Atespace)
+		api.mu.Unlock()
+	})
+	if seen != 1 || status.Code(err) != codes.NotFound {
+		t.Fatalf("visited %d, error %v, want one actor and a failed continuation", seen, err)
 	}
 }
 
@@ -681,8 +709,13 @@ func TestSandboxSnapshotObservations(t *testing.T) {
 	}
 	actor.Status.WorkerAssignment = nil
 	actor.Status.State = ateapi.ActorState_ACTOR_STATE_SUSPENDED
-	list, err := c.Sandboxes(ctx, nil)
-	if err != nil || len(list) != 1 || list[0].Worker != "" || list[0].WorkerEpoch != 0 || list[0].Node != "node-a" || !slices.Equal(list[0].Snapshots, want) {
-		t.Errorf("suspended: %+v %v", list, err)
+	s, err = c.Sandbox(ctx, name)
+	if err != nil || s.Worker != "" || s.WorkerEpoch != 0 || s.Node != "node-a" || !slices.Equal(s.Snapshots, want) {
+		t.Fatalf("suspended: %+v %v", s, err)
+	}
+	list, err := listedSandboxes(ctx, c)
+	s.Snapshots = nil
+	if err != nil || len(list) != 1 || !reflect.DeepEqual(list[0], s) {
+		t.Errorf("listed: %+v %v, want the observation without snapshot history", list, err)
 	}
 }

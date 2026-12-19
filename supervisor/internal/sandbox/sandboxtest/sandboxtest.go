@@ -132,18 +132,22 @@ func (s *Service) Sandbox(_ context.Context, name string) (sandbox.Sandbox, erro
 	return s.seen(name, m), nil
 }
 
-// Sandboxes returns the sandboxes in the installation's atespace and in the
-// given ones.
-func (s *Service) Sandboxes(_ context.Context, atespaces []string) ([]sandbox.Sandbox, error) {
+func (s *Service) WalkSandboxes(ctx context.Context, atespaces []string, visit func(sandbox.Sandbox)) error {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	all := []sandbox.Sandbox{}
+	var listed []sandbox.Sandbox
 	for name, m := range s.sandboxes {
 		if m.request.Atespace == "" || slices.Contains(atespaces, m.request.Atespace) {
-			all = append(all, s.seen(name, m))
+			listed = append(listed, s.seen(name, m))
 		}
 	}
-	return all, nil
+	s.mu.Unlock()
+	for _, made := range listed {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		visit(made)
+	}
+	return nil
 }
 
 // CreateAtespace creates the atespace of a space unless it exists.
