@@ -256,6 +256,7 @@ error alone does not say why, its `ErrorInfo` has a `code` in its
 | `session_ended` | `UnsupportedOperationError` | The context has ended. |
 | `agent_deleted` | `UnsupportedOperationError` | The agent is deleted. |
 | `queue_full` | Server error | Too many turns are queued: retry later. |
+| `task_response_busy` | Server error | A large task response is in progress. Retry `GetTask` or `ListTasks` later. |
 | `turn_ended` | `UnsupportedOperationError`, `TaskNotCancelableError` | The task has ended. |
 | `chain_too_deep` | `UnsupportedOperationError` | The agent that sends the message is in a session as deep in a chain of agents as `limits.maxAgentDepth` allows. |
 | `forbidden` | Permission denied | Where callers [sign in](../../operate/sign-in.md#sessions), the caller is not the context's owner or an administrator, and so does not send to it, answer its tasks or cancel them. It reads them. |

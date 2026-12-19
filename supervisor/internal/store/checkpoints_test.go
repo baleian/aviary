@@ -792,6 +792,14 @@ func TestHistoryFailureBudget(t *testing.T) {
 		if details {
 			size += len(`{"info": "detail"}`)
 		}
+		exact := store.HistoryQuery{Before: 5, Limit: 1, Budget: size, RequireFit: true, Details: details}
+		if page, err := st.History(ctx, session, exact); err != nil || len(page.Turns) != 1 {
+			t.Fatalf("exact budget: %+v, %v", page, err)
+		}
+		exact.Budget--
+		if _, err := st.History(ctx, session, exact); !errors.Is(err, store.ErrHistoryBudget) {
+			t.Fatalf("one byte over budget: %v", err)
+		}
 		for _, test := range []struct {
 			budget, count int
 		}{{1, 1}, {2*size - 1, 1}, {2 * size, 2}, {2*size + 1, 2}, {3 * size, 3}} {
@@ -830,6 +838,11 @@ func TestHistoryRejectsPartialRead(t *testing.T) {
 		t.Fatalf("page before the gap = %+v, %v", page, err)
 	}
 	query.Before = queued.Seq
+	query.RequireFit = true
+	if _, err := st.History(ctx, session, query); !errors.Is(err, store.ErrHistoryBudget) {
+		t.Fatalf("oversized turn read before admission: %v", err)
+	}
+	query.RequireFit = false
 	if _, err := st.History(ctx, session, query); !errors.Is(err, turnrecord.ErrConflict) {
 		t.Fatalf("selected gap: %v", err)
 	}

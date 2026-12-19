@@ -100,39 +100,14 @@ func taskOf(ctx context.Context, v *turnView, names named, message json.RawMessa
 		}
 	}
 	task.Status = statusOf(turn, task, waiting)
-	if history == nil || *history > 0 {
-		task.History = historyOf(task, message, items)
-		if history != nil && *history < len(task.History) {
-			start := len(task.History) - *history
-			clear(task.History[:start])
-			task.History = task.History[start:]
-		}
+	withHistory := history == nil || *history > 0
+	if withHistory || artifacts {
+		projectItems(task, message, items, withHistory, artifacts)
 	}
-	if artifacts {
-		var said a2a.ContentParts
-		for _, encoded := range items {
-			var item struct {
-				Type, Text string
-				Content    []json.RawMessage
-			}
-			// The items are the Supervisor's own records.
-			_ = json.Unmarshal(encoded, &item)
-			switch {
-			case item.Type != "message":
-			case item.Content != nil:
-				for _, block := range item.Content {
-					said = append(said, partOf(block))
-				}
-			case item.Text != "":
-				if len(said) > 0 {
-					item.Text = "\n\n" + item.Text
-				}
-				said = append(said, a2a.NewTextPart(item.Text))
-			}
-		}
-		if len(said) > 0 {
-			task.Artifacts = []*a2a.Artifact{{ID: responseArtifact, Name: responseArtifact, Parts: said}}
-		}
+	if withHistory && history != nil && *history < len(task.History) {
+		start := len(task.History) - *history
+		clear(task.History[:start])
+		task.History = task.History[start:]
 	}
 	if tellsActivity(ctx) {
 		var err error
@@ -143,24 +118,19 @@ func taskOf(ctx context.Context, v *turnView, names named, message json.RawMessa
 	return task, nil
 }
 
-// historyOf returns the messages of the task of a turn, in the order of the
-// turn's items: the message that began the turn, as the client sent it, if
-// there is one; a message for each of the agent's messages, and for each
-// surface that it drew, with the surface's A2UI messages; for each approval
-// request, the question that the task's status asked, and the answer that
-// stood, as its sender sent it; and for each answer on a surface, the
-// message that gave it.
-func historyOf(task *a2a.Task, message json.RawMessage, items []json.RawMessage) []*a2a.Message {
-	var history []*a2a.Message
+// projectItems shares message parts between history and the response
+// artifact. Only the artifact joins successive text messages with newlines.
+func projectItems(task *a2a.Task, message json.RawMessage, items []json.RawMessage, history, artifacts bool) {
+	var output a2a.ContentParts
 	kept := func(message json.RawMessage) {
 		var sent a2a.Message
 		// The message is as the API took it.
 		if json.Unmarshal(message, &sent) == nil {
 			sent.TaskID, sent.ContextID = task.ID, task.ContextID
-			history = append(history, &sent)
+			task.History = append(task.History, &sent)
 		}
 	}
-	if message != nil {
+	if history && message != nil {
 		kept(message)
 	}
 	turn := store.Turn{ID: uuid.MustParse(string(task.ID))}
@@ -182,13 +152,24 @@ func historyOf(task *a2a.Task, message json.RawMessage, items []json.RawMessage)
 					parts = append(parts, partOf(block))
 				}
 			}
-			said := a2a.NewMessageForTask(a2a.MessageRoleAgent, task, parts...)
-			// The same message has the same ID, however often it is read.
-			said.ID = uuid.NewSHA1(turn.ID, []byte("message "+strconv.Itoa(i))).String()
-			history = append(history, said)
+			if history {
+				said := a2a.NewMessageForTask(a2a.MessageRoleAgent, task, parts...)
+				// The same message has the same ID, however often it is read.
+				said.ID = uuid.NewSHA1(turn.ID, []byte("message "+strconv.Itoa(i))).String()
+				task.History = append(task.History, said)
+			}
+			if artifacts {
+				if len(output) > 0 && item.Content == nil {
+					output = append(output, a2a.NewTextPart("\n\n"+item.Text))
+				} else {
+					output = append(output, parts...)
+				}
+			}
+		case !history:
+			continue
 		case item.Type == "approval":
 			if request, err := asking(encoded, time.Time{}); err == nil {
-				history = append(history, request.status(turn, task).Message)
+				task.History = append(task.History, request.status(turn, task).Message)
 			}
 			if item.Answer != nil {
 				kept(item.Answer)
@@ -196,10 +177,12 @@ func historyOf(task *a2a.Task, message json.RawMessage, items []json.RawMessage)
 		case item.Type == "answer" && item.Answer != nil:
 			kept(item.Answer)
 		case item.Type == "surface" && len(item.Messages) > 0:
-			history = append(history, drawn(turn, task, "surface "+item.ID, item.Messages))
+			task.History = append(task.History, drawn(turn, task, "surface "+item.ID, item.Messages))
 		}
 	}
-	return history
+	if len(output) > 0 {
+		task.Artifacts = []*a2a.Artifact{{ID: responseArtifact, Name: responseArtifact, Parts: output}}
+	}
 }
 
 // partOf returns the part of a message for a content block of the harness

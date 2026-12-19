@@ -64,9 +64,10 @@ func (a *api) serveAgents(mux *http.ServeMux) {
 		Interceptors: []a2asrv.CallInterceptor{a2asrv.NewErrorSanitizer(), enforcer},
 	}
 	alive := a2asrv.WithTransportKeepAlive(keepalive)
+	responses := newTaskResponses(a.closing)
 	mux.Handle("GET /a2a/agents/{agent}/.well-known/agent-card.json", a.forAgent(handler(a.agentCard)))
-	mux.Handle("POST /a2a/agents/{agent}", a.forAgent(a2asrv.NewJSONRPCHandler(served, alive)))
-	mux.Handle("/a2a/agents/{agent}/", a.forAgent(a2asrv.NewRESTHandler(served, alive)))
+	mux.Handle("POST /a2a/agents/{agent}", a.forAgent(responses.wrap(a2asrv.NewJSONRPCHandler(served, alive))))
+	mux.Handle("/a2a/agents/{agent}/", a.forAgent(responses.wrap(a2asrv.NewRESTHandler(served, alive))))
 }
 
 // forAgent passes on the requests for the agent that the path names, with
@@ -406,11 +407,26 @@ func requestOf(event events.Event) string {
 
 // GetTask returns the task of a turn of the agent.
 func (h a2aHandler) GetTask(ctx context.Context, request *a2a.GetTaskRequest) (*a2a.Task, error) {
-	turn, _, err := h.turnOf(ctx, request.ID)
+	id, err := uuid.Parse(string(request.ID))
+	if err != nil {
+		return nil, errNoTask
+	}
+	session, seq, err := h.store.TurnPosition(ctx, agentOf(ctx).ID, id)
+	if errors.Is(err, store.ErrNotFound) {
+		return nil, errNoTask
+	}
 	if err != nil {
 		return nil, err
 	}
-	return h.task(ctx, turn, true, request.HistoryLength)
+	query := store.HistoryQuery{Before: seq + 1, Limit: 1}
+	page, err := h.taskPage(ctx, session, query, true, request.HistoryLength)
+	if err != nil {
+		return nil, err
+	}
+	if len(page.Tasks) == 0 || string(page.Tasks[0].ID) != id.String() {
+		return nil, errNoTask
+	}
+	return page.Tasks[0], nil
 }
 
 // ListTasks lists the tasks of a context, the turns of its session, newest
@@ -438,9 +454,7 @@ func (h a2aHandler) ListTasks(ctx context.Context, request *a2a.ListTasksRequest
 		return listed, err
 	}
 
-	messages := request.HistoryLength == nil || *request.HistoryLength > 0
-	query := store.HistoryQuery{Before: cursor, Limit: size, Budget: historyBytes, Totals: true,
-		Messages: messages, Items: messages || request.IncludeArtifacts, Details: tellsActivity(ctx)}
+	query := store.HistoryQuery{Before: cursor, Limit: size, Totals: true}
 	if request.Status != a2a.TaskStateUnspecified {
 		for state, status := range taskStates {
 			if status == request.Status {
@@ -456,17 +470,36 @@ func (h a2aHandler) ListTasks(ctx context.Context, request *a2a.ListTasksRequest
 		since := after.Truncate(time.Millisecond).Add(time.Millisecond)
 		query.Since = &since
 	}
-	page, err := h.readHistory(ctx, session.ID, query)
+	return h.taskPage(ctx, session.ID, query, request.IncludeArtifacts, request.HistoryLength)
+}
+
+func (h a2aHandler) taskPage(ctx context.Context, session uuid.UUID, query store.HistoryQuery, artifacts bool, history *int) (*a2a.ListTasksResponse, error) {
+	response, _ := ctx.Value(taskResponseKey{}).(*taskResponse)
+	query.Budget, query.RequireFit = historyBytes, response != nil
+	query.Messages = history == nil || *history > 0
+	query.Items = query.Messages || artifacts
+	query.Details = tellsActivity(ctx)
+	page, err := h.readHistory(ctx, session, query)
+	if errors.Is(err, store.ErrHistoryBudget) {
+		// The first snapshot is closed. Take a new one after waiting so
+		// status filters, counts, and live output all refer to the same page.
+		ctx, err = response.start(ctx)
+		if err != nil {
+			return nil, err
+		}
+		query.RequireFit = false
+		page, err = h.readHistory(ctx, session, query)
+	}
 	if err != nil {
 		return nil, err
 	}
-	listed.TotalSize = page.Total
+	listed := &a2a.ListTasksResponse{PageSize: query.Limit, TotalSize: page.Total, Tasks: make([]*a2a.Task, 0, len(page.Turns))}
 	for _, turn := range page.Turns {
 		message, err := addressedFiles(ctx, page.Messages[turn.ID])
 		if err != nil {
 			return nil, err
 		}
-		task, err := h.projectTask(ctx, page.view(turn), message, request.IncludeArtifacts, request.HistoryLength)
+		task, err := h.projectTask(ctx, page.view(turn), message, artifacts, history)
 		if err != nil {
 			return nil, err
 		}

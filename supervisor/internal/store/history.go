@@ -4,6 +4,7 @@ import (
 	"context"
 	_ "embed"
 	"encoding/json"
+	"errors"
 	"time"
 
 	"github.com/google/uuid"
@@ -32,15 +33,29 @@ type ActiveHistory struct {
 	Requests []turnrecord.Request
 }
 
-// HistoryQuery selects whole turns newest first. The first match always
-// fits, even if its stored bodies alone exceed Budget.
+// TurnPosition locates a task without fetching its failure or other bodies.
+func (s *Store) TurnPosition(ctx context.Context, agent, id uuid.UUID) (uuid.UUID, int, error) {
+	row, err := s.queries.GetTurnPosition(ctx, db.GetTurnPositionParams{AgentID: agent, ID: id})
+	if errors.Is(err, pgx.ErrNoRows) {
+		err = ErrNotFound
+	}
+	return row.SessionID, int(row.Seq), err
+}
+
+// HistoryQuery selects whole turns newest first. By default the first
+// match is included even if its stored bodies alone exceed Budget.
 type HistoryQuery struct {
 	Before, Limit, Budget    int
 	Messages, Items, Details bool
 	Totals                   bool
+	RequireFit               bool
 	States                   []string
 	Since                    *time.Time
 }
+
+// ErrHistoryBudget lets a caller wait outside the snapshot and retry
+// without RequireFit before loading an oversized first turn.
+var ErrHistoryBudget = errors.New("first turn exceeds history budget")
 
 // Waiting distinguishes a running turn that needs input in a history filter.
 const Waiting = "waiting"
@@ -59,6 +74,9 @@ func (s *Store) History(ctx context.Context, session uuid.UUID, query HistoryQue
 	})
 	if err != nil {
 		return History{}, err
+	}
+	if query.RequireFit && window.Bytes > int64(query.Budget) {
+		return History{}, ErrHistoryBudget
 	}
 	page := History{Total: int(window.Total), More: window.More}
 	ids := window.Ids

@@ -2314,6 +2314,28 @@ func (q *Queries) GetTurnMessage(ctx context.Context, turnID uuid.UUID) ([]byte,
 	return message, err
 }
 
+const getTurnPosition = `-- name: GetTurnPosition :one
+select t.session_id, t.seq from turns t join sessions s on s.id = t.session_id
+where t.id = $1 and s.agent_id = $2
+`
+
+type GetTurnPositionParams struct {
+	ID      uuid.UUID
+	AgentID uuid.UUID
+}
+
+type GetTurnPositionRow struct {
+	SessionID uuid.UUID
+	Seq       int32
+}
+
+func (q *Queries) GetTurnPosition(ctx context.Context, arg GetTurnPositionParams) (GetTurnPositionRow, error) {
+	row := q.db.QueryRow(ctx, getTurnPosition, arg.ID, arg.AgentID)
+	var i GetTurnPositionRow
+	err := row.Scan(&i.SessionID, &i.Seq)
+	return i, err
+}
+
 const grantTurn = `-- name: GrantTurn :one
 with actor as (
     select s.id from sessions s
@@ -2396,6 +2418,7 @@ with recursive candidates as not materialized (
       and (p.n = 0 or p.used + size.bytes <= $10::bigint)
 )
 select array(select id from page where n > 0 order by seq desc)::uuid[] as ids,
+       (select max(used) from page)::bigint as bytes,
        case when not $1::boolean then 0
             when $2::text[] is null and $3::timestamptz is null
                  then coalesce((select max(latest.seq) from turns latest where latest.session_id = $4), 0)
@@ -2420,6 +2443,7 @@ type HistoryWindowParams struct {
 
 type HistoryWindowRow struct {
 	Ids   []uuid.UUID
+	Bytes int64
 	Total int64
 	More  bool
 }
@@ -2440,7 +2464,12 @@ func (q *Queries) HistoryWindow(ctx context.Context, arg HistoryWindowParams) (H
 		arg.Budget,
 	)
 	var i HistoryWindowRow
-	err := row.Scan(&i.Ids, &i.Total, &i.More)
+	err := row.Scan(
+		&i.Ids,
+		&i.Bytes,
+		&i.Total,
+		&i.More,
+	)
 	return i, err
 }
 

@@ -943,6 +943,10 @@ returning coalesce(extract(epoch from statement_timestamp() - pending.since), 0)
 -- name: ListTurnsMessages :many
 select turn_id, message from turn_messages where turn_id = any(@turn_ids::uuid[]);
 
+-- name: GetTurnPosition :one
+select t.session_id, t.seq from turns t join sessions s on s.id = t.session_id
+where t.id = @id and s.agent_id = @agent_id;
+
 -- name: HistoryWindow :one
 -- Only the page walk inspects body sizes. Counting matches and looking for
 -- another page need just the status, time and sequence of each turn.
@@ -980,6 +984,7 @@ with recursive candidates as not materialized (
       and (p.n = 0 or p.used + size.bytes <= @budget::bigint)
 )
 select array(select id from page where n > 0 order by seq desc)::uuid[] as ids,
+       (select max(used) from page)::bigint as bytes,
        case when not @totals::boolean then 0
             when sqlc.narg(states)::text[] is null and sqlc.narg(since)::timestamptz is null
                  then coalesce((select max(latest.seq) from turns latest where latest.session_id = @session_id), 0)

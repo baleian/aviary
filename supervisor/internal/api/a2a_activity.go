@@ -33,7 +33,7 @@ func tellsActivity(ctx context.Context) bool {
 	return found && extensions.Requested(&activitySupport)
 }
 
-// turnRecord is the record of a turn: how it runs, and its items. Until the
+// turnRecord describes a turn apart from its output items. Until the
 // turn ends, Approvals holds its approval requests that wait for an answer,
 // and Surfaces the surfaces on which calls wait: the task's status asks for
 // the oldest of them.
@@ -56,7 +56,6 @@ type turnRecord struct {
 	// ended cancelled at someone's request.
 	CancelledBy *sender           `json:"cancelled_by,omitempty"`
 	Incomplete  bool              `json:"incomplete,omitempty"`
-	Items       []json.RawMessage `json:"items,omitempty"`
 	Approvals   []json.RawMessage `json:"approvals,omitempty"`
 	Surfaces    []string          `json:"surfaces,omitempty"`
 }
@@ -84,9 +83,6 @@ func recorded(turn store.Turn, names named, items []json.RawMessage, waiting []t
 	if turn.State == store.TurnCancelled && !turn.CancelledBy.IsZero() {
 		shown.CancelledBy = &sender{Issuer: turn.CancelledBy.Issuer, Subject: turn.CancelledBy.Subject, Name: names.canceller}
 	}
-	if withItems {
-		shown.Items = items
-	}
 	if canAnswer(turn) {
 		for _, request := range waiting {
 			if request.Surface != "" {
@@ -104,6 +100,17 @@ func recorded(turn store.Turn, names named, items []json.RawMessage, waiting []t
 	var plain map[string]any
 	if err := json.Unmarshal(encoded, &plain); err != nil {
 		return nil, err
+	}
+	// Items already have their wire representation. Decode them directly
+	// instead of building a second JSON document with all the bodies.
+	if withItems && len(items) != 0 {
+		output := make([]any, len(items))
+		for i, item := range items {
+			if err := json.Unmarshal(item, &output[i]); err != nil {
+				return nil, err
+			}
+		}
+		plain["items"] = output
 	}
 	return map[string]any{activityExtension: plain}, nil
 }
