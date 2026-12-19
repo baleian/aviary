@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -445,6 +446,9 @@ func (a *api) endSession(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	session, err = a.driver.EndSession(r.Context(), session.ID)
+	if errors.Is(err, sandbox.ErrOperating) {
+		return errSandboxBusy
+	}
 	if err != nil {
 		return err
 	}
@@ -588,6 +592,8 @@ func (a *api) sessionEvents(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	ctx, stop := a.untilStopping(r.Context())
+	var reader sync.WaitGroup
+	defer reader.Wait()
 	defer stop()
 	agent, err := a.store.Agent(ctx, session.AgentID)
 	if err != nil {
@@ -641,7 +647,7 @@ func (a *api) sessionEvents(w http.ResponseWriter, r *http.Request) error {
 		}
 	}
 	logged := make(chan []events.Event)
-	go func() {
+	reader.Go(func() {
 		defer close(logged)
 		for from := after; ; {
 			batch, err := a.events.ReadSession(ctx, session.ID, from, keepalive)
@@ -661,7 +667,7 @@ func (a *api) sessionEvents(w http.ResponseWriter, r *http.Request) error {
 				return
 			}
 		}
-	}()
+	})
 	ends := time.NewTimer(lifeOfAStream())
 	defer ends.Stop()
 	idle := time.NewTicker(keepalive)

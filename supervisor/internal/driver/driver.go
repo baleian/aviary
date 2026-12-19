@@ -143,7 +143,7 @@ type Driver struct {
 
 	mu        sync.Mutex
 	following map[uuid.UUID]*follower
-	followers sync.WaitGroup
+	inflight  sync.WaitGroup
 	nextProbe time.Time
 	// sandboxTold is how this Supervisor told that the sandbox of each turn
 	// is readied, for the turns that are queued or that it follows.
@@ -321,11 +321,19 @@ func (d *Driver) discard(ctx context.Context, session store.Session, keep bool) 
 			return fmt.Errorf("keep the snapshot of session %s: %w", session.ID, err)
 		}
 	}
-	if err := d.sandboxes.Delete(ctx, session.Sandbox, session.SandboxUID); err != nil {
-		return fmt.Errorf("delete sandbox of session %s: %w", session.ID, err)
+	// An idle suspension can still be finishing when the session ends.
+	return d.patiently(ctx, func() error {
+		_, err := d.deleteSandbox(ctx, session.ID, session.Sandbox, session.SandboxUID)
+		return err
+	})
+}
+
+// Keep the session's reference for retries until the observed UID is gone.
+func (d *Driver) deleteSandbox(ctx context.Context, sessionID uuid.UUID, name, uid string) (bool, error) {
+	if err := d.sandboxes.Delete(ctx, name, uid); err != nil {
+		return false, fmt.Errorf("delete sandbox of session %s: %w", sessionID, err)
 	}
-	_, err := d.store.ClearSandbox(ctx, session.ID, session.Sandbox, session.SandboxUID)
-	return err
+	return d.store.ClearSandbox(ctx, sessionID, name, uid)
 }
 
 // Run dispatches queued turns and follows them until ctx is done, including
@@ -352,7 +360,8 @@ func (d *Driver) Run(ctx context.Context) {
 	loops.Go(func() { every(ctx, d.config.Sweep, d.sweep) })
 	every(ctx, d.config.Sweep, d.renew)
 	loops.Wait()
-	d.followers.Wait()
+	// Only dispatch and sweep start followers or background resumes.
+	d.inflight.Wait()
 }
 
 // A slow pass may miss ticks, but never overlaps the next pass.

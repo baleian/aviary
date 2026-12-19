@@ -284,7 +284,6 @@ func (w *watching) endAll() {
 // tellChanges tells the changes that the store tells, in this Supervisor or
 // another, to the streams that watch them, until ctx is done.
 func (a *api) tellChanges(ctx context.Context) {
-	go a.store.WatchChanges(ctx, a.watching.note, a.watching.listening)
 	for {
 		select {
 		case <-a.watching.wake:
@@ -301,6 +300,9 @@ func (a *api) tellChanges(ctx context.Context) {
 			a.watching.endAll()
 		}
 		for c, space := range changed {
+			if ctx.Err() != nil {
+				return
+			}
 			// A client sees a change that is not told when its stream ends
 			// and it reads anew.
 			if err := a.tellChange(ctx, c, space); err != nil && ctx.Err() == nil {
@@ -312,11 +314,11 @@ func (a *api) tellChanges(ctx context.Context) {
 
 // spaceDeclared notes that the declaration of the named space came, changed
 // or went: the roles in it, and its secret store.
-func (a *api) spaceDeclared(name string) {
-	if !a.watching.watched() {
+func (a *api) spaceDeclared(ctx context.Context, name string) {
+	if ctx.Err() != nil || !a.watching.watched() {
 		return
 	}
-	space, err := a.store.SpaceNamed(context.Background(), name)
+	space, err := a.store.SpaceNamed(ctx, name)
 	if err != nil {
 		// A space that the store does not have yet is told as it is made.
 		return

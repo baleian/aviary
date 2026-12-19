@@ -48,68 +48,72 @@ func (d *Driver) Fork(ctx context.Context, id uuid.UUID, owner store.Person, tit
 	if fork.ID, err = uuid.NewV7(); err != nil {
 		return store.Session{}, err
 	}
-	// What a fork that fails has made goes, even if the request is cancelled.
-	undo := context.WithoutCancel(ctx)
 	tag, made, err := d.snapshotOf(ctx, session, fork.ID)
 	if err != nil {
 		return store.Session{}, err
 	}
+	left := store.ForkCleanup{SessionID: fork.ID, SpaceID: agent.Space}
 	if made {
-		defer func() {
-			if err := d.sandboxes.DeleteTag(undo, tag); err != nil {
-				slog.ErrorContext(ctx, "delete the tag of a fork", "session", fork.ID, "tag", tag, "error", err)
-			}
-		}()
+		left.Tag = tag
 	}
+	defer func() { d.cleanFork(ctx, id, left) }()
+
 	request := sandbox.Request{Session: fork.ID, Atespace: sandbox.AtespaceOf(tag), Harness: agent.Harness}
 	fork.Sandbox = sandbox.ID(request.Atespace, fork.ID)
-	var copied []string
-	fail := func(err error) (store.Session, error) {
-		if err := d.sandboxes.Delete(undo, fork.Sandbox, fork.SandboxUID); err != nil {
-			slog.ErrorContext(ctx, "delete the sandbox of a fork that failed", "session", fork.ID, "error", err)
-		}
-		for _, key := range copied {
-			if err := d.config.Objects.Delete(undo, key); err != nil {
-				slog.ErrorContext(ctx, "delete a file of a fork that failed", "session", fork.ID, "key", key, "error", err)
-			}
-		}
-		return store.Session{}, err
-	}
 	fork.SandboxUID, err = d.sandboxes.CreateFrom(ctx, request, tag)
 	if fork.SandboxUID == "" {
 		return store.Session{}, fmt.Errorf("create fork sandbox: %w", err)
 	}
+	left.Sandbox, left.SandboxUID = fork.Sandbox, fork.SandboxUID
 	if err != nil {
-		return fail(err)
+		return store.Session{}, err
 	}
 	// Put to sleep once, the new sandbox has a snapshot of its own, and no
 	// longer needs the tag.
 	if err := d.rest(ctx, id, fork); err != nil {
-		return fail(err)
+		return store.Session{}, err
 	}
 	files, err := d.store.SessionFiles(ctx, id)
 	if err != nil {
-		return fail(err)
+		return store.Session{}, err
 	}
 	for _, file := range files {
 		to, err := uuid.NewV7()
 		if err != nil {
-			return fail(err)
+			return store.Session{}, err
 		}
+		// A lost copy reply can still leave the object at its new key.
+		left.Files = append(left.Files, store.SessionFile{ID: to, SpaceID: file.SpaceID})
 		key := fileKey(file.SpaceID, to)
 		// A file whose bytes are gone stays so in the fork.
 		if err := d.config.Objects.Copy(ctx, fileKey(file.SpaceID, file.ID), key); err != nil && !errors.Is(err, objects.ErrNotFound) {
-			return fail(err)
+			return store.Session{}, err
 		}
 		fork.Files[file.ID] = to
-		copied = append(copied, key)
 	}
 	forked, err := d.store.ForkSession(ctx, id, fork)
 	if err != nil {
-		return fail(err)
+		return store.Session{}, err
 	}
+	left.Sandbox, left.SandboxUID, left.Files = "", "", nil
 	slog.InfoContext(ctx, "session forked", "session", forked.ID, "from", id, "sandbox", fork.Sandbox)
 	return forked, nil
+}
+
+// Record the whole cleanup before the first external delete. The immediate
+// attempt gets one budget regardless of the number of copied files.
+func (d *Driver) cleanFork(ctx context.Context, source uuid.UUID, left store.ForkCleanup) {
+	if left.SandboxUID == "" && left.Tag == "" {
+		return
+	}
+	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), storeTimeout)
+	defer cancel()
+	batch, err := d.store.QueueForkCleanup(cleanup, source, left, storeTimeout)
+	if err != nil {
+		slog.ErrorContext(ctx, "queue fork cleanup", "session", left.SessionID, "sandbox", left.Sandbox, "tag", left.Tag, "error", err)
+		return
+	}
+	d.removeResources(cleanup, batch)
 }
 
 // snapshotOf returns the tag of the snapshot from which to fork the session,

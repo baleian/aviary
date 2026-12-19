@@ -276,6 +276,43 @@ func (s *Store) DeleteSession(ctx context.Context, id uuid.UUID) error {
 // SessionCleanup identifies a file or the sandbox and snapshot to remove.
 type SessionCleanup = db.SessionCleanup
 
+// ForkCleanup lists only resources created by a fork. Tag is temporary
+// even when the new session was committed.
+type ForkCleanup struct {
+	SessionID, SpaceID       uuid.UUID
+	Tag, Sandbox, SandboxUID string
+	Files                    []SessionFile
+}
+
+// QueueForkCleanup returns the first attempt at removing the resources.
+// A lost COMMIT reply can make a successful fork look like a failure.
+func (s *Store) QueueForkCleanup(ctx context.Context, source uuid.UUID, left ForkCleanup, retry time.Duration) ([]SessionCleanup, error) {
+	params := db.QueueForkCleanupParams{
+		SessionID: left.SessionID, SpaceID: left.SpaceID, Tag: left.Tag, Seconds: retry.Seconds(),
+	}
+	if left.SandboxUID != "" {
+		// ForkSession holds the source lock through COMMIT. Wait for that
+		// transaction to end, then read the child with a fresh snapshot.
+		// Only the original attempt can create this child ID.
+		if _, err := s.queries.LockSession(ctx, source); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return nil, err
+		}
+		if _, err := s.Session(ctx, left.SessionID); errors.Is(err, ErrNotFound) {
+			params.Sandbox, params.Uid = left.Sandbox, left.SandboxUID
+			for _, file := range left.Files {
+				params.Spaces = append(params.Spaces, file.SpaceID)
+				params.Files = append(params.Files, file.ID)
+			}
+		} else if err != nil {
+			return nil, err
+		}
+	}
+	if params.Uid == "" && params.Tag == "" {
+		return nil, nil
+	}
+	return s.queries.QueueForkCleanup(ctx, params)
+}
+
 // ClaimSessionCleanup takes up to limit deletions for one session, or for
 // any session if id is nil. Unfinished work becomes available again after retry.
 func (s *Store) ClaimSessionCleanup(ctx context.Context, id *uuid.UUID, limit int, retry time.Duration) ([]SessionCleanup, error) {

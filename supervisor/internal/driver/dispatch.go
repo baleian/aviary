@@ -19,7 +19,7 @@ import (
 func (d *Driver) dispatching(ctx context.Context) {
 	ticker := time.NewTicker(recheck)
 	defer ticker.Stop()
-	for {
+	for ctx.Err() == nil {
 		d.dispatch(ctx)
 		select {
 		case <-d.wake:
@@ -45,6 +45,9 @@ func (d *Driver) dispatch(ctx context.Context) {
 	d.forgetSandboxTold(next)
 	full := false
 	for _, turn := range next {
+		if ctx.Err() != nil {
+			return
+		}
 		if turn.SandboxState != store.SandboxAwake {
 			if full = full || !d.place(ctx, turn); full {
 				continue
@@ -148,13 +151,13 @@ func (d *Driver) wakeUp(ctx context.Context, sessionID uuid.UUID, id, uid string
 		return err
 	}
 	woken := make(chan error, 1)
-	go func() {
+	d.inflight.Go(func() {
 		seen, err := d.sandboxes.Resume(ctx, id)
 		if err == nil {
 			err = d.recordSandbox(ctx, sessionID, uid, seen)
 		}
 		woken <- err
-	}()
+	})
 	deadline := time.NewTimer(placing)
 	defer deadline.Stop()
 	look := time.NewTicker(booking)

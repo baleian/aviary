@@ -4364,6 +4364,67 @@ func (q *Queries) QuarantineTurn(ctx context.Context, arg QuarantineTurnParams) 
 	return result.RowsAffected(), nil
 }
 
+const queueForkCleanup = `-- name: QueueForkCleanup :many
+insert into session_cleanup (session_id, space_id, sandbox, sandbox_uid, snapshot, file_id, retry_at)
+select $1::uuid, $2::uuid, nullif($3::text, ''), nullif($4::text, ''),
+       nullif($5::text, ''), null::uuid, now() + make_interval(secs => $6::float8)
+union all
+select $1::uuid, unnest($7::uuid[]), null, null, null, unnest($8::uuid[]),
+       now() + make_interval(secs => $6::float8)
+returning id, session_id, space_id, file_id, sandbox, snapshot, retry_at, sandbox_uid
+`
+
+type QueueForkCleanupParams struct {
+	SessionID uuid.UUID
+	SpaceID   uuid.UUID
+	Sandbox   string
+	Uid       string
+	Tag       string
+	Seconds   float64
+	Spaces    []uuid.UUID
+	Files     []uuid.UUID
+}
+
+// Reserve the first attempt for the caller. Only a temporary tag remains
+// after a successful fork.
+func (q *Queries) QueueForkCleanup(ctx context.Context, arg QueueForkCleanupParams) ([]SessionCleanup, error) {
+	rows, err := q.db.Query(ctx, queueForkCleanup,
+		arg.SessionID,
+		arg.SpaceID,
+		arg.Sandbox,
+		arg.Uid,
+		arg.Tag,
+		arg.Seconds,
+		arg.Spaces,
+		arg.Files,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []SessionCleanup
+	for rows.Next() {
+		var i SessionCleanup
+		if err := rows.Scan(
+			&i.ID,
+			&i.SessionID,
+			&i.SpaceID,
+			&i.FileID,
+			&i.Sandbox,
+			&i.Snapshot,
+			&i.RetryAt,
+			&i.SandboxUid,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const recentSessions = `-- name: RecentSessions :many
 select recent.id, recent.agent_id, recent.title, recent.active_at,
        (case when recent.ended_at is not null then 'ended' else coalesce(st.status, 'unknown') end)::text as status,

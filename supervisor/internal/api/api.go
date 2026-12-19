@@ -17,6 +17,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -94,19 +95,22 @@ var (
 	errChanged     = refusal(http.StatusPreconditionFailed, "changed", "it changed since you read it: read it again")
 )
 
-// New returns the API handler. Its event streams end when ctx is done, if
-// not before. address is where clients reach the API, such as
+// New returns the API handler and a function that waits for its change
+// watchers to stop. The watchers and event streams stop when ctx is done.
+// address is where clients reach the API, such as
 // https://aviary.example.com, or empty: the API then names the address at
 // which each request reached it. callers says how the API knows who calls
 // it, secrets what it keeps secrets with, and reach sends the Supervisor's
 // own requests to the model providers and the MCP servers.
 func New(ctx context.Context, st *store.Store, ev *events.Streams, dr *driver.Driver, address string, callers Callers, secrets Secrets,
-	reach *http.Client) http.Handler {
+	reach *http.Client) (http.Handler, func()) {
 	a := &api{store: st, events: ev, driver: dr, address: address, callers: callers, secrets: secrets, reach: reach, closing: ctx.Done(),
 		watching: newWatching()}
-	go a.tellChanges(ctx)
+	var changes sync.WaitGroup
+	changes.Go(func() { st.WatchChanges(ctx, a.watching.note, a.watching.listening) })
+	changes.Go(func() { a.tellChanges(ctx) })
 	if callers.Spaces != nil {
-		callers.Spaces.Watch(a.spaceDeclared)
+		callers.Spaces.Watch(func(name string) { a.spaceDeclared(ctx, name) })
 	}
 	mux := http.NewServeMux()
 	mux.Handle("GET /healthz", handler(func(w http.ResponseWriter, _ *http.Request) error {
@@ -161,7 +165,7 @@ func New(ctx context.Context, st *store.Store, ev *events.Streams, dr *driver.Dr
 	mux.Handle("DELETE /v1/sessions/{session}", handler(a.endSession))
 	mux.Handle("DELETE /v1/sessions/{session}/record", handler(a.deleteSession))
 	a.serveAgents(mux)
-	return a.logged(a.identify(a.addressed(mux)))
+	return a.logged(a.identify(a.addressed(mux))), changes.Wait
 }
 
 func (a *api) listHarnesses(w http.ResponseWriter, _ *http.Request) error {

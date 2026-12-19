@@ -146,9 +146,9 @@ func (d *Driver) hold(ctx context.Context, sessionID uuid.UUID, uid string) (fun
 		return nil, err
 	}
 	// Once acquired, keep the use alive until the caller closes the workspace.
-	renew := context.WithoutCancel(ctx)
-	done := make(chan struct{})
-	go func() {
+	renew, stop := context.WithCancel(context.WithoutCancel(ctx))
+	var renewal sync.WaitGroup
+	renewal.Go(func() {
 		again := time.NewTicker(d.config.Sweep)
 		defer again.Stop()
 		for {
@@ -158,16 +158,18 @@ func (d *Driver) hold(ctx context.Context, sessionID uuid.UUID, uid string) (fun
 				err := use(write)
 				cancel()
 				if err != nil {
-					if errors.Is(err, sandbox.ErrOperating) {
+					if renew.Err() != nil || errors.Is(err, sandbox.ErrOperating) {
 						return
 					}
 					slog.ErrorContext(renew, "renew workspace use", "session", sessionID, "error", err)
 				}
-			case <-done:
+			case <-renew.Done():
 				return
 			}
 		}
-	}()
-	var once sync.Once
-	return func() { once.Do(func() { close(done) }) }, nil
+	})
+	return func() {
+		stop()
+		renewal.Wait()
+	}, nil
 }

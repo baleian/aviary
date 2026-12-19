@@ -1,6 +1,7 @@
 package store_test
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"math"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"aviary/supervisor/internal/store"
 	"aviary/supervisor/internal/store/storetest"
@@ -520,6 +522,49 @@ func TestForkRewritesOnlyAttachmentURLs(t *testing.T) {
 		if got, err := st.TurnMessage(ctx, id); err != nil || !sameJSON(got, want) {
 			t.Errorf("message of turn %s = %s, %v, want %s", id, got, err, want)
 		}
+	}
+}
+
+func TestForkCleanupAfterLostCommitReply(t *testing.T) {
+	t.Parallel()
+	st := open(t)
+	source := st.session()
+	left := store.ForkCleanup{
+		SessionID: uuid.New(), SpaceID: uuid.New(), Tag: "fork-temp",
+		Sandbox: "child", SandboxUID: uuid.NewString(),
+		Files: []store.SessionFile{{ID: uuid.New(), SpaceID: uuid.New()}},
+	}
+	// The client lost the connection. PostgreSQL still holds the source
+	// lock and has yet to make the new session visible.
+	conn, err := pgx.Connect(ctx, st.database)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close(ctx)
+	tx, err := conn.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, "select id from sessions where id = $1 for update", source); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, `insert into sessions (id, agent_id, forked_from, sandbox, sandbox_uid, sandbox_state)
+		select $1, agent_id, id, $2, $3, 'asleep' from sessions where id = $4`,
+		left.SessionID, left.Sandbox, left.SandboxUID, source); err != nil {
+		t.Fatal(err)
+	}
+	short, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
+	defer cancel()
+	if batch, err := st.QueueForkCleanup(short, source, left, time.Minute); !errors.Is(err, context.DeadlineExceeded) || len(batch) != 0 {
+		t.Fatalf("cleanup while commit is pending: %v, %v", batch, err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	batch, err := st.QueueForkCleanup(ctx, source, left, time.Minute)
+	if err != nil || len(batch) != 1 || batch[0].Sandbox != nil || batch[0].Snapshot == nil || *batch[0].Snapshot != left.Tag {
+		t.Fatalf("expected only the temporary tag after commit: %v, %v", batch, err)
 	}
 }
 

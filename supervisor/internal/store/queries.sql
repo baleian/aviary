@@ -528,6 +528,17 @@ select removed.id, agents.space_id, removed.sandbox, removed.sandbox_uid, remove
 from removed join agents on agents.id = removed.agent_id
 where removed.sandbox is not null or removed.snapshot is not null;
 
+-- name: QueueForkCleanup :many
+-- Reserve the first attempt for the caller. Only a temporary tag remains
+-- after a successful fork.
+insert into session_cleanup (session_id, space_id, sandbox, sandbox_uid, snapshot, file_id, retry_at)
+select @session_id::uuid, @space_id::uuid, nullif(@sandbox::text, ''), nullif(@uid::text, ''),
+       nullif(@tag::text, ''), null::uuid, now() + make_interval(secs => @seconds::float8)
+union all
+select @session_id::uuid, unnest(@spaces::uuid[]), null, null, null, unnest(@files::uuid[]),
+       now() + make_interval(secs => @seconds::float8)
+returning *;
+
 -- name: ClaimSessionCleanup :many
 -- A Supervisor that stops after claiming a batch leaves it due again.
 with batch as (

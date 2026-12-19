@@ -67,7 +67,7 @@ func (d *Driver) follow(ctx context.Context, turnID uuid.UUID) {
 	f.expires = until
 	f.timer = time.AfterFunc(time.Until(until), func() { d.expireLease(f) })
 	d.mu.Unlock()
-	d.followers.Go(func() {
+	d.inflight.Go(func() {
 		defer d.release(ctx, f)
 		defer cancel()
 		d.run(following, f)

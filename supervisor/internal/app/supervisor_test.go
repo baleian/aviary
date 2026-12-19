@@ -140,17 +140,21 @@ type supervisor struct {
 	stop func()
 }
 
-// supervisor starts a Supervisor of the installation.
-func (i *installation) supervisor() *supervisor {
+func (i *installation) listen() ports {
 	i.t.Helper()
 	listen := func() net.Listener {
 		listener, err := net.Listen("tcp", "127.0.0.1:0")
 		if err != nil {
 			i.t.Fatal(err)
 		}
+		i.t.Cleanup(func() { listener.Close() })
 		return listener
 	}
-	on := ports{api: listen(), gateway: listen(), metrics: listen()}
+	return ports{api: listen(), gateway: listen(), metrics: listen()}
+}
+
+func (i *installation) start(on ports, service sandboxes) (*supervisor, context.CancelFunc, <-chan error) {
+	i.t.Helper()
 	connection, err := grpc.NewClient(on.gateway.Addr().String(), grpc.WithTransportCredentials(insecure.NewCredentials()))
 	if err != nil {
 		i.t.Fatal(err)
@@ -178,8 +182,17 @@ func (i *installation) supervisor() *supervisor {
 		// The tests' model providers are on the loopback address, which the
 		// installation's client refuses.
 		reach := outbound.Through("", http.DefaultTransport)
-		stopped <- serveOn(ctx, on, i.store, ev, i.service, i.config, i.address, nil, callers, i.declared, i.keys, space, reach)
+		stopped <- runServer(ctx, handover, func(ctx context.Context, stop context.CancelCauseFunc) error {
+			return serveOn(ctx, stop, on, i.store, ev, service, i.config, i.address, nil, callers, i.declared, i.keys, space, reach)
+		})
 	}()
+	return s, stop, stopped
+}
+
+// supervisor starts a Supervisor of the installation.
+func (i *installation) supervisor() *supervisor {
+	i.t.Helper()
+	s, stop, stopped := i.start(i.listen(), i.service)
 	s.stop = sync.OnceFunc(func() {
 		stop()
 		select {

@@ -58,8 +58,7 @@ type made struct {
 	created    time.Time
 	// woken counts the resumes, and durable the durable suspensions.
 	woken, durable int
-	// operating is the number of resumes that find another operation in
-	// progress.
+	// operating counts operations that will find the sandbox busy.
 	operating int
 	runner    *runnertest.Runner
 	// from is the tag that the sandbox was created from, if any.
@@ -208,9 +207,8 @@ func (s *Service) Resume(_ context.Context, name string) (sandbox.Sandbox, error
 	return s.seen(name, m), nil
 }
 
-// Operate makes the next attempts calls to Resume that would wake the sandbox,
-// and to Suspend, return sandbox.ErrOperating, as while another operation on
-// it is in progress.
+// Operate makes the next attempts to wake, suspend or delete the sandbox
+// return sandbox.ErrOperating.
 func (s *Service) Operate(name string, attempts int) {
 	s.change(name, func(m *made) { m.operating = attempts })
 }
@@ -298,6 +296,10 @@ func (s *Service) Delete(_ context.Context, name, uid string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if m := s.sandboxes[name]; m != nil && (uid == "" || uid == m.uid) {
+		if m.operating > 0 && uid != "" {
+			m.operating--
+			return sandbox.ErrOperating
+		}
 		m.runner.Gone()
 		delete(s.sandboxes, name)
 		delete(s.draining, name)

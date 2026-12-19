@@ -55,16 +55,16 @@ func (d *Driver) removeResources(ctx context.Context, batch []store.SessionClean
 		err := d.removeResource(request, item)
 		cancel()
 		if err != nil {
-			slog.ErrorContext(ctx, "clean up a deleted session", "session", item.SessionID, "item", item.ID, "error", err)
+			slog.ErrorContext(ctx, "clean up session resource", "session", item.SessionID, "item", item.ID, "error", err)
 			continue
 		}
 		done = append(done, item.ID)
 	}
-	if len(done) > 0 {
-		ack, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	if len(done) > 0 && ctx.Err() == nil {
+		ack, cancel := context.WithTimeout(ctx, storeTimeout)
 		defer cancel()
 		if err := d.store.FinishSessionCleanup(ack, done); err != nil {
-			slog.ErrorContext(ctx, "acknowledge cleanup of deleted sessions", "error", err)
+			slog.ErrorContext(ctx, "acknowledge session cleanup", "error", err)
 		}
 	}
 }

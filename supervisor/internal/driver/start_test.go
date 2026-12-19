@@ -22,6 +22,30 @@ import (
 	"aviary/supervisor/internal/store/storetest"
 )
 
+func TestLostSandboxStaysAttachedUntilDeleted(t *testing.T) {
+	t.Parallel()
+	i, d, session := runningSandbox(t)
+	turn := i.send(d, &session, "start again")
+	if taken, err := i.store.DispatchTurn(ctx, turn.ID); err != nil || !taken {
+		t.Fatalf("dispatch = %t, %v", taken, err)
+	}
+	r := i.claim(d, turn.ID)
+	i.service.Terminate(session.Sandbox)
+	i.service.Operate(session.Sandbox, 1)
+	if _, err := d.attempt(ctx, r); !errors.Is(err, sandbox.ErrOperating) {
+		t.Fatalf("busy delete = %v", err)
+	}
+	if r.turn.SandboxUID != session.SandboxUID || i.sessionOf(session.ID).SandboxUID != session.SandboxUID {
+		t.Fatal("forgot a sandbox before confirming its deletion")
+	}
+	if _, err := d.attempt(ctx, r); err == nil || errors.Is(err, sandbox.ErrOperating) {
+		t.Fatalf("expected to retry with a new sandbox, got %v", err)
+	}
+	if r.turn.Sandbox != "" || i.sessionOf(session.ID).Sandbox != "" || i.service.UID(session.Sandbox) != "" {
+		t.Fatal("the lost sandbox survived the retry")
+	}
+}
+
 func TestLeaseLostDuringPreparation(t *testing.T) {
 	i := install(t, func(c *Config) { c.Sweep = time.Minute })
 	first := i.driverWithLog(i.log)

@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -51,7 +52,7 @@ var (
 	errNoRoom = refusal(http.StatusServiceUnavailable, "no_room",
 		"no worker has room for the session's sandbox; retry later")
 	errSandboxBusy = refusal(http.StatusServiceUnavailable, "sandbox_busy",
-		"the session's sandbox cannot wake up now; retry later")
+		"the session's sandbox is busy, retry later")
 )
 
 // exec runs a command in the session's sandbox, as the query's command, tty
@@ -181,6 +182,8 @@ func logRequest(ctx context.Context, whose []any, data []byte) {
 // runner's records of the command's requests to record. It closes both if
 // no message passes for idle, unless idle is zero, and when ctx is done.
 func relay(ctx context.Context, client, runner *websocket.Conn, idle time.Duration, record func([]byte)) relayed {
+	var workers sync.WaitGroup
+	defer workers.Wait()
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	var sent, received, last atomic.Int64
@@ -212,14 +215,18 @@ func relay(ctx context.Context, client, runner *websocket.Conn, idle time.Durati
 			}
 		}
 	}
-	go pass(client, runner, &sent, func() string { return "the client closed the connection" })
-	go pass(runner, client, &received, func() string {
-		if told.Load() {
-			return "the command ended"
-		}
-		return execLost
+	workers.Go(func() {
+		pass(client, runner, &sent, func() string { return "the client closed the connection" })
 	})
-	go func() {
+	workers.Go(func() {
+		pass(runner, client, &received, func() string {
+			if told.Load() {
+				return "the command ended"
+			}
+			return execLost
+		})
+	})
+	workers.Go(func() {
 		pinged := time.NewTicker(execPing)
 		defer pinged.Stop()
 		for {
@@ -237,7 +244,7 @@ func relay(ctx context.Context, client, runner *websocket.Conn, idle time.Durati
 				return
 			}
 		}
-	}()
+	})
 
 	look := time.NewTicker(time.Second)
 	defer look.Stop()

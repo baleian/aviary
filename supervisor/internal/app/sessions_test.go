@@ -590,6 +590,33 @@ func TestTurnsTellWhatTheAgentForgot(t *testing.T) {
 	})
 }
 
+func TestEndSessionWithBusySandbox(t *testing.T) {
+	t.Parallel()
+	s := install(t).supervisor()
+	remote := s.remote(s.agent(), a2a.TransportProtocolHTTPJSON)
+	sent := tell(t, remote, saying("", "hello"))
+	given := s.service.TurnWith(t, string(sent.ID))
+	given.Tell("started", started)
+	given.Tell("finished", finished)
+	eventually(t, "the task completes", func() bool { return task(t, remote, sent.ID).Status.State == a2a.TaskStateCompleted })
+
+	path := "/v1/sessions/" + sent.ContextID
+	s.service.Operate(given.Sandbox, 1000)
+	if code := s.refused(http.StatusServiceUnavailable, "DELETE", path, ""); code != "sandbox_busy" {
+		t.Fatalf("code = %s", code)
+	}
+	var pending v1.Session
+	s.request("GET", path, "", &pending)
+	if pending.EndedAt == nil || pending.Sandbox == "" || s.service.UID(given.Sandbox) == "" {
+		t.Fatalf("ended session lost its pending deletion: %+v", pending)
+	}
+	s.service.Operate(given.Sandbox, 1)
+	var ended v1.Session
+	if status := s.request("DELETE", path, "", &ended); status != http.StatusOK || ended.Sandbox != "" || s.service.UID(given.Sandbox) != "" {
+		t.Fatalf("retry = %d, %+v", status, ended)
+	}
+}
+
 // A session with a turn that runs is not ended.
 func TestABusySessionDoesNotEnd(t *testing.T) {
 	t.Parallel()

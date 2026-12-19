@@ -63,7 +63,7 @@ func (s *Store) watch(ctx context.Context, changed func(Change), listening func(
 	// The connection waits for notices for as long as it lasts, so it leaves
 	// the pool.
 	conn := acquired.Hijack()
-	defer conn.Close(context.WithoutCancel(ctx))
+	defer conn.Close(ctx)
 	if _, err := conn.Exec(ctx, "listen "+changesChannel); err != nil {
 		return err
 	}

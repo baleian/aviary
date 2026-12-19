@@ -83,7 +83,13 @@ func (d *Driver) attempt(ctx context.Context, r *run) (*attachment, error) {
 		if err != nil {
 			return nil, fmt.Errorf("check session retention: %w", err)
 		}
-		d.forget(ctx, turn.SessionID, id, r.turn.SandboxUID)
+		cleared, err := d.deleteSandbox(ctx, turn.SessionID, id, r.turn.SandboxUID)
+		if err != nil {
+			return nil, err
+		}
+		if !cleared {
+			return nil, store.ErrChanged
+		}
 		r.turn.Sandbox, r.turn.SandboxUID = "", ""
 		if expired {
 			r.giveUp(store.Failure{
@@ -238,14 +244,4 @@ func (d *Driver) create(ctx context.Context, sessionID uuid.UUID, atespace, harn
 	}
 	slog.InfoContext(ctx, "sandbox created", "session", sessionID, "sandbox", name)
 	return name, seen.UID, nil
-}
-
-// forget detaches only the actor that was observed lost.
-func (d *Driver) forget(ctx context.Context, sessionID uuid.UUID, id, uid string) {
-	if err := d.sandboxes.Delete(ctx, id, uid); err != nil {
-		slog.ErrorContext(ctx, "delete sandbox", "session", sessionID, "sandbox", id, "error", err)
-	}
-	if _, err := d.store.ClearSandbox(ctx, sessionID, id, uid); err != nil {
-		slog.ErrorContext(ctx, "clear session sandbox", "session", sessionID, "sandbox", id, "error", err)
-	}
 }

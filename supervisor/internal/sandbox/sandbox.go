@@ -65,8 +65,7 @@ var (
 	// ErrCrashed is returned when waking a sandbox that has crashed. It runs
 	// again once it is reverted to its last snapshot.
 	ErrCrashed = errors.New("the sandbox has crashed")
-	// ErrOperating is returned when waking a sandbox is aborted, as when
-	// another operation on it is in progress, such as putting it to sleep.
+	// ErrOperating means a conflicting sandbox operation can be retried.
 	ErrOperating = errors.New("another operation on the sandbox is in progress")
 	// ErrNotEmpty means that an atespace still holds sandboxes.
 	ErrNotEmpty = errors.New("the atespace still holds sandboxes")
@@ -634,11 +633,10 @@ func (c *Client) Revert(ctx context.Context, name string) (Sandbox, error) {
 	return c.seen(response.GetActor()), nil
 }
 
-// Delete deletes the sandbox and its snapshot. It is not an error if there is
-// no sandbox to delete. With a uid, it deletes only the sandbox with that UID,
-// so a newer one with the same name stays, and it does nothing while another
-// operation on the sandbox is in progress. Without one, it waits a while for
-// such an operation, since Substrate runs one at a time on a sandbox.
+// Delete deletes the sandbox and its snapshot. With a UID it succeeds once
+// that incarnation is gone, leaving any replacement alone. On conflict it
+// returns ErrOperating for the caller to retry. Without a UID it waits for
+// other operations for up to busyWait.
 func (c *Client) Delete(ctx context.Context, name, uid string) error {
 	deadline := time.Now().Add(busyWait)
 	for {
@@ -647,7 +645,19 @@ func (c *Client) Delete(ctx context.Context, name, uid string) error {
 		case code == codes.OK || code == codes.NotFound:
 			return nil
 		case code == codes.Aborted && uid != "":
-			return nil
+			// Substrate takes the operation lease before checking the UID.
+			// Either conflict can return Aborted.
+			seen, err := c.Sandbox(ctx, name)
+			switch {
+			case errors.Is(err, ErrNotFound):
+				return nil
+			case err != nil:
+				return err
+			case seen.UID != "" && seen.UID != uid:
+				return nil
+			default:
+				return fmt.Errorf("delete sandbox %s: %w", name, ErrOperating)
+			}
 		case code != codes.Aborted || time.Now().After(deadline):
 			return found(name, err)
 		}

@@ -37,7 +37,8 @@ type control struct {
 	resume error
 	// busy is the number of deletions that find another operation on their
 	// actor in progress.
-	busy int
+	busy   int
+	getErr error
 	// workers are the workers and the actors that each hosts.
 	workers map[string][]*ateapi.ObjectRef
 	// draining are the workers that are going away.
@@ -144,6 +145,9 @@ func (c *control) CreateActor(_ context.Context, request *ateapi.CreateActorRequ
 func (c *control) GetActor(_ context.Context, request *ateapi.GetActorRequest) (*ateapi.Actor, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if c.getErr != nil {
+		return nil, c.getErr
+	}
 	if actor := c.actors[request.GetActor().GetName()]; actor != nil {
 		return actor, nil
 	}
@@ -566,6 +570,38 @@ func TestSandboxesAndDelete(t *testing.T) {
 	}
 	if err := c.Delete(ctx, name, ""); err != nil {
 		t.Errorf("Delete of no sandbox = %v", err)
+	}
+}
+
+func TestDeleteByUIDWhileBusy(t *testing.T) {
+	c, api := served(t)
+	ctx := t.Context()
+	session := uuid.New()
+	name := Name(session)
+	if err := c.Create(ctx, Request{Session: session, Harness: "opencode"}); err != nil {
+		t.Fatal(err)
+	}
+	uid := api.actors[name].GetMetadata().GetUid()
+	api.busy = 3
+	if err := c.Delete(ctx, name, uid); !errors.Is(err, ErrOperating) || api.actors[name] == nil {
+		t.Fatalf("delete of busy actor = %v, want retry", err)
+	}
+	api.actors[name].Status.State = ateapi.ActorState_ACTOR_STATE_DELETING
+	if err := c.Delete(ctx, name, uid); !errors.Is(err, ErrOperating) {
+		t.Fatalf("delete still in progress = %v, want retry", err)
+	}
+	api.getErr = status.Error(codes.Unavailable, "cannot confirm the UID")
+	if err := c.Delete(ctx, name, uid); status.Code(err) != codes.Unavailable {
+		t.Fatalf("failed verification = %v", err)
+	}
+	// A successful delete needs no read.
+	if err := c.Delete(ctx, name, uid); err != nil || api.actors[name] != nil {
+		t.Fatalf("retry = %v, want actor gone", err)
+	}
+	api.getErr = nil
+	api.busy = 1
+	if err := c.Delete(ctx, name, uid); err != nil {
+		t.Fatalf("actor disappeared during conflict: %v", err)
 	}
 }
 
