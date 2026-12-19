@@ -757,7 +757,7 @@ func TestHistoryByteBudget(t *testing.T) {
 		{5, 1, 3 * size, []int{4}},
 		{1, 100, 3 * size, nil},
 	} {
-		page, err := st.History(ctx, session, test.before, test.limit, test.budget)
+		page, err := st.History(ctx, session, store.HistoryQuery{Before: test.before, Limit: test.limit, Budget: test.budget, Messages: true, Items: true, Details: true})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -778,14 +778,65 @@ func TestHistoryByteBudget(t *testing.T) {
 	}
 }
 
+func TestHistoryFailureBudget(t *testing.T) {
+	t.Parallel()
+	st := open(t)
+	session := st.session()
+	storetest.Exec(t, st.database, `insert into turns
+		(id, session_id, seq, state, ended_at, failure_reason, failure_message, failure_data)
+		select gen_random_uuid(), $1, n, 'failed', now(), 'harness_error', '오류', '{"info":"detail"}'
+		from generate_series(2, 4) n`, session)
+
+	for _, details := range []bool{false, true} {
+		size := len("오류")
+		if details {
+			size += len(`{"info": "detail"}`)
+		}
+		for _, test := range []struct {
+			budget, count int
+		}{{1, 1}, {2*size - 1, 1}, {2 * size, 2}, {2*size + 1, 2}, {3 * size, 3}} {
+			query := store.HistoryQuery{Before: 5, Limit: 100, Budget: test.budget, Details: details,
+				Totals: true, States: []string{store.TurnFailed}}
+			page, err := st.History(ctx, session, query)
+			if err != nil || len(page.Turns) != test.count || page.Total != 3 || page.More != (test.count < 3) {
+				t.Fatalf("query %+v: %+v, %v", query, page, err)
+			}
+			for i, turn := range page.Turns {
+				f := turn.Failure
+				if turn.Seq != 4-i || f == nil || f.Message != "오류" || (f.Data != nil) != details {
+					t.Fatalf("query %+v: turn %d: %+v", query, turn.Seq, f)
+				}
+			}
+		}
+	}
+}
+
 func TestHistoryRejectsPartialRead(t *testing.T) {
 	t.Parallel()
 	st := open(t)
-	id := st.running(st.session()).ID
+	session := st.session()
+	id := st.running(session).ID
 	storetest.Exec(t, st.database, `insert into turn_items (turn_id, seq, item)
 		select $1, n, '{"type":"message","text":"a"}' from generate_series(1, 3) n`, id)
 	storetest.Exec(t, st.database, `insert into turn_item_parts (turn_id, seq, start_at, body)
 		values ($1, 2, 3, '"b"')`, id)
+
+	// The queued turn fits. The invalid continuation on the next turn
+	// must only be joined when that turn is actually selected.
+	queued := st.queue(session)
+	query := store.HistoryQuery{Before: math.MaxInt32, Limit: 100, Budget: 1, Items: true, Totals: true}
+	page, err := st.History(ctx, session, query)
+	if err != nil || len(page.Turns) != 1 || page.Turns[0].ID != queued.ID || !page.More || page.Total != 3 {
+		t.Fatalf("page before the gap = %+v, %v", page, err)
+	}
+	query.Before = queued.Seq
+	if _, err := st.History(ctx, session, query); !errors.Is(err, turnrecord.ErrConflict) {
+		t.Fatalf("selected gap: %v", err)
+	}
+	query.Items = false
+	if page, err := st.History(ctx, session, query); err != nil || len(page.Turns) != 2 || page.More {
+		t.Fatalf("status-only page = %+v, %v", page, err)
+	}
 
 	// The first item has already been consumed when the gap is found.
 	if items, err := st.TurnItems(ctx, id); !errors.Is(err, turnrecord.ErrConflict) || items != nil {

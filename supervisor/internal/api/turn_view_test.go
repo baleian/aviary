@@ -23,11 +23,15 @@ import (
 
 type observedLog struct {
 	events.Log
-	tail  func()
-	reads int
+	beforeTail func()
+	tail       func()
+	reads      int
 }
 
 func (l *observedLog) Tail(ctx context.Context, id uuid.UUID) (string, error) {
+	if l.beforeTail != nil {
+		l.beforeTail()
+	}
 	last, err := l.Log.Tail(ctx, id)
 	if l.tail != nil {
 		l.tail()
@@ -129,7 +133,7 @@ func checkTurnRead(t *testing.T, backend events.Log) {
 			t.Fatal(err)
 		}
 		shown := view.shown()
-		task, _, err := h.taskView(ctx, view, true, nil)
+		task, err := h.taskView(ctx, view, true, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -225,7 +229,7 @@ func TestTurnReadSubscription(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			task, _, err := h.taskView(ctx, view, true, nil)
+			task, err := h.taskView(ctx, view, true, nil)
 			if err != nil || task.Status.State != a2a.TaskStateCompleted || task.Artifacts[0].Parts[0].Text() != "AB" {
 				t.Fatal(task, err)
 			}
@@ -259,7 +263,7 @@ func TestTurnReadStop(t *testing.T) {
 			t.Fatal(err)
 		}
 		shown := view.shown()
-		task, _, err := h.taskView(ctx, view, true, nil)
+		task, err := h.taskView(ctx, view, true, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -270,7 +274,7 @@ func TestTurnReadStop(t *testing.T) {
 		if waiting && !task.Status.Timestamp.Equal(view.turn.WaitingSince.Truncate(time.Millisecond)) {
 			t.Fatal(task.Status.Timestamp)
 		}
-		metadata, err := recorded(view.turn, named{}, view.items, view.record, true)
+		metadata, err := recorded(view.turn, named{}, view.items, waitingIn(view.record), true)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -337,6 +341,77 @@ func TestTurnReadOutcome(t *testing.T) {
 	}
 }
 
+func TestListTasksAnswerDuringRead(t *testing.T) {
+	ctx, st, turn, cp := newRecordedTurn(t)
+	r := turnrecord.New()
+	delta, err := r.Add("approval.requested", `{"id":"1","options":[{"id":"once"}]}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	items, err := r.ChangedItems()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := st.SaveTurnRequest(ctx, cp.WriterID, cp, store.TurnProgress{Through: 1, LastOutput: 1, Items: items}, *delta.Request); err != nil {
+		t.Fatal(err)
+	}
+
+	log := &observedLog{Log: memory.New()}
+	h := answerHandler(st, log)
+	log.tail = func() { t.Fatal("status-only read touched the output stream") }
+	req := &a2a.ListTasksRequest{ContextID: turn.SessionID.String(), Status: a2a.TaskStateInputRequired, HistoryLength: new(int)}
+	page, err := h.ListTasks(ctx, req)
+	if err != nil || page.TotalSize != 1 || len(page.Tasks) != 1 || page.Tasks[0].Status.Message == nil ||
+		page.Tasks[0].Status.State != req.Status || len(page.Tasks[0].History) != 0 {
+		t.Fatal(page, err)
+	}
+	log.tail = func() {
+		log.tail = nil
+		msg := a2a.NewMessageForTask(a2a.MessageRoleUser, page.Tasks[0], a2a.NewTextPart("once"))
+		if _, again, err := h.answer(ctx, msg); err != nil || again != nil {
+			t.Fatal(again, err)
+		}
+	}
+	req.HistoryLength = nil
+	if got, err := h.ListTasks(ctx, req); err != nil || got.TotalSize != 0 || len(got.Tasks) != 0 || got.NextPageToken != "" {
+		t.Fatalf("page after answer = %+v, %v", got, err)
+	}
+	req.Status = a2a.TaskStateWorking
+	if got, err := h.ListTasks(ctx, req); err != nil || got.TotalSize != 1 || len(got.Tasks) != 1 || got.Tasks[0].Status.State != req.Status {
+		t.Fatalf("working page = %+v, %v", got, err)
+	}
+}
+
+func TestListTasksFinishDuringRead(t *testing.T) {
+	ctx, st, turn, cp := newRecordedTurn(t)
+	log := &observedLog{Log: memory.New()}
+	h := answerHandler(st, log)
+	if held, err := h.events.Follow(ctx, turn.ID, cp.WriterID, time.Minute); err != nil || !held {
+		t.Fatal(held, err)
+	}
+	log.beforeTail = func() {
+		log.beforeTail = nil
+		progress := messageProgress(1, 0, "done")
+		ended, err := st.FinishTurnRecord(ctx, cp.WriterID, cp, &progress, store.Outcome{StopReason: "end_turn"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := h.events.PublishLast(ctx, ended, cp.WriterID, ended.LastOutputSeq, ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	req := &a2a.ListTasksRequest{ContextID: turn.SessionID.String(), Status: a2a.TaskStateWorking}
+	if got, err := h.ListTasks(ctx, req); err != nil || got.TotalSize != 0 || len(got.Tasks) != 0 || got.NextPageToken != "" {
+		t.Fatalf("working page after finish = %+v, %v", got, err)
+	}
+	req.Status = a2a.TaskStateCompleted
+	got, err := h.ListTasks(ctx, req)
+	if err != nil || got.TotalSize != 1 || len(got.Tasks) != 1 || got.Tasks[0].Status.State != req.Status ||
+		len(got.Tasks[0].History) != 1 || got.Tasks[0].History[0].Parts[0].Text() != "done" {
+		t.Fatalf("completed page = %+v, %v", got, err)
+	}
+}
+
 func TestTurnReadAnswerWhileStreaming(t *testing.T) {
 	ctx, st, turn, cp := newRecordedTurn(t)
 	h := answerHandler(st, memory.New())
@@ -344,7 +419,7 @@ func TestTurnReadAnswerWhileStreaming(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	task, _, err := h.taskView(ctx, view, true, nil)
+	task, err := h.taskView(ctx, view, true, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -414,7 +489,7 @@ func TestTurnReadSilentEnd(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	task, _, err := h.taskView(ctx, view, true, nil)
+	task, err := h.taskView(ctx, view, true, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

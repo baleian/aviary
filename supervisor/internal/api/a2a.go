@@ -428,7 +428,7 @@ func (h a2aHandler) ListTasks(ctx context.Context, request *a2a.ListTasksRequest
 	}
 	if request.PageToken != "" {
 		var err error
-		if cursor, err = strconv.Atoi(request.PageToken); err != nil || cursor < 1 {
+		if cursor, err = strconv.Atoi(request.PageToken); err != nil || cursor < 1 || cursor > math.MaxInt32 {
 			return nil, a2a.NewError(a2a.ErrInvalidParams, "pageToken is not the token of a page")
 		}
 	}
@@ -438,78 +438,44 @@ func (h a2aHandler) ListTasks(ctx context.Context, request *a2a.ListTasksRequest
 		return listed, err
 	}
 
-	// A turn can finish after a later message was queued. Sequence
-	// numbers order the page, but cannot bound a status time filter.
-	filtered := request.Status != a2a.TaskStateUnspecified || request.StatusTimestampAfter != nil
-	before, batch := cursor, size+1
-	if filtered {
-		// TotalSize includes matches on both sides of the cursor.
-		before, batch = math.MaxInt32, maxListedTasks
-	} else {
-		last, err := h.store.LastTurns(ctx, []uuid.UUID{session.ID})
-		if err != nil {
-			return nil, err
+	messages := request.HistoryLength == nil || *request.HistoryLength > 0
+	query := store.HistoryQuery{Before: cursor, Limit: size, Budget: historyBytes, Totals: true,
+		Messages: messages, Items: messages || request.IncludeArtifacts, Details: tellsActivity(ctx)}
+	if request.Status != a2a.TaskStateUnspecified {
+		for state, status := range taskStates {
+			if status == request.Status {
+				query.States = append(query.States, state)
+			}
 		}
-		listed.TotalSize = last[session.ID].Seq
-	}
-	var lastSeq, used int
-	for {
-		turns, err := h.store.TurnsSince(ctx, session.ID, before, batch, request.StatusTimestampAfter)
-		if err != nil {
-			return nil, err
-		}
-		for _, turn := range turns {
-			before = turn.Seq
-			var task *a2a.Task
-			var cost int
-			if filtered && turn.State == store.TurnRunning {
-				// Only a running turn can be waiting for input. Read its
-				// status once for both the filter and the page.
-				task, cost, err = h.taskEntry(ctx, turn, request.IncludeArtifacts, request.HistoryLength)
-				if err != nil {
-					return nil, err
-				}
-			}
-			if filtered {
-				if !matchesTask(request, turn, task) {
-					continue
-				}
-				listed.TotalSize++
-			}
-			if turn.Seq >= cursor || listed.NextPageToken != "" {
-				continue
-			}
-			if len(listed.Tasks) == size || used >= historyBytes {
-				listed.NextPageToken = strconv.Itoa(lastSeq)
-				continue
-			}
-			if task == nil {
-				task, cost, err = h.taskEntry(ctx, turn, request.IncludeArtifacts, request.HistoryLength)
-				if err != nil {
-					return nil, err
-				}
-			}
-			if len(listed.Tasks) > 0 && used+cost > historyBytes {
-				listed.NextPageToken = strconv.Itoa(lastSeq)
-				continue
-			}
-			used += cost
-			listed.Tasks = append(listed.Tasks, task)
-			lastSeq = turn.Seq
-		}
-		if !filtered || len(turns) < batch {
+		if len(query.States) == 0 {
 			return listed, nil
 		}
 	}
-}
-
-func matchesTask(request *a2a.ListTasksRequest, turn store.Turn, running *a2a.Task) bool {
-	state, at := stateOf(turn), since(turn)
-	if running != nil {
-		state, at = running.Status.State, *running.Status.Timestamp
+	if after := request.StatusTimestampAfter; after != nil {
+		// Task status timestamps are truncated to milliseconds. The filter is exclusive.
+		since := after.Truncate(time.Millisecond).Add(time.Millisecond)
+		query.Since = &since
 	}
-	return (request.Status == a2a.TaskStateUnspecified || state == request.Status) &&
-		(request.StatusTimestampAfter == nil || at.After(*request.StatusTimestampAfter))
+	page, err := h.readHistory(ctx, session.ID, query)
+	if err != nil {
+		return nil, err
+	}
+	listed.TotalSize = page.Total
+	for _, turn := range page.Turns {
+		message, err := addressedFiles(ctx, page.Messages[turn.ID])
+		if err != nil {
+			return nil, err
+		}
+		task, err := h.projectTask(ctx, page.view(turn), message, request.IncludeArtifacts, request.HistoryLength)
+		if err != nil {
+			return nil, err
+		}
+		listed.Tasks = append(listed.Tasks, task)
+	}
+	if page.More {
+		listed.NextPageToken = strconv.Itoa(page.Turns[len(page.Turns)-1].Seq)
+	}
+	return listed, nil
 }
 
 // CancelTask may return a working task if the stop could not be confirmed.

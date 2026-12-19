@@ -485,6 +485,66 @@ func TestListingTasksByStatusAcrossPages(t *testing.T) {
 	if page, err := remote.ListTasks(t.Context(), request); err != nil || page.TotalSize != 3 {
 		t.Errorf("all cancelled tasks = %+v, %v, want 3", page, err)
 	}
+
+	request.Status = a2a.TaskStateRejected
+	request.HistoryLength = new(int)
+	for _, size := range []int{0, 1, 100} {
+		request.PageSize = size
+		seen := map[a2a.TaskID]bool{}
+		for {
+			page, err := remote.ListTasks(t.Context(), request)
+			if err != nil || page.TotalSize != 100 || len(page.Tasks) == 0 {
+				t.Fatalf("rejected page at %q = %+v, %v", request.PageToken, page, err)
+			}
+			for _, task := range page.Tasks {
+				if seen[task.ID] || task.Status.State != request.Status {
+					t.Fatalf("unexpected task %s at %q", task.ID, request.PageToken)
+				}
+				seen[task.ID] = true
+			}
+			request.PageToken = page.NextPageToken
+			if request.PageToken == "" {
+				break
+			}
+		}
+		if len(seen) != 100 {
+			t.Errorf("page size %d returned %d tasks", size, len(seen))
+		}
+	}
+}
+
+func TestListingTasksFailureDetails(t *testing.T) {
+	t.Parallel()
+	s := install(t).supervisor()
+	agent := s.agent()
+	remote := s.remote(agent, a2a.TransportProtocolHTTPJSON)
+	sent := tell(t, remote, saying("", "hello"))
+	given := s.service.TurnWith(t, string(sent.ID))
+	given.Tell("started", started)
+	given.Tell("failed", map[string]any{"reason": "harness_error", "message": "bad input", "data": map[string]string{"info": "detail"}})
+	eventually(t, "the task fails", func() bool { return task(t, remote, sent.ID).Status.State == a2a.TaskStateFailed })
+
+	req := &a2a.ListTasksRequest{ContextID: sent.ContextID, Status: a2a.TaskStateFailed, HistoryLength: new(int)}
+	for _, extended := range []bool{false, true} {
+		if extended {
+			remote = s.remote(agent, a2a.TransportProtocolHTTPJSON, activity)
+		}
+		page, err := remote.ListTasks(t.Context(), req)
+		if err != nil || page.TotalSize != 1 || len(page.Tasks) != 1 {
+			t.Fatal(page, err)
+		}
+		task := page.Tasks[0]
+		if task.ID != sent.ID || task.Status.Message == nil || !strings.Contains(task.Status.Message.Parts[0].Text(), "bad input") ||
+			len(task.History) != 0 || len(task.Artifacts) != 0 {
+			t.Fatalf("listed failure = %+v", task)
+		}
+		record, _ := task.Metadata[activity].(map[string]any)
+		failure, _ := record["failure"].(map[string]any)
+		data, _ := failure["data"].(map[string]any)
+		if extended && data["info"] != "detail" || !extended && record != nil {
+			t.Fatalf("activity %t: %+v", extended, task.Metadata)
+		}
+	}
 }
 
 func TestListingTasksAfterAnInputRequest(t *testing.T) {

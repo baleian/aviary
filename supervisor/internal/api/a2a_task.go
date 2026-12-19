@@ -24,11 +24,6 @@ const responseArtifact = "response"
 // more than history of the latest messages of its history, or with all of
 // them if history is nil.
 func (h a2aHandler) task(ctx context.Context, turn store.Turn, artifacts bool, history *int) (*a2a.Task, error) {
-	task, _, err := h.taskEntry(ctx, turn, artifacts, history)
-	return task, err
-}
-
-func (h a2aHandler) taskEntry(ctx context.Context, turn store.Turn, artifacts bool, history *int) (*a2a.Task, int, error) {
 	view := &turnView{turn: turn}
 	var err error
 	if turn.EndedAt == nil {
@@ -37,7 +32,7 @@ func (h a2aHandler) taskEntry(ctx context.Context, turn store.Turn, artifacts bo
 		view.items, err = h.store.TurnItems(ctx, turn.ID)
 	}
 	if err != nil {
-		return nil, 0, err
+		return nil, err
 	}
 	return h.taskView(ctx, view, artifacts, history)
 }
@@ -91,10 +86,14 @@ func historyLength(request *a2a.SendMessageRequest) *int {
 
 // taskOf projects the same turn and items into A2A history, status and artifacts.
 func taskOf(ctx context.Context, v *turnView, names named, message json.RawMessage, artifacts bool, history *int) (*a2a.Task, error) {
-	turn, items, record := v.turn, v.items, v.record
+	turn, items := v.turn, v.items
+	requests := v.waiting
+	if v.record != nil {
+		requests = waitingIn(v.record)
+	}
 	task := &a2a.Task{ID: a2a.TaskID(turn.ID.String()), ContextID: turn.SessionID.String()}
 	var waiting *asked
-	if requests := waitingIn(record); canAnswer(turn) && len(requests) > 0 {
+	if canAnswer(turn) && len(requests) > 0 {
 		var err error
 		if waiting, err = askingFor(requests[0], waitedSince(turn)); err != nil {
 			return nil, err
@@ -137,7 +136,7 @@ func taskOf(ctx context.Context, v *turnView, names named, message json.RawMessa
 	}
 	if tellsActivity(ctx) {
 		var err error
-		if task.Metadata, err = recorded(turn, names, items, record, artifacts); err != nil {
+		if task.Metadata, err = recorded(turn, names, items, requests, artifacts); err != nil {
 			return nil, err
 		}
 	}
@@ -258,7 +257,7 @@ func statusOf(turn store.Turn, task *a2a.Task, waiting *asked) a2a.TaskStatus {
 		return waiting.status(turn, task)
 	}
 	at := since(turn)
-	status := a2a.TaskStatus{State: stateOf(turn), Timestamp: &at}
+	status := a2a.TaskStatus{State: taskStates[turn.State], Timestamp: &at}
 	var why string
 	if turn.Failure != nil {
 		if why = turn.Failure.Message; why == "" {
@@ -280,21 +279,17 @@ func statusOf(turn store.Turn, task *a2a.Task, waiting *asked) a2a.TaskStatus {
 	return status
 }
 
-// stateOf returns the state of the task of a turn in the turn's state.
-func stateOf(turn store.Turn) a2a.TaskState {
-	switch turn.State {
-	case store.TurnQueued:
-		return a2a.TaskStateSubmitted
-	case store.TurnCompleted:
-		return a2a.TaskStateCompleted
-	case store.TurnCancelled:
-		return a2a.TaskStateCanceled
-	case store.TurnExpired:
-		return a2a.TaskStateRejected
-	case store.TurnFailed:
-		return a2a.TaskStateFailed
-	}
-	return a2a.TaskStateWorking
+// The filter and the response use the same mapping. A waiting task
+// additionally carries its question in the status message.
+var taskStates = map[string]a2a.TaskState{
+	store.TurnQueued:      a2a.TaskStateSubmitted,
+	store.TurnDispatching: a2a.TaskStateWorking,
+	store.TurnRunning:     a2a.TaskStateWorking,
+	store.Waiting:         a2a.TaskStateInputRequired,
+	store.TurnCompleted:   a2a.TaskStateCompleted,
+	store.TurnCancelled:   a2a.TaskStateCanceled,
+	store.TurnExpired:     a2a.TaskStateRejected,
+	store.TurnFailed:      a2a.TaskStateFailed,
 }
 
 // since returns the time since which the turn has been in its state, by the

@@ -708,12 +708,14 @@ func TestListedTurns(t *testing.T) {
 		t.Errorf("Turns before the second = %+v, %v, want the first", older, err)
 	}
 	ended := st.turn(first.ID).EndedAt
-	if both, err := st.TurnsSince(ctx, session, 100, 10, ended); err != nil || len(both) != 2 {
-		t.Errorf("TurnsSince the first ended = %+v, %v, want both", both, err)
+	query := store.HistoryQuery{Before: 100, Limit: 10, Budget: 1024, Since: ended, Totals: true}
+	if both, err := st.History(ctx, session, query); err != nil || both.Total != 2 || len(both.Turns) != 2 {
+		t.Errorf("History since the first ended = %+v, %v, want both", both, err)
 	}
 	later := second.CreatedAt.Add(time.Hour)
-	if open, err := st.TurnsSince(ctx, session, 100, 10, &later); err != nil || len(open) != 1 || open[0].ID != second.ID {
-		t.Errorf("TurnsSince a later time = %+v, %v, want the unfinished second", open, err)
+	query.Since = &later
+	if none, err := st.History(ctx, session, query); err != nil || none.Total != 0 || len(none.Turns) != 0 || none.More {
+		t.Errorf("History after both status times = %+v, %v, want none", none, err)
 	}
 	last, err := st.LastTurns(ctx, []uuid.UUID{session, other, uuid.New()})
 	if err != nil || len(last) != 2 || last[session].ID != second.ID || last[other].State != store.TurnCancelled {

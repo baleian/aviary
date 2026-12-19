@@ -866,6 +866,11 @@ on conflict (turn_id, seq) do update set item = excluded.item, message_id = excl
 -- name: ListCheckpointRequests :many
 select * from turn_requests where turn_id = @turn_id order by request_seq;
 
+-- name: ListWaitingRequests :many
+select * from turn_requests
+where turn_id = @turn_id and resolved_seq is null and answered_at is null
+order by request_seq;
+
 -- name: ListOpenTurnRequests :many
 select r.* from turn_requests r join turns t on t.id = r.turn_id
 where r.turn_id = @turn_id and r.resolved_seq is null
@@ -938,37 +943,64 @@ returning coalesce(extract(epoch from statement_timestamp() - pending.since), 0)
 -- name: ListTurnsMessages :many
 select turn_id, message from turn_messages where turn_id = any(@turn_ids::uuid[]);
 
--- name: ListHistory :many
--- Walk the newest turns until the page fills. Counting JSON bytes for the
--- entire candidate list would reread large bodies on every older page.
-with recursive page(id, seq, n, used) as (
+-- name: HistoryWindow :one
+-- Only the page walk inspects body sizes. Counting matches and looking for
+-- another page need just the status, time and sequence of each turn.
+with recursive candidates as not materialized (
+    select t.id, t.seq, t.failure_message, t.failure_data
+    from turns t
+    cross join lateral (
+        select case when t.state = 'running' and t.cancel_requested_at is null
+                    and t.failure_reason is null then t.waiting_since end as waiting
+    ) w
+    where t.session_id = @session_id
+      and (sqlc.narg(states)::text[] is null or
+           (case when w.waiting is not null then 'waiting' else t.state end) = any(sqlc.narg(states)::text[]))
+      and (sqlc.narg(since)::timestamptz is null or
+           coalesce(t.ended_at, w.waiting, t.started_at, t.created_at) >= sqlc.narg(since)::timestamptz)
+), page(id, seq, n, used) as (
     select null::uuid, @before::integer, 0, 0::bigint
     union all
     select t.id, t.seq, p.n + 1, p.used + size.bytes
     from page p
     cross join lateral (
-        select x.id, x.seq, x.failure_message, x.failure_data
-        from turns x where x.session_id = @session_id and x.seq < p.seq
-        order by x.seq desc limit 1
+        select * from candidates c where c.seq < p.seq
+        order by c.seq desc limit 1
     ) t
     cross join lateral (
         select coalesce(sum(octets), 0)::bigint as bytes from (
             select octet_length(t.failure_message) as octets
-            union all select octet_length(t.failure_data::text)
-            union all select octet_length(m.message::text) from turn_messages m where m.turn_id = t.id
-            union all select octet_length(i.item::text) from turn_items i where i.turn_id = t.id
-            union all select octet_length(b.body::text) from turn_item_parts b where b.turn_id = t.id
+            union all select octet_length(t.failure_data::text) where @details::boolean
+            union all select octet_length(m.message::text) from turn_messages m where m.turn_id = t.id and @messages::boolean
+            union all select octet_length(i.item::text) from turn_items i where i.turn_id = t.id and @items::boolean
+            union all select octet_length(b.body::text) from turn_item_parts b where b.turn_id = t.id and @items::boolean
         ) records
     ) size
     where p.n < @count::int and p.used < @budget::bigint
       and (p.n = 0 or p.used + size.bytes <= @budget::bigint)
 )
-select turns.* from page join turns on turns.id = page.id order by page.seq desc;
+select array(select id from page where n > 0 order by seq desc)::uuid[] as ids,
+       case when not @totals::boolean then 0
+            when sqlc.narg(states)::text[] is null and sqlc.narg(since)::timestamptz is null
+                 then coalesce((select max(latest.seq) from turns latest where latest.session_id = @session_id), 0)
+            else (select count(*) from candidates) end::bigint as total,
+       (@totals::boolean and exists (
+           select 1 from candidates where seq < (select min(seq) from page)
+       ))::boolean as more;
+
+-- name: ListHistoryTurns :many
+select * from turns where id = any(@ids::uuid[]) order by seq desc;
+
+-- name: ListTaskStatuses :many
+-- A standard task exposes the failure message, but never the harness data.
+select id, session_id, seq, state, created_at, started_at, ended_at, waiting_since,
+       cancel_requested_at, failure_reason, failure_message, control_deadline,
+       execution_id, copied_after_grant, outcome_unknown, record_incomplete, last_output_seq
+from turns where id = any(@ids::uuid[]) order by seq desc;
 
 -- name: ListTurns :many
 select * from turns
 where session_id = @session_id and seq < @before
-  and (sqlc.narg(ended_since)::timestamptz is null or ended_at is null or ended_at >= sqlc.narg(ended_since))
 order by seq desc limit @count;
 
 -- name: ListLastTurns :many

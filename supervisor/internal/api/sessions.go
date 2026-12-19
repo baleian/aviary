@@ -532,7 +532,9 @@ func (a *api) listTurns(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	ctx := r.Context()
-	page, err := a.store.History(ctx, session.ID, before, limit, historyBytes)
+	page, err := a.readHistory(ctx, session.ID, store.HistoryQuery{
+		Before: before, Limit: limit, Budget: historyBytes, Messages: true, Items: true, Details: true,
+	})
 	if err != nil {
 		return err
 	}
@@ -540,15 +542,7 @@ func (a *api) listTurns(w http.ResponseWriter, r *http.Request) error {
 	names := map[store.Person]string{}
 	shown := make([]v1.Turn, len(turns))
 	for i, turn := range turns {
-		view := &turnView{turn: turn, items: page.Items[turn.ID]}
-		if turn.EndedAt == nil && turn.State != store.TurnQueued {
-			view, err = a.readTurn(ctx, turn.ID)
-			if err != nil {
-				return err
-			}
-			turn = view.turn
-		}
-		shown[i] = view.shown()
+		shown[i] = page.view(turn).shown()
 		if shown[i].Message, err = addressedFiles(ctx, page.Messages[turn.ID]); err != nil {
 			return err
 		}

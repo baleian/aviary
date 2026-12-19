@@ -72,7 +72,7 @@ type sender struct {
 // recorded returns the metadata of a turn's task for a caller of the
 // activity extension: the turn's record, with its items if withItems, and
 // with the names of the people whom it names.
-func recorded(turn store.Turn, names named, items []json.RawMessage, record *turnrecord.Record, withItems bool) (map[string]any, error) {
+func recorded(turn store.Turn, names named, items []json.RawMessage, waiting []turnrecord.Request, withItems bool) (map[string]any, error) {
 	shown := turnRecord{
 		ID: turn.ID.String(), SessionID: turn.SessionID.String(), Seq: turn.Seq, State: turnShown(turn).State, Execution: executionOf(turn),
 		CreatedAt: turn.CreatedAt, StartedAt: turn.StartedAt, EndedAt: turn.EndedAt,
@@ -88,7 +88,7 @@ func recorded(turn store.Turn, names named, items []json.RawMessage, record *tur
 		shown.Items = items
 	}
 	if canAnswer(turn) {
-		for _, request := range waitingIn(record) {
+		for _, request := range waiting {
 			if request.Surface != "" {
 				shown.Surfaces = append(shown.Surfaces, request.Surface)
 				continue

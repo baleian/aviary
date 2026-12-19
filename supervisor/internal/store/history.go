@@ -4,6 +4,7 @@ import (
 	"context"
 	_ "embed"
 	"encoding/json"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -13,47 +14,125 @@ import (
 	"aviary/supervisor/internal/turnrecord"
 )
 
-// A History page owns its messages and completed turns. Live output is
-// read separately at a checkpoint that also includes the open requests.
+// A History page and its active turn come from the same database snapshot.
 type History struct {
 	Turns    []Turn
 	Messages map[uuid.UUID]json.RawMessage
 	Items    map[uuid.UUID][]json.RawMessage
+	Active   *ActiveHistory
+	Total    int
+	More     bool
 }
 
-// History budgets stored JSON before fetching any bodies. The first turn
-// always fits, even if it alone exceeds the budget.
-func (s *Store) History(ctx context.Context, session uuid.UUID, before, limit, budget int) (History, error) {
+// ActiveHistory holds the prefix needed to merge live output. A status-only
+// page needs just the questions that are still waiting for an answer.
+type ActiveHistory struct {
+	Turn     Turn
+	Items    []turnrecord.Item
+	Requests []turnrecord.Request
+}
+
+// HistoryQuery selects whole turns newest first. The first match always
+// fits, even if its stored bodies alone exceed Budget.
+type HistoryQuery struct {
+	Before, Limit, Budget    int
+	Messages, Items, Details bool
+	Totals                   bool
+	States                   []string
+	Since                    *time.Time
+}
+
+// Waiting distinguishes a running turn that needs input in a history filter.
+const Waiting = "waiting"
+
+func (s *Store) History(ctx context.Context, session uuid.UUID, query HistoryQuery) (History, error) {
 	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return History{}, err
 	}
 	defer tx.Rollback(ctx)
 	q := s.queries.WithTx(tx)
-	rows, err := q.ListHistory(ctx, db.ListHistoryParams{SessionID: session, Before: int32(before), Count: int32(limit), Budget: int64(budget)})
+	window, err := q.HistoryWindow(ctx, db.HistoryWindowParams{
+		SessionID: session, Before: int32(query.Before), Count: int32(query.Limit), Budget: int64(query.Budget),
+		States: query.States, Since: query.Since, Totals: query.Totals,
+		Messages: query.Messages, Items: query.Items, Details: query.Details,
+	})
 	if err != nil {
 		return History{}, err
 	}
-	page := History{Turns: make([]Turn, len(rows))}
-	ids := make([]uuid.UUID, len(rows))
-	ended := make([]uuid.UUID, 0, len(rows))
-	for i, row := range rows {
-		page.Turns[i] = turnFrom(row)
-		ids[i] = row.ID
-		if row.EndedAt != nil {
-			ended = append(ended, row.ID)
-		}
-	}
+	page := History{Total: int(window.Total), More: window.More}
+	ids := window.Ids
 	if len(ids) == 0 {
 		return page, tx.Commit(ctx)
 	}
-	if page.Messages, err = messagesOf(ctx, q, ids); err != nil {
+	page.Turns, err = historyTurns(ctx, q, ids, query.Details)
+	if err != nil {
 		return History{}, err
 	}
-	if page.Items, err = itemsOf(ctx, tx, ended); err != nil {
-		return History{}, err
+	if query.Messages {
+		page.Messages, err = messagesOf(ctx, q, ids)
+		if err != nil {
+			return History{}, err
+		}
+	}
+	// Only one turn of a session can have a live output suffix.
+	for _, turn := range page.Turns {
+		if turn.EndedAt != nil || turn.State == TurnQueued {
+			continue
+		}
+		requests := q.ListCheckpointRequests
+		if !query.Items {
+			if turn.WaitingSince == nil || turn.CancelRequestedAt != nil || turn.Failure != nil {
+				break
+			}
+			requests = q.ListWaitingRequests
+		}
+		rows, err := requests(ctx, turn.ID)
+		if err != nil {
+			return History{}, err
+		}
+		page.Active = &ActiveHistory{Turn: turn}
+		page.Active.Requests, err = requestsFrom(rows)
+		if err != nil {
+			return History{}, err
+		}
+		break
+	}
+	if query.Items {
+		page.Items, err = itemsOf(ctx, tx, ids, page.Active)
+		if err != nil {
+			return History{}, err
+		}
 	}
 	return page, tx.Commit(ctx)
+}
+
+func historyTurns(ctx context.Context, q *db.Queries, ids []uuid.UUID, details bool) ([]Turn, error) {
+	turns := make([]Turn, 0, len(ids))
+	if details {
+		rows, err := q.ListHistoryTurns(ctx, ids)
+		if err != nil {
+			return nil, err
+		}
+		for _, row := range rows {
+			turns = append(turns, turnFrom(row))
+		}
+		return turns, nil
+	}
+	rows, err := q.ListTaskStatuses(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
+	for _, r := range rows {
+		turns = append(turns, turnFrom(db.Turn{
+			ID: r.ID, SessionID: r.SessionID, Seq: r.Seq, State: r.State, CreatedAt: r.CreatedAt,
+			StartedAt: r.StartedAt, EndedAt: r.EndedAt, WaitingSince: r.WaitingSince,
+			CancelRequestedAt: r.CancelRequestedAt, FailureReason: r.FailureReason, FailureMessage: r.FailureMessage,
+			ControlDeadline: r.ControlDeadline, ExecutionID: r.ExecutionID, CopiedAfterGrant: r.CopiedAfterGrant,
+			OutcomeUnknown: r.OutcomeUnknown, RecordIncomplete: r.RecordIncomplete, LastOutputSeq: r.LastOutputSeq,
+		}))
+	}
+	return turns, nil
 }
 
 //go:embed items.sql
@@ -98,14 +177,18 @@ func readItems(ctx context.Context, conn db.DBTX, ids []uuid.UUID, consume func(
 	return nil
 }
 
-func itemsOf(ctx context.Context, conn db.DBTX, ids []uuid.UUID) (map[uuid.UUID][]json.RawMessage, error) {
+func itemsOf(ctx context.Context, conn db.DBTX, ids []uuid.UUID, active *ActiveHistory) (map[uuid.UUID][]json.RawMessage, error) {
 	items := make(map[uuid.UUID][]json.RawMessage, len(ids))
 	err := readItems(ctx, conn, ids, func(id uuid.UUID, parts []turnrecord.Item) error {
 		item, err := turnrecord.Join(parts)
 		if err != nil {
 			return err
 		}
-		items[id] = append(items[id], item.Item)
+		if active != nil && active.Turn.ID == id {
+			active.Items = append(active.Items, item)
+		} else {
+			items[id] = append(items[id], item.Item)
+		}
 		return nil
 	})
 	if err != nil {

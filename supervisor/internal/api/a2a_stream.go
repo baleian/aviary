@@ -53,7 +53,7 @@ func (h a2aHandler) stream(ctx context.Context, turn store.Turn, history *int, y
 		yield(nil, err)
 		return
 	}
-	task, _, err := h.taskView(ctx, view, true, history)
+	task, err := h.taskView(ctx, view, true, history)
 	if err != nil {
 		yield(nil, err)
 		return

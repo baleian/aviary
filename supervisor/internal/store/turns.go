@@ -164,14 +164,8 @@ func (s *Store) Turn(ctx context.Context, id uuid.UUID) (Turn, error) {
 // Turns returns up to limit turns of the session with sequence numbers below
 // before, newest first.
 func (s *Store) Turns(ctx context.Context, sessionID uuid.UUID, before, limit int) ([]Turn, error) {
-	return s.TurnsSince(ctx, sessionID, before, limit, nil)
-}
-
-// TurnsSince is like Turns but omits turns that ended before since, if
-// given. Unfinished turns are included regardless of when they began.
-func (s *Store) TurnsSince(ctx context.Context, sessionID uuid.UUID, before, limit int, since *time.Time) ([]Turn, error) {
 	rows, err := s.queries.ListTurns(ctx, db.ListTurnsParams{
-		SessionID: sessionID, Before: int32(before), Count: int32(limit), EndedSince: since,
+		SessionID: sessionID, Before: int32(before), Count: int32(limit),
 	})
 	if err != nil {
 		return nil, err
@@ -444,7 +438,7 @@ func messagesOf(ctx context.Context, q *db.Queries, ids []uuid.UUID) (map[uuid.U
 
 // ItemsOf returns the saved items grouped by turn.
 func (s *Store) ItemsOf(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID][]json.RawMessage, error) {
-	return itemsOf(ctx, s.pool, ids)
+	return itemsOf(ctx, s.pool, ids, nil)
 }
 
 // Remembered is what the harness of a session remembers, as the runner tells
