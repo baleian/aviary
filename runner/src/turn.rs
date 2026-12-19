@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
 use std::env;
+use std::fmt::Write;
 use std::fs;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -129,8 +130,8 @@ pub enum Told {
 #[derive(Clone)]
 pub struct Event {
     pub name: &'static str,
-    /// Serialized JSON.
-    pub data: String,
+    /// Readers share the serialized JSON with the replay log.
+    pub data: Arc<str>,
 }
 
 /// The state shared by the HTTP handlers and the harness loop.
@@ -157,6 +158,7 @@ struct Turn {
     fingerprint: [u8; 32],
     /// An event's number is its index plus one.
     events: Vec<Event>,
+    scratch: String,
     phase: Phase,
     /// Sends cancellations and answers to the harness loop in order.
     tell: mpsc::UnboundedSender<Told>,
@@ -243,6 +245,21 @@ struct Gathered {
 }
 
 impl Turn {
+    fn push(&mut self, name: &'static str, data: &Value) {
+        // Keep the serializer's spare capacity once per turn. A large event
+        // can grow the buffer, but must not pin it for the rest of the turn.
+        const MAX_REUSE: usize = 64 * 1024;
+        self.scratch.clear();
+        write!(self.scratch, "{data}").expect("write JSON to a string");
+        self.events.push(Event {
+            name,
+            data: Arc::from(self.scratch.as_str()),
+        });
+        if self.scratch.capacity() > MAX_REUSE || self.phase == Phase::Ended {
+            self.scratch = String::new();
+        }
+    }
+
     fn tell(&mut self, told: Told) {
         match self.phase {
             Phase::Stopping | Phase::Ended => return,
@@ -274,14 +291,12 @@ impl Turn {
         let Some(gathered) = self.gathered.take() else {
             return false;
         };
-        let mut data = json!({"text": gathered.text});
+        let mut data = Value::Object(Map::new());
+        data["text"] = Value::String(gathered.text);
         if let Some(message) = gathered.message {
             data["message_id"] = message;
         }
-        self.events.push(Event {
-            name: gathered.name,
-            data: data.to_string(),
-        });
+        self.push(gathered.name, &data);
         true
     }
 
@@ -303,19 +318,15 @@ impl Turn {
     }
 
     fn resolve(&mut self, id: u64, option: Option<&str>) {
-        self.events.push(Event {
-            name: RESOLVED,
-            data: event::resolved(&id.to_string(), option).to_string(),
-        });
+        self.push(RESOLVED, &event::resolved(&id.to_string(), option));
     }
 
     fn cancel_surface(&mut self, why: &str) {
         if let Some(waited) = self.waiting.take() {
-            self.events.push(Event {
-                name: SURFACE_CANCELLED,
-                data: json!({"id": waited.surface, "request": waited.request.to_string()})
-                    .to_string(),
-            });
+            self.push(
+                SURFACE_CANCELLED,
+                &json!({"id": waited.surface, "request": waited.request.to_string()}),
+            );
             let _ = waited.answer.send(Reply::Error(why.to_owned()));
         }
     }
@@ -395,6 +406,7 @@ impl Runner {
             execution,
             fingerprint,
             events: Vec::new(),
+            scratch: String::new(),
             phase: Phase::Starting,
             tell,
             left: None,
@@ -463,10 +475,7 @@ impl Runner {
                 }
                 _ => {}
             }
-            turn.events.push(Event {
-                name,
-                data: data.to_string(),
-            });
+            turn.push(name, data);
         }
         drop(session);
         self.changed.send_replace(());
@@ -510,10 +519,7 @@ impl Runner {
             .collect();
         turn.approvals.insert(id, Approval { options, responder });
         turn.report();
-        turn.events.push(Event {
-            name: REQUESTED,
-            data: data.to_string(),
-        });
+        turn.push(REQUESTED, &data);
         keep(&turn.before());
         self.changed.send_replace(());
         Ok(())
@@ -579,20 +585,17 @@ impl Runner {
         let drawn = surfaces::take(&turn.id, &show)?;
         turn.report();
         for (surface, message) in drawn {
-            turn.events.push(Event {
-                name: SURFACE_UPDATE,
-                data: json!({"id": surface, "message": message}).to_string(),
-            });
+            turn.push(SURFACE_UPDATE, &json!({"id": surface, "message": message}));
         }
         let shown = match show.waits {
             None => Shown::Now,
             Some(surface) => {
                 turn.requests += 1;
                 let request = turn.requests;
-                turn.events.push(Event {
-                    name: SURFACE_WAITING,
-                    data: json!({"id": surface, "request": request.to_string()}).to_string(),
-                });
+                turn.push(
+                    SURFACE_WAITING,
+                    &json!({"id": surface, "request": request.to_string()}),
+                );
                 let (answer, answered) = oneshot::channel();
                 turn.waiting = Some(Waiting {
                     request,
@@ -641,10 +644,7 @@ impl Runner {
             answered["data"] = Value::Object(data);
         }
         turn.report();
-        turn.events.push(Event {
-            name: SURFACE_ANSWERED,
-            data: answered.to_string(),
-        });
+        turn.push(SURFACE_ANSWERED, &answered);
         keep(&turn.before());
         let _ = waited.answer.send(Reply::Text(told.to_string()));
         self.changed.send_replace(());

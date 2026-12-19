@@ -186,6 +186,46 @@ async fn activation_is_consumed_once_and_preserves_replay_until_the_next_activat
 }
 
 #[tokio::test]
+async fn replay_preserves_mixed_payloads_across_handoff() {
+    let home = Home::new();
+    let runner = start(runner(&home)).await;
+    let script = r#"say "first" 한글 ; big 262144 ; think a\b ; big 1024 ; say done"#;
+    let mut request = prepare(1, 1, script);
+    request["prepare"]["input"]["batch_milliseconds"] = json!(60_000);
+    let first = reserve(&runner, request).await;
+    status(&runner, json!({"activate":first})).await;
+    let events = runner.replay(&first, 0).await.rest().await;
+    assert_eq!(
+        names(&events),
+        [
+            "started",
+            "message.delta",
+            "tool.call",
+            "tool.update",
+            "thought.delta",
+            "tool.call",
+            "tool.update",
+            "message.delta",
+            "finished",
+        ]
+    );
+    assert_eq!(events[1].data["text"], r#""first" 한글"#);
+    assert_eq!(events[3].data["output"]["output"], "x".repeat(262144));
+    assert_eq!(events[4].data["text"], r#"a\b"#);
+    assert_eq!(events[6].data["output"]["output"], "x".repeat(1024));
+    assert_eq!(events[7].data["text"], "done");
+
+    let next = handoff(&first, 2);
+    let adopted = status(&runner, json!({"adopt":next})).await;
+    assert_eq!(adopted["through"], events.len());
+    let mut full = runner.replay(&next, 0).await;
+    let mut tail = runner.replay(&next, events[2].seq).await;
+    let (all, rest) = tokio::join!(full.rest(), tail.rest());
+    assert_eq!(all, events);
+    assert_eq!(rest, events[3..]);
+}
+
+#[tokio::test]
 async fn a_late_start_or_wrong_target_never_stops_another_execution() {
     let home = Home::new();
     let runner = start(runner(&home)).await;
