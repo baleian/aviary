@@ -180,12 +180,6 @@ select sandbox_state as state, count(*) as sandboxes from sessions
 where sandbox is not null and ended_at is null
 group by sandbox_state;
 
--- name: HoldSession :one
--- Keeps the session from being ended until the transaction ends. It takes
--- only the key share lock that adding the turn takes anyway: a stronger lock
--- would block updates of the session, which could deadlock.
-select id from sessions where id = @id for key share;
-
 -- name: ListSessionMcpServers :many
 -- Returns the MCP servers on for the next turns of the sessions that have not
 -- ended: the servers of each session's agent that the session did not turn
@@ -664,9 +658,12 @@ insert into session_mcp_servers (session_id, mcp_server_id, enabled)
 select @to_session::uuid, source.mcp_server_id, source.enabled
 from session_mcp_servers as source where source.session_id = @from_session;
 
--- name: SetSessionActive :exec
--- Records that a message came to the session now.
-update sessions set active_at = greatest(active_at, now()) where id = @id;
+-- name: SetSessionActive :execrows
+-- Queue concurrent submissions on a stable session key. Waiting on the
+-- row alone can make a writer wait again for each new version of the row.
+update sessions set active_at = greatest(active_at, now())
+from pg_advisory_xact_lock(hashtextextended('aviary:session:' || (@id::uuid)::text, 0))
+where id = @id;
 
 -- name: SessionInactiveBefore :one
 -- active_at already includes this turn and may include turns queued after it.
@@ -676,28 +673,24 @@ select (sessions.created_at <= @since::timestamptz and not exists (
 ))::boolean as inactive
 from sessions where sessions.id = @session_id;
 
--- name: LockSessionTurns :exec
--- Waits for the advisory lock of the session's turns and holds it until the
--- transaction ends, so that the messages that reach a session at once are
--- numbered one after another.
-select pg_advisory_xact_lock(hashtextextended('aviary:session:' || (@session_id::uuid)::text, 0));
-
 -- name: LockQueue :exec
--- Waits for the advisory lock of this schema's queue and holds it until the
--- transaction ends. Other schemas of the database have queues of their own.
+-- Each schema has its own queue.
 select pg_advisory_xact_lock(hashtextextended('aviary:queue:' || current_schema(), 0));
 
 -- name: CreateTurn :one
 -- Returns no row if the session does not exist or has ended.
-insert into turns (id, session_id, seq, state, sender_issuer, sender_subject)
-select @id::uuid, sessions.id,
-       (select coalesce(max(seq), 0) + 1 from turns where session_id = sessions.id),
-       'queued', sqlc.narg(sender_issuer)::text, sqlc.narg(sender_subject)::text
-from sessions where sessions.id = @session_id and sessions.ended_at is null
-returning *;
-
--- name: CreateTurnMessage :exec
-insert into turn_messages (turn_id, message) values (@turn_id, @message);
+with queued as (
+    insert into turns (id, session_id, seq, state, sender_issuer, sender_subject)
+    select @id::uuid, sessions.id,
+           (select coalesce(max(seq), 0) + 1 from turns where session_id = sessions.id),
+           'queued', sqlc.narg(sender_issuer)::text, sqlc.narg(sender_subject)::text
+    from sessions where sessions.id = @session_id and sessions.ended_at is null
+    returning *
+), sent as (
+    insert into turn_messages (turn_id, message)
+    select id, sqlc.narg(message)::jsonb from queued where sqlc.narg(message)::jsonb is not null
+)
+select * from queued;
 
 -- name: GetTurn :one
 select * from turns where id = @id;
@@ -1376,8 +1369,12 @@ left join turns on turns.id = files.turn_id
 where files.id = any(@ids::uuid[]);
 
 -- name: NameFiles :execrows
--- Gives the files that no message names yet to the turn.
-update files set turn_id = @turn_id where id = any(@ids::uuid[]) and turn_id is null;
+-- Concurrent messages may name overlapping sets in different orders.
+with available as (
+    select id from files where id = any(@ids::uuid[]) and turn_id is null
+    order by id for update
+)
+update files set turn_id = @turn_id from available where files.id = available.id;
 
 -- name: ListUnnamedFiles :many
 -- Lists the files that no message named before the time, the oldest first.

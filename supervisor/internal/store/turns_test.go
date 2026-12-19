@@ -110,25 +110,29 @@ func TestQueueLimit(t *testing.T) {
 	t.Parallel()
 	st := open(t)
 	const limit = 3
-	sessions := make([]uuid.UUID, 8)
+	agent := st.agentOf("opencode")
+	sessions := make([]uuid.UUID, 4)
 	for i := range sessions {
-		sessions[i] = st.session()
+		sessions[i] = st.sessionOf(agent.ID)
 	}
-	supervisors := st.supervisors(len(sessions))
-	var accepted atomic.Int32
-	atOnce(len(sessions), func(i int) {
-		switch _, queued, err := supervisors[i].CreateTurn(ctx, uuid.New(), sessions[i], nil, store.Person{}, "", limit); {
-		case err == nil:
-			accepted.Add(1)
-			if queued < 1 || queued > limit {
-				t.Errorf("queued = %d, want between 1 and %d", queued, limit)
-			}
-		case !errors.Is(err, store.ErrQueueFull):
-			t.Error(err)
+	supervisors := st.supervisors(2 * len(sessions))
+	positions := make([]int, len(supervisors))
+	atOnce(len(supervisors), func(i int) {
+		var err error
+		if i%2 == 0 {
+			_, _, positions[i], err = supervisors[i].CreateSession(ctx, agent.ID, uuid.New(), nil, limit, nil, store.Person{}, "")
+		} else {
+			_, positions[i], err = supervisors[i].CreateTurn(ctx, uuid.New(), sessions[i/2], nil, store.Person{}, "", limit)
+		}
+		if errors.Is(err, store.ErrQueueFull) {
+			positions[i] = 0
+		} else if err != nil || positions[i] == 0 {
+			t.Errorf("queued %d: %v", positions[i], err)
 		}
 	})
-	if accepted.Load() != limit {
-		t.Errorf("%d of 8 concurrent messages were accepted, want %d", accepted.Load(), limit)
+	slices.Sort(positions)
+	if !slices.Equal(positions, []int{0, 0, 0, 0, 0, 1, 2, 3}) {
+		t.Errorf("queue lengths at admission: %v", positions)
 	}
 	// A turn that leaves the queue makes room for another.
 	st.dispatch()

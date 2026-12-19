@@ -980,12 +980,18 @@ func (q *Queries) CreateSpace(ctx context.Context, arg CreateSpaceParams) (Space
 }
 
 const createTurn = `-- name: CreateTurn :one
-insert into turns (id, session_id, seq, state, sender_issuer, sender_subject)
-select $1::uuid, sessions.id,
-       (select coalesce(max(seq), 0) + 1 from turns where session_id = sessions.id),
-       'queued', $2::text, $3::text
-from sessions where sessions.id = $4 and sessions.ended_at is null
-returning id, session_id, seq, state, created_at, dispatched_at, started_at, cancel_requested_at, ended_at, waiting_since, waited, stop_reason, failure_reason, failure_message, total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens, sender_issuer, sender_subject, record_incomplete, forgotten_at, forgotten_after, cancelled_by_issuer, cancelled_by_subject, failure_data, recorded_seq, last_output_seq, writer_id, record_revision, execution_id, copied_after_grant, outcome_unknown, control_deadline, stop_control_seq, record_digest, replay_through, replay_finished
+with queued as (
+    insert into turns (id, session_id, seq, state, sender_issuer, sender_subject)
+    select $1::uuid, sessions.id,
+           (select coalesce(max(seq), 0) + 1 from turns where session_id = sessions.id),
+           'queued', $2::text, $3::text
+    from sessions where sessions.id = $4 and sessions.ended_at is null
+    returning id, session_id, seq, state, created_at, dispatched_at, started_at, cancel_requested_at, ended_at, waiting_since, waited, stop_reason, failure_reason, failure_message, total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens, sender_issuer, sender_subject, record_incomplete, forgotten_at, forgotten_after, cancelled_by_issuer, cancelled_by_subject, failure_data, recorded_seq, last_output_seq, writer_id, record_revision, execution_id, copied_after_grant, outcome_unknown, control_deadline, stop_control_seq, record_digest, replay_through, replay_finished
+), sent as (
+    insert into turn_messages (turn_id, message)
+    select id, $5::jsonb from queued where $5::jsonb is not null
+)
+select id, session_id, seq, state, created_at, dispatched_at, started_at, cancel_requested_at, ended_at, waiting_since, waited, stop_reason, failure_reason, failure_message, total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens, sender_issuer, sender_subject, record_incomplete, forgotten_at, forgotten_after, cancelled_by_issuer, cancelled_by_subject, failure_data, recorded_seq, last_output_seq, writer_id, record_revision, execution_id, copied_after_grant, outcome_unknown, control_deadline, stop_control_seq, record_digest, replay_through, replay_finished from queued
 `
 
 type CreateTurnParams struct {
@@ -993,17 +999,62 @@ type CreateTurnParams struct {
 	SenderIssuer  *string
 	SenderSubject *string
 	SessionID     uuid.UUID
+	Message       []byte
+}
+
+type CreateTurnRow struct {
+	ID                 uuid.UUID
+	SessionID          uuid.UUID
+	Seq                int32
+	State              string
+	CreatedAt          time.Time
+	DispatchedAt       *time.Time
+	StartedAt          *time.Time
+	CancelRequestedAt  *time.Time
+	EndedAt            *time.Time
+	WaitingSince       *time.Time
+	Waited             float64
+	StopReason         *string
+	FailureReason      *string
+	FailureMessage     *string
+	TotalTokens        *int64
+	InputTokens        *int64
+	OutputTokens       *int64
+	ThoughtTokens      *int64
+	CachedReadTokens   *int64
+	CachedWriteTokens  *int64
+	SenderIssuer       *string
+	SenderSubject      *string
+	RecordIncomplete   bool
+	ForgottenAt        *time.Time
+	ForgottenAfter     *string
+	CancelledByIssuer  *string
+	CancelledBySubject *string
+	FailureData        []byte
+	RecordedSeq        int64
+	LastOutputSeq      int64
+	WriterID           *uuid.UUID
+	RecordRevision     int64
+	ExecutionID        *uuid.UUID
+	CopiedAfterGrant   bool
+	OutcomeUnknown     bool
+	ControlDeadline    *time.Time
+	StopControlSeq     *int64
+	RecordDigest       []byte
+	ReplayThrough      int64
+	ReplayFinished     bool
 }
 
 // Returns no row if the session does not exist or has ended.
-func (q *Queries) CreateTurn(ctx context.Context, arg CreateTurnParams) (Turn, error) {
+func (q *Queries) CreateTurn(ctx context.Context, arg CreateTurnParams) (CreateTurnRow, error) {
 	row := q.db.QueryRow(ctx, createTurn,
 		arg.ID,
 		arg.SenderIssuer,
 		arg.SenderSubject,
 		arg.SessionID,
+		arg.Message,
 	)
-	var i Turn
+	var i CreateTurnRow
 	err := row.Scan(
 		&i.ID,
 		&i.SessionID,
@@ -1047,20 +1098,6 @@ func (q *Queries) CreateTurn(ctx context.Context, arg CreateTurnParams) (Turn, e
 		&i.ReplayFinished,
 	)
 	return i, err
-}
-
-const createTurnMessage = `-- name: CreateTurnMessage :exec
-insert into turn_messages (turn_id, message) values ($1, $2)
-`
-
-type CreateTurnMessageParams struct {
-	TurnID  uuid.UUID
-	Message []byte
-}
-
-func (q *Queries) CreateTurnMessage(ctx context.Context, arg CreateTurnMessageParams) error {
-	_, err := q.db.Exec(ctx, createTurnMessage, arg.TurnID, arg.Message)
-	return err
 }
 
 const createTurnRequest = `-- name: CreateTurnRequest :execrows
@@ -2471,20 +2508,6 @@ func (q *Queries) HistoryWindow(ctx context.Context, arg HistoryWindowParams) (H
 		&i.More,
 	)
 	return i, err
-}
-
-const holdSession = `-- name: HoldSession :one
-select id from sessions where id = $1 for key share
-`
-
-// Keeps the session from being ended until the transaction ends. It takes
-// only the key share lock that adding the turn takes anyway: a stronger lock
-// would block updates of the session, which could deadlock.
-func (q *Queries) HoldSession(ctx context.Context, id uuid.UUID) (uuid.UUID, error) {
-	row := q.db.QueryRow(ctx, holdSession, id)
-	var id_2 uuid.UUID
-	err := row.Scan(&id_2)
-	return id_2, err
 }
 
 const idleSandboxes = `-- name: IdleSandboxes :many
@@ -4348,8 +4371,7 @@ const lockQueue = `-- name: LockQueue :exec
 select pg_advisory_xact_lock(hashtextextended('aviary:queue:' || current_schema(), 0))
 `
 
-// Waits for the advisory lock of this schema's queue and holds it until the
-// transaction ends. Other schemas of the database have queues of their own.
+// Each schema has its own queue.
 func (q *Queries) LockQueue(ctx context.Context) error {
 	_, err := q.db.Exec(ctx, lockQueue)
 	return err
@@ -4396,18 +4418,6 @@ func (q *Queries) LockSession(ctx context.Context, id uuid.UUID) (Session, error
 	return i, err
 }
 
-const lockSessionTurns = `-- name: LockSessionTurns :exec
-select pg_advisory_xact_lock(hashtextextended('aviary:session:' || ($1::uuid)::text, 0))
-`
-
-// Waits for the advisory lock of the session's turns and holds it until the
-// transaction ends, so that the messages that reach a session at once are
-// numbered one after another.
-func (q *Queries) LockSessionTurns(ctx context.Context, sessionID uuid.UUID) error {
-	_, err := q.db.Exec(ctx, lockSessionTurns, sessionID)
-	return err
-}
-
 const lockTurnForAnswer = `-- name: LockTurnForAnswer :one
 select id from turns
 where id = $1 and state = 'running' and ended_at is null and cancel_requested_at is null and failure_reason is null
@@ -4439,7 +4449,11 @@ func (q *Queries) LoseSandbox(ctx context.Context, arg LoseSandboxParams) error 
 }
 
 const nameFiles = `-- name: NameFiles :execrows
-update files set turn_id = $1 where id = any($2::uuid[]) and turn_id is null
+with available as (
+    select id from files where id = any($2::uuid[]) and turn_id is null
+    order by id for update
+)
+update files set turn_id = $1 from available where files.id = available.id
 `
 
 type NameFilesParams struct {
@@ -4447,7 +4461,7 @@ type NameFilesParams struct {
 	Ids    []uuid.UUID
 }
 
-// Gives the files that no message names yet to the turn.
+// Concurrent messages may name overlapping sets in different orders.
 func (q *Queries) NameFiles(ctx context.Context, arg NameFilesParams) (int64, error) {
 	result, err := q.db.Exec(ctx, nameFiles, arg.TurnID, arg.Ids)
 	if err != nil {
@@ -5519,14 +5533,20 @@ func (q *Queries) SetSandboxState(ctx context.Context, arg SetSandboxStateParams
 	return err
 }
 
-const setSessionActive = `-- name: SetSessionActive :exec
-update sessions set active_at = greatest(active_at, now()) where id = $1
+const setSessionActive = `-- name: SetSessionActive :execrows
+update sessions set active_at = greatest(active_at, now())
+from pg_advisory_xact_lock(hashtextextended('aviary:session:' || ($1::uuid)::text, 0))
+where id = $1
 `
 
-// Records that a message came to the session now.
-func (q *Queries) SetSessionActive(ctx context.Context, id uuid.UUID) error {
-	_, err := q.db.Exec(ctx, setSessionActive, id)
-	return err
+// Queue concurrent submissions on a stable session key. Waiting on the
+// row alone can make a writer wait again for each new version of the row.
+func (q *Queries) SetSessionActive(ctx context.Context, id uuid.UUID) (int64, error) {
+	result, err := q.db.Exec(ctx, setSessionActive, id)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const setSessionMcpServer = `-- name: SetSessionMcpServer :exec
