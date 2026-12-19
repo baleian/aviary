@@ -2816,6 +2816,107 @@ func (q *Queries) ListExpiredSnapshots(ctx context.Context, max int32) ([]ListEx
 	return items, nil
 }
 
+const listHistory = `-- name: ListHistory :many
+with recursive page(id, seq, n, used) as (
+    select null::uuid, $1::integer, 0, 0::bigint
+    union all
+    select t.id, t.seq, p.n + 1, p.used + size.bytes
+    from page p
+    cross join lateral (
+        select x.id, x.seq, x.failure_message, x.failure_data
+        from turns x where x.session_id = $2 and x.seq < p.seq
+        order by x.seq desc limit 1
+    ) t
+    cross join lateral (
+        select coalesce(sum(octets), 0)::bigint as bytes from (
+            select octet_length(t.failure_message) as octets
+            union all select octet_length(t.failure_data::text)
+            union all select octet_length(m.message::text) from turn_messages m where m.turn_id = t.id
+            union all select octet_length(i.item::text) from turn_items i where i.turn_id = t.id
+            union all select octet_length(b.body::text) from turn_item_parts b where b.turn_id = t.id
+        ) records
+    ) size
+    where p.n < $3::int and p.used < $4::bigint
+      and (p.n = 0 or p.used + size.bytes <= $4::bigint)
+)
+select turns.id, turns.session_id, turns.seq, turns.state, turns.created_at, turns.dispatched_at, turns.started_at, turns.cancel_requested_at, turns.ended_at, turns.waiting_since, turns.waited, turns.stop_reason, turns.failure_reason, turns.failure_message, turns.total_tokens, turns.input_tokens, turns.output_tokens, turns.thought_tokens, turns.cached_read_tokens, turns.cached_write_tokens, turns.sender_issuer, turns.sender_subject, turns.record_incomplete, turns.forgotten_at, turns.forgotten_after, turns.cancelled_by_issuer, turns.cancelled_by_subject, turns.failure_data, turns.recorded_seq, turns.last_output_seq, turns.writer_id, turns.record_revision, turns.execution_id, turns.copied_after_grant, turns.outcome_unknown, turns.control_deadline, turns.stop_control_seq, turns.record_digest, turns.replay_through, turns.replay_finished from page join turns on turns.id = page.id order by page.seq desc
+`
+
+type ListHistoryParams struct {
+	Before    int32
+	SessionID uuid.UUID
+	Count     int32
+	Budget    int64
+}
+
+// Walk the newest turns until the page fills. Counting JSON bytes for the
+// entire candidate list would reread large bodies on every older page.
+func (q *Queries) ListHistory(ctx context.Context, arg ListHistoryParams) ([]Turn, error) {
+	rows, err := q.db.Query(ctx, listHistory,
+		arg.Before,
+		arg.SessionID,
+		arg.Count,
+		arg.Budget,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []Turn
+	for rows.Next() {
+		var i Turn
+		if err := rows.Scan(
+			&i.ID,
+			&i.SessionID,
+			&i.Seq,
+			&i.State,
+			&i.CreatedAt,
+			&i.DispatchedAt,
+			&i.StartedAt,
+			&i.CancelRequestedAt,
+			&i.EndedAt,
+			&i.WaitingSince,
+			&i.Waited,
+			&i.StopReason,
+			&i.FailureReason,
+			&i.FailureMessage,
+			&i.TotalTokens,
+			&i.InputTokens,
+			&i.OutputTokens,
+			&i.ThoughtTokens,
+			&i.CachedReadTokens,
+			&i.CachedWriteTokens,
+			&i.SenderIssuer,
+			&i.SenderSubject,
+			&i.RecordIncomplete,
+			&i.ForgottenAt,
+			&i.ForgottenAfter,
+			&i.CancelledByIssuer,
+			&i.CancelledBySubject,
+			&i.FailureData,
+			&i.RecordedSeq,
+			&i.LastOutputSeq,
+			&i.WriterID,
+			&i.RecordRevision,
+			&i.ExecutionID,
+			&i.CopiedAfterGrant,
+			&i.OutcomeUnknown,
+			&i.ControlDeadline,
+			&i.StopControlSeq,
+			&i.RecordDigest,
+			&i.ReplayThrough,
+			&i.ReplayFinished,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listLastTurns = `-- name: ListLastTurns :many
 select turns.id, turns.session_id, turns.seq, turns.state, turns.created_at, turns.dispatched_at, turns.started_at, turns.cancel_requested_at, turns.ended_at, turns.waiting_since, turns.waited, turns.stop_reason, turns.failure_reason, turns.failure_message, turns.total_tokens, turns.input_tokens, turns.output_tokens, turns.thought_tokens, turns.cached_read_tokens, turns.cached_write_tokens, turns.sender_issuer, turns.sender_subject, turns.record_incomplete, turns.forgotten_at, turns.forgotten_after, turns.cancelled_by_issuer, turns.cancelled_by_subject, turns.failure_data, turns.recorded_seq, turns.last_output_seq, turns.writer_id, turns.record_revision, turns.execution_id, turns.copied_after_grant, turns.outcome_unknown, turns.control_deadline, turns.stop_control_seq, turns.record_digest, turns.replay_through, turns.replay_finished, waiting.id as waiting_turn_id
 from unnest($1::uuid[]) as listed(session_id)
@@ -3821,39 +3922,6 @@ func (q *Queries) ListTurnIDs(ctx context.Context, arg ListTurnIDsParams) ([]uui
 	return items, nil
 }
 
-const listTurnItems = `-- name: ListTurnItems :many
-select seq, item, 0::bigint as start_at from turn_items where turn_items.turn_id = $1
-union all
-select seq, body, start_at from turn_item_parts where turn_item_parts.turn_id = $1
-order by seq, start_at
-`
-
-type ListTurnItemsRow struct {
-	Seq     int32
-	Item    []byte
-	StartAt int64
-}
-
-func (q *Queries) ListTurnItems(ctx context.Context, turnID uuid.UUID) ([]ListTurnItemsRow, error) {
-	rows, err := q.db.Query(ctx, listTurnItems, turnID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []ListTurnItemsRow
-	for rows.Next() {
-		var i ListTurnItemsRow
-		if err := rows.Scan(&i.Seq, &i.Item, &i.StartAt); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const listTurns = `-- name: ListTurns :many
 select id, session_id, seq, state, created_at, dispatched_at, started_at, cancel_requested_at, ended_at, waiting_since, waited, stop_reason, failure_reason, failure_message, total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens, sender_issuer, sender_subject, record_incomplete, forgotten_at, forgotten_after, cancelled_by_issuer, cancelled_by_subject, failure_data, recorded_seq, last_output_seq, writer_id, record_revision, execution_id, copied_after_grant, outcome_unknown, control_deadline, stop_control_seq, record_digest, replay_through, replay_finished from turns
 where session_id = $1 and seq < $2
@@ -3923,49 +3991,6 @@ func (q *Queries) ListTurns(ctx context.Context, arg ListTurnsParams) ([]Turn, e
 			&i.RecordDigest,
 			&i.ReplayThrough,
 			&i.ReplayFinished,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const listTurnsItems = `-- name: ListTurnsItems :many
-select turn_id, seq, item, message_id, 0::bigint as start_at
-from turn_items where turn_id = any($1::uuid[])
-union all
-select turn_id, seq, body, '', start_at
-from turn_item_parts where turn_id = any($1::uuid[])
-order by turn_id, seq, start_at
-`
-
-type ListTurnsItemsRow struct {
-	TurnID    uuid.UUID
-	Seq       int32
-	Item      []byte
-	MessageID string
-	StartAt   int64
-}
-
-func (q *Queries) ListTurnsItems(ctx context.Context, turnIds []uuid.UUID) ([]ListTurnsItemsRow, error) {
-	rows, err := q.db.Query(ctx, listTurnsItems, turnIds)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []ListTurnsItemsRow
-	for rows.Next() {
-		var i ListTurnsItemsRow
-		if err := rows.Scan(
-			&i.TurnID,
-			&i.Seq,
-			&i.Item,
-			&i.MessageID,
-			&i.StartAt,
 		); err != nil {
 			return nil, err
 		}

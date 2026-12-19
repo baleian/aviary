@@ -129,7 +129,7 @@ func checkTurnRead(t *testing.T, backend events.Log) {
 			t.Fatal(err)
 		}
 		shown := view.shown()
-		task, err := h.taskView(ctx, view, true, nil)
+		task, _, err := h.taskView(ctx, view, true, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -225,7 +225,7 @@ func TestTurnReadSubscription(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			task, err := h.taskView(ctx, view, true, nil)
+			task, _, err := h.taskView(ctx, view, true, nil)
 			if err != nil || task.Status.State != a2a.TaskStateCompleted || task.Artifacts[0].Parts[0].Text() != "AB" {
 				t.Fatal(task, err)
 			}
@@ -259,7 +259,7 @@ func TestTurnReadStop(t *testing.T) {
 			t.Fatal(err)
 		}
 		shown := view.shown()
-		task, err := h.taskView(ctx, view, true, nil)
+		task, _, err := h.taskView(ctx, view, true, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -319,7 +319,7 @@ func TestTurnReadOutcome(t *testing.T) {
 		{store.TurnFailed, true, true, v1.ExecutionUnknown, "Check whether external actions"},
 	} {
 		turn := store.Turn{ID: uuid.New(), State: tc.state, EndedAt: &now, Granted: tc.granted, OutcomeUnknown: tc.unknown, RecordIncomplete: true, Failure: &store.Failure{Reason: store.FailureRunner, Message: "disconnected"}}
-		task, err := taskOf(t.Context(), turn, named{}, nil, nil, nil, true)
+		task, err := taskOf(t.Context(), &turnView{turn: turn}, named{}, nil, true, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -344,7 +344,7 @@ func TestTurnReadAnswerWhileStreaming(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	task, err := h.taskView(ctx, view, true, nil)
+	task, _, err := h.taskView(ctx, view, true, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -414,7 +414,7 @@ func TestTurnReadSilentEnd(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	task, err := h.taskView(ctx, view, true, nil)
+	task, _, err := h.taskView(ctx, view, true, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

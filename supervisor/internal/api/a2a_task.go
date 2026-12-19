@@ -14,7 +14,6 @@ import (
 
 	v1 "aviary/api/v1"
 	"aviary/supervisor/internal/store"
-	"aviary/supervisor/internal/turnrecord"
 )
 
 // responseArtifact is the ID and the name of the artifact that holds what
@@ -25,17 +24,20 @@ const responseArtifact = "response"
 // more than history of the latest messages of its history, or with all of
 // them if history is nil.
 func (h a2aHandler) task(ctx context.Context, turn store.Turn, artifacts bool, history *int) (*a2a.Task, error) {
-	// Ended turns are immutable except for the memory markers on the turn itself.
-	if turn.EndedAt != nil {
-		items, err := h.store.TurnItems(ctx, turn.ID)
-		if err != nil {
-			return nil, err
-		}
-		return h.taskView(ctx, &turnView{turn: turn, items: items}, artifacts, history)
+	task, _, err := h.taskEntry(ctx, turn, artifacts, history)
+	return task, err
+}
+
+func (h a2aHandler) taskEntry(ctx context.Context, turn store.Turn, artifacts bool, history *int) (*a2a.Task, int, error) {
+	view := &turnView{turn: turn}
+	var err error
+	if turn.EndedAt == nil {
+		view, err = h.readTurn(ctx, turn.ID)
+	} else if artifacts || history == nil || *history > 0 {
+		view.items, err = h.store.TurnItems(ctx, turn.ID)
 	}
-	view, err := h.readTurn(ctx, turn.ID)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	return h.taskView(ctx, view, artifacts, history)
 }
@@ -78,16 +80,6 @@ func (h a2aHandler) messageOf(ctx context.Context, turn store.Turn, history *int
 	return addressedFiles(ctx, message)
 }
 
-// trimmed returns the task with no more than length of the latest messages
-// of its history, as a request's historyLength asks, or with all of them if
-// length is nil.
-func trimmed(task *a2a.Task, length *int) *a2a.Task {
-	if task != nil && length != nil && *length < len(task.History) {
-		task.History = task.History[len(task.History)-max(*length, 0):]
-	}
-	return task
-}
-
 // historyLength returns the historyLength of the request's configuration, if
 // it has one.
 func historyLength(request *a2a.SendMessageRequest) *int {
@@ -98,7 +90,8 @@ func historyLength(request *a2a.SendMessageRequest) *int {
 }
 
 // taskOf projects the same turn and items into A2A history, status and artifacts.
-func taskOf(ctx context.Context, turn store.Turn, names named, items []json.RawMessage, record *turnrecord.Record, message json.RawMessage, artifacts bool) (*a2a.Task, error) {
+func taskOf(ctx context.Context, v *turnView, names named, message json.RawMessage, artifacts bool, history *int) (*a2a.Task, error) {
+	turn, items, record := v.turn, v.items, v.record
 	task := &a2a.Task{ID: a2a.TaskID(turn.ID.String()), ContextID: turn.SessionID.String()}
 	var waiting *asked
 	if requests := waitingIn(record); canAnswer(turn) && len(requests) > 0 {
@@ -108,7 +101,14 @@ func taskOf(ctx context.Context, turn store.Turn, names named, items []json.RawM
 		}
 	}
 	task.Status = statusOf(turn, task, waiting)
-	task.History = historyOf(task, message, items)
+	if history == nil || *history > 0 {
+		task.History = historyOf(task, message, items)
+		if history != nil && *history < len(task.History) {
+			start := len(task.History) - *history
+			clear(task.History[:start])
+			task.History = task.History[start:]
+		}
+	}
 	if artifacts {
 		var said a2a.ContentParts
 		for _, encoded := range items {

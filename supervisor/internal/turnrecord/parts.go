@@ -20,28 +20,40 @@ func Join(parts []Item) (Item, error) {
 		return Item{}, fmt.Errorf("%w: initial item %d: %w", ErrConflict, first.Seq, err)
 	}
 	it := r.items[0]
+	if err := it.extend(first.Seq, parts[1:]); err != nil {
+		return Item{}, err
+	}
+	encoded, err := it.encode()
+	if err != nil {
+		return Item{}, err
+	}
+	first.Item = encoded
+	return first, nil
+}
+
+func (it *item) extend(seq int, parts []Item) error {
 	if it.kind != itemMessage && it.kind != itemThought {
-		return Item{}, fmt.Errorf("%w: continuation of %s", ErrConflict, it.kind)
+		return fmt.Errorf("%w: continuation of %s", ErrConflict, it.kind)
 	}
 	if it.blocks == nil {
 		var size int
-		for _, part := range parts[1:] {
+		for _, part := range parts {
 			size += len(part.Item)
 		}
 		it.text.Grow(size)
 	}
 	var buf []byte
-	for _, part := range parts[1:] {
+	for _, part := range parts {
 		at := it.bodyLen()
-		if part.Seq != first.Seq || part.StartAt != int64(at) || at == 0 {
-			return Item{}, fmt.Errorf("%w: item %d at offset %d, expected %d", ErrConflict, part.Seq, part.StartAt, at)
+		if part.Seq != seq || part.StartAt != int64(at) || at == 0 {
+			return fmt.Errorf("%w: item %d at offset %d, expected %d", ErrConflict, part.Seq, part.StartAt, at)
 		}
 		text, blocks, err := decodePart(part.Item, buf)
 		if err != nil {
-			return Item{}, err
+			return err
 		}
 		if (it.blocks != nil) != (blocks != nil) {
-			return Item{}, fmt.Errorf("%w: item %d changed body type", ErrConflict, part.Seq)
+			return fmt.Errorf("%w: item %d changed body type", ErrConflict, part.Seq)
 		}
 		if blocks != nil {
 			it.blocks = append(it.blocks, blocks...)
@@ -50,12 +62,7 @@ func Join(parts []Item) (Item, error) {
 			buf = text[:0]
 		}
 	}
-	encoded, err := it.encode()
-	if err != nil {
-		return Item{}, err
-	}
-	first.Item = encoded
-	return first, nil
+	return nil
 }
 
 func decodePart(data json.RawMessage, buf []byte) ([]byte, []json.RawMessage, error) {

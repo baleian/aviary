@@ -221,8 +221,9 @@ is `404 not_found`, and a session that has ended is `409 session_ended`.
 A turn and its [A2A task](./a2a.md#tasks) share an ID. The list includes
 the output so far for running turns.
 
-`limit` accepts 1 to 100 turns and defaults to 20. To fetch the next
-page, set `before` to the last `seq` on the current page.
+`limit` accepts 1 to 100 turns and defaults to 20. Large turns can make a
+page shorter than `limit`. Each turn stays on one page. Set `before` to the
+last `seq` on each page until you reach 1 or receive an empty page.
 
 ```json
 {

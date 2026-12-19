@@ -420,31 +420,18 @@ func (s *Store) TurnMessage(ctx context.Context, id uuid.UUID) (json.RawMessage,
 
 // TurnItems returns the saved items in the order they began.
 func (s *Store) TurnItems(ctx context.Context, id uuid.UUID) ([]json.RawMessage, error) {
-	rows, err := s.queries.ListTurnItems(ctx, id)
-	if err != nil {
-		return nil, err
-	}
-	items := make([]json.RawMessage, 0, len(rows))
-	var parts []turnrecord.Item
-	for i, row := range rows {
-		parts = append(parts, turnrecord.Item{Seq: int(row.Seq), Item: row.Item, StartAt: row.StartAt})
-		if i+1 < len(rows) && rows[i+1].Seq == row.Seq {
-			continue
-		}
-		item, err := turnrecord.Join(parts)
-		if err != nil {
-			return nil, err
-		}
-		items = append(items, item.Item)
-		parts = parts[:0]
-	}
-	return items, nil
+	items, err := s.ItemsOf(ctx, []uuid.UUID{id})
+	return items[id], err
 }
 
 // MessagesOf returns the messages that began the turns, as their senders
 // sent them, by turn. A turn whose message is not kept has none.
 func (s *Store) MessagesOf(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID]json.RawMessage, error) {
-	rows, err := s.queries.ListTurnsMessages(ctx, ids)
+	return messagesOf(ctx, s.queries, ids)
+}
+
+func messagesOf(ctx context.Context, q *db.Queries, ids []uuid.UUID) (map[uuid.UUID]json.RawMessage, error) {
+	rows, err := q.ListTurnsMessages(ctx, ids)
 	if err != nil {
 		return nil, err
 	}
@@ -457,21 +444,7 @@ func (s *Store) MessagesOf(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID]
 
 // ItemsOf returns the saved items grouped by turn.
 func (s *Store) ItemsOf(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID][]json.RawMessage, error) {
-	rows, err := s.queries.ListTurnsItems(ctx, ids)
-	if err != nil {
-		return nil, err
-	}
-	items := make(map[uuid.UUID][]json.RawMessage, len(ids))
-	for len(rows) > 0 {
-		item, n, err := readItem(rows)
-		if err != nil {
-			return nil, err
-		}
-		id := rows[0].TurnID
-		items[id] = append(items[id], item.Item)
-		rows = rows[n:]
-	}
-	return items, nil
+	return itemsOf(ctx, s.pool, ids)
 }
 
 // Remembered is what the harness of a session remembers, as the runner tells

@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -675,4 +676,49 @@ func TestTheGatewayAndMetricsAreServed(t *testing.T) {
 		}
 		return strings.Contains(string(exposed), `aviary_turns_ended_total{harness="opencode",reason="",state="completed"} 1`)
 	})
+}
+
+func TestLargeHistoryPages(t *testing.T) {
+	t.Parallel()
+	s := install(t).supervisor()
+	agent, session := s.agent(), uuid.New()
+	storetest.Exec(t, s.database, "insert into sessions (id, agent_id) values ($1, $2)", session, uuid.MustParse(agent))
+	storetest.Exec(t, s.database, `insert into turns (id, session_id, seq, state, ended_at, record_incomplete)
+		select gen_random_uuid(), $1, n, 'completed', now(), n = 2 from generate_series(1, 3) n`, session)
+	storetest.Exec(t, s.database, `insert into turn_items (turn_id, seq, item)
+		select id, 1, json_build_object('type', 'message', 'text', seq::text) from turns where session_id = $1`, session)
+	const large = 11 << 20
+	storetest.Exec(t, s.database, `insert into turn_items (turn_id, seq, item)
+		select id, 2, json_build_object('type', 'thought', 'text', repeat('x', $2))
+		from turns where session_id = $1 and seq = 2`, session, large)
+
+	remote := s.remote(agent, a2a.TransportProtocolHTTPJSON)
+	req := &a2a.ListTasksRequest{ContextID: session.String(), Status: a2a.TaskStateCompleted}
+	path := "/v1/sessions/" + session.String() + "/turns"
+	for seq := 3; seq > 0; seq-- {
+		var page v1.Turns
+		s.request("GET", path, "", &page)
+		if len(page.Turns) != 1 || page.Turns[0].Seq != seq {
+			t.Fatalf("before %d: got %d turns", seq+1, len(page.Turns))
+		}
+		turn := page.Turns[0]
+		if seq == 2 && (!turn.Incomplete || len(turn.Items) != 2 || len(turn.Items[1]) < large) {
+			t.Fatal("oversized turn lost its output or incomplete flag")
+		}
+		listed, err := remote.ListTasks(t.Context(), req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(listed.Tasks) != 1 || string(listed.Tasks[0].ID) != turn.ID || listed.TotalSize != 3 ||
+			(listed.NextPageToken == "") != (seq == 1) {
+			t.Fatalf("at %d: got %d of %d tasks, token %q", seq, len(listed.Tasks), listed.TotalSize, listed.NextPageToken)
+		}
+		req.PageToken = listed.NextPageToken
+		path = "/v1/sessions/" + session.String() + "/turns?before=" + strconv.Itoa(turn.Seq)
+	}
+	req.HistoryLength = new(int)
+	listed, err := remote.ListTasks(t.Context(), req)
+	if err != nil || len(listed.Tasks) != 3 || listed.NextPageToken != "" {
+		t.Fatalf("status-only page: %+v, %v", listed, err)
+	}
 }

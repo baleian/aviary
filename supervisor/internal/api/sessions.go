@@ -512,6 +512,10 @@ func (a *api) deleteSession(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
+// historyBytes limits the saved input and output per page, before JSON
+// framing, file addressing and any live suffix.
+const historyBytes = 10 << 20
+
 // listTurns reads saved history in bulk. Only the active turn can have
 // more output beyond its checkpoint.
 func (a *api) listTurns(w http.ResponseWriter, r *http.Request) error {
@@ -528,30 +532,15 @@ func (a *api) listTurns(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	ctx := r.Context()
-	turns, err := a.store.Turns(ctx, session.ID, before, limit)
+	page, err := a.store.History(ctx, session.ID, before, limit, historyBytes)
 	if err != nil {
 		return err
 	}
-	ids := make([]uuid.UUID, len(turns))
-	ended := make([]uuid.UUID, 0, len(turns))
-	for i, turn := range turns {
-		ids[i] = turn.ID
-		if turn.EndedAt != nil {
-			ended = append(ended, turn.ID)
-		}
-	}
-	messages, err := a.store.MessagesOf(ctx, ids)
-	if err != nil {
-		return err
-	}
-	items, err := a.store.ItemsOf(ctx, ended)
-	if err != nil {
-		return err
-	}
+	turns := page.Turns
 	names := map[store.Person]string{}
 	shown := make([]v1.Turn, len(turns))
 	for i, turn := range turns {
-		view := &turnView{turn: turn, items: items[turn.ID]}
+		view := &turnView{turn: turn, items: page.Items[turn.ID]}
 		if turn.EndedAt == nil && turn.State != store.TurnQueued {
 			view, err = a.readTurn(ctx, turn.ID)
 			if err != nil {
@@ -560,7 +549,7 @@ func (a *api) listTurns(w http.ResponseWriter, r *http.Request) error {
 			turn = view.turn
 		}
 		shown[i] = view.shown()
-		if shown[i].Message, err = addressedFiles(ctx, messages[turn.ID]); err != nil {
+		if shown[i].Message, err = addressedFiles(ctx, page.Messages[turn.ID]); err != nil {
 			return err
 		}
 		if shown[i].Sender, err = a.personShown(ctx, turn.Sender, names); err != nil {

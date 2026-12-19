@@ -11,16 +11,55 @@ import (
 // Restore resumes a turn from its saved items in sequence order and
 // its requests in the order they began. Both must come from the same save.
 func Restore(items []Item, requests []Request) (*Record, error) {
-	r := New()
-	r.items = make([]*item, 0, len(items))
-	for i, saved := range items {
-		if saved.Seq != i+1 || saved.StartAt != 0 {
-			return nil, fmt.Errorf("turn item %d at position %d", saved.Seq, i+1)
-		}
-		if err := r.restoreItem(saved); err != nil {
-			return nil, fmt.Errorf("restore turn item %d: %w", saved.Seq, err)
+	r := NewRestorer()
+	r.record.items = make([]*item, 0, len(items))
+	for i := range items {
+		if err := r.Append(items[i : i+1]); err != nil {
+			return nil, err
 		}
 	}
+	return r.Finish(requests)
+}
+
+// A Restorer rebuilds indexes and message bodies as the database yields
+// each item. The caller can release its rows after Append.
+type Restorer struct {
+	record *Record
+	split  bool
+}
+
+func NewRestorer() *Restorer { return &Restorer{record: New()} }
+
+// Append consumes the prefix and all continuations of one saved item.
+func (builder *Restorer) Append(parts []Item) error {
+	r := builder.record
+	if len(parts) == 0 || parts[0].StartAt != 0 || parts[0].Seq != len(r.items)+1 {
+		return fmt.Errorf("missing turn item at position %d", len(r.items)+1)
+	}
+	first := parts[0]
+	if err := r.restoreItem(first); err != nil {
+		return fmt.Errorf("restore turn item %d: %w", first.Seq, err)
+	}
+	builder.split = len(parts) > 1
+	if builder.split {
+		return r.items[len(r.items)-1].extend(first.Seq, parts[1:])
+	}
+	return nil
+}
+
+// Tail uses the validated body without decoding the last row again.
+func (builder *Restorer) Tail() Tail {
+	items := builder.record.items
+	if len(items) == 0 {
+		return Tail{}
+	}
+	last := items[len(items)-1]
+	return last.tail(string(last.messageID), builder.split)
+}
+
+// Finish validates the requests against their items before allowing edits.
+func (builder *Restorer) Finish(requests []Request) (*Record, error) {
+	r := builder.record
 	waited := make(map[int]bool)
 	answers := make(map[string]bool)
 	for _, a := range requests {

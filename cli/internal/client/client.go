@@ -367,6 +367,30 @@ func (c *Client) Session(ctx context.Context, id string) (v1.Session, error) {
 	return session, c.do(ctx, http.MethodGet, "/v1/sessions/"+url.PathEscape(id), nil, &session)
 }
 
+// History collects the requested number of turns across short pages.
+func (c *Client) History(ctx context.Context, session string, limit int) ([]v1.Turn, error) {
+	var turns []v1.Turn
+	before := 0
+	for len(turns) < limit {
+		page, err := c.Turns(ctx, session, before, limit-len(turns))
+		if err != nil {
+			return nil, err
+		}
+		if len(page) == 0 {
+			break
+		}
+		if before != 0 && page[0].Seq >= before {
+			return nil, errors.New("turn history did not advance")
+		}
+		turns = append(turns, page...)
+		before = page[len(page)-1].Seq
+		if before <= 1 {
+			break
+		}
+	}
+	return turns, nil
+}
+
 // Turns returns up to limit turns of the session, newest first, with
 // numbers below before if it is above 0, each with what was said and done in
 // it.

@@ -123,21 +123,14 @@ type turnRecorder struct {
 }
 
 func (r *turnRecorder) restore(ctx context.Context, stopping bool) error {
-	snapshot, err := r.db.ReadTurnCheckpoint(ctx, r.execution.Owner.TurnID)
+	snapshot, record, err := r.db.RestoreTurn(ctx, r.execution.Owner.TurnID)
 	if err != nil {
 		return err
 	}
 	turn, cp := snapshot.Turn, snapshot.Checkpoint
-	if turn.EndedAt != nil {
-		return store.ErrTurnEnded
-	}
 	if r.writer == uuid.Nil || cp.WriterID != r.writer || turn.State != store.TurnRunning || (turn.Failure != nil && !stopping) ||
 		turn.ExecutionID != r.execution.ExecutionID || turn.SessionID != r.execution.Owner.SessionID || turn.Seq != int(r.execution.Owner.TurnSeq) {
 		return store.ErrChanged
-	}
-	record, err := turnrecord.Restore(snapshot.Items, snapshot.Requests)
-	if err != nil {
-		return fmt.Errorf("%w: restore turn: %w", turnrecord.ErrConflict, err)
 	}
 	r.saved = cp
 	r.owner.turn.Clock, r.owner.turn.Checkpoint = snapshot.Clock, cp

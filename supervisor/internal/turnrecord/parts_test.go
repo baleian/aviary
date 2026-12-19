@@ -45,6 +45,19 @@ func TestRecordContinuations(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			builder := NewRestorer()
+			if err := builder.Append(parts); err != nil {
+				t.Fatal(err)
+			}
+			restored, err := builder.Finish(nil)
+			if err != nil || restored.CheckReplay(full) != nil {
+				t.Fatalf("direct restore differs from replay: %v", err)
+			}
+			addEvent(t, restored, test.kind, test.data)
+			more, err := restored.ChangedItems()
+			if err != nil || len(more) != 1 || more[0].StartAt != 64*test.size || string(more[0].Item) != test.part {
+				t.Fatalf("continuation after restore: %v, %v", more, err)
+			}
 			want, err := full.ChangedItems()
 			if err != nil || !reflect.DeepEqual([]Item{item}, want) {
 				t.Fatalf("joined = %+v, want %+v, %v", item, want, err)
@@ -80,6 +93,13 @@ func TestJoinRejectsInvalidContinuations(t *testing.T) {
 		{{Seq: 2, Item: json.RawMessage(`{"type":"thought","content":[1,2,3]}`)}, second},
 		{{Seq: 2, Item: json.RawMessage(`{"type":"plan"}`)}, second},
 	} {
+		builder := NewRestorer()
+		if err := builder.Append([]Item{{Seq: 1, Item: json.RawMessage(`{"type":"message","text":"a"}`)}}); err != nil {
+			t.Fatal(err)
+		}
+		if err := builder.Append(parts); err == nil {
+			t.Fatalf("restored invalid parts: %+v", parts)
+		}
 		if _, err := Join(parts); !errors.Is(err, ErrConflict) {
 			t.Fatalf("join %+v: %v", parts, err)
 		}
@@ -109,6 +129,31 @@ func TestRecordInlineBoundary(t *testing.T) {
 		row, next, err = tail.Append(change)
 		if err != nil || !reflect.DeepEqual(row, change) {
 			t.Fatalf("after limit: %+v, %v, want %+v", row, err, change)
+		}
+	}
+}
+
+func TestRestoreTailMatchesPhysicalRow(t *testing.T) {
+	t.Parallel()
+	builder := NewRestorer()
+	if builder.Tail() != (Tail{}) {
+		t.Fatal("empty record has a tail")
+	}
+	for _, parts := range [][]Item{
+		{{Seq: 1, MessageID: `"m"`, Item: json.RawMessage(`{"type":"message","text":"가"}`)},
+			{Seq: 1, StartAt: 3, Item: json.RawMessage(`"b"`)}},
+		{{Seq: 2, MessageID: `"m2"`, Item: json.RawMessage(`{"type":"thought","text":"가🌙"}`)}},
+		{{Seq: 3, Item: json.RawMessage(`{"type":"message","content":[1]}`)},
+			{Seq: 3, StartAt: 1, Item: json.RawMessage(`[2,3]`)}},
+		{{Seq: 4, Item: json.RawMessage(`{"type":"message","text":"` + strings.Repeat("x", inlineTextBytes+1) + `"}`)}},
+		{{Seq: 5, Item: json.RawMessage(`{"type":"tool_call","id":"call"}`)}},
+	} {
+		if err := builder.Append(parts); err != nil {
+			t.Fatal(err)
+		}
+		want, err := TailOf(parts[len(parts)-1])
+		if err != nil || builder.Tail() != want {
+			t.Fatalf("item %d: tail = %+v, want %+v, %v", parts[0].Seq, builder.Tail(), want, err)
 		}
 	}
 }

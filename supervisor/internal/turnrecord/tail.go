@@ -36,15 +36,22 @@ func TailOf(row Item) (Tail, error) {
 	if fields.Type != itemMessage && fields.Type != itemThought {
 		return Tail{}, nil
 	}
-	var it item
+	it := item{kind: fields.Type}
 	if err := it.restoreContent(fields.Text, fields.Content); err != nil {
 		return Tail{}, err
 	}
-	t := Tail{end: int64(it.bodyLen()), blocks: it.blocks != nil}
-	if !t.blocks && it.text.Len()+len(row.MessageID) <= inlineTextBytes {
-		t.kind, t.text, t.messageID = fields.Type, it.text.String(), row.MessageID
+	return it.tail(row.MessageID, false), nil
+}
+
+func (it *item) tail(messageID string, split bool) Tail {
+	if it.kind != itemMessage && it.kind != itemThought {
+		return Tail{}
 	}
-	return t, nil
+	t := Tail{end: int64(it.bodyLen()), blocks: it.blocks != nil}
+	if !split && !t.blocks && it.text.Len()+len(messageID) <= inlineTextBytes {
+		t.kind, t.text, t.messageID = it.kind, it.text.String(), messageID
+	}
+	return t
 }
 
 // Append checks a continuation against the committed position and returns

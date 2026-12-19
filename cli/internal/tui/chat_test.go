@@ -597,3 +597,22 @@ func TestQuarantinedApproval(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func TestShortHistoryPages(t *testing.T) {
+	responses := installation()
+	sessions(responses)
+	first := "GET /v1/sessions/s1/turns?limit=50"
+	older := responses[first].(v1.Turns).Turns
+	responses[first] = v1.Turns{Turns: []v1.Turn{{
+		ID: "t3", Seq: 3, State: "completed", Message: json.RawMessage(`{"parts":[{"text":"One more thing"}]}`),
+	}}}
+	responses["GET /v1/sessions/s1/turns?before=3&limit=50"] = v1.Turns{Turns: older[:1]}
+	responses["GET /v1/sessions/s1/turns?before=2&limit=50"] = v1.Turns{Turns: older[1:]}
+	_, a := atReviewer(t, responses, newFakeAgent(nil))
+	press(t, a, "enter")
+	for _, text := range []string{"And the docs?", "Review the release notes"} {
+		_, cmd := a.Update(tea.KeyPressMsg{Code: tea.KeyPgUp})
+		settle(t, a, cmd)
+		shows(t, a, text)
+	}
+}

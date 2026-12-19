@@ -153,8 +153,10 @@ export const turnsQuery = (api: Api, session: string) =>
     queryKey: ["turns", session],
     queryFn: ({ pageParam, signal }) => api.turns(session, pageParam, signal),
     initialPageParam: undefined as number | undefined,
-    getNextPageParam: (page) =>
-      page.length < pageSize.turns ? undefined : page.at(-1)?.seq,
+    getNextPageParam: (page) => {
+      const oldest = page.at(-1)?.seq;
+      return oldest && oldest > 1 ? oldest : undefined;
+    },
   });
 
 // Keeps a session of the space as the server tells that it is now: in

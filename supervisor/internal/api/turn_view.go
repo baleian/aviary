@@ -173,15 +173,22 @@ func (v *turnView) shown() v1.Turn {
 	return shown
 }
 
-func (h a2aHandler) taskView(ctx context.Context, v *turnView, artifacts bool, history *int) (*a2a.Task, error) {
+func (h a2aHandler) taskView(ctx context.Context, v *turnView, artifacts bool, history *int) (*a2a.Task, int, error) {
 	message, err := h.messageOf(ctx, v.turn, history)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	names, err := h.namesOf(ctx, v.turn)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
-	task, err := taskOf(ctx, v.turn, names, v.items, v.record, message, artifacts)
-	return trimmed(task, history), err
+	task, err := taskOf(ctx, v, names, message, artifacts, history)
+	size := len(message)
+	for _, item := range v.items {
+		size += len(item)
+	}
+	if failure := v.turn.Failure; failure != nil {
+		size += len(failure.Message) + len(failure.Data)
+	}
+	return task, size, err
 }

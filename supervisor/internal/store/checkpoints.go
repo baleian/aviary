@@ -28,17 +28,40 @@ type TurnCheckpoint struct {
 	Digest        [32]byte
 }
 
-// TurnRecord holds the outcome, items and requests at one checkpoint.
-type TurnRecord struct {
+// TurnSnapshot holds the outcome, position and requests at one checkpoint.
+type TurnSnapshot struct {
 	Clock      TurnClock
 	Turn       Turn
 	Checkpoint TurnCheckpoint
-	Items      []turnrecord.Item
 	Requests   []turnrecord.Request
 }
 
-// ReadTurnCheckpoint reads the position, items and requests from the same snapshot.
+type TurnRecord struct {
+	TurnSnapshot
+	Items []turnrecord.Item
+}
+
+// ReadTurnCheckpoint reads a consistent snapshot including the public items.
 func (s *Store) ReadTurnCheckpoint(ctx context.Context, turnID uuid.UUID) (TurnRecord, error) {
+	return s.readCheckpoint(ctx, turnID, nil)
+}
+
+// RestoreTurn rebuilds a writer directly from the same rows, without
+// encoding full messages only to decode them again.
+func (s *Store) RestoreTurn(ctx context.Context, turnID uuid.UUID) (TurnSnapshot, *turnrecord.Record, error) {
+	builder := turnrecord.NewRestorer()
+	saved, err := s.readCheckpoint(ctx, turnID, builder)
+	if err != nil {
+		return TurnSnapshot{}, nil, err
+	}
+	record, err := builder.Finish(saved.Requests)
+	if err != nil {
+		return TurnSnapshot{}, nil, fmt.Errorf("%w: restore turn: %w", turnrecord.ErrConflict, err)
+	}
+	return saved.TurnSnapshot, record, nil
+}
+
+func (s *Store) readCheckpoint(ctx context.Context, turnID uuid.UUID, builder *turnrecord.Restorer) (TurnRecord, error) {
 	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return TurnRecord{}, err
@@ -52,7 +75,28 @@ func (s *Store) ReadTurnCheckpoint(ctx context.Context, turnID uuid.UUID) (TurnR
 	if err != nil {
 		return TurnRecord{}, err
 	}
-	rows, err := queries.ListTurnsItems(ctx, []uuid.UUID{turnID})
+	if builder != nil && row.EndedAt != nil {
+		return TurnRecord{}, ErrTurnEnded
+	}
+	var items []turnrecord.Item
+	count := 0
+	var last turnrecord.Item
+	err = readItems(ctx, tx, []uuid.UUID{turnID}, func(_ uuid.UUID, parts []turnrecord.Item) error {
+		count++
+		if builder != nil {
+			if err := builder.Append(parts); err != nil {
+				return fmt.Errorf("%w: restore item: %w", turnrecord.ErrConflict, err)
+			}
+			return nil
+		}
+		last = parts[len(parts)-1]
+		item, err := turnrecord.Join(parts)
+		if err != nil {
+			return err
+		}
+		items = append(items, item)
+		return nil
+	})
 	if err != nil {
 		return TurnRecord{}, err
 	}
@@ -64,46 +108,21 @@ func (s *Store) ReadTurnCheckpoint(ctx context.Context, turnID uuid.UUID) (TurnR
 		return TurnRecord{}, err
 	}
 	var tail turnrecord.Tail
-	if len(rows) > 0 {
-		last := rows[len(rows)-1]
-		tail, err = turnrecord.TailOf(savedItem(last))
+	if builder != nil {
+		tail = builder.Tail()
+	} else if count > 0 {
+		tail, err = turnrecord.TailOf(last)
 		if err != nil {
 			return TurnRecord{}, fmt.Errorf("%w: invalid last item: %w", turnrecord.ErrConflict, err)
 		}
-	}
-	items := make([]turnrecord.Item, 0, len(rows))
-	for len(rows) > 0 {
-		item, n, err := readItem(rows)
-		if err != nil {
-			return TurnRecord{}, err
-		}
-		items = append(items, item)
-		rows = rows[n:]
 	}
 	asked, err := requestsFrom(requests)
 	if err != nil {
 		return TurnRecord{}, err
 	}
-	cp := checkpointOf(row, len(items), tail)
-	return TurnRecord{Clock: clockOf(row), Turn: turnFrom(row), Checkpoint: cp, Items: items, Requests: asked}, nil
-}
-
-func savedItem(row db.ListTurnsItemsRow) turnrecord.Item {
-	return turnrecord.Item{Seq: int(row.Seq), Item: row.Item, MessageID: row.MessageID, StartAt: row.StartAt}
-}
-
-// ListTurnsItems orders each item's prefix and continuations together.
-func readItem(rows []db.ListTurnsItemsRow) (turnrecord.Item, int, error) {
-	first := rows[0]
-	parts := []turnrecord.Item{savedItem(first)}
-	for _, row := range rows[1:] {
-		if row.TurnID != first.TurnID || row.Seq != first.Seq {
-			break
-		}
-		parts = append(parts, savedItem(row))
-	}
-	item, err := turnrecord.Join(parts)
-	return item, len(parts), err
+	cp := checkpointOf(row, count, tail)
+	snapshot := TurnSnapshot{Clock: clockOf(row), Turn: turnFrom(row), Checkpoint: cp, Requests: asked}
+	return TurnRecord{TurnSnapshot: snapshot, Items: items}, nil
 }
 
 func checkpointOf(row db.Turn, count int, tail turnrecord.Tail) TurnCheckpoint {

@@ -95,7 +95,8 @@ and `nextPageToken`, which is empty on the last page.
 - **The context.** `contextId` is required: the tasks of every context are
   not listed. A context that is not the agent's has no tasks.
 - **The page.** `pageSize` is 50 by default and at most 100, and
-  `pageToken` is the `nextPageToken` of the page before.
+  `pageToken` is the `nextPageToken` of the page before. Large tasks can
+  make a page shorter than `pageSize`. Follow `nextPageToken` until it is empty.
 - **The filters.** `status` lists only the tasks in that state, and
   `statusTimestampAfter` only those whose status is later than that time.
 - **The tasks.** They have their artifacts only with `includeArtifacts`.

@@ -729,3 +729,72 @@ func TestTurnCheckpointBlockOffsets(t *testing.T) {
 		t.Fatalf("continued blocks: %+v, %+v", got, items)
 	}
 }
+
+func TestHistoryByteBudget(t *testing.T) {
+	t.Parallel()
+	st := open(t)
+	session := st.session()
+	storetest.Exec(t, st.database, `insert into turns (id, session_id, seq, state, ended_at)
+		select gen_random_uuid(), $1, n, 'completed', now() from generate_series(2, 4) n`, session)
+	storetest.Exec(t, st.database, `insert into turn_messages (turn_id, message)
+		select id, '{"text":"a"}' from turns where seq > 1`)
+	storetest.Exec(t, st.database, `insert into turn_items (turn_id, seq, item)
+		select id, 1, '{"type":"message","text":"가"}' from turns where seq > 1`)
+	storetest.Exec(t, st.database, `insert into turn_item_parts (turn_id, seq, start_at, body)
+		select id, 1, 3, to_json(seq::text) from turns where seq > 1`)
+
+	// JSONB input has a space after the colon. The output counts UTF-8
+	// bytes of both physical rows, before joining them.
+	size := len(`{"text": "a"}`) + len(`{"type":"message","text":"가"}`) + len(`"4"`)
+	for _, test := range []struct {
+		before, limit, budget int
+		want                  []int
+	}{
+		{5, 100, 2 * size, []int{4, 3}},
+		{5, 100, 2*size - 1, []int{4}},
+		{4, 100, 1, []int{3}},
+		{3, 100, 2 * size, []int{2, 1}},
+		{5, 1, 3 * size, []int{4}},
+		{1, 100, 3 * size, nil},
+	} {
+		page, err := st.History(ctx, session, test.before, test.limit, test.budget)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []int
+		for _, turn := range page.Turns {
+			got = append(got, turn.Seq)
+			if turn.Seq > 1 {
+				want := fmt.Sprintf(`{"type":"message","text":"가%d"}`, turn.Seq)
+				items := page.Items[turn.ID]
+				if len(page.Messages[turn.ID]) == 0 || len(items) != 1 || string(items[0]) != want {
+					t.Fatalf("turn %d: %s, %s", turn.Seq, page.Messages[turn.ID], items)
+				}
+			}
+		}
+		if !reflect.DeepEqual(got, test.want) {
+			t.Fatalf("page %+v: got %v", test, got)
+		}
+	}
+}
+
+func TestHistoryRejectsPartialRead(t *testing.T) {
+	t.Parallel()
+	st := open(t)
+	id := st.running(st.session()).ID
+	storetest.Exec(t, st.database, `insert into turn_items (turn_id, seq, item)
+		select $1, n, '{"type":"message","text":"a"}' from generate_series(1, 3) n`, id)
+	storetest.Exec(t, st.database, `insert into turn_item_parts (turn_id, seq, start_at, body)
+		values ($1, 2, 3, '"b"')`, id)
+
+	// The first item has already been consumed when the gap is found.
+	if items, err := st.TurnItems(ctx, id); !errors.Is(err, turnrecord.ErrConflict) || items != nil {
+		t.Fatalf("items = %s, %v", items, err)
+	}
+	if saved, err := st.ReadTurnCheckpoint(ctx, id); !errors.Is(err, turnrecord.ErrConflict) || saved.Items != nil {
+		t.Fatalf("checkpoint = %+v, %v", saved, err)
+	}
+	if _, record, err := st.RestoreTurn(ctx, id); !errors.Is(err, turnrecord.ErrConflict) || record != nil {
+		t.Fatalf("restored = %+v, %v", record, err)
+	}
+}

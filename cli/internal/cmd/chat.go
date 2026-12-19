@@ -79,7 +79,7 @@ to the standard output.`,
 					return conversation.Say(ctx, message)
 				}
 				if session != "" && history > 0 {
-					turns, err := api.Turns(ctx, session, 0, history)
+					turns, err := api.History(ctx, session, history)
 					if err != nil {
 						return err
 					}

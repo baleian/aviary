@@ -452,7 +452,7 @@ func (h a2aHandler) ListTasks(ctx context.Context, request *a2a.ListTasksRequest
 		}
 		listed.TotalSize = last[session.ID].Seq
 	}
-	var lastSeq int
+	var lastSeq, used int
 	for {
 		turns, err := h.store.TurnsSince(ctx, session.ID, before, batch, request.StatusTimestampAfter)
 		if err != nil {
@@ -461,10 +461,11 @@ func (h a2aHandler) ListTasks(ctx context.Context, request *a2a.ListTasksRequest
 		for _, turn := range turns {
 			before = turn.Seq
 			var task *a2a.Task
+			var cost int
 			if filtered && turn.State == store.TurnRunning {
 				// Only a running turn can be waiting for input. Read its
 				// status once for both the filter and the page.
-				task, err = h.task(ctx, turn, request.IncludeArtifacts, request.HistoryLength)
+				task, cost, err = h.taskEntry(ctx, turn, request.IncludeArtifacts, request.HistoryLength)
 				if err != nil {
 					return nil, err
 				}
@@ -478,16 +479,21 @@ func (h a2aHandler) ListTasks(ctx context.Context, request *a2a.ListTasksRequest
 			if turn.Seq >= cursor || listed.NextPageToken != "" {
 				continue
 			}
-			if len(listed.Tasks) == size {
+			if len(listed.Tasks) == size || used >= historyBytes {
 				listed.NextPageToken = strconv.Itoa(lastSeq)
 				continue
 			}
 			if task == nil {
-				task, err = h.task(ctx, turn, request.IncludeArtifacts, request.HistoryLength)
+				task, cost, err = h.taskEntry(ctx, turn, request.IncludeArtifacts, request.HistoryLength)
 				if err != nil {
 					return nil, err
 				}
 			}
+			if len(listed.Tasks) > 0 && used+cost > historyBytes {
+				listed.NextPageToken = strconv.Itoa(lastSeq)
+				continue
+			}
+			used += cost
 			listed.Tasks = append(listed.Tasks, task)
 			lastSeq = turn.Seq
 		}

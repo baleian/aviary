@@ -617,10 +617,8 @@ func (s *chatScreen) earlier(msg olderLoaded) tea.Cmd {
 	if msg.err != nil {
 		return refused(msg.err)
 	}
-	if len(msg.turns) < turnsShown {
-		s.noEarlier = true
-	}
 	if len(msg.turns) == 0 {
+		s.noEarlier = true
 		return told("No earlier turns.")
 	}
 	lines, offset, sticky := strings.Count(s.content, "\n"), s.scroll.YOffset(), s.sticky

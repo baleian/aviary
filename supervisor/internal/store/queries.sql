@@ -935,22 +935,35 @@ where turns.id = @turn_id and (turns.waiting_since is not null) <> pending.waiti
   and (not pending.waiting or (turns.cancel_requested_at is null and turns.failure_reason is null))
 returning coalesce(extract(epoch from statement_timestamp() - pending.since), 0)::float8 as duration;
 
--- name: ListTurnItems :many
-select seq, item, 0::bigint as start_at from turn_items where turn_items.turn_id = @turn_id
-union all
-select seq, body, start_at from turn_item_parts where turn_item_parts.turn_id = @turn_id
-order by seq, start_at;
-
 -- name: ListTurnsMessages :many
 select turn_id, message from turn_messages where turn_id = any(@turn_ids::uuid[]);
 
--- name: ListTurnsItems :many
-select turn_id, seq, item, message_id, 0::bigint as start_at
-from turn_items where turn_id = any(@turn_ids::uuid[])
-union all
-select turn_id, seq, body, '', start_at
-from turn_item_parts where turn_id = any(@turn_ids::uuid[])
-order by turn_id, seq, start_at;
+-- name: ListHistory :many
+-- Walk the newest turns until the page fills. Counting JSON bytes for the
+-- entire candidate list would reread large bodies on every older page.
+with recursive page(id, seq, n, used) as (
+    select null::uuid, @before::integer, 0, 0::bigint
+    union all
+    select t.id, t.seq, p.n + 1, p.used + size.bytes
+    from page p
+    cross join lateral (
+        select x.id, x.seq, x.failure_message, x.failure_data
+        from turns x where x.session_id = @session_id and x.seq < p.seq
+        order by x.seq desc limit 1
+    ) t
+    cross join lateral (
+        select coalesce(sum(octets), 0)::bigint as bytes from (
+            select octet_length(t.failure_message) as octets
+            union all select octet_length(t.failure_data::text)
+            union all select octet_length(m.message::text) from turn_messages m where m.turn_id = t.id
+            union all select octet_length(i.item::text) from turn_items i where i.turn_id = t.id
+            union all select octet_length(b.body::text) from turn_item_parts b where b.turn_id = t.id
+        ) records
+    ) size
+    where p.n < @count::int and p.used < @budget::bigint
+      and (p.n = 0 or p.used + size.bytes <= @budget::bigint)
+)
+select turns.* from page join turns on turns.id = page.id order by page.seq desc;
 
 -- name: ListTurns :many
 select * from turns
