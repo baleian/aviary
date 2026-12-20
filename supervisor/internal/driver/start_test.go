@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -22,12 +23,39 @@ import (
 	"aviary/supervisor/internal/store/storetest"
 )
 
+type stalledLookup struct {
+	Sandboxes
+	retry bool
+}
+
+func (s *stalledLookup) Sandbox(ctx context.Context, _ string) (sandbox.Sandbox, error) {
+	if !s.retry {
+		s.retry = true
+		return sandbox.Sandbox{}, errors.New("sandbox service unavailable")
+	}
+	<-ctx.Done()
+	return sandbox.Sandbox{}, ctx.Err()
+}
+
+func TestStartupDeadlinePreservesLastFailure(t *testing.T) {
+	i, d, session := runningSandbox(t)
+	d.sandboxes = &stalledLookup{Sandboxes: i.service}
+	d.config.MaxStartup = 300 * time.Millisecond
+	d.config.Sweep = time.Second
+	turn := i.send(d, &session, "start")
+	d.dispatch(t.Context())
+	ended := i.ended(turn.ID)
+	if !failed(ended, store.FailureStartup) || !strings.Contains(ended.Failure.Message, "sandbox service unavailable") {
+		t.Fatalf("startup failure = %+v", ended.Failure)
+	}
+}
+
 func TestLostSandboxStaysAttachedUntilDeleted(t *testing.T) {
 	t.Parallel()
 	i, d, session := runningSandbox(t)
 	turn := i.send(d, &session, "start again")
-	if taken, err := i.store.DispatchTurn(ctx, turn.ID); err != nil || !taken {
-		t.Fatalf("dispatch = %t, %v", taken, err)
+	if at, err := i.store.DispatchTurn(ctx, turn.ID); err != nil || at.IsZero() {
+		t.Fatalf("dispatch = %v, %v", at, err)
 	}
 	r := i.claim(d, turn.ID)
 	i.service.Terminate(session.Sandbox)
@@ -50,8 +78,8 @@ func TestLeaseLostDuringPreparation(t *testing.T) {
 	i := install(t, func(c *Config) { c.Sweep = time.Minute })
 	first := i.driverWithLog(i.log)
 	turn := i.send(first, i.session(store.Agent{}), "run once")
-	if taken, err := i.store.DispatchTurn(ctx, turn.ID); err != nil || !taken {
-		t.Fatalf("dispatch = %t, %v", taken, err)
+	if at, err := i.store.DispatchTurn(ctx, turn.ID); err != nil || at.IsZero() {
+		t.Fatalf("dispatch = %v, %v", at, err)
 	}
 	r := i.claim(first, turn.ID)
 	name, err := first.provide(ctx, r, sandbox.Egress{})
@@ -112,8 +140,8 @@ func TestHandoffAfterAuthorizationBeforeStart(t *testing.T) {
 	i := install(t, func(c *Config) { c.Sweep = time.Minute })
 	first := i.driverWithLog(i.log)
 	turn := i.send(first, i.session(store.Agent{}), "do not resend")
-	if taken, err := i.store.DispatchTurn(ctx, turn.ID); err != nil || !taken {
-		t.Fatalf("dispatch = %t, %v", taken, err)
+	if at, err := i.store.DispatchTurn(ctx, turn.ID); err != nil || at.IsZero() {
+		t.Fatalf("dispatch = %v, %v", at, err)
 	}
 	r := i.claim(first, turn.ID)
 	i.grant(first, r)

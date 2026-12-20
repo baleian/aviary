@@ -556,8 +556,8 @@ func TestLeaseLossDuringResume(t *testing.T) {
 	first := New(i.config, s, i.store, i.events, metrics.New(nil))
 	turn := i.send(first, i.session(store.Agent{}), "resume")
 	// Skip the dispatcher's capacity check: the follower must own Resume.
-	if ok, err := i.store.DispatchTurn(ctx, turn.ID); err != nil || !ok {
-		t.Fatalf("dispatch: %v %v", ok, err)
+	if at, err := i.store.DispatchTurn(ctx, turn.ID); err != nil || at.IsZero() {
+		t.Fatalf("dispatch: %v %v", at, err)
 	}
 	first.sweep(t.Context())
 	select {

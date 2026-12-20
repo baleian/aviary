@@ -99,7 +99,10 @@ func TestTurnsOfASessionTakeTurns(t *testing.T) {
 	if ids := next(); len(ids) != 0 {
 		t.Errorf("NextTurns while the first turn runs = %v, want none", ids)
 	}
-	st.end(first.ID, store.Outcome{StopReason: "end_turn"})
+	ended := st.end(first.ID, store.Outcome{StopReason: "end_turn"})
+	if queued, err := st.NextTurns(ctx, 1); err != nil || len(queued) != 1 || !queued[0].QueuedSince.Equal(*ended.EndedAt) {
+		t.Errorf("next turn must wait from the end of the first: %+v, %v", queued, err)
+	}
 	if ids := next(); !slices.Equal(ids, []uuid.UUID{third.ID}) {
 		t.Errorf("NextTurns after the first turn ended = %v, want the third turn %s", ids, third.ID)
 	}
@@ -155,14 +158,18 @@ func TestNextTurns(t *testing.T) {
 		t.Fatalf("NextTurns = %+v, %v, want the two queued turns", next, err)
 	}
 	if next[0].SessionID != first || next[0].Harness != "codex" || next[0].Sandbox != "one" ||
-		next[0].SandboxState != store.SandboxAwake || next[0].Waited < 0 {
+		next[0].SandboxState != store.SandboxAwake || next[0].QueuedSince.IsZero() {
 		t.Errorf("the oldest = %+v, want the first session's, with its sandbox", next[0])
 	}
 	if next[1].SessionID != second || next[1].Harness != "opencode" || next[1].Sandbox != "" || next[1].SandboxState != "" {
 		t.Errorf("the next = %+v, want the second session's, without a sandbox", next[1])
 	}
-	if one, err := st.NextTurns(ctx, 1); err != nil || len(one) != 1 || one[0].TurnID != next[0].TurnID {
-		t.Errorf("NextTurns up to 1 = %+v, %v, want the oldest", one, err)
+	third, _ := st.begin("codex")
+	st.sandbox(third, "three", store.SandboxAwake)
+	st.begin("opencode")
+	limited, err := st.NextTurns(ctx, 1)
+	if err != nil || len(limited) != 2 || limited[0].SessionID != first || limited[1].SessionID != second {
+		t.Errorf("NextTurns = %+v, %v, want the oldest of each group", limited, err)
 	}
 }
 
@@ -182,10 +189,10 @@ func TestConcurrentDispatchTurn(t *testing.T) {
 			}
 			return
 		}
-		switch taken, err := supervisors[i].DispatchTurn(ctx, turn.ID); {
+		switch at, err := supervisors[i].DispatchTurn(ctx, turn.ID); {
 		case err != nil:
 			t.Error(err)
-		case taken:
+		case !at.IsZero():
 			dispatched.Add(1)
 		}
 	})
@@ -491,8 +498,8 @@ func TestExpireTurns(t *testing.T) {
 	_, old := st.begin("opencode")
 	_, young := st.begin("opencode")
 	_, dispatched := st.begin("opencode")
-	if taken, err := st.DispatchTurn(ctx, dispatched.ID); err != nil || !taken {
-		t.Fatalf("DispatchTurn = %t, %v", taken, err)
+	if at, err := st.DispatchTurn(ctx, dispatched.ID); err != nil || at.IsZero() {
+		t.Fatalf("DispatchTurn = %v, %v", at, err)
 	}
 	storetest.Age(t, st.database, time.Hour, old.ID, dispatched.ID)
 	expired, err := st.ExpireTurns(ctx, time.Minute)
@@ -509,8 +516,8 @@ func TestExpireTurns(t *testing.T) {
 	// A turn behind another of its session waits from the other's end.
 	session, ahead := st.begin("opencode")
 	behind := st.queue(session)
-	if taken, err := st.DispatchTurn(ctx, ahead.ID); err != nil || !taken {
-		t.Fatalf("DispatchTurn = %t, %v", taken, err)
+	if at, err := st.DispatchTurn(ctx, ahead.ID); err != nil || at.IsZero() {
+		t.Fatalf("DispatchTurn = %v, %v", at, err)
 	}
 	storetest.Age(t, st.database, time.Hour, behind.ID)
 	expire := func() []store.Turn {
@@ -791,12 +798,12 @@ func TestUnfinishedTurns(t *testing.T) {
 	st.session() // its turn has ended
 	st.begin("codex")
 	_, dispatched := st.begin("opencode")
-	if taken, err := st.DispatchTurn(ctx, dispatched.ID); err != nil || !taken {
-		t.Fatalf("DispatchTurn = %t, %v", taken, err)
+	if at, err := st.DispatchTurn(ctx, dispatched.ID); err != nil || at.IsZero() {
+		t.Fatalf("DispatchTurn = %v, %v", at, err)
 	}
 	_, running := st.begin("opencode")
-	if taken, err := st.DispatchTurn(ctx, running.ID); err != nil || !taken {
-		t.Fatalf("DispatchTurn = %t, %v", taken, err)
+	if at, err := st.DispatchTurn(ctx, running.ID); err != nil || at.IsZero() {
+		t.Fatalf("DispatchTurn = %v, %v", at, err)
 	}
 	st.authorize(running.ID)
 	if _, _, err := st.StartTurnRecord(ctx, st.writer, st.record(running.ID).Checkpoint, progress(1, 1, nil), nil); err != nil {

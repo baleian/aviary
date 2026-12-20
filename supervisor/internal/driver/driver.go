@@ -27,7 +27,7 @@ const (
 	// recheck is how often queued turns are dispatched without a Wake, so
 	// that a failed dispatch is retried.
 	recheck = 5 * time.Second
-	// nextTurns is the number of queued turns that a dispatch looks at.
+	// nextTurns bounds each of the two groups read for dispatch.
 	nextTurns = 1000
 	// lulled caps the number of idle sandboxes that one look puts to sleep,
 	// and dropped the number of snapshots that it deletes.
@@ -203,11 +203,7 @@ func (d *Driver) MaxMessageBytes() int64 {
 
 // Wake has the driver dispatch queued turns soon. It does not block.
 func (d *Driver) Wake() {
-	select {
-	case d.wake <- struct{}{}:
-	default:
-		// A pending wake-up covers this one.
-	}
+	poke(d.wake)
 }
 
 // MaxAgentDepth returns how many agents a chain of agents may hold below the

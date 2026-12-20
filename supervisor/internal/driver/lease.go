@@ -61,16 +61,21 @@ func (d *Driver) follow(ctx context.Context, turnID uuid.UUID) {
 		d.release(ctx, f)
 		return
 	}
-	following, cancel := context.WithCancel(ctx)
+	following, cancel := context.WithCancelCause(ctx)
 	d.mu.Lock()
-	f.cancel = cancel
+	f.cancel = func() { cancel(store.ErrChanged) }
 	f.expires = until
 	f.timer = time.AfterFunc(time.Until(until), func() { d.expireLease(f) })
 	d.mu.Unlock()
 	d.inflight.Go(func() {
 		defer d.release(ctx, f)
-		defer cancel()
+		defer cancel(nil)
 		d.run(following, f)
+		// A renewal can return after a normal release. Report a loss
+		// only when it actually stopped the follower.
+		if context.Cause(following) == store.ErrChanged {
+			slog.WarnContext(ctx, "turn lease lost", "turn", turnID)
+		}
 	})
 }
 
@@ -205,16 +210,9 @@ func (d *Driver) renewLease(ctx context.Context, f *follower) {
 	request, done := context.WithTimeout(ctx, min(time.Second, d.config.Sweep/2))
 	defer done()
 	err := d.checkLease(request, f)
-	if err == nil {
-		return
+	if err != nil && !errors.Is(err, store.ErrChanged) && ctx.Err() != context.Canceled {
+		slog.ErrorContext(ctx, "renew turn lease", "turn", f.turnID, "error", err)
 	}
-	if !errors.Is(err, store.ErrChanged) {
-		if ctx.Err() != context.Canceled {
-			slog.ErrorContext(ctx, "renew turn lease", "turn", f.turnID, "error", err)
-		}
-		return
-	}
-	slog.WarnContext(ctx, "turn lease lost", "turn", f.turnID)
 }
 
 func (d *Driver) tell(turnID uuid.UUID, what func(*follower) chan struct{}) {

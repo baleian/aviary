@@ -65,6 +65,15 @@ func testConfig() Config {
 	}
 }
 
+// dispatch runs a single pass synchronously, without the background loops.
+func (d *Driver) dispatch(ctx context.Context) {
+	for _, turn := range d.dispatchAwake(ctx, uuid.Nil) {
+		if !d.placeAndDispatch(ctx, turn) {
+			return
+		}
+	}
+}
+
 // supervisor starts a driver and returns it with a function that stops it.
 // The driver stops at the end of the test at the latest.
 func (i *installation) supervisor() (*Driver, func()) {

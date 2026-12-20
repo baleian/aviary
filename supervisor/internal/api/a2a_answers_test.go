@@ -43,8 +43,8 @@ func newRecordedTurn(t *testing.T) (context.Context, *store.Store, store.Turn, s
 	if err != nil {
 		t.Fatal(err)
 	}
-	if ok, err := st.DispatchTurn(ctx, turn.ID); err != nil || !ok {
-		t.Fatal(ok, err)
+	if at, err := st.DispatchTurn(ctx, turn.ID); err != nil || at.IsZero() {
+		t.Fatal(at, err)
 	}
 	grant := store.Grant{SessionID: session.ID, Sandbox: "sandbox", SandboxUID: uuid.NewString(), ExecutionID: uuid.New()}
 	if ok, err := st.SetSandbox(ctx, session.ID, grant.Sandbox, grant.SandboxUID); err != nil || !ok {

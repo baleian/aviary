@@ -102,8 +102,8 @@ func install(t *testing.T) *installation {
 
 func (in *installation) prepare() store.TurnCheckpoint {
 	in.t.Helper()
-	if dispatched, err := in.store.DispatchTurn(ctx, in.turn); err != nil || !dispatched {
-		in.t.Fatalf("DispatchTurn = %t, %v", dispatched, err)
+	if at, err := in.store.DispatchTurn(ctx, in.turn); err != nil || at.IsZero() {
+		in.t.Fatalf("DispatchTurn = %v, %v", at, err)
 	}
 	turn, err := in.store.FollowTurn(ctx, in.turn)
 	if err != nil {

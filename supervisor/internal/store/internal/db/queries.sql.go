@@ -1288,19 +1288,19 @@ func (q *Queries) DeletedSpaces(ctx context.Context) ([]Space, error) {
 	return items, nil
 }
 
-const dispatchTurn = `-- name: DispatchTurn :execrows
+const dispatchTurn = `-- name: DispatchTurn :one
 update turns set state = 'dispatching', dispatched_at = now()
 where id = $1 and state = 'queued'
+returning dispatched_at::timestamptz as dispatched
 `
 
 // Dispatches the turn if it is still queued: it may have been cancelled since
 // it was read.
-func (q *Queries) DispatchTurn(ctx context.Context, id uuid.UUID) (int64, error) {
-	result, err := q.db.Exec(ctx, dispatchTurn, id)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
+func (q *Queries) DispatchTurn(ctx context.Context, id uuid.UUID) (time.Time, error) {
+	row := q.db.QueryRow(ctx, dispatchTurn, id)
+	var dispatched time.Time
+	err := row.Scan(&dispatched)
+	return dispatched, err
 }
 
 const dispatchedTurns = `-- name: DispatchedTurns :many
@@ -1408,9 +1408,11 @@ func (q *Queries) EndAgentSessions(ctx context.Context, agentID uuid.UUID) ([]Se
 	return items, nil
 }
 
-const endSandboxSleep = `-- name: EndSandboxSleep :exec
+const endSandboxSleep = `-- name: EndSandboxSleep :one
 update sessions set sandbox_sleep_lease_until = null
-where id = $1 and sandbox_uid = $2::text and sandbox_sleep_lease_until = $3::timestamptz
+where sessions.id = $1 and sandbox_uid = $2::text and sandbox_sleep_lease_until = $3::timestamptz
+returning coalesce((select state = 'queued' from turns
+                    where session_id = sessions.id and ended_at is null order by seq limit 1), false)::boolean as queued
 `
 
 type EndSandboxSleepParams struct {
@@ -1419,9 +1421,13 @@ type EndSandboxSleepParams struct {
 	Until time.Time
 }
 
-func (q *Queries) EndSandboxSleep(ctx context.Context, arg EndSandboxSleepParams) error {
-	_, err := q.db.Exec(ctx, endSandboxSleep, arg.ID, arg.Uid, arg.Until)
-	return err
+// A queued turn behind a user wait cannot run yet. Waking dispatch for
+// it would keep retrying the same busy sandbox to make room.
+func (q *Queries) EndSandboxSleep(ctx context.Context, arg EndSandboxSleepParams) (bool, error) {
+	row := q.db.QueryRow(ctx, endSandboxSleep, arg.ID, arg.Uid, arg.Until)
+	var queued bool
+	err := row.Scan(&queued)
+	return queued, err
 }
 
 const endSession = `-- name: EndSession :one
@@ -4472,21 +4478,26 @@ func (q *Queries) NamePerson(ctx context.Context, arg NamePersonParams) error {
 }
 
 const nextTurns = `-- name: NextTurns :many
-select turns.id as turn_id, turns.session_id, agents.harness, coalesce(sessions.sandbox, '') as sandbox,
-       coalesce(sessions.sandbox_uid, '') as sandbox_uid, coalesce(sessions.sandbox_state, '') as sandbox_state,
-       coalesce(spaces.atespace, '')::text as atespace,
-       extract(epoch from now() - next.since)::float8 as waited
-from turns
-cross join lateral (select greatest(turns.created_at, max(earlier.ended_at)) as since from turns earlier
-                    where earlier.session_id = turns.session_id and earlier.seq < turns.seq) as next
-join sessions on sessions.id = turns.session_id
-join agents on agents.id = sessions.agent_id
-join spaces on spaces.id = agents.space_id
-where turns.state = 'queued'
-  and not exists (select 1 from turns ahead
-                  where ahead.session_id = turns.session_id and ahead.ended_at is null and ahead.seq < turns.seq)
-order by next.since, turns.id
-limit $1
+with eligible as (
+    select turns.id as turn_id, turns.session_id, agents.harness, coalesce(sessions.sandbox, '') as sandbox,
+           coalesce(sessions.sandbox_uid, '') as sandbox_uid, coalesce(sessions.sandbox_state, '') as sandbox_state,
+           coalesce(spaces.atespace, '')::text as atespace, next.since::timestamptz as queued_since,
+           row_number() over (partition by coalesce(sessions.sandbox_state = 'awake', false)
+                              order by next.since, turns.id) as position
+    from turns
+    cross join lateral (select greatest(turns.created_at, max(earlier.ended_at)) as since from turns earlier
+                        where earlier.session_id = turns.session_id and earlier.seq < turns.seq) as next
+    join sessions on sessions.id = turns.session_id
+    join agents on agents.id = sessions.agent_id
+    join spaces on spaces.id = agents.space_id
+    where turns.state = 'queued'
+      and (sessions.sandbox_sleep_lease_until is null or sessions.sandbox_sleep_lease_until <= now())
+      and not exists (select 1 from turns ahead
+                      where ahead.session_id = turns.session_id and ahead.ended_at is null and ahead.seq < turns.seq)
+)
+select turn_id, session_id, harness, sandbox, sandbox_uid, sandbox_state, atespace, queued_since
+from eligible where position <= $1::int
+order by queued_since, turn_id
 `
 
 type NextTurnsRow struct {
@@ -4497,13 +4508,11 @@ type NextTurnsRow struct {
 	SandboxUid   string
 	SandboxState string
 	Atespace     string
-	Waited       float64
+	QueuedSince  time.Time
 }
 
-// Lists the queued turns that are next in their sessions, with their
-// sessions' sandboxes, the longest waiting first. A turn waits from its
-// message, or from when the turns before it in its session ended; waited is
-// in seconds.
+// Limit each group separately so a full queue waiting for room cannot
+// hide turns whose sandboxes already have a worker.
 func (q *Queries) NextTurns(ctx context.Context, max int32) ([]NextTurnsRow, error) {
 	rows, err := q.db.Query(ctx, nextTurns, max)
 	if err != nil {
@@ -4521,7 +4530,7 @@ func (q *Queries) NextTurns(ctx context.Context, max int32) ([]NextTurnsRow, err
 			&i.SandboxUid,
 			&i.SandboxState,
 			&i.Atespace,
-			&i.Waited,
+			&i.QueuedSince,
 		); err != nil {
 			return nil, err
 		}

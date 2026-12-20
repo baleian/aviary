@@ -195,8 +195,8 @@ func crashAt(t *testing.T, point string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if taken, err := i.store.DispatchTurn(ctx, turn.ID); err != nil || !taken {
-		t.Fatal(taken, err)
+	if at, err := i.store.DispatchTurn(ctx, turn.ID); err != nil || at.IsZero() {
+		t.Fatal(at, err)
 	}
 
 	lost := point == "lost" || point == "cancelled and lost"

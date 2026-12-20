@@ -397,7 +397,7 @@ func TestWorkspaceDuringSuspension(t *testing.T) {
 	if got := s.asked("GET", session, "", nil); got.status != http.StatusServiceUnavailable || got.code != "sandbox_busy" {
 		t.Fatalf("during suspension: %d %s", got.status, got.body)
 	}
-	if err := s.store.EndSandboxSleep(t.Context(), id, uid, until); err != nil {
+	if _, err := s.store.EndSandboxSleep(t.Context(), id, uid, until); err != nil {
 		t.Fatal(err)
 	}
 	if got := s.asked("GET", session, "", nil); got.status != http.StatusOK {

@@ -290,8 +290,10 @@ func (d *Driver) suspend(ctx context.Context, sessionID uuid.UUID, name, uid str
 	defer func() {
 		release, done := context.WithTimeout(context.WithoutCancel(ctx), storeTimeout)
 		defer done()
-		if err := d.store.EndSandboxSleep(release, sessionID, uid, until); err != nil {
+		if queued, err := d.store.EndSandboxSleep(release, sessionID, uid, until); err != nil {
 			slog.ErrorContext(ctx, "release sandbox sleep reservation", "sandbox", name, "error", err)
+		} else if queued {
+			d.Wake()
 		}
 	}()
 	if _, err := d.lookupActor(sleep, name, uid); err != nil {

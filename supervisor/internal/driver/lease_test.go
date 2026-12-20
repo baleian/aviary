@@ -353,8 +353,8 @@ func TestSlowRecoveryDoesNotHoldUpRenewals(t *testing.T) {
 	i := install(t)
 	// A dispatched turn whose Supervisor is gone will be claimed in a sweep.
 	other := i.send(i.driverWithLog(i.log), i.session(store.Agent{}), "other")
-	if taken, err := i.store.DispatchTurn(ctx, other.ID); err != nil || !taken {
-		t.Fatalf("dispatch = %t, %v", taken, err)
+	if at, err := i.store.DispatchTurn(ctx, other.ID); err != nil || at.IsZero() {
+		t.Fatalf("dispatch = %v, %v", at, err)
 	}
 	var claims atomic.Int32
 	d := i.driverWithLog(onClaim{i.log, func(ctx context.Context, turn, follower uuid.UUID, lease time.Duration) (bool, error) {

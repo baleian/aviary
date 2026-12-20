@@ -739,16 +739,35 @@ func (s *Store) UseSandbox(ctx context.Context, sessionID uuid.UUID, uid string,
 // BeginSandboxSleep returns a reservation expiring at the returned time,
 // or zero if the actor is no longer idle.
 func (s *Store) BeginSandboxSleep(ctx context.Context, sessionID uuid.UUID, uid string, lease time.Duration) (time.Time, error) {
-	until, err := s.queries.BeginSandboxSleep(ctx, db.BeginSandboxSleepParams{ID: sessionID, Uid: uid, Seconds: lease.Seconds()})
+	// Read the queue in a new statement after locking the session. A
+	// concurrent CreateTurn may commit while we wait for that lock.
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return time.Time{}, err
+	}
+	defer tx.Rollback(ctx)
+	q := s.queries.WithTx(tx)
+	if _, err := q.LockSession(ctx, sessionID); errors.Is(err, pgx.ErrNoRows) {
+		return time.Time{}, nil
+	} else if err != nil {
+		return time.Time{}, err
+	}
+	until, err := q.BeginSandboxSleep(ctx, db.BeginSandboxSleepParams{ID: sessionID, Uid: uid, Seconds: lease.Seconds()})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return time.Time{}, nil
 	}
 	if err != nil {
 		return time.Time{}, err
 	}
-	return *until, nil
+	return *until, tx.Commit(ctx)
 }
 
-func (s *Store) EndSandboxSleep(ctx context.Context, sessionID uuid.UUID, uid string, until time.Time) error {
-	return s.queries.EndSandboxSleep(ctx, db.EndSandboxSleepParams{ID: sessionID, Uid: uid, Until: until})
+// EndSandboxSleep releases this reservation and reports whether a queued
+// turn may now be eligible for dispatch.
+func (s *Store) EndSandboxSleep(ctx context.Context, sessionID uuid.UUID, uid string, until time.Time) (bool, error) {
+	queued, err := s.queries.EndSandboxSleep(ctx, db.EndSandboxSleepParams{ID: sessionID, Uid: uid, Until: until})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	return queued, err
 }

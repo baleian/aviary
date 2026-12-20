@@ -188,13 +188,13 @@ type QueuedTurn struct {
 	// Atespace holds the sandboxes of the agent's space, or is empty for the
 	// installation's atespace.
 	Atespace string
-	// Waited is how long the turn has waited in the queue: since its message,
-	// or since the turns before it in its session ended.
-	Waited time.Duration
+	// QueuedSince is the later of the message and the end of earlier
+	// turns in the session, on the database clock.
+	QueuedSince time.Time
 }
 
-// NextTurns returns up to limit queued turns that are next in their
-// sessions, the longest waiting first.
+// NextTurns returns queued turns that are next in their sessions, oldest
+// first. The limit applies separately to awake sandboxes and all others.
 func (s *Store) NextTurns(ctx context.Context, limit int) ([]QueuedTurn, error) {
 	rows, err := s.queries.NextTurns(ctx, int32(limit))
 	if err != nil {
@@ -205,22 +205,24 @@ func (s *Store) NextTurns(ctx context.Context, limit int) ([]QueuedTurn, error) 
 		turns[i] = QueuedTurn{
 			TurnID: row.TurnID, SessionID: row.SessionID, Harness: row.Harness,
 			Sandbox: row.Sandbox, SandboxUID: row.SandboxUid, SandboxState: row.SandboxState,
-			Atespace: row.Atespace, Waited: seconds(row.Waited),
+			Atespace: row.Atespace, QueuedSince: row.QueuedSince,
 		}
 	}
 	return turns, nil
 }
 
-// DispatchTurn dispatches the turn if it is still queued, and reports whether
-// it did.
-func (s *Store) DispatchTurn(ctx context.Context, turnID uuid.UUID) (bool, error) {
+// DispatchTurn returns the time of dispatch, or zero if the turn already
+// left the queue.
+func (s *Store) DispatchTurn(ctx context.Context, turnID uuid.UUID) (time.Time, error) {
 	dispatched, err := s.queries.DispatchTurn(ctx, turnID)
-	return dispatched == 1, err
+	if errors.Is(err, pgx.ErrNoRows) {
+		return time.Time{}, nil
+	}
+	return dispatched, err
 }
 
-// ExpireTurns ends the turns that are next in their sessions and have waited
-// in the queue for longer than wait, as QueuedTurn.Waited counts it, as
-// expired, and returns them.
+// ExpireTurns expires and returns the next turns in their sessions
+// for which more than wait has passed since QueuedSince.
 func (s *Store) ExpireTurns(ctx context.Context, wait time.Duration) ([]Turn, error) {
 	rows, err := s.queries.ExpireTurns(ctx, wait.Seconds())
 	if err != nil {

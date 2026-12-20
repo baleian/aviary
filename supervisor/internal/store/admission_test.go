@@ -300,3 +300,34 @@ func TestConcurrentFileClaims(t *testing.T) {
 		}
 	}
 }
+
+func TestQueueAdmissionBeforeSandboxSleep(t *testing.T) {
+	t.Parallel()
+	st := open(t)
+	id := st.session()
+	st.sandbox(id, "awake", store.SandboxAwake)
+	session, err := st.Session(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Hold the session as CreateTurn does, with the queue change not
+	// yet visible to the Supervisor that tries to reserve sleep.
+	tx := st.hold("update sessions set active_at = now() where id = $1", id)
+	if _, err := tx.Exec(ctx, "insert into turns(id, session_id, seq, state) values ($1, $2, 2, 'queued')", uuid.New(), id); err != nil {
+		t.Fatal(err)
+	}
+	other := st.another()
+	_, slept := blockedBy(t, tx, tx.Conn().PgConn().PID(), func() error {
+		until, err := other.BeginSandboxSleep(ctx, id, session.SandboxUID, time.Minute)
+		if !until.IsZero() {
+			return errors.New("reserved sleep after a turn entered the queue")
+		}
+		return err
+	})
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-slept; err != nil {
+		t.Fatal(err)
+	}
+}

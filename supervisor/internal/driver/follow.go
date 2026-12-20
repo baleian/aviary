@@ -255,7 +255,9 @@ func (d *Driver) track(ctx context.Context, r *run) (*store.Turn, error) {
 		if r.givenUp != nil {
 			break
 		}
-		if r.turn.State == store.TurnDispatching {
+		// The startup deadline can interrupt the last retry. Keep the
+		// failure that prompted it for the timeout report.
+		if r.turn.State == store.TurnDispatching && !errors.Is(err, context.DeadlineExceeded) {
 			r.holdup = err.Error()
 		}
 		if err := d.startRecovery(ctx, r, attempted); err != nil {

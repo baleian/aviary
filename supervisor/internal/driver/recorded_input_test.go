@@ -331,7 +331,7 @@ func TestRecordedInputSleepReservation(t *testing.T) {
 			t.Fatal("reservation", until, err)
 		}
 		if want {
-			if err := i.store.EndSandboxSleep(ctx, r.turn.SessionID, r.turn.SandboxUID, until); err != nil {
+			if _, err := i.store.EndSandboxSleep(ctx, r.turn.SessionID, r.turn.SandboxUID, until); err != nil {
 				t.Fatal(err)
 			}
 		}

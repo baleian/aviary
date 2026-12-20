@@ -251,3 +251,34 @@ func TestSandboxMaintenanceRequiresCompleteListing(t *testing.T) {
 	d.look(ctx)
 	check(store.SandboxAsleep, store.SandboxLost, "")
 }
+
+func TestDispatchDuringSandboxSleep(t *testing.T) {
+	i, sleeping, session := runningSandbox(t)
+	other := i.driverWithLog(i.log)
+	var turn store.Turn
+	// Another Supervisor accepts a message after the sleep reservation
+	// but before Substrate has even seen the suspension request.
+	sleeping.sandboxes = afterSandboxRead{i.service, func() {
+		turn = i.send(other, &session, "continue")
+		other.dispatch(t.Context())
+		if got := i.turn(turn.ID); got.State != store.TurnQueued {
+			t.Fatalf("turn dispatched during sleep: %s", got.State)
+		}
+	}}
+	if err := sleeping.suspend(ctx, session.ID, session.Sandbox, session.SandboxUID); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-sleeping.wake:
+	default:
+		t.Fatal("releasing sleep did not wake dispatch for the queued turn")
+	}
+	other.dispatch(t.Context())
+	given := i.service.TurnWith(t, turn.ID.String())
+	given.Tell("started", started)
+	given.Tell("finished", finished)
+	if ended := i.ended(turn.ID); ended.State != store.TurnCompleted || i.service.Activations() != 1 {
+		t.Fatalf("ended as %s with %d activations", ended.State, i.service.Activations())
+	}
+	i.left(other, turn.ID)
+}

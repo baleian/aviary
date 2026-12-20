@@ -1018,11 +1018,11 @@ func TestSandboxSleepReservation(t *testing.T) {
 	// The first supervisor disappears, then its delayed cleanup arrives.
 	storetest.Exec(t, st.database, "update sessions set sandbox_sleep_lease_until = now() - interval '1 second' where id = $1", id)
 	next := begin(time.Hour)
-	if err := st.EndSandboxSleep(ctx, id, uid, first); err != nil {
+	if _, err := st.EndSandboxSleep(ctx, id, uid, first); err != nil {
 		t.Fatal(err)
 	}
 	use(false)
-	if err := st.EndSandboxSleep(ctx, id, uid, next); err != nil {
+	if _, err := st.EndSandboxSleep(ctx, id, uid, next); err != nil {
 		t.Fatal(err)
 	}
 	use(true)

@@ -14,57 +14,98 @@ import (
 	"aviary/supervisor/internal/store"
 )
 
-// dispatching dispatches queued turns whenever it is woken, and at least
-// every recheck, until ctx is done.
+// Only one pass at a time competes for worker space. While it runs,
+// keep dispatching turns whose sandboxes already have a worker.
 func (d *Driver) dispatching(ctx context.Context) {
 	ticker := time.NewTicker(recheck)
 	defer ticker.Stop()
+	placed := make(chan bool, 1)
+	var current uuid.UUID
+	var waiting []store.QueuedTurn
+	var retry bool
+	d.Wake()
 	for ctx.Err() == nil {
-		d.dispatch(ctx)
 		select {
 		case <-d.wake:
+			waiting = d.dispatchAwake(ctx, current)
 		case <-ticker.C:
+			waiting = d.dispatchAwake(ctx, current)
+		case room := <-placed:
+			current = uuid.Nil
+			if !room {
+				waiting = nil
+				if retry {
+					d.Wake()
+				}
+			}
 		case <-ctx.Done():
 			return
 		}
+
+		if current != uuid.Nil {
+			// The wake may have freed a worker after placement checked.
+			// Recheck the head of the queue once if this attempt fails.
+			retry = true
+			continue
+		}
+		if len(waiting) == 0 {
+			continue
+		}
+		turn := waiting[0]
+		waiting = waiting[1:]
+		current = turn.TurnID
+		retry = false
+		d.inflight.Go(func() { placed <- d.placeAndDispatch(ctx, turn) })
 	}
 }
 
-// dispatch dispatches the queued turns whose sandboxes have a place on a
-// worker. The turn of a session whose sandbox is awake has one. Any other
-// turn gets one before it leaves the queue, in the order of the queue: once
-// a turn finds no worker with room, even after the idle sandboxes were put
-// to sleep, the turns behind it that need room wait too.
-func (d *Driver) dispatch(ctx context.Context) {
+// Replace the pending queue on each read. A turn can be cancelled or
+// dispatched elsewhere while another sandbox is being prepared.
+func (d *Driver) dispatchAwake(ctx context.Context, current uuid.UUID) []store.QueuedTurn {
 	d.expire(ctx)
 	next, err := d.store.NextTurns(ctx, nextTurns)
 	if err != nil {
 		slog.ErrorContext(ctx, "read queued turns", "error", err)
-		return
+		return nil
 	}
 	d.forgetSandboxTold(next)
-	full := false
+	waiting := next[:0]
 	for _, turn := range next {
 		if ctx.Err() != nil {
-			return
+			return nil
 		}
-		if turn.SandboxState != store.SandboxAwake {
-			if full = full || !d.place(ctx, turn); full {
-				continue
-			}
-		}
-		taken, err := d.store.DispatchTurn(ctx, turn.TurnID)
-		if err != nil {
-			slog.ErrorContext(ctx, "dispatch turn", "turn", turn.TurnID, "error", err)
+		if turn.TurnID == current {
 			continue
 		}
-		if !taken {
-			continue
+		if turn.SandboxState == store.SandboxAwake {
+			d.dispatchTurn(ctx, turn)
+		} else {
+			waiting = append(waiting, turn)
 		}
-		d.metrics.Dispatched(turn.Harness, turn.Waited)
-		// If following fails here, a sweep takes the turn over.
-		d.follow(ctx, turn.TurnID)
 	}
+	return waiting
+}
+
+func (d *Driver) placeAndDispatch(ctx context.Context, turn store.QueuedTurn) bool {
+	if !d.place(ctx, turn) {
+		return false
+	}
+	d.dispatchTurn(ctx, turn)
+	return true
+}
+
+func (d *Driver) dispatchTurn(ctx context.Context, turn store.QueuedTurn) {
+	at, err := d.store.DispatchTurn(ctx, turn.TurnID)
+	if err != nil {
+		slog.ErrorContext(ctx, "dispatch turn", "turn", turn.TurnID, "error", err)
+		return
+	}
+	if at.IsZero() {
+		return
+	}
+	d.metrics.Dispatched(turn.Harness, at.Sub(turn.QueuedSince))
+	// If following fails here, a sweep takes the turn over.
+	d.follow(ctx, turn.TurnID)
 }
 
 // place wakes the queued turn's sandbox on a worker, creating it if the
@@ -182,24 +223,29 @@ func (d *Driver) wakeUp(ctx context.Context, sessionID uuid.UUID, id, uid string
 	}
 }
 
-// makeRoom puts to sleep the sandbox that has been idle the longest, so that
-// a turn that needs room gets it, and reports whether it did. The sandbox of
-// a turn that waits for a person is idle too: its snapshot can keep the turn.
+// Try the longest idle sandboxes first. Substrate can still be busy
+// with one of them. Bound the number of attempts per placement retry.
 func (d *Driver) makeRoom(ctx context.Context) bool {
-	idle, err := d.store.IdleSandboxes(ctx, 1)
+	const candidates = 8
+	idle, err := d.store.IdleSandboxes(ctx, candidates)
 	if err != nil {
 		slog.ErrorContext(ctx, "list idle sandboxes", "error", err)
 		return false
 	}
-	if len(idle) == 0 {
-		return false
-	}
-	switch err := d.suspend(ctx, idle[0].SessionID, idle[0].Sandbox, idle[0].SandboxUID); {
-	case err == nil:
-		slog.InfoContext(ctx, "idle sandbox put to sleep to make room", "session", idle[0].SessionID, "sandbox", idle[0].Sandbox, "idle", idle[0].Idle.String())
-		return true
-	case !errors.Is(err, sandbox.ErrNotFound) && !errors.Is(err, errNotIdle):
-		slog.ErrorContext(ctx, "put idle sandbox to sleep to make room", "session", idle[0].SessionID, "sandbox", idle[0].Sandbox, "error", err)
+	for _, each := range idle {
+		switch err := d.suspend(ctx, each.SessionID, each.Sandbox, each.SandboxUID); {
+		case err == nil:
+			slog.InfoContext(ctx, "idle sandbox put to sleep to make room", "session", each.SessionID, "sandbox", each.Sandbox, "idle", each.Idle.String())
+			return true
+		case errors.Is(err, sandbox.ErrOperating), errors.Is(err, sandbox.ErrNotFound):
+			continue
+		case errors.Is(err, errNotIdle):
+			// Another Supervisor may already be freeing this place.
+			return false
+		default:
+			slog.ErrorContext(ctx, "put idle sandbox to sleep to make room", "session", each.SessionID, "sandbox", each.Sandbox, "error", err)
+			return false
+		}
 	}
 	return false
 }

@@ -123,7 +123,9 @@ func TestForkASession(t *testing.T) {
 // room is busy for a moment, as while another Supervisor puts it to sleep.
 func TestForkWaitsForRoom(t *testing.T) {
 	t.Parallel()
-	s := install(t).supervisor()
+	// Allow a second attempt even if the first sleep reservation takes
+	// longer than the short sweep used by the other integration tests.
+	s := install(t, func(c *driver.Config) { c.Sweep = time.Second }).supervisor()
 	remote := s.remote(s.agent(), a2a.TransportProtocolHTTPJSON)
 	finish := func(text string) (*a2a.Task, string) {
 		sent := tell(t, remote, saying("", text))
