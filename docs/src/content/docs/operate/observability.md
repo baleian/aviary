@@ -3,14 +3,13 @@ title: Observability
 description: Where to find an installation's metrics, logs and the egress log.
 ---
 
+Use [Prometheus metrics](../reference/metrics.md) to monitor the
+installation and the Supervisor logs to investigate individual turns.
+
 ## Metrics
 
-The Supervisor pods and the state metrics pod serve Prometheus metrics:
-[Metrics](../reference/metrics.md) lists them and where to scrape them.
-Agent Substrate's components in `ate-system` serve their own metrics at
-`/metrics`, on the container port named `prometheus` or `metrics`: 9090 for
-the API server, atelet, the router and the egress gateway, and 8080 for the
-controller.
+For Agent Substrate, scrape `/metrics` on the `prometheus` or `metrics`
+port of each component in `ate-system`.
 
 The Grafana dashboard in `deploy/grafana/aviary.json` charts Aviary's
 metrics: the queue, turns by state and reason, latencies, approvals, tokens,
@@ -26,6 +25,18 @@ In the local cluster, `make grafana` installs
 [Alloy](https://grafana.com/oss/alloy/), which collect the logs of their
 pods, and [Grafana](https://grafana.com) with both dashboards, at
 http://localhost:3000.
+
+## Quarantine alert
+
+Alert when a session is [blocked by an unconfirmed stop](./troubleshooting.md#a-session-is-quarantined).
+With [state metrics](../reference/metrics.md#state) enabled, use this
+expression for a single installation.
+
+```promql
+sum(aviary_turns{state="quarantined"}) > 0
+```
+
+If you monitor several installations, filter by namespace.
 
 ## The egress log
 

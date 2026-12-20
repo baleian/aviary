@@ -2,12 +2,14 @@ package store
 
 import (
 	"context"
+	_ "embed"
 	"errors"
 	"strings"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 
 	"aviary/supervisor/internal/store/internal/db"
 )
@@ -189,6 +191,16 @@ func (s *Store) SetSessionTitle(ctx context.Context, id uuid.UUID, title string)
 // is returned unchanged. EndSession returns ErrNotFound if there is no such
 // session, and ErrSessionBusy if it has an unfinished turn.
 func (s *Store) EndSession(ctx context.Context, id uuid.UUID, reason string) (Session, error) {
+	return s.endSession(ctx, id, reason, nil)
+}
+
+// ExpireSession ends the session as expired unless it has been active since
+// lastActive, in which case it returns the session unchanged.
+func (s *Store) ExpireSession(ctx context.Context, id uuid.UUID, lastActive time.Time) (Session, error) {
+	return s.endSession(ctx, id, EndExpired, &lastActive)
+}
+
+func (s *Store) endSession(ctx context.Context, id uuid.UUID, reason string, lastActive *time.Time) (Session, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return Session{}, err
@@ -204,7 +216,7 @@ func (s *Store) EndSession(ctx context.Context, id uuid.UUID, reason string) (Se
 	if err != nil {
 		return Session{}, err
 	}
-	if row.EndedAt != nil {
+	if row.EndedAt != nil || lastActive != nil && row.ActiveAt.After(*lastActive) {
 		return sessionFrom(row), nil
 	}
 	row, err = queries.EndSession(ctx, db.EndSessionParams{ID: id, Reason: reason})
@@ -217,6 +229,12 @@ func (s *Store) EndSession(ctx context.Context, id uuid.UUID, reason string) (Se
 	return sessionFrom(row), tx.Commit(ctx)
 }
 
+// SessionInactiveBefore reports whether, just before turn seq, the session
+// had been inactive since the given time. Opening a fork counts as activity.
+func (s *Store) SessionInactiveBefore(ctx context.Context, id uuid.UUID, seq int, since time.Time) (bool, error) {
+	return s.queries.SessionInactiveBefore(ctx, db.SessionInactiveBeforeParams{SessionID: id, Seq: int32(seq), Since: since})
+}
+
 // SessionFile is a file that a message of a session named, and the space of
 // its agent.
 type SessionFile struct {
@@ -224,14 +242,10 @@ type SessionFile struct {
 	SpaceID uuid.UUID
 }
 
-// DeleteSession deletes a session that has ended, with its turns, what was
-// said in them, and the files that its messages named. deleteBytes deletes
-// the bytes of the files before their records are gone: the session stays if
-// it fails. The sessions that the session's agent opened stay, without it as
-// their parent or as the first of their chain. DeleteSession returns
-// ErrNotFound if there is no such session, and ErrSessionOpen if it has not
-// ended.
-func (s *Store) DeleteSession(ctx context.Context, id uuid.UUID, deleteBytes func([]SessionFile) error) error {
+// DeleteSession removes the record of an ended session and queues its
+// external resources for deletion in the same transaction. Sessions that
+// its agent opened stay, without it as their parent or root.
+func (s *Store) DeleteSession(ctx context.Context, id uuid.UUID) error {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return err
@@ -248,10 +262,6 @@ func (s *Store) DeleteSession(ctx context.Context, id uuid.UUID, deleteBytes fun
 	if row.EndedAt == nil {
 		return ErrSessionOpen
 	}
-	files, err := sessionFiles(ctx, queries, id)
-	if err != nil {
-		return err
-	}
 	for _, remove := range []func(context.Context, uuid.UUID) error{
 		queries.DeleteSessionFiles, queries.DeleteSessionItems, queries.DeleteSessionMessages, queries.DeleteSessionTurns,
 		func(ctx context.Context, id uuid.UUID) error { return queries.OrphanSessions(ctx, &id) },
@@ -262,10 +272,83 @@ func (s *Store) DeleteSession(ctx context.Context, id uuid.UUID, deleteBytes fun
 			return err
 		}
 	}
-	if err := deleteBytes(files); err != nil {
-		return err
-	}
 	return tx.Commit(ctx)
+}
+
+// SessionCleanup identifies a file or the sandbox and snapshot to remove.
+type SessionCleanup = db.SessionCleanup
+
+// ForkCleanup lists only resources created by a fork. Tag is temporary
+// even when the new session was committed.
+type ForkCleanup struct {
+	SessionID, SpaceID       uuid.UUID
+	Tag, Sandbox, SandboxUID string
+	// SourceTag identifies an unconfirmed creation. Unlike Tag, it may
+	// belong to the parent and must never authorize deletion of a tag.
+	SourceTag string
+	Files     []SessionFile
+}
+
+// QueueForkCleanup returns the first attempt at removing the resources.
+// A lost COMMIT reply can make a successful fork look like a failure.
+func (s *Store) QueueForkCleanup(ctx context.Context, source uuid.UUID, left ForkCleanup, retry time.Duration) ([]SessionCleanup, error) {
+	params := db.QueueForkCleanupParams{
+		SessionID: left.SessionID, SpaceID: left.SpaceID, Tag: left.Tag, Seconds: retry.Seconds(),
+	}
+	if left.SandboxUID != "" {
+		// ForkSession holds the source lock through COMMIT. Wait for that
+		// transaction to end, then read the child with a fresh snapshot.
+		// Only the original attempt can create this child ID.
+		if _, err := s.queries.LockSession(ctx, source); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return nil, err
+		}
+	}
+	if left.SandboxUID != "" || left.SourceTag != "" {
+		if _, err := s.Session(ctx, left.SessionID); errors.Is(err, ErrNotFound) {
+			params.Sandbox, params.Uid = left.Sandbox, left.SandboxUID
+			params.ForkSource = left.SourceTag
+			for _, file := range left.Files {
+				params.Spaces = append(params.Spaces, file.SpaceID)
+				params.Files = append(params.Files, file.ID)
+			}
+		} else if err != nil {
+			return nil, err
+		}
+	}
+	if params.Uid == "" && params.Tag == "" && params.ForkSource == "" {
+		return nil, nil
+	}
+	return s.queries.QueueForkCleanup(ctx, params)
+}
+
+// IdentifyForkSandbox binds all future attempts to the actor we observed.
+func (s *Store) IdentifyForkSandbox(ctx context.Context, id int64, name, uid string) (SessionCleanup, error) {
+	item, err := s.queries.IdentifyForkSandbox(ctx, db.IdentifyForkSandboxParams{ID: id, Name: name, Uid: uid})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return SessionCleanup{}, ErrChanged
+	}
+	return item, err
+}
+
+// QueueLateSandbox keeps a newly created actor for cleanup if its session
+// ended or disappeared while the create was in flight.
+func (s *Store) QueueLateSandbox(ctx context.Context, session uuid.UUID, atespace, name, uid string) error {
+	return s.queries.QueueLateSandbox(ctx, db.QueueLateSandboxParams{
+		SessionID: session, Atespace: atespace, Name: name, Uid: uid,
+	})
+}
+
+// ClaimSessionCleanup takes up to limit deletions for one session, or for
+// any session if id is nil. Unfinished work becomes available again after retry.
+func (s *Store) ClaimSessionCleanup(ctx context.Context, id *uuid.UUID, limit int, retry time.Duration) ([]SessionCleanup, error) {
+	return s.queries.ClaimSessionCleanup(ctx, db.ClaimSessionCleanupParams{
+		SessionID: id, Max: int32(limit), Seconds: retry.Seconds(),
+	})
+}
+
+// FinishSessionCleanup forgets the deletions that succeeded.
+func (s *Store) FinishSessionCleanup(ctx context.Context, ids []int64) error {
+	return s.queries.FinishSessionCleanup(ctx, ids)
 }
 
 // KeepSnapshot records that the tag with the ID keeps the snapshot of the
@@ -304,11 +387,7 @@ func (s *Store) ForgetSnapshot(ctx context.Context, kept KeptSnapshot) error {
 // SessionFiles returns the files that the messages of the session's turns
 // named.
 func (s *Store) SessionFiles(ctx context.Context, id uuid.UUID) ([]SessionFile, error) {
-	return sessionFiles(ctx, s.queries, id)
-}
-
-func sessionFiles(ctx context.Context, queries *db.Queries, id uuid.UUID) ([]SessionFile, error) {
-	named, err := queries.ListSessionFiles(ctx, id)
+	named, err := s.queries.ListSessionFiles(ctx, id)
 	if err != nil {
 		return nil, err
 	}
@@ -325,7 +404,8 @@ type Fork struct {
 	// Seq is the other session's last turn, as ForkPoint returned it.
 	Seq int
 	// Sandbox is the fork's sandbox, which is asleep.
-	Sandbox string
+	Sandbox    string
+	SandboxUID string
 	// Owner owns the fork where callers sign in.
 	Owner Person
 	// Title is the fork's title, or nil for the other session's.
@@ -337,8 +417,7 @@ type Fork struct {
 
 // ForkPoint returns the seq of the last turn of a session, from which the
 // session can be forked now. It returns ErrNotFound if there is no such
-// session, ErrSessionBusy if one of its turns has not ended, and
-// ErrUnrecorded if one has no record yet.
+// session, ErrSessionBusy if one of its turns has not ended.
 func (s *Store) ForkPoint(ctx context.Context, id uuid.UUID) (int, error) {
 	if _, err := s.Session(ctx, id); err != nil {
 		return 0, err
@@ -351,11 +430,8 @@ func forkPoint(ctx context.Context, queries *db.Queries, id uuid.UUID) (int, err
 	if err != nil {
 		return 0, err
 	}
-	switch {
-	case point.Unfinished > 0:
+	if point.Unfinished > 0 {
 		return 0, ErrSessionBusy
-	case point.Unrecorded > 0:
-		return 0, ErrUnrecorded
 	}
 	return int(point.Seq), nil
 }
@@ -380,7 +456,7 @@ func (s *Store) ForkSession(ctx context.Context, id uuid.UUID, fork Fork) (Sessi
 		return Session{}, err
 	}
 	seq, err := forkPoint(ctx, queries, id)
-	if errors.Is(err, ErrUnrecorded) || err == nil && seq != fork.Seq {
+	if err == nil && seq != fork.Seq {
 		err = ErrSessionBusy
 	}
 	if err != nil {
@@ -396,7 +472,7 @@ func (s *Store) ForkSession(ctx context.Context, id uuid.UUID, fork Fork) (Sessi
 			return Session{}, err
 		}
 	}
-	params := db.CreateForkParams{ID: fork.ID, Sandbox: fork.Sandbox, Title: fork.Title, Source: id}
+	params := db.CreateForkParams{ID: fork.ID, Sandbox: fork.Sandbox, Uid: fork.SandboxUID, Title: fork.Title, Source: id}
 	params.OwnerIssuer, params.OwnerSubject = fork.Owner.nullable()
 	created, err := queries.CreateFork(ctx, params)
 	if err != nil {
@@ -405,25 +481,22 @@ func (s *Store) ForkSession(ctx context.Context, id uuid.UUID, fork Fork) (Sessi
 	if err := queries.CopyTurns(ctx, db.CopyTurnsParams{SessionID: fork.ID, FromIds: turns, ToIds: copies}); err != nil {
 		return Session{}, err
 	}
-	if err := queries.CopyTurnMessages(ctx, db.CopyTurnMessagesParams{FromIds: turns, ToIds: copies}); err != nil {
+	var files, copied []uuid.UUID
+	for file, to := range fork.Files {
+		files, copied = append(files, file), append(copied, to)
+	}
+	err = queries.CopyTurnMessages(ctx, db.CopyTurnMessagesParams{
+		FromIds: turns, ToIds: copies, FromFiles: files, ToFiles: copied, FilePath: FilePath,
+	})
+	if err != nil {
 		return Session{}, err
 	}
 	if err := queries.CopyTurnItems(ctx, db.CopyTurnItemsParams{FromIds: turns, ToIds: copies}); err != nil {
 		return Session{}, err
 	}
-	var files, copied []uuid.UUID
-	for file, to := range fork.Files {
-		files, copied = append(files, file), append(copied, to)
-	}
 	err = queries.CopyFiles(ctx, db.CopyFilesParams{FromIds: files, ToIds: copied, FromTurns: turns, ToTurns: copies})
 	if err != nil {
 		return Session{}, err
-	}
-	for i, file := range files {
-		err := queries.RenameFile(ctx, db.RenameFileParams{FromID: file.String(), ToID: copied[i].String(), TurnIds: copies})
-		if err != nil {
-			return Session{}, err
-		}
 	}
 	err = queries.CopySessionMcpServers(ctx, db.CopySessionMcpServersParams{ToSession: fork.ID, FromSession: id})
 	if err != nil {
@@ -508,33 +581,91 @@ func (s *Store) changeSessionMcpServers(ctx context.Context, sessionID uuid.UUID
 	return tx.Commit(ctx)
 }
 
-// SetSandbox changes the session's sandbox from from to to, where "" means
-// none. A sandbox that is set is recorded asleep, since sandboxes are
-// created asleep. It is a compare-and-swap: it reports false and changes
-// nothing if the session's sandbox is not from, as when another Supervisor
-// has changed it meanwhile, or if there is no such session.
-func (s *Store) SetSandbox(ctx context.Context, sessionID uuid.UUID, from, to string) (bool, error) {
-	changed, err := s.queries.SetSandbox(ctx, db.SetSandboxParams{ID: sessionID, Sandbox: to, Was: from})
+// SetSandbox attaches a newly created actor only to a session without one.
+func (s *Store) SetSandbox(ctx context.Context, sessionID uuid.UUID, name, uid string) (bool, error) {
+	if name == "" || uid == "" {
+		return false, ErrChanged
+	}
+	changed, err := s.queries.SetSandbox(ctx, db.SetSandboxParams{ID: sessionID, Name: name, Uid: uid})
 	return changed == 1, err
 }
 
-// SetSandboxState records that the session's sandbox is awake, asleep or
-// lost. It changes nothing if the session's sandbox is not the named one, as
-// when the sandbox was deleted meanwhile.
-func (s *Store) SetSandboxState(ctx context.Context, sessionID uuid.UUID, sandbox, state string) error {
-	return s.queries.SetSandboxState(ctx, db.SetSandboxStateParams{ID: sessionID, Sandbox: sandbox, State: state})
+// ClearSandbox cannot detach an actor under a granted execution. Read the
+// turns after acquiring the session lock so a concurrent grant is visible.
+func (s *Store) ClearSandbox(ctx context.Context, sessionID uuid.UUID, name, uid string) (bool, error) {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback(ctx)
+	q := s.queries.WithTx(tx)
+	if _, err := q.LockSession(ctx, sessionID); errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	} else if err != nil {
+		return false, err
+	}
+	changed, err := q.ClearSandbox(ctx, db.ClearSandboxParams{ID: sessionID, Name: name, Uid: uid})
+	if err != nil || changed == 0 {
+		return false, err
+	}
+	return true, tx.Commit(ctx)
 }
 
-// SessionsWithSandbox returns the sessions that have a sandbox, in no
-// particular order. Sessions that have ended are among them.
-func (s *Store) SessionsWithSandbox(ctx context.Context) ([]Session, error) {
-	rows, err := s.queries.ListSessionsWithSandbox(ctx)
+// SetSandboxState records observations in Substrate's version order within a UID.
+func (s *Store) SetSandboxState(ctx context.Context, sessionID uuid.UUID, uid string, version int64, state string) error {
+	if version <= 0 || (state != SandboxAwake && state != SandboxAsleep) {
+		return ErrChanged
+	}
+	return s.queries.SetSandboxState(ctx, db.SetSandboxStateParams{ID: sessionID, Uid: uid, Version: version, State: state})
+}
+
+func (s *Store) LoseSandbox(ctx context.Context, sessionID uuid.UUID, uid string) error {
+	return s.queries.LoseSandbox(ctx, db.LoseSandboxParams{ID: sessionID, Uid: uid})
+}
+
+//go:embed sandboxes.sql
+var listSandboxes string
+
+// SandboxSession holds only the fields used by sandbox maintenance,
+// including those needed to keep the snapshot of an ended session.
+type SandboxSession struct {
+	ID, AgentID uuid.UUID
+	ActiveAt    time.Time
+	EndedAt     *time.Time
+	Snapshot    string
+	UID, State  string
+	Version     int64
+}
+
+// Session supplies the recorded fields for a sandbox that needs attention.
+func (r SandboxSession) Session(name string) Session {
+	return Session{
+		ID: r.ID, AgentID: r.AgentID, ActiveAt: r.ActiveAt, EndedAt: r.EndedAt, Snapshot: r.Snapshot,
+		Sandbox: name, SandboxUID: r.UID, SandboxState: r.State, SandboxVersion: r.Version,
+	}
+}
+
+// SessionsWithSandbox indexes the sessions by sandbox name, including
+// those that ended before their sandbox could be deleted.
+func (s *Store) SessionsWithSandbox(ctx context.Context) (map[string]SandboxSession, error) {
+	rows, err := s.pool.Query(ctx, listSandboxes)
 	if err != nil {
 		return nil, err
 	}
-	sessions := make([]Session, len(rows))
-	for i, row := range rows {
-		sessions[i] = sessionFrom(row)
+	sessions := make(map[string]SandboxSession)
+	var r SandboxSession
+	var name string
+	var id, agent pgtype.UUID
+	_, err = pgx.ForEachRow(rows, []any{
+		&id, &agent, &r.ActiveAt, &r.EndedAt, &r.Snapshot,
+		&name, &r.UID, &r.Version, &r.State,
+	}, func() error {
+		r.ID, r.AgentID = id.Bytes, agent.Bytes
+		sessions[name] = r
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
 	return sessions, nil
 }
@@ -559,8 +690,8 @@ func (s *Store) SandboxCounts(ctx context.Context) (map[string]int, error) {
 // IdleSandbox is the awake sandbox of a session that has no unfinished turn,
 // or whose running turn waits for a person and is not asked to stop.
 type IdleSandbox struct {
-	SessionID uuid.UUID
-	Sandbox   string
+	SessionID           uuid.UUID
+	Sandbox, SandboxUID string
 	// Idle is how long ago the session's last turn ended, or its running
 	// turn began to wait for a person, or its sandbox's use ended, whichever
 	// is latest.
@@ -569,8 +700,8 @@ type IdleSandbox struct {
 
 // IdleSandboxes returns up to limit sessions whose sandboxes are recorded
 // awake and that have no unfinished turn, the longest idle first. A session
-// whose running turn waits for a person is idle too, since the turn began to
-// wait, unless the turn is asked to stop: also with turns queued behind it.
+// waiting only for a person is idle too, even with turns queued behind it.
+// A pending answer, replay or stop still needs the sandbox.
 // A sandbox that UseSandbox records in use is not idle until its use ends.
 func (s *Store) IdleSandboxes(ctx context.Context, limit int) ([]IdleSandbox, error) {
 	rows, err := s.queries.IdleSandboxes(ctx, int32(limit))
@@ -579,7 +710,7 @@ func (s *Store) IdleSandboxes(ctx context.Context, limit int) ([]IdleSandbox, er
 	}
 	idle := make([]IdleSandbox, len(rows))
 	for i, row := range rows {
-		idle[i] = IdleSandbox{SessionID: row.ID, Sandbox: row.Sandbox, Idle: seconds(row.Idle)}
+		idle[i] = IdleSandbox{SessionID: row.ID, Sandbox: row.Sandbox, SandboxUID: row.SandboxUid, Idle: seconds(row.Idle)}
 	}
 	return idle, nil
 }
@@ -597,6 +728,8 @@ func sessionFrom(row db.Session) Session {
 	}
 	if row.Sandbox != nil {
 		session.Sandbox = *row.Sandbox
+		session.SandboxUID = *row.SandboxUid
+		session.SandboxVersion = row.SandboxVersion
 	}
 	if row.SandboxState != nil {
 		session.SandboxState = *row.SandboxState
@@ -620,8 +753,44 @@ func sessionFrom(row db.Session) Session {
 	return session
 }
 
-// UseSandbox records that the session's sandbox, the one with the name, is
-// used for at least the time from now, unless the session no longer has it.
-func (s *Store) UseSandbox(ctx context.Context, sessionID uuid.UUID, sandbox string, used time.Duration) error {
-	return s.queries.UseSandbox(ctx, db.UseSandboxParams{ID: sessionID, Sandbox: &sandbox, Seconds: used.Seconds()})
+// UseSandbox reserves an actor for workspace use unless a suspension won.
+func (s *Store) UseSandbox(ctx context.Context, sessionID uuid.UUID, uid string, used time.Duration) (bool, error) {
+	n, err := s.queries.UseSandbox(ctx, db.UseSandboxParams{ID: sessionID, Uid: uid, Seconds: used.Seconds()})
+	return n == 1, err
+}
+
+// BeginSandboxSleep returns a reservation expiring at the returned time,
+// or zero if the actor is no longer idle.
+func (s *Store) BeginSandboxSleep(ctx context.Context, sessionID uuid.UUID, uid string, lease time.Duration) (time.Time, error) {
+	// Read the queue in a new statement after locking the session. A
+	// concurrent CreateTurn may commit while we wait for that lock.
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return time.Time{}, err
+	}
+	defer tx.Rollback(ctx)
+	q := s.queries.WithTx(tx)
+	if _, err := q.LockSession(ctx, sessionID); errors.Is(err, pgx.ErrNoRows) {
+		return time.Time{}, nil
+	} else if err != nil {
+		return time.Time{}, err
+	}
+	until, err := q.BeginSandboxSleep(ctx, db.BeginSandboxSleepParams{ID: sessionID, Uid: uid, Seconds: lease.Seconds()})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return time.Time{}, nil
+	}
+	if err != nil {
+		return time.Time{}, err
+	}
+	return *until, tx.Commit(ctx)
+}
+
+// EndSandboxSleep releases this reservation and reports whether a queued
+// turn may now be eligible for dispatch.
+func (s *Store) EndSandboxSleep(ctx context.Context, sessionID uuid.UUID, uid string, until time.Time) (bool, error) {
+	queued, err := s.queries.EndSandboxSleep(ctx, db.EndSandboxSleepParams{ID: sessionID, Uid: uid, Until: until})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	return queued, err
 }

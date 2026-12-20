@@ -62,11 +62,12 @@ func TestMain(m *testing.M) {
 
 // installation is what the Supervisors of a test share.
 type installation struct {
-	t        *testing.T
-	database string
-	store    *store.Store
-	log      events.Log
-	service  *sandboxtest.Service
+	t         *testing.T
+	database  string
+	store     *store.Store
+	log       events.Log
+	retention time.Duration
+	service   *sandboxtest.Service
 	// objects is the object storage of the installation.
 	objects *objectstest.Server
 	config  driver.Config
@@ -121,7 +122,7 @@ func install(t *testing.T, changes ...func(*driver.Config)) *installation {
 		change(&config)
 	}
 	return &installation{
-		t: t, database: database, store: storetest.Open(t, database), log: memorylog.New(),
+		t: t, database: database, store: storetest.Open(t, database), log: memorylog.New(), retention: time.Hour,
 		service: sandboxtest.New(t), objects: kept, config: config, keys: secrettest.Keys(t),
 	}
 }
@@ -139,17 +140,21 @@ type supervisor struct {
 	stop func()
 }
 
-// supervisor starts a Supervisor of the installation.
-func (i *installation) supervisor() *supervisor {
+func (i *installation) listen() ports {
 	i.t.Helper()
 	listen := func() net.Listener {
 		listener, err := net.Listen("tcp", "127.0.0.1:0")
 		if err != nil {
 			i.t.Fatal(err)
 		}
+		i.t.Cleanup(func() { listener.Close() })
 		return listener
 	}
-	on := ports{api: listen(), gateway: listen(), metrics: listen()}
+	return ports{api: listen(), gateway: listen(), metrics: listen()}
+}
+
+func (i *installation) start(on ports, service sandboxes) (*supervisor, context.CancelFunc, <-chan error) {
+	i.t.Helper()
 	connection, err := grpc.NewClient(on.gateway.Addr().String(), grpc.WithTransportCredentials(insecure.NewCredentials()))
 	if err != nil {
 		i.t.Fatal(err)
@@ -164,7 +169,7 @@ func (i *installation) supervisor() *supervisor {
 	}
 	ctx, stop := context.WithCancel(context.Background())
 	stopped := make(chan error, 1)
-	ev := events.New(i.log, time.Hour)
+	ev := events.New(i.log, i.retention)
 	go func() {
 		callers := api.Callers{
 			Sandboxes: i.tokens, Atespace: atespace, People: i.people, Admins: i.admins, DefaultSpace: i.defaultSpace,
@@ -177,8 +182,17 @@ func (i *installation) supervisor() *supervisor {
 		// The tests' model providers are on the loopback address, which the
 		// installation's client refuses.
 		reach := outbound.Through("", http.DefaultTransport)
-		stopped <- serveOn(ctx, on, i.store, ev, i.service, i.config, i.address, nil, callers, i.declared, i.keys, space, reach)
+		stopped <- runServer(ctx, handover, func(ctx context.Context, stop context.CancelCauseFunc) error {
+			return serveOn(ctx, stop, on, i.store, ev, service, i.config, i.address, nil, callers, i.declared, i.keys, space, reach)
+		})
 	}()
+	return s, stop, stopped
+}
+
+// supervisor starts a Supervisor of the installation.
+func (i *installation) supervisor() *supervisor {
+	i.t.Helper()
+	s, stop, stopped := i.start(i.listen(), i.service)
 	s.stop = sync.OnceFunc(func() {
 		stop()
 		select {

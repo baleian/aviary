@@ -178,3 +178,10 @@ func TestRunMigrates(t *testing.T) {
 		t.Errorf("migrate an unreachable database: %v", err)
 	}
 }
+
+func TestEventRetentionOverflow(t *testing.T) {
+	t.Setenv(eventsRetention, "18446744075")
+	if _, err := duration(eventsRetention, 1, "a positive number of seconds"); err == nil {
+		t.Fatal("accepted a lifetime that wraps to a shorter duration")
+	}
+}

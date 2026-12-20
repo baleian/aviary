@@ -49,6 +49,7 @@ type Callers struct {
 // Spaces tells the roles of spaces, and when their declarations change. It
 // is implemented by *spaces.Reconciler.
 type Spaces interface {
+	HasSynced() bool
 	Roles(space string) auth.Roles
 	// Watch calls changed with the name of each space whose declaration
 	// comes, changes or goes.
@@ -109,11 +110,15 @@ var (
 		"the token of the person for whom the agent works has expired: their next message brings a new one")
 )
 
+func probe(r *http.Request) bool {
+	return r.URL.Path == "/healthz" || r.URL.Path == "/readyz"
+}
+
 // logged logs every request but the checks of the Supervisor's health, with
 // who sent it, once it is answered.
 func (a *api) logged(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/healthz" {
+		if probe(r) {
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -179,7 +184,7 @@ func (r *recorder) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 func (a *api) identify(next http.Handler) http.Handler {
 	return handler(func(w http.ResponseWriter, r *http.Request) error {
 		who := callerOf(r.Context())
-		if r.URL.Path == "/healthz" {
+		if probe(r) {
 			next.ServeHTTP(w, r)
 			return nil
 		}

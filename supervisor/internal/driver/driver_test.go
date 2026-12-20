@@ -8,13 +8,13 @@ import (
 	"reflect"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 
 	"aviary/supervisor/internal/events"
+	"aviary/supervisor/internal/events/eventstest"
 	memorylog "aviary/supervisor/internal/events/memory"
 	"aviary/supervisor/internal/gateway"
 	"aviary/supervisor/internal/metrics"
@@ -23,6 +23,7 @@ import (
 	"aviary/supervisor/internal/sandbox/sandboxtest"
 	"aviary/supervisor/internal/store"
 	"aviary/supervisor/internal/store/storetest"
+	"aviary/supervisor/internal/turnrecord"
 )
 
 var ctx = context.Background()
@@ -47,34 +48,52 @@ func install(t *testing.T, changes ...func(*Config)) *installation {
 		t: t, database: database, store: storetest.Open(t, database), log: log,
 		events: events.New(log, time.Hour), service: sandboxtest.New(t),
 	}
-	i.config = Config{
-		Harnesses:  map[string]sandbox.Harness{"opencode": {Image: "registry.example.com/opencode@sha256:0123"}},
-		Hosts:      []sandbox.Host{{TLS: true, Name: "*", Port: 443}},
-		MaxStartup: time.Minute,
-		MaxTurn:    time.Hour,
-		Sweep:      50 * time.Millisecond,
-	}
+	i.config = testConfig()
 	for _, change := range changes {
 		change(&i.config)
 	}
 	return i
 }
 
+func testConfig() Config {
+	return Config{
+		Harnesses:  map[string]sandbox.Harness{"opencode": {Image: "registry.example.com/opencode@sha256:0123"}},
+		Hosts:      []sandbox.Host{{TLS: true, Name: "*", Port: 443}},
+		MaxStartup: time.Minute,
+		MaxTurn:    time.Hour,
+		Sweep:      50 * time.Millisecond,
+	}
+}
+
+// dispatch runs a single pass synchronously, without the background loops.
+func (d *Driver) dispatch(ctx context.Context) {
+	for _, turn := range d.dispatchAwake(ctx, uuid.Nil) {
+		if !d.placeAndDispatch(ctx, turn) {
+			return
+		}
+	}
+}
+
 // supervisor starts a driver and returns it with a function that stops it.
 // The driver stops at the end of the test at the latest.
 func (i *installation) supervisor() (*Driver, func()) {
-	running, stop := context.WithCancel(ctx)
-	i.t.Cleanup(stop)
 	driver := New(i.config, i.service, i.store, i.events, metrics.New(nil))
+	return driver, i.start(driver)
+}
+
+func (i *installation) start(driver *Driver) func() {
+	running, cancel := context.WithCancel(i.t.Context())
 	stopped := make(chan struct{})
 	go func() {
 		driver.Run(running)
 		close(stopped)
 	}()
-	return driver, func() {
-		stop()
+	stop := func() {
+		cancel()
 		<-stopped
 	}
+	i.t.Cleanup(stop)
+	return stop
 }
 
 // session returns a session of a new agent, which begins with its first
@@ -164,10 +183,7 @@ func (i *installation) told(turn uuid.UUID) []string {
 			return types
 		}
 		for _, event := range batch {
-			// Clients are not told the answers to the turn's requests.
-			if event.Type != events.ApprovalAnswered {
-				types = append(types, event.Type)
-			}
+			types = append(types, event.Type)
 		}
 		after = batch[len(batch)-1].ID
 	}
@@ -515,10 +531,17 @@ func TestATurnThatDoesNotStopIsStopped(t *testing.T) {
 	turn := i.send(driver, session, "hello")
 	given := i.service.Turn(t)
 	given.Tell("started", started)
+	given.Tell("plan.update", map[string]any{"entries": []any{}})
+	i.eventually("the plan is streamed", func() bool { return len(i.told(turn.ID)) == 2 })
 	i.cancel(turn.ID, true)
 	given.Stopped(t)
-	if ended := i.ended(turn.ID); ended.State != store.TurnCancelled {
+	if ended := i.ended(turn.ID); ended.State != store.TurnCancelled || !ended.OutcomeUnknown || !ended.RecordIncomplete {
 		t.Errorf("ended turn = %+v", ended)
+	}
+	// The driver flushes the plan before stopping. No terminal event arrived.
+	saved, err := i.store.ReadTurnCheckpoint(ctx, turn.ID)
+	if err != nil || saved.Checkpoint.RecordedSeq != 2 || saved.Checkpoint.LastOutputSeq != 2 || len(saved.Items) != 1 {
+		t.Fatalf("checkpoint after forced stop = %+v, %v", saved, err)
 	}
 	if i.service.State(given.Sandbox) != sandbox.Asleep || i.sandbox(session) != given.Sandbox {
 		t.Errorf("sandbox state = %s, session sandbox = %q", i.service.State(given.Sandbox), i.sandbox(session))
@@ -531,7 +554,10 @@ func TestATurnThatIsAskedToStopBeforeItsRunnerHasItIsNotRun(t *testing.T) {
 	i.service.Slow(true)
 	driver, _ := i.supervisor()
 	turn := i.send(driver, i.session(store.Agent{}), "hello")
-	i.eventually("the turn is followed", func() bool { return i.turn(turn.ID).State == store.TurnRunning })
+	i.eventually("the follower is preparing the turn", func() bool {
+		followed, err := i.store.FollowTurn(ctx, turn.ID)
+		return err == nil && followed.State == store.TurnDispatching && followed.Checkpoint.WriterID != uuid.Nil
+	})
 	i.cancel(turn.ID, true)
 	if ended := i.ended(turn.ID); ended.State != store.TurnCancelled {
 		t.Errorf("ended turn = %+v", ended)
@@ -575,6 +601,59 @@ func TestAnotherSupervisorTakesUpATurn(t *testing.T) {
 	}
 }
 
+func TestAnotherSupervisorRetriesTheEndOfATurn(t *testing.T) {
+	for _, last := range []string{"finished", "failed"} {
+		t.Run(last, func(t *testing.T) {
+			i := install(t)
+			// Refuse the first Supervisor's commit after the runner has sent
+			// its last event. Only the second Supervisor gets to retry it.
+			storetest.Exec(t, i.database, "alter table turns add constraint refuse_end check (ended_at is null)")
+			first := New(i.config, i.service, i.store, i.events, metrics.New(nil))
+			session := i.session(store.Agent{})
+			turn := i.send(first, session, "hello")
+			first.dispatch(t.Context())
+			given := i.service.Turn(t)
+			given.Tell("started", started)
+			given.Tell("message.delta", map[string]string{"text": "hi"})
+			if last == "finished" {
+				given.Tell(last, map[string]any{"stop_reason": "end_turn", "usage": store.Usage{TotalTokens: 7}})
+			} else {
+				given.Tell(last, store.Failure{Reason: store.FailureHarness, Message: "no model"})
+			}
+			i.eventually("the first Supervisor leaves the turn", func() bool {
+				first.mu.Lock()
+				defer first.mu.Unlock()
+				return first.following[turn.ID] == nil
+			})
+			if open := i.turn(turn.ID); open.EndedAt != nil || open.StopReason != nil || open.Usage != nil || open.Failure != nil {
+				t.Errorf("partially recorded outcome = %+v", open)
+			}
+			if saved, err := i.store.ReadTurnCheckpoint(ctx, turn.ID); err != nil || saved.Checkpoint.RecordedSeq != 2 || len(saved.Items) != 1 {
+				t.Fatalf("checkpoint before %s: %+v, %v", last, saved, err)
+			}
+
+			storetest.Exec(t, i.database, "alter table turns drop constraint refuse_end")
+			i.supervisor()
+			ended := i.ended(turn.ID)
+			want := events.TurnCompleted
+			if last == "finished" {
+				if ended.State != store.TurnCompleted || ended.StopReason == nil || *ended.StopReason != "end_turn" ||
+					ended.Usage == nil || ended.Usage.TotalTokens != 7 || i.sessionOf(session.ID).Usage.TotalTokens != 7 {
+					t.Errorf("ended turn = %+v, usage = %+v", ended, ended.Usage)
+				}
+			} else {
+				want = events.TurnFailed
+				if !failed(ended, store.FailureHarness) || ended.Failure.Message != "no model" {
+					t.Errorf("ended turn = %+v, failure = %+v", ended, ended.Failure)
+				}
+			}
+			if told := i.toldAll(turn.ID); !slices.Equal(told, []string{events.TurnStarted, "message.delta", want}) {
+				t.Errorf("events = %v", told)
+			}
+		})
+	}
+}
+
 func TestATurnThatItsRunnerHasLostIsNotRunAgain(t *testing.T) {
 	i := install(t)
 	first, leave := i.supervisor()
@@ -598,35 +677,9 @@ func TestATurnThatItsRunnerHasLostIsNotRunAgain(t *testing.T) {
 	}
 }
 
-// lose has the log lose what it has of the turn's events, as a log that keeps
-// them in memory does when it starts again.
-func (i *installation) lose(turn uuid.UUID) {
-	i.t.Helper()
-	if err := i.log.Expire(ctx, turn, 0); err != nil {
-		i.t.Fatal(err)
-	}
-}
-
-// said returns the items of the turn.
-func (i *installation) said(turn uuid.UUID) []string {
-	i.t.Helper()
-	record, _, err := i.events.Record(ctx, turn)
-	if err != nil {
-		i.t.Fatal(err)
-	}
-	items, err := record.Items()
-	if err != nil {
-		i.t.Fatal(err)
-	}
-	said := make([]string, len(items))
-	for at, item := range items {
-		said[at] = string(item)
-	}
-	return said
-}
-
-func TestATurnWhoseEventsTheLogLosesIsRecordedAgain(t *testing.T) {
+func TestCheckpointSurvivesStreamLoss(t *testing.T) {
 	i := install(t)
+	i.events = events.New(i.log, 400*time.Millisecond)
 	driver, _ := i.supervisor()
 	session := i.session(store.Agent{})
 	turn := i.send(driver, session, "hello")
@@ -635,19 +688,18 @@ func TestATurnWhoseEventsTheLogLosesIsRecordedAgain(t *testing.T) {
 	given.Tell("message.delta", map[string]string{"text": "one "})
 	i.eventually("the events are recorded", func() bool { return len(i.told(turn.ID)) == 2 })
 
-	i.lose(turn.ID)
+	eventstest.WaitEmpty(t, i.log, turn.ID)
 	given.Tell("message.delta", map[string]string{"text": "two"})
 	given.Tell("finished", finished)
 	if ended := i.ended(turn.ID); ended.State != store.TurnCompleted {
 		t.Errorf("ended turn = %+v", ended)
 	}
-	// A client that follows the turn is told that its events come again, and
-	// the turn has all that the agent said.
-	want := []string{events.TurnRewound, events.TurnStarted, "message.delta", "message.delta", events.TurnCompleted}
+	// A replacement stream continues from the saved output without duplicating the prefix.
+	want := []string{"message.delta", events.TurnCompleted}
 	if told := i.toldAll(turn.ID); !slices.Equal(told, want) {
 		t.Errorf("events = %v", told)
 	}
-	if said := i.said(turn.ID); !slices.Equal(said, []string{`{"type":"message","text":"one two"}`}) {
+	if said := i.items(turn.ID); said != `[{"text":"one two","type":"message"}]` {
 		t.Errorf("items = %v", said)
 	}
 	// The turn was given once, and the session takes its next message.
@@ -657,133 +709,77 @@ func TestATurnWhoseEventsTheLogLosesIsRecordedAgain(t *testing.T) {
 	}
 }
 
-// lacking is a log that tells when it lacks events of a turn.
-type lacking struct {
-	events.Log
-	found func()
-}
-
-func (l lacking) Receive(ctx context.Context, turn uuid.UUID, seq uint64, eventType, data string) error {
-	err := l.Log.Receive(ctx, turn, seq, eventType, data)
-	if errors.Is(err, events.ErrGap) {
-		l.found()
-	}
-	return err
-}
-
-func TestATurnThatItsRunnerHasLostKeepsWhatTheLogHasLeftOfIt(t *testing.T) {
+func TestFinishAfterStreamLoss(t *testing.T) {
 	i := install(t)
-	var sandboxName string
-	var once sync.Once
-	// The runner restarts as the log is found to lack events.
-	i.events = events.New(lacking{Log: i.log, found: func() {
-		once.Do(func() { i.service.Restart(sandboxName) })
-	}}, time.Hour)
+	i.events = events.New(i.log, 400*time.Millisecond)
 	driver, _ := i.supervisor()
 	turn := i.send(driver, i.session(store.Agent{}), "hello")
 	given := i.service.Turn(t)
-	sandboxName = given.Sandbox
 	given.Tell("started", started)
-	given.Tell("message.delta", map[string]string{"text": "one"})
-	given.Tell("message.delta", map[string]string{"text": "two"})
-	i.eventually("the events are recorded", func() bool { return len(i.told(turn.ID)) == 3 })
-
-	// The log is left with the first two events.
-	i.lose(turn.ID)
-	if err := i.events.Receive(ctx, turn.ID, 1, events.TurnStarted, struct{}{}); err != nil {
-		t.Fatal(err)
+	given.Tell("message.delta", map[string]string{"text": "hi"})
+	i.eventually("the events are recorded", func() bool { return len(i.told(turn.ID)) == 2 })
+	eventstest.WaitEmpty(t, i.log, turn.ID)
+	given.Tell("finished", finished)
+	if ended := i.ended(turn.ID); ended.State != store.TurnCompleted || ended.RecordIncomplete {
+		t.Errorf("ended turn = %+v", ended)
 	}
-	if err := i.events.Receive(ctx, turn.ID, 2, "message.delta", map[string]string{"text": "one"}); err != nil {
-		t.Fatal(err)
-	}
-	given.Tell("message.delta", map[string]string{"text": "three"})
-	ended := i.ended(turn.ID)
-	if !failed(ended, store.FailureRunner) || !strings.Contains(ended.Failure.Message, "no longer has the turn") {
-		t.Errorf("ended turn = %+v, failure = %+v", ended, ended.Failure)
-	}
-	want := []string{events.TurnStarted, "message.delta", events.TurnFailed}
+	want := []string{events.TurnCompleted}
 	if told := i.toldAll(turn.ID); !slices.Equal(told, want) {
 		t.Errorf("events = %v", told)
 	}
-	if said := i.said(turn.ID); !slices.Equal(said, []string{`{"type":"message","text":"one"}`}) {
-		t.Errorf("items = %v", said)
-	}
 }
 
-// taken is a log whose leases another Supervisor holds once by is closed.
-type taken struct {
-	events.Log
-	by chan struct{}
-}
-
-func (l taken) Follow(ctx context.Context, turn, follower uuid.UUID, lease time.Duration) (bool, error) {
-	select {
-	case <-l.by:
-		return false, nil
-	default:
-		return l.Log.Follow(ctx, turn, follower, lease)
-	}
-}
-
-func TestATurnThatAnotherSupervisorHasTakenIsNotRecordedAgain(t *testing.T) {
+func TestRunnerAndStreamLossKeepCommittedPrefix(t *testing.T) {
 	i := install(t)
-	by := make(chan struct{})
-	i.events = events.New(taken{Log: i.log, by: by}, time.Hour)
-	driver, _ := i.supervisor()
-	turn := i.send(driver, i.session(store.Agent{}), "hello")
+	i.events = events.New(i.log, 400*time.Millisecond)
+	first, leave := i.supervisor()
+	turn := i.send(first, i.session(store.Agent{}), "hello")
 	given := i.service.Turn(t)
 	given.Tell("started", started)
 	given.Tell("message.delta", map[string]string{"text": "one"})
-	given.Tell("message.delta", map[string]string{"text": "two"})
-	i.eventually("the events are recorded", func() bool { return len(i.told(turn.ID)) == 3 })
-
-	// The log loses the turn, and another Supervisor takes the turn and
-	// records its first event before this one learns of the loss.
-	i.lose(turn.ID)
-	close(by)
-	if err := i.events.Receive(ctx, turn.ID, 1, events.TurnStarted, struct{}{}); err != nil {
-		t.Fatal(err)
-	}
-	given.Tell("message.delta", map[string]string{"text": "three"})
-	// This Supervisor leaves the turn to the other: what the other has
-	// recorded stays, and the turn goes on.
-	time.Sleep(10 * i.config.Sweep)
-	if told := i.told(turn.ID); !slices.Equal(told, []string{events.TurnStarted}) {
-		t.Errorf("events = %v", told)
-	}
-	if ended := i.turn(turn.ID); ended.EndedAt != nil {
-		t.Errorf("turn = %+v", ended)
+	i.eventually("the prefix commits", func() bool { return len(i.told(turn.ID)) == 2 })
+	leave()
+	i.left(first, turn.ID)
+	eventstest.WaitEmpty(t, i.log, turn.ID)
+	i.service.Restart(given.Sandbox)
+	i.supervisor()
+	ended := i.ended(turn.ID)
+	if !ended.OutcomeUnknown || !ended.RecordIncomplete || !failed(ended, store.FailureRunner) || i.items(turn.ID) != `[{"text":"one","type":"message"}]` {
+		t.Fatalf("turn after loss = %+v items = %s", ended, i.items(turn.ID))
 	}
 }
 
-// A runner that still runs a turn that the store records as ended, such as one
-// that a snapshot kept, stops it when it is given the next turn, which then
-// runs.
-func TestARunnerStopsATurnThatWasLeftBehind(t *testing.T) {
+func TestBusyOnlyStopsAnEarlierEndedTurn(t *testing.T) {
 	i := install(t)
-	driver, _ := i.supervisor()
+	original, leave := i.supervisor()
 	session := i.session(store.Agent{})
-	first := i.send(driver, session, "hello")
+	first := i.send(original, session, "left behind")
 	given := i.service.Turn(t)
-	given.Tell("started", started)
-	given.Tell("finished", finished)
-	i.ended(first.ID)
-
-	if err := i.service.Runner(given.Sandbox).Start(ctx, uuid.New(), sandbox.Turn{Prompt: []json.RawMessage{json.RawMessage(`{"type": "text", "text": "left behind"}`)}}); err != nil {
+	leave()
+	i.left(original, first.ID)
+	d := i.driverWithLog(i.log)
+	held, err := i.store.FollowTurn(ctx, first.ID)
+	if err != nil {
 		t.Fatal(err)
 	}
-	behind := i.service.Turn(t)
-	next := i.send(driver, session, "and then")
-	behind.Stopped(t)
-	behind.Tell("finished", map[string]string{"stop_reason": "cancelled"})
+	if _, err := i.store.FinishTurnRecord(ctx, held.Checkpoint.WriterID, held.Checkpoint, nil, store.Outcome{Failure: store.Failure{Reason: store.FailureRunner}}); err != nil {
+		t.Fatal(err)
+	}
+	next := i.send(d, session, "and then")
+	d.dispatch(t.Context())
+	given.Stopped(t)
+	if t2 := i.turn(next.ID); t2.State != store.TurnDispatching || t2.ExecutionID != uuid.Nil {
+		t.Fatal("busy granted a turn")
+	}
+	given.Tell("finished", finished)
 	then := i.service.Turn(t)
 	if then.ID != next.ID.String() {
-		t.Fatalf("the runner was given %s, want the next turn %s", then.ID, next.ID)
+		t.Fatalf("wrong turn: %s", then.ID)
 	}
 	then.Tell("started", started)
 	then.Tell("finished", finished)
-	if ended := i.ended(next.ID); ended.State != store.TurnCompleted {
-		t.Errorf("next turn = %+v, failure = %+v", ended, ended.Failure)
+	if i.ended(next.ID).State != store.TurnCompleted {
+		t.Fatal("next turn did not finish")
 	}
 }
 
@@ -850,7 +846,7 @@ func TestASessionThatSleepsIsWokenForItsNextTurn(t *testing.T) {
 	given.Tell("started", started)
 	given.Tell("finished", finished)
 	i.ended(first.ID)
-	if err := i.service.Suspend(ctx, given.Sandbox, false); err != nil {
+	if _, err := i.service.Suspend(ctx, given.Sandbox, false); err != nil {
 		t.Fatal(err)
 	}
 
@@ -882,7 +878,7 @@ func TestASandboxThatIsNotWokenInTimeStaysWithItsSession(t *testing.T) {
 
 	// The sandbox wakes slowly, as on a worker that is slow to restore it.
 	// The turn never reaches it, so it is kept.
-	if err := i.service.Suspend(ctx, given.Sandbox, false); err != nil {
+	if _, err := i.service.Suspend(ctx, given.Sandbox, false); err != nil {
 		t.Fatal(err)
 	}
 	i.service.Slow(true)
@@ -904,7 +900,6 @@ func TestASandboxThatIsNotWokenInTimeStaysWithItsSession(t *testing.T) {
 func TestASessionThatIsNotAtWorkIsPutToSleep(t *testing.T) {
 	i := install(t, func(config *Config) {
 		config.Idle = 300 * time.Millisecond
-		// Sandboxes are looked at only every few sweeps.
 		config.Sweep = 20 * time.Millisecond
 	})
 	driver, _ := i.supervisor()
@@ -940,15 +935,17 @@ func TestASessionThatIsNotAtWorkIsPutToSleep(t *testing.T) {
 	}
 }
 
-// earlier is a sandbox service whose list was read before the sandboxes
-// changed.
-type earlier struct {
+type sandboxListing struct {
 	*sandboxtest.Service
 	listed []sandbox.Sandbox
+	err    error
 }
 
-func (e earlier) Sandboxes(context.Context, []string) ([]sandbox.Sandbox, error) {
-	return e.listed, nil
+func (e sandboxListing) WalkSandboxes(_ context.Context, _ []string, visit func(sandbox.Sandbox)) error {
+	for _, made := range e.listed {
+		visit(made)
+	}
+	return e.err
 }
 
 // A session records whether its sandbox is awake or asleep: what a Supervisor
@@ -958,10 +955,10 @@ func TestASessionRecordsWhetherItsSandboxIsAsleep(t *testing.T) {
 	driver := New(i.config, i.service, i.store, i.events, metrics.New(nil))
 	session := i.idle()
 	name := sandbox.Name(session.ID)
-	if err := i.service.Create(ctx, sandbox.Request{Session: session.ID}); err != nil {
+	if _, err := i.service.Create(ctx, sandbox.Request{Session: session.ID}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := i.store.SetSandbox(ctx, session.ID, "", name); err != nil {
+	if _, err := i.store.SetSandbox(ctx, session.ID, name, i.service.UID(name)); err != nil {
 		t.Fatal(err)
 	}
 	recorded := func(after, state string) {
@@ -972,7 +969,7 @@ func TestASessionRecordsWhetherItsSandboxIsAsleep(t *testing.T) {
 	}
 	sleep := func() {
 		t.Helper()
-		if err := i.service.Suspend(ctx, name, false); err != nil {
+		if _, err := i.service.Suspend(ctx, name, false); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -981,7 +978,7 @@ func TestASessionRecordsWhetherItsSandboxIsAsleep(t *testing.T) {
 	driver.look(ctx)
 	recorded("the sandbox was made", store.SandboxAsleep)
 	// Something else wakes the sandbox and puts it to sleep.
-	if err := i.service.Resume(ctx, name); err != nil {
+	if _, err := i.service.Resume(ctx, name); err != nil {
 		t.Fatal(err)
 	}
 	driver.look(ctx)
@@ -989,7 +986,7 @@ func TestASessionRecordsWhetherItsSandboxIsAsleep(t *testing.T) {
 	sleep()
 	driver.look(ctx)
 	recorded("something else put the sandbox to sleep", store.SandboxAsleep)
-	if err := i.service.Resume(ctx, name); err != nil {
+	if _, err := i.service.Resume(ctx, name); err != nil {
 		t.Fatal(err)
 	}
 	driver.look(ctx)
@@ -997,15 +994,19 @@ func TestASessionRecordsWhetherItsSandboxIsAsleep(t *testing.T) {
 
 	// Another Supervisor puts the sandbox to sleep after this one has listed
 	// the sandboxes. What the session records since then is kept.
-	listed, err := i.service.Sandboxes(ctx, nil)
+	listed, err := i.service.Sandbox(ctx, name)
 	if err != nil {
 		t.Fatal(err)
 	}
 	sleep()
-	if err := i.store.SetSandboxState(ctx, session.ID, name, store.SandboxAsleep); err != nil {
+	seen, err := i.service.Sandbox(ctx, name)
+	if err != nil {
 		t.Fatal(err)
 	}
-	New(i.config, earlier{i.service, listed}, i.store, i.events, metrics.New(nil)).look(ctx)
+	if err := i.store.SetSandboxState(ctx, session.ID, seen.UID, seen.Version, store.SandboxAsleep); err != nil {
+		t.Fatal(err)
+	}
+	New(i.config, sandboxListing{Service: i.service, listed: []sandbox.Sandbox{listed}}, i.store, i.events, metrics.New(nil)).look(ctx)
 	recorded("a look at sandboxes that were listed earlier", store.SandboxAsleep)
 
 	// A turn wakes the sandbox, and giving the turn up puts it to sleep.
@@ -1013,12 +1014,8 @@ func TestASessionRecordsWhetherItsSandboxIsAsleep(t *testing.T) {
 	if _, err := i.store.DispatchTurn(ctx, turn.ID); err != nil {
 		t.Fatal(err)
 	}
-	followed, err := i.store.FollowTurn(ctx, turn.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	r := &run{turn: followed, sandbox: followed.Sandbox}
-	if runner, err := driver.attempt(ctx, ctx, r, false); runner == nil || err != nil {
+	r := i.claim(driver, turn.ID)
+	if runner, err := driver.attempt(ctx, r); runner == nil || err != nil {
 		t.Fatalf("attempt on a sleeping sandbox = %v, %v, want it woken and given the turn", runner, err)
 	}
 	recorded("a turn woke the sandbox", store.SandboxAwake)
@@ -1033,22 +1030,20 @@ func TestASessionRecordsWhetherItsSandboxIsAsleep(t *testing.T) {
 	if _, err := i.store.DispatchTurn(ctx, turn.ID); err != nil {
 		t.Fatal(err)
 	}
-	if followed, err = i.store.FollowTurn(ctx, turn.ID); err != nil {
-		t.Fatal(err)
-	}
-	r = &run{turn: followed, sandbox: followed.Sandbox, given: true}
+	r = i.claim(driver, turn.ID)
+	i.grant(driver, r)
 	i.service.Crash(name, "out of memory")
-	if runner, err := driver.attempt(ctx, ctx, r, true); runner != nil || err != nil || r.failure() == nil {
-		t.Fatalf("attempt on a crashed sandbox = %v, %v, failure %v; want the turn given up", runner, err, r.failure())
+	if runner, err := driver.attempt(ctx, r); runner != nil || err != nil || r.givenUp == nil {
+		t.Fatalf("attempt on a crashed sandbox = %v, %v, failure %v; want the turn given up", runner, err, r.givenUp)
 	}
-	driver.giveUp(ctx, r, *r.failure())
+	driver.giveUp(ctx, r, *r.givenUp)
 	recorded("a turn was given up after its sandbox crashed", store.SandboxAsleep)
 	if state := i.service.State(name); state != sandbox.Asleep {
 		t.Errorf("state of the crashed sandbox after its turn was given up = %s, want Asleep", state)
 	}
 
 	// The sandbox of an idle session is put to sleep.
-	if err := i.service.Resume(ctx, name); err != nil {
+	if _, err := i.service.Resume(ctx, name); err != nil {
 		t.Fatal(err)
 	}
 	driver.look(ctx)
@@ -1071,7 +1066,7 @@ func TestASessionRecordsThatItsSandboxIsLost(t *testing.T) {
 	name := sandbox.Name(session.ID)
 	create := func() {
 		t.Helper()
-		if err := i.service.Create(ctx, sandbox.Request{Session: session.ID}); err != nil {
+		if _, err := i.service.Create(ctx, sandbox.Request{Session: session.ID}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -1082,12 +1077,12 @@ func TestASessionRecordsThatItsSandboxIsLost(t *testing.T) {
 		}
 	}
 	create()
-	if _, err := i.store.SetSandbox(ctx, session.ID, "", name); err != nil {
+	if _, err := i.store.SetSandbox(ctx, session.ID, name, i.service.UID(name)); err != nil {
 		t.Fatal(err)
 	}
 
 	// The sandbox was created after this Supervisor listed the sandboxes.
-	New(i.config, earlier{i.service, nil}, i.store, i.events, metrics.New(nil)).look(ctx)
+	New(i.config, sandboxListing{Service: i.service}, i.store, i.events, metrics.New(nil)).look(ctx)
 	recorded("a look at sandboxes that were listed before the session's was created", store.SandboxAsleep)
 
 	// A queued turn has not ended.
@@ -1102,8 +1097,15 @@ func TestASessionRecordsThatItsSandboxIsLost(t *testing.T) {
 	settled := New(i.config, unread{i.service, t}, i.store, i.events, metrics.New(nil))
 	settled.look(ctx)
 
-	// The sandbox is there again, made asleep.
+	// A newly created actor must be attached under its own UID.
+	previous := i.sessionOf(session.ID)
+	if _, err := i.store.ClearSandbox(ctx, session.ID, name, previous.SandboxUID); err != nil {
+		t.Fatal(err)
+	}
 	create()
+	if _, err := i.store.SetSandbox(ctx, session.ID, name, i.service.UID(name)); err != nil {
+		t.Fatal(err)
+	}
 	driver.look(ctx)
 	recorded("the sandbox was created again", store.SandboxAsleep)
 	settled.look(ctx)
@@ -1113,12 +1115,8 @@ func TestASessionRecordsThatItsSandboxIsLost(t *testing.T) {
 	if _, err := i.store.DispatchTurn(ctx, turn.ID); err != nil {
 		t.Fatal(err)
 	}
-	followed, err := i.store.FollowTurn(ctx, turn.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	r := &run{turn: followed, sandbox: followed.Sandbox}
-	r.give()
+	r := i.claim(driver, turn.ID)
+	i.grant(driver, r)
 	i.service.Lose(name)
 	driver.giveUp(ctx, r, store.Failure{Reason: store.FailureTimedOut})
 	recorded("a turn was given up without its sandbox", store.SandboxLost)
@@ -1161,10 +1159,10 @@ func TestTheSandboxOfASessionThatHasEndedIsDeleted(t *testing.T) {
 	housed := func() (*store.Session, string) {
 		t.Helper()
 		session := i.idle()
-		if err := i.service.Create(ctx, sandbox.Request{Session: session.ID}); err != nil {
+		if _, err := i.service.Create(ctx, sandbox.Request{Session: session.ID}); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := i.store.SetSandbox(ctx, session.ID, "", sandbox.Name(session.ID)); err != nil {
+		if _, err := i.store.SetSandbox(ctx, session.ID, sandbox.Name(session.ID), i.service.UID(sandbox.Name(session.ID))); err != nil {
 			t.Fatal(err)
 		}
 		return session, sandbox.Name(session.ID)
@@ -1211,6 +1209,49 @@ func TestTheSandboxOfASessionThatHasEndedIsDeleted(t *testing.T) {
 // asks is the data of an approval.requested event.
 var asks = map[string]any{"id": "1", "options": []map[string]string{{"id": "once", "kind": "allow_once", "name": "Once"}}}
 
+func (i *installation) claim(d *Driver, id uuid.UUID) *run {
+	i.t.Helper()
+	f := &follower{turnID: id, id: uuid.New()}
+	if held, err := d.events.Follow(ctx, id, f.id, d.lease()); err != nil || !held {
+		i.t.Fatalf("lease = %t, %v", held, err)
+	}
+	turn, err := d.takeTurn(ctx, f)
+	if err != nil {
+		i.t.Fatal(err)
+	}
+	return &run{
+		turn: turn, follower: f,
+	}
+}
+
+// follow lets a test interleave runner events and reads of the same turn.
+func (i *installation) follow(log events.Log) (*Driver, *run) {
+	i.t.Helper()
+	d := New(i.config, i.service, i.store, events.New(log, time.Hour), metrics.New(nil))
+	turn := i.send(d, i.session(store.Agent{}), "hello")
+	if _, err := i.store.DispatchTurn(ctx, turn.ID); err != nil {
+		i.t.Fatal(err)
+	}
+	r := i.claim(d, turn.ID)
+	i.grant(d, r)
+	return d, r
+}
+
+func (i *installation) answer(id uuid.UUID, request string, reply json.RawMessage) {
+	i.t.Helper()
+	message, _ := json.Marshal(map[string]string{"messageId": uuid.NewString()})
+	answer := turnrecord.Answer{Reply: reply, Message: message}
+	if reply == nil {
+		answer.OptionID = "once"
+	}
+	if _, _, err := i.store.AnswerTurnRequest(ctx, id, request, answer); err != nil {
+		i.t.Fatal(err)
+	}
+	if err := i.events.AnnounceAnswer(ctx, id); err != nil {
+		i.t.Fatal(err)
+	}
+}
+
 func TestATurnThatWaitsForAPersonGoesOnWhenItIsToldSomething(t *testing.T) {
 	// The request is answered, or the turn is cancelled.
 	for _, answered := range []bool{true, false} {
@@ -1223,9 +1264,7 @@ func TestATurnThatWaitsForAPersonGoesOnWhenItIsToldSomething(t *testing.T) {
 		i.eventually("the request is recorded", func() bool { return len(i.told(turn.ID)) == 2 })
 
 		if answered {
-			if err := i.events.Answer(ctx, turn.ID, "1", "once", nil, nil); err != nil {
-				t.Fatal(err)
-			}
+			i.answer(turn.ID, "1", nil)
 			if request, option := given.Answered(t); request != "1" || option != "once" {
 				t.Errorf("answered request %q with option %q", request, option)
 			}
@@ -1264,7 +1303,7 @@ func TestASandboxThatItsSessionDoesNotHaveIsDeleted(t *testing.T) {
 	// stray creates a session's sandbox as a Supervisor that stops before
 	// recording it would.
 	stray := func(session uuid.UUID) string {
-		if err := i.service.Create(ctx, sandbox.Request{Session: session}); err != nil {
+		if _, err := i.service.Create(ctx, sandbox.Request{Session: session}); err != nil {
 			t.Fatal(err)
 		}
 		return sandbox.Name(session)
@@ -1303,7 +1342,7 @@ func TestATurnWhoseSandboxIsPutToSleepFails(t *testing.T) {
 	i.eventually("the turn has started", func() bool { return i.turn(turn.ID).StartedAt != nil })
 
 	// The snapshot does not keep the turn: the woken runner has lost it.
-	if err := i.service.Suspend(ctx, given.Sandbox, false); err != nil {
+	if _, err := i.service.Suspend(ctx, given.Sandbox, false); err != nil {
 		t.Fatal(err)
 	}
 	ended := i.ended(turn.ID)
@@ -1317,10 +1356,124 @@ func TestATurnWhoseSandboxIsPutToSleepFails(t *testing.T) {
 	}
 }
 
+// ageSession moves the session and the given turns back together.
+func (i *installation) ageSession(id uuid.UUID, by time.Duration, turns ...uuid.UUID) {
+	i.t.Helper()
+	if len(turns) != 0 {
+		storetest.Age(i.t, i.database, by, turns...)
+	}
+	storetest.Exec(i.t, i.database, `update sessions
+		set created_at = created_at - $2::interval, active_at = active_at - $2::interval where id = $1`, id, by)
+}
+
+// The source's last message is older than Retention. Its snapshot is
+// still available, and its record goes away as soon as the fork opens.
+func forkOfOldSession(t *testing.T) (*installation, *Driver, store.Session) {
+	t.Helper()
+	i := install(t, func(config *Config) {
+		config.Retention = 24 * time.Hour
+		config.SnapshotRetention = 7 * 24 * time.Hour
+	})
+	driver := New(i.config, i.service, i.store, i.events, metrics.New(nil))
+	session := i.session(store.Agent{})
+	first := i.send(driver, session, "hello")
+	driver.dispatch(t.Context())
+	given := i.service.Turn(t)
+	given.Tell("started", started)
+	given.Tell("finished", finished)
+	i.ended(first.ID)
+	i.ageSession(session.ID, 48*time.Hour, first.ID)
+	if _, err := driver.EndSession(ctx, session.ID); err != nil {
+		t.Fatal(err)
+	}
+	fork, err := driver.Fork(ctx, session.ID, store.Person{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := driver.DeleteSession(ctx, session.ID); err != nil {
+		t.Fatal(err)
+	}
+	return i, driver, i.sessionOf(fork.ID)
+}
+
+func TestForkRetention(t *testing.T) {
+	i, driver, fork := forkOfOldSession(t)
+	turns, err := i.store.Turns(ctx, fork.ID, 2, 1)
+	if err != nil || len(turns) != 1 || !turns[0].CreatedAt.Before(fork.CreatedAt.Add(-i.config.Retention)) ||
+		!fork.ActiveAt.Equal(fork.CreatedAt) || fork.ForkedFrom != uuid.Nil {
+		t.Fatalf("fork = %+v, history = %+v, %v", fork, turns, err)
+	}
+	driver.look(ctx)
+	if kept := i.sessionOf(fork.ID); kept.EndedAt != nil || i.service.State(fork.Sandbox) != sandbox.Asleep {
+		t.Fatalf("first look ended the new fork: %+v", kept)
+	}
+	i.ageSession(fork.ID, 25*time.Hour)
+	driver.look(ctx)
+	if kept := i.sessionOf(fork.ID); kept.EndReason != store.EndExpired || kept.Sandbox != "" || kept.Snapshot == "" {
+		t.Errorf("unused fork after Retention = %+v, want it expired with its snapshot kept", kept)
+	}
+}
+
+// A message arrives and its turn ends between listing sessions and
+// comparing them with their sandboxes.
+func TestForkRetentionAfterANewMessage(t *testing.T) {
+	i, driver, fork := forkOfOldSession(t)
+	i.ageSession(fork.ID, 25*time.Hour)
+	listed, err := i.store.SessionsWithSandbox(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	next := i.send(driver, &fork, "go on")
+	if _, err := driver.Cancel(ctx, next.ID, store.Person{}, ""); err != nil {
+		t.Fatal(err)
+	}
+	driver.compare(ctx, listed)
+	driver.look(ctx)
+	if kept := i.sessionOf(fork.ID); kept.EndedAt != nil || !kept.ActiveAt.Equal(next.CreatedAt) {
+		t.Errorf("fork that just received a message = %+v, want it still open", kept)
+	}
+	i.service.Lose(fork.Sandbox)
+	again := i.send(driver, &fork, "try again")
+	driver.dispatch(t.Context())
+	given := i.service.Turn(t)
+	given.Tell("started", started)
+	given.Tell("finished", finished)
+	if ended := i.ended(again.ID); ended.State != store.TurnCompleted {
+		t.Errorf("turn after a recent message = %+v, want completed", ended)
+	}
+}
+
+func TestForkRetentionWithALostSandbox(t *testing.T) {
+	i, driver, fork := forkOfOldSession(t)
+	i.service.Lose(fork.Sandbox)
+	next := i.send(driver, &fork, "go on")
+	// The message arrived in time, but waited longer than Retention in the queue.
+	i.ageSession(fork.ID, 25*time.Hour, next.ID)
+	driver.look(ctx)
+	driver.dispatch(t.Context())
+	given := i.service.Turn(t)
+	given.Tell("started", started)
+	given.Tell("finished", finished)
+	if ended := i.ended(next.ID); ended.State != store.TurnCompleted {
+		t.Errorf("the fork did not continue in a new sandbox: %+v", ended)
+	}
+}
+
+func TestForkAfterRetentionWithALostSandbox(t *testing.T) {
+	i, driver, fork := forkOfOldSession(t)
+	i.ageSession(fork.ID, 25*time.Hour)
+	i.service.Lose(fork.Sandbox)
+	next := i.send(driver, &fork, "too late")
+	driver.dispatch(t.Context())
+	if ended := i.ended(next.ID); !failed(ended, store.FailureSessionExpired) {
+		t.Errorf("turn after Retention = %+v, want session_expired", ended)
+	}
+	i.eventually("the fork expires", func() bool { return i.sessionOf(fork.ID).EndReason == store.EndExpired })
+}
+
 func TestASessionThatIsNotUsedForLongerThanRetentionEnds(t *testing.T) {
 	i := install(t, func(config *Config) {
 		config.Retention = time.Hour
-		// Sandboxes are looked at only every few sweeps.
 		config.Sweep = 20 * time.Millisecond
 	})
 	driver, _ := i.supervisor()
@@ -1343,7 +1496,7 @@ func TestASessionThatIsNotUsedForLongerThanRetentionEnds(t *testing.T) {
 	i.ended(second.ID)
 
 	// Two hours later, the session ends, and its sandbox is deleted.
-	storetest.Age(i.t, i.database, 2*time.Hour, first.ID, second.ID)
+	i.ageSession(session.ID, 2*time.Hour, first.ID, second.ID)
 	i.eventually("the session has ended", func() bool { return i.sessionOf(session.ID).EndedAt != nil })
 	if reason := i.sessionOf(session.ID).EndReason; reason != store.EndExpired {
 		t.Errorf("end reason of the session = %q, want expired", reason)
@@ -1372,7 +1525,7 @@ func TestAMessageAfterRetentionEndsASessionWhoseSandboxIsGone(t *testing.T) {
 	given.Tell("finished", finished)
 	i.ended(first.ID)
 
-	storetest.Age(i.t, i.database, 2*time.Hour, first.ID)
+	i.ageSession(session.ID, 2*time.Hour, first.ID)
 	i.service.Lose(given.Sandbox)
 	second := i.send(driver, session, "are you there")
 	const why = "the session's previous message is older than 1h0m0s and its sandbox is gone: the session has ended"
@@ -1416,7 +1569,7 @@ func TestASessionEndsAfterRetention(t *testing.T) {
 	if expired(session) {
 		t.Fatal("a session that was used lately expired")
 	}
-	storetest.Age(i.t, i.database, 2*time.Hour, turn)
+	i.ageSession(session.ID, 2*time.Hour, turn)
 	driver.look(ctx)
 	if _, there := i.service.Made()[name]; !expired(session) || there {
 		t.Errorf("session not used for longer than Retention = %+v, its sandbox is there: %t; want it ended as expired, without a sandbox", i.sessionOf(session.ID), there)
@@ -1430,7 +1583,7 @@ func TestASessionEndsAfterRetention(t *testing.T) {
 	if kept := i.sessionOf(session.ID); kept.EndedAt != nil || kept.SandboxState != store.SandboxLost {
 		t.Errorf("session whose sandbox is gone early = %+v, want it to go on with its sandbox recorded as lost", kept)
 	}
-	storetest.Age(i.t, i.database, 2*time.Hour, turn)
+	i.ageSession(session.ID, 2*time.Hour, turn)
 	driver.look(ctx)
 	if !expired(session) {
 		t.Errorf("unused session whose sandbox is lost = %+v, want it ended as expired, without a sandbox", i.sessionOf(session.ID))
@@ -1493,10 +1646,10 @@ func TestASandboxWhoseWorkerGoesAwayIsPutToSleep(t *testing.T) {
 	driver := New(i.config, i.service, i.store, i.events, metrics.New(nil))
 	session := i.session(store.Agent{})
 	name := sandbox.Name(session.ID)
-	if err := i.service.Create(ctx, sandbox.Request{Session: session.ID}); err != nil {
+	if _, err := i.service.Create(ctx, sandbox.Request{Session: session.ID}); err != nil {
 		t.Fatal(err)
 	}
-	if err := i.service.Resume(ctx, name); err != nil {
+	if _, err := i.service.Resume(ctx, name); err != nil {
 		t.Fatal(err)
 	}
 	i.service.Drain(name)
@@ -1682,9 +1835,6 @@ func TestTheEgressOfASandboxHasTheServersOfItsSpace(t *testing.T) {
 	}
 }
 
-// The message of a turn is kept in the store with the turn, where the turn's
-// follower finds it: a turn whose events the event log lost before it ran
-// runs with its message.
 func TestTheMessageOfATurnIsKeptInTheStore(t *testing.T) {
 	i := install(t)
 	// No worker has room, so the second turn waits in the queue.
@@ -1693,7 +1843,6 @@ func TestTheMessageOfATurnIsKeptInTheStore(t *testing.T) {
 	busy := i.send(driver, i.session(store.Agent{}), "first")
 	i.service.Turn(t).Tell("started", started)
 	waiting := i.send(driver, i.session(store.Agent{}), "hello,\nagent")
-	i.lose(waiting.ID)
 	i.cancel(busy.ID, true)
 	i.service.TurnWith(t, busy.ID.String()).Tell("finished", map[string]string{"stop_reason": "cancelled"})
 	i.ended(busy.ID)
@@ -1765,20 +1914,6 @@ func TestThePromptOfAMessage(t *testing.T) {
 	}
 }
 
-// recorded waits until the record of the turn is written, and returns the
-// turn.
-func (i *installation) recorded(id uuid.UUID) store.Turn {
-	i.t.Helper()
-	for end := time.Now().Add(5 * time.Second); ; time.Sleep(5 * time.Millisecond) {
-		if turn := i.turn(id); turn.RecordedAt != nil {
-			return turn
-		}
-		if time.Now().After(end) {
-			i.t.Fatal("the record of the turn was not written")
-		}
-	}
-}
-
 // items returns the items of the turn's record in the store, as JSON with
 // the fields of each item in order.
 func (i *installation) items(id uuid.UUID) string {
@@ -1814,7 +1949,7 @@ func TestTheRecordOfATurnIsWritten(t *testing.T) {
 	given.Tell("message.delta", map[string]string{"text": "Hi!"})
 	given.Tell("finished", finished)
 
-	if recorded := i.recorded(turn.ID); recorded.RecordIncomplete {
+	if recorded := i.ended(turn.ID); recorded.RecordIncomplete {
 		t.Error("the record of a turn whose events the log kept is incomplete")
 	}
 	want := `[{"text":"Greet back.","type":"thought"},` +
@@ -1887,37 +2022,6 @@ func TestTheTurnsThatTheAgentForgotAreMarked(t *testing.T) {
 	}
 }
 
-// A record that is not written when its turn ends, as when the store is
-// unreachable, is written by a later sweep from the event log. If the log has
-// lost the turn's events by then, the record is incomplete.
-func TestALaterSweepWritesTheRecord(t *testing.T) {
-	i := install(t)
-	driver, _ := i.supervisor()
-	var turns []store.Turn
-	for range 2 {
-		turn := i.send(driver, i.session(store.Agent{}), "hello")
-		given := i.service.TurnWith(t, turn.ID.String())
-		given.Tell("started", started)
-		given.Tell("message.delta", map[string]string{"text": "Hi!"})
-		given.Tell("finished", finished)
-		i.recorded(turn.ID)
-		turns = append(turns, turn)
-	}
-	kept, lost := turns[0], turns[1]
-	for _, turn := range turns {
-		storetest.Exec(t, i.database, "delete from turn_items where turn_id = $1", turn.ID)
-		storetest.Exec(t, i.database, "update turns set recorded_at = null where id = $1", turn.ID)
-	}
-	i.lose(lost.ID)
-
-	if rewritten := i.recorded(kept.ID); rewritten.RecordIncomplete || i.items(kept.ID) != `[{"text":"Hi!","type":"message"}]` {
-		t.Errorf("the record written later = %s, incomplete %t", i.items(kept.ID), rewritten.RecordIncomplete)
-	}
-	if incomplete := i.recorded(lost.ID); !incomplete.RecordIncomplete || i.items(lost.ID) != "[]" {
-		t.Errorf("the record of a turn whose events the log lost = %s, incomplete %t", i.items(lost.ID), incomplete.RecordIncomplete)
-	}
-}
-
 // A turn that waits for a person's answer lets its sandbox sleep, and the
 // time that it waits does not count toward the time that a turn may run. An
 // answer wakes the sandbox, and the turn goes on.
@@ -1948,9 +2052,7 @@ func TestATurnThatWaitsForAPersonSleeps(t *testing.T) {
 		t.Errorf("sandbox state while the turn waits = %s, want Asleep", state)
 	}
 
-	if err := i.events.Answer(ctx, turn.ID, "1", "once", nil, nil); err != nil {
-		t.Fatal(err)
-	}
+	i.answer(turn.ID, "1", nil)
 	if request, option := given.Answered(t); request != "1" || option != "once" {
 		t.Errorf("answered request %q with option %q", request, option)
 	}
@@ -2102,7 +2204,7 @@ func TestCancel(t *testing.T) {
 	if err != nil || cancelled.State != store.TurnCancelled || cancelled.EndedAt == nil {
 		t.Errorf("Cancel of a queued turn = %+v, %v", cancelled, err)
 	}
-	if told := i.toldAll(queued.ID); !slices.Equal(told, []string{events.TurnCancelled}) {
+	if told := i.told(queued.ID); len(told) != 0 || i.turn(queued.ID).State != store.TurnCancelled {
 		t.Errorf("events of the cancelled turn = %v", told)
 	}
 	asked, err := driver.Cancel(ctx, running.ID, store.Person{}, "")

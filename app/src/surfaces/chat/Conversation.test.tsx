@@ -581,6 +581,41 @@ test("keeps what was written with its session until it is sent", async () => {
   expect((await field("결제 모듈 타입 오류 정리")).value).toBe("");
 });
 
+test("quarantine suppresses even a stale approval prompt", async () => {
+  const session = sessions.find(
+    (s) => s.title === "Rotate the staging DB credentials",
+  )!;
+  const saved = turns.get(session.id)!;
+  turns.set(session.id, [
+    { ...saved[0]!, execution: "quarantined", waiting: true },
+  ]);
+  try {
+    open("/s/platform/chat/" + session.id);
+    expect(await screen.findByText(/Session quarantined/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Allow once" })).toBeNull();
+  } finally {
+    turns.set(session.id, saved);
+  }
+});
+
+test("an unknown outcome warns about external effects without offering to resend", async () => {
+  const sdk = sessions.find((s) => s.title === "Bump the payment SDK to v4")!;
+  const saved = turns.get(sdk.id)!;
+  turns.set(sdk.id, [{ ...saved[0]!, execution: "unknown", incomplete: true }]);
+  try {
+    open("/s/platform/chat/" + sdk.id);
+    expect(
+      await screen.findByText(
+        /Outcome unknown. Check whether external actions/,
+      ),
+    ).toBeTruthy();
+    expect(screen.getByText("The saved history is incomplete.")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Send again" })).toBeNull();
+  } finally {
+    turns.set(sdk.id, saved);
+  }
+});
+
 test("sends the message of the newest turn again, if the turn failed", async () => {
   const user = userEvent.setup();
   open("/s/platform/agents");
@@ -995,6 +1030,34 @@ test("reads what is said across the whole panel, for every session on the device
   expect(kept()).toBe("column");
 });
 
+test("a rejected surface action shows the error and releases the button", async () => {
+  const user = userEvent.setup();
+  const mail = sessions.find(
+    (session) => session.title === "Renewal email to Northwind",
+  )!;
+  const send: Fetch = async (input, init) =>
+    String(input).endsWith("/message:stream")
+      ? Response.json(
+          {
+            error: {
+              code: 400,
+              status: "FAILED_PRECONDITION",
+              message: "The request has closed.",
+            },
+          },
+          { status: 400 },
+        )
+      : exampleFetch(input, init);
+  open(`/s/research/chat/${mail.id}`, { send });
+  const surface = await screen.findByRole("region", {
+    name: "Waits for your answer",
+  });
+  const button = await within(surface).findByRole("button", { name: "Send" });
+  await user.click(button);
+  expect(await within(surface).findByRole("alert")).toBeTruthy();
+  expect(button).toHaveProperty("disabled", false);
+});
+
 test("answers on a surface on which the agent waits, in words or with its buttons, and folds what came of the answers", async () => {
   const user = userEvent.setup();
   pacing.ms = 2;
@@ -1027,6 +1090,7 @@ test("answers on a surface on which the agent waits, in words or with its button
     "Mention the new SSO{Enter}",
   );
   await waitFor(() => expect(answers()).toHaveLength(1));
+  expect(answers()[0]).toMatchObject({ surface: "mail", request: "1" });
   await waitFor(() => expect(turns.get(mail.id)!.at(-1)!.waiting).toBe(true));
   expect(
     await within(session).findByRole("region", {
@@ -1041,6 +1105,7 @@ test("answers on a surface on which the agent waits, in words or with its button
     "details",
   )!;
   expect(folded.open).toBe(false);
+  expect(answers()[1]).toMatchObject({ surface: "mail", request: "2" });
   expect(
     within(session).queryByRole("region", { name: "Waits for your answer" }),
   ).toBeNull();

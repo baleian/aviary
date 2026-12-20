@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -337,13 +338,46 @@ func TestTheRecordOfASession(t *testing.T) {
 		s.refused(http.StatusNotFound, "GET", path, "")
 	}
 	s.refused(http.StatusNotFound, "DELETE", record, "")
-	if read, _ := s.download(file.URL, ""); read.StatusCode != http.StatusNotFound || len(s.objects.Keys("aviary", "spaces/")) != 0 {
-		t.Errorf("the file of the deleted session: status %d, %v in the object storage, want neither", read.StatusCode, s.objects.Keys("aviary", "spaces/"))
+	if read, _ := s.download(file.URL, ""); read.StatusCode != http.StatusNotFound {
+		t.Errorf("the file of the deleted session: status %d, want 404", read.StatusCode)
 	}
+	eventually(t, "the deleted session's file is removed", func() bool {
+		return len(s.objects.Keys("aviary", "spaces/")) == 0
+	})
 	var listed v1.Sessions
 	if s.request("GET", "/v1/agents/"+agent+"/sessions", "", &listed); len(listed.Sessions) != 1 || listed.Sessions[0].ID != other.ContextID {
 		t.Errorf("the sessions after the deletion = %+v, want the other alone", listed.Sessions)
 	}
+}
+
+func TestDeleteSessionRecordDuringStorageOutage(t *testing.T) {
+	t.Parallel()
+	s := install(t).supervisor()
+	agent := s.agent()
+	_, file := s.upload(agent, "notes.txt", "text/plain", strings.NewReader("notes"), 5)
+	sent := tell(t, s.remote(agent, a2a.TransportProtocolHTTPJSON), naming("", "read", file.URL))
+	given := s.service.TurnWith(t, string(sent.ID))
+	given.Tell("started", started)
+	given.Tell("finished", finished)
+	eventually(t, "the turn is recorded", func() bool { return s.recorded(sent.ID) })
+	path := "/v1/sessions/" + sent.ContextID
+	if status := s.request("DELETE", path, "", nil); status != http.StatusOK {
+		t.Fatalf("end: status %d", status)
+	}
+	s.objects.Down(true)
+	if status := s.request("DELETE", path+"/record", "", nil); status != http.StatusNoContent {
+		t.Fatalf("delete: status %d, want 204", status)
+	}
+	if read, _ := s.download(file.URL, ""); read.StatusCode != http.StatusNotFound || len(s.objects.Keys("aviary", "spaces/")) != 1 {
+		t.Fatalf("file during outage: status %d, want 404 with the object still pending", read.StatusCode)
+	}
+	s.refused(http.StatusNotFound, "GET", path, "")
+	s.refused(http.StatusNotFound, "POST", path+"/fork", "{}")
+	s.refused(http.StatusNotFound, "DELETE", path+"/record", "")
+	s.objects.Down(false)
+	eventually(t, "the file is removed without another request", func() bool {
+		return len(s.objects.Keys("aviary", "spaces/")) == 0
+	})
 }
 
 // The sessions of a space are listed for the agents that the request names,
@@ -455,10 +489,6 @@ func TestTheMcpServersOfASession(t *testing.T) {
 	}
 }
 
-// The turns of a session are listed newest first, a page at a time, each
-// with its message as its sender sent it and its items: those that the
-// store has of an ended turn, and those that the event log has so far of
-// one that runs.
 func TestTurnsOfASession(t *testing.T) {
 	t.Parallel()
 	s := install(t).supervisor()
@@ -561,6 +591,33 @@ func TestTurnsTellWhatTheAgentForgot(t *testing.T) {
 	})
 }
 
+func TestEndSessionWithBusySandbox(t *testing.T) {
+	t.Parallel()
+	s := install(t).supervisor()
+	remote := s.remote(s.agent(), a2a.TransportProtocolHTTPJSON)
+	sent := tell(t, remote, saying("", "hello"))
+	given := s.service.TurnWith(t, string(sent.ID))
+	given.Tell("started", started)
+	given.Tell("finished", finished)
+	eventually(t, "the task completes", func() bool { return task(t, remote, sent.ID).Status.State == a2a.TaskStateCompleted })
+
+	path := "/v1/sessions/" + sent.ContextID
+	s.service.Operate(given.Sandbox, 1000)
+	if code := s.refused(http.StatusServiceUnavailable, "DELETE", path, ""); code != "sandbox_busy" {
+		t.Fatalf("code = %s", code)
+	}
+	var pending v1.Session
+	s.request("GET", path, "", &pending)
+	if pending.EndedAt == nil || pending.Sandbox == "" || s.service.UID(given.Sandbox) == "" {
+		t.Fatalf("ended session lost its pending deletion: %+v", pending)
+	}
+	s.service.Operate(given.Sandbox, 1)
+	var ended v1.Session
+	if status := s.request("DELETE", path, "", &ended); status != http.StatusOK || ended.Sandbox != "" || s.service.UID(given.Sandbox) != "" {
+		t.Fatalf("retry = %d, %+v", status, ended)
+	}
+}
+
 // A session with a turn that runs is not ended.
 func TestABusySessionDoesNotEnd(t *testing.T) {
 	t.Parallel()
@@ -619,4 +676,49 @@ func TestTheGatewayAndMetricsAreServed(t *testing.T) {
 		}
 		return strings.Contains(string(exposed), `aviary_turns_ended_total{harness="opencode",reason="",state="completed"} 1`)
 	})
+}
+
+func TestLargeHistoryPages(t *testing.T) {
+	t.Parallel()
+	s := install(t).supervisor()
+	agent, session := s.agent(), uuid.New()
+	storetest.Exec(t, s.database, "insert into sessions (id, agent_id) values ($1, $2)", session, uuid.MustParse(agent))
+	storetest.Exec(t, s.database, `insert into turns (id, session_id, seq, state, ended_at, record_incomplete)
+		select gen_random_uuid(), $1, n, 'completed', now(), n = 2 from generate_series(1, 3) n`, session)
+	storetest.Exec(t, s.database, `insert into turn_items (turn_id, seq, item)
+		select id, 1, json_build_object('type', 'message', 'text', seq::text) from turns where session_id = $1`, session)
+	const large = 11 << 20
+	storetest.Exec(t, s.database, `insert into turn_items (turn_id, seq, item)
+		select id, 2, json_build_object('type', 'thought', 'text', repeat('x', $2))
+		from turns where session_id = $1 and seq = 2`, session, large)
+
+	remote := s.remote(agent, a2a.TransportProtocolHTTPJSON)
+	req := &a2a.ListTasksRequest{ContextID: session.String(), Status: a2a.TaskStateCompleted}
+	path := "/v1/sessions/" + session.String() + "/turns"
+	for seq := 3; seq > 0; seq-- {
+		var page v1.Turns
+		s.request("GET", path, "", &page)
+		if len(page.Turns) != 1 || page.Turns[0].Seq != seq {
+			t.Fatalf("before %d: got %d turns", seq+1, len(page.Turns))
+		}
+		turn := page.Turns[0]
+		if seq == 2 && (!turn.Incomplete || len(turn.Items) != 2 || len(turn.Items[1]) < large) {
+			t.Fatal("oversized turn lost its output or incomplete flag")
+		}
+		listed, err := remote.ListTasks(t.Context(), req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(listed.Tasks) != 1 || string(listed.Tasks[0].ID) != turn.ID || listed.TotalSize != 3 ||
+			(listed.NextPageToken == "") != (seq == 1) {
+			t.Fatalf("at %d: got %d of %d tasks, token %q", seq, len(listed.Tasks), listed.TotalSize, listed.NextPageToken)
+		}
+		req.PageToken = listed.NextPageToken
+		path = "/v1/sessions/" + session.String() + "/turns?before=" + strconv.Itoa(turn.Seq)
+	}
+	req.HistoryLength = new(int)
+	listed, err := remote.ListTasks(t.Context(), req)
+	if err != nil || len(listed.Tasks) != 3 || listed.NextPageToken != "" {
+		t.Fatalf("status-only page: %+v, %v", listed, err)
+	}
 }

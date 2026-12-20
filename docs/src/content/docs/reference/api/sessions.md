@@ -29,8 +29,8 @@ a context over [A2A](./a2a.md), and its ID is that context's.
 | `DELETE /v1/sessions/{session}/workspace` | Deletes a file of the workspace, or a directory with everything in it. |
 | `GET /v1/sessions/{session}/workspace/archive` | Sends a directory of the workspace as a ZIP file. |
 | `POST /v1/sessions/{session}/fork` | Opens a [fork](#forks) of the session, which goes on from its last turn, and returns it: `201 Created`. The fork has the body's `title`, of at most 200 characters, or the session's title without a body. |
-| `DELETE /v1/sessions/{session}` | Ends the session, deletes its sandbox, whose snapshot is kept for `sandbox.snapshotRetentionSeconds` to [fork](#forks) the session from, and returns it. `409 session_busy` while a turn of it has not ended. Ending a session that has ended deletes its sandbox if that failed before. |
-| `DELETE /v1/sessions/{session}/record` | Deletes what is kept of a session that has ended: the session, its turns with what was said in them, the files that its messages named, and its snapshot. `204 No Content`, or `409 session_not_ended` for a session that has not ended. A deleted record cannot be read again. |
+| `DELETE /v1/sessions/{session}` | Ends the session, deletes its sandbox and returns the session. The snapshot is kept for `sandbox.snapshotRetentionSeconds` for [forks](#forks). `409 session_busy` means a turn is still in progress. With `503 sandbox_busy`, the session has ended. Repeat the request to retry cleanup. |
+| `DELETE /v1/sessions/{session}/record` | Deletes the record of an ended session. At `204 No Content` the session, its turns and files are inaccessible through the API and the session cannot be forked. [Storage cleanup](../../operate/storage.md#when-sessions-end) can finish later. A session that has not ended returns `409 session_not_ended`. |
 
 Where callers sign in, a session is its owner's, whose token sent its first
 message, and each turn runs as its sender. The editors and members of the
@@ -96,14 +96,14 @@ first page.
 | --- | --- |
 | `title` | The title that a client gave the session, if one gave it. The Supervisor gives none: a client may take the session's first message, or the title that the harness gives the conversation in a [`session.update`](../extensions/activity/v1.md#the-events-of-a-stream) event. |
 | `owner` | Where callers [sign in](../../operate/sign-in.md#sessions), who opened the session: the `issuer` of its token, its `subject` there, and its `name`, as a turn's [`sender`](#turns) has them. |
-| `active_at` | When the newest message to the session came. |
+| `active_at` | When the newest message to the session came, or when the [fork](#forks) opened if it has received none. |
 | `ended_at` | When the session ended, if it has. |
 | `end_reason` | `expired` for a session that ended because it took no message for `sandbox.retentionSeconds`, and `agent_deleted` for one whose agent was deleted, as the agents of a deleted space are. Empty for a session that a client ended. |
 | `sandbox` | The state of the session's sandbox: `awake`, `asleep`, or `lost`, for a sandbox that is gone while the session goes on: its next turn gets a new one. Empty while the session has none. |
 | `parent_session`, `root_session` | For a session that an agent opened over A2A: the session from which the agent called, and the first session of the chain, which a client opened. |
 | `forked_from` | For a [fork](#forks): the session that it was forked from, until that session's record is deleted. |
 | `snapshot_until` | For a session that has ended: until when the snapshot of its sandbox is kept, from which the session can be [forked](#forks). |
-| `last_turn` | The session's newest [turn](#turns), without `sender`, `message`, `items`, `incomplete` and what the agent forgot. |
+| `last_turn` | The session's newest [turn](#turns), without `sender`, `message`, `items` and what the agent forgot. |
 | `waiting_turn_id` | The ID of the turn that waits for an answer, if any. This can differ from `last_turn.id` when another message has joined the queue. |
 | `mcp_servers` | The [MCP servers](#mcp-servers) on for the session's next turns, each with its `id` and `name`. None once the session has ended. |
 | `usage` | The [usage](#turns) of the session's turns that have ended, summed, with `thought_tokens`, `cached_read_tokens` and `cached_write_tokens` once a turn reported them. |
@@ -176,19 +176,20 @@ Console and other A2A clients contribute to the same counts.
 
 ## Forks
 
-A fork is a new session of the same agent that goes on from the last turn of
-a session. It has copies of the session's turns, with what was said and done
-in them, of the files that their messages named, and of the MCP servers that
-the session turned on or off. Its sandbox is made from a snapshot of the
-session's: the agent remembers the conversation and finds the files as they
-were. From then on, the two sessions go their own ways. An open session's
-sandbox is put to sleep, and the fork's sleeps until its first message.
+Anyone who can read a session can fork it once all its turns have ended.
+The caller owns the new session. For an ended session, fork before
+`snapshot_until`.
 
-A session forks only from its last turn, while none of its turns runs or
-waits. A session that has ended forks while its snapshot is kept, until its
-`snapshot_until`. Who may read a session may fork it, and the fork is
-theirs. A fork runs the harness that the session's sandbox was made with,
-as the session does, also after the agent's harness has changed.
+The fork uses the same agent and starts from the last turn of the
+original session. It copies the turn history, message
+attachments and session settings for MCP servers. Copied turns keep their
+timestamps and any `execution` or `incomplete` warnings. The fork has its
+own [inactivity period](../configuration.md#harnesses-and-sandboxes).
+
+Forking an open session puts its sandbox to sleep. The new sandbox starts
+from the snapshot and wakes on its first message. It keeps the original
+harness, conversation and files even if the agent's harness has changed.
+Deleting the original session's record leaves the fork intact.
 
 | Status | Code | Means |
 | --- | --- | --- |
@@ -217,12 +218,12 @@ is `404 not_found`, and a session that has ended is `409 session_ended`.
 
 ## Turns
 
-A turn is the task of the same ID over [A2A](./a2a.md). The list of a
-session's turns has what was said and done in each, and a turn that runs
-has what it has so far. The list takes `limit`, from 1 to 100, 20 by
-default, and `before`, the `seq` of a turn: the page lists the turns before
-that one. To read the next page, pass the `seq` of the last turn of this
-one.
+A turn and its [A2A task](./a2a.md#tasks) share an ID. The list includes
+the output so far for running turns.
+
+`limit` accepts 1 to 100 turns and defaults to 20. Large turns can make a
+page shorter than `limit`. Each turn stays on one page. Set `before` to the
+last `seq` on each page until you reach 1 or receive an empty page.
 
 ```json
 {
@@ -251,18 +252,33 @@ one.
 | --- | --- |
 | `seq` | The turn's number in its session, from 1. |
 | `state` | `queued`, `running`, `completed`, `failed`, `cancelled`, or `expired`, for a turn that waited in the queue for too long. |
-| `waiting` | Whether the turn waits for a person's answer to a request of its harness. |
+| `execution` | [Execution status](#execution) for a turn that is stopping or ended unsuccessfully. |
+| `waiting` | Whether the turn can accept an answer. Only unanswered requests need input. |
 | `surfaces` | Until the turn ends, the [surfaces](./a2a.md#surfaces) on which calls of the turn wait for a person's answer, by `id`. |
+| `surface_requests` | Each pending [surface reply](./a2a.md#surfaces) has the surface `id` and the current `request` ID. |
 | `created_at`, `started_at`, `ended_at` | When the message came, when the harness was ready for it, and when the turn ended. |
 | `stop_reason` | Why the harness ended the turn, such as `end_turn`. |
-| `failure` | Why a failed turn failed: a `reason`, as the [activity extension](../extensions/activity/v1.md#the-turn-of-a-task) lists them, a `message`, and the `data` that the harness gave with its error, if it gave any. |
+| `failure` | The cause of failure or the decision to stop. A `reason`, as the [activity extension](../extensions/activity/v1.md#the-turn-of-a-task) lists them, a `message`, and the `data` that the harness gave with its error, if it gave any. |
 | `usage` | The token usage that the harness reported: `total_tokens`, `input_tokens`, `output_tokens`, and `thought_tokens`, `cached_read_tokens` and `cached_write_tokens` if it gave them. Harnesses count differently. `total_tokens` is the harness's sum of all kinds, since some harnesses count cached tokens in `input_tokens` and others apart from it. |
 | `sender` | Where callers [sign in](../../operate/sign-in.md#sessions), who sent the turn's message: the `issuer` of its token, its `subject` there, and its `name`, as the claim that `auth.nameClaim` names had it in the sender's latest message, if it had one. |
 | `cancelled_by` | Where callers sign in, who cancelled a `cancelled` turn, as `sender` has it. A turn that stopped because its space was deleted has none. |
 | `message` | The A2A message that began the turn, as its sender sent it, with its parts in order. |
 | `items` | What the agent said and did in the turn, in the order in which each began, as the [activity extension](../extensions/activity/v1.md#the-turn-of-a-task) describes them: what it said and thought, its tool calls, its plan and the approval requests of its harness, with who answered each. |
-| `incomplete` | `true` if the event log lost the turn's events after the turn ended, before its record was kept: its `items` are missing. |
+| `incomplete` | `true` when the saved history has a gap. Any available `items` are kept. This field is independent of `execution`. |
 | `forgotten_at`, `forgotten_after` | When Aviary learned that the agent no longer [remembers](#what-the-agent-forgets) the turn, and, if the agent remembers a part of it, the `id` of the approval request up to which it does. |
+
+### Execution
+
+| `execution` | Meaning |
+| --- | --- |
+| `not_granted` | Aviary never authorized execution. |
+| `granted` | Aviary authorized execution. External actions may have run. |
+| `unknown` | Aviary could not confirm the outcome, even if the turn was cancelled. |
+| `stopping` | A stop is pending. |
+| `quarantined` | The stop is unconfirmed and the [session is blocked](../../operate/troubleshooting.md#a-session-is-quarantined). |
+
+For an unknown outcome, [check external effects](../../operate/troubleshooting.md#before-retrying-a-turn)
+before retrying.
 
 ### What the agent forgets
 
@@ -346,16 +362,16 @@ whole CPUs that the sandbox has. `memory` has both in bytes. Like the
 context, a new client gets the newest `resources` event after the first
 `session` event.
 
-A new client gets the events that come after it connects. One that comes
-back with the `Last-Event-ID` of the last event that it got gets the
-`task`, `context`, `sandbox` and `resources` events that followed, while the
-session has had a turn within `events.retentionSeconds`, after the session
-as it is. A
-turn that the log lost shows in the session's `last_turn`: read the turns
-again. The stream sends a comment when it has been silent for a while, and
-ends after about five minutes, so that the next one checks the caller's
-token again, when the client falls behind, when the Supervisor may have
-missed changes and when it stops: connect again.
+To reconnect, send the last event ID in `Last-Event-ID`. The stream
+starts with the current session, then returns later `task`, `context`,
+`sandbox` and `resources` events still in the
+[event log](../configuration.md#event-log). If events are missing,
+check `last_turn` and read the session's [turns](#turns) again.
+
+The stream sends comments during quiet periods. Reconnect when it closes.
+It closes after about five minutes to recheck the caller's token, or
+sooner if the client falls behind, the Supervisor misses changes or it
+shuts down.
 
 ## Workspace
 

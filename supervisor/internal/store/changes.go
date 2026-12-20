@@ -18,13 +18,12 @@ const (
 	KindSession   = "session"
 )
 
-// changesChannel is where the database tells the changes, as the triggers of
-// the migrations 00015 and 00016 do.
+// changesChannel is where the database triggers announce changes.
 const changesChannel = "aviary_changes"
 
 // Change is what a transaction changed: a space, an agent, a provider, an
 // MCP server or a session, by its ID. A change to an agent's MCP servers is
-// the agent's, and a change to a session's turns or MCP servers is the
+// the agent's, and a change to a turn's status or a session's MCP servers is the
 // session's. Space is the space of what changed, and uuid.Nil for the MCP
 // servers of an agent and for a session, unless the session is gone.
 type Change struct {
@@ -64,7 +63,7 @@ func (s *Store) watch(ctx context.Context, changed func(Change), listening func(
 	// The connection waits for notices for as long as it lasts, so it leaves
 	// the pool.
 	conn := acquired.Hijack()
-	defer conn.Close(context.WithoutCancel(ctx))
+	defer conn.Close(ctx)
 	if _, err := conn.Exec(ctx, "listen "+changesChannel); err != nil {
 		return err
 	}

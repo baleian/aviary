@@ -1,0 +1,211 @@
+package sandbox
+
+import (
+	"encoding/json"
+	jsonv2 "encoding/json/v2"
+	"errors"
+	"net/http"
+	"strconv"
+
+	"github.com/google/uuid"
+)
+
+// Owner identifies a turn and the writer controlling it. ControlSeq is the
+// revision at acquisition and stays fixed until the next handoff.
+type Owner struct {
+	SessionID  uuid.UUID `json:"session_id"`
+	TurnSeq    int32     `json:"turn_seq"`
+	TurnID     uuid.UUID `json:"turn_id"`
+	ControlSeq int64     `json:"control_seq"`
+}
+
+func (o Owner) valid() bool {
+	return o.SessionID != uuid.Nil && o.TurnID != uuid.Nil && o.TurnSeq > 0 && o.ControlSeq > 0
+}
+
+// Execution names a reservation. Its ID survives a handoff.
+type Execution struct {
+	Owner       Owner     `json:"owner"`
+	ExecutionID uuid.UUID `json:"execution_id"`
+}
+
+func (e Execution) valid() bool {
+	return e.Owner.valid() && e.ExecutionID != uuid.Nil
+}
+
+type forkBinding struct {
+	Parent uuid.UUID `json:"parent"`
+	Child  uuid.UUID `json:"child"`
+}
+
+type command struct {
+	Fork           *forkBinding    `json:"fork,omitempty"`
+	Prepare        *preparation    `json:"prepare,omitempty"`
+	Activate       *Execution      `json:"activate,omitempty"`
+	Inspect        *Execution      `json:"inspect,omitempty"`
+	Adopt          *Execution      `json:"adopt,omitempty"`
+	Stop           *Execution      `json:"stop,omitempty"`
+	AnswerApproval *approvalAnswer `json:"answer_approval,omitempty"`
+	AnswerSurface  *surfaceAnswer  `json:"answer_surface,omitempty"`
+	Events         *replay         `json:"events,omitempty"`
+}
+
+type preparation struct {
+	Owner Owner `json:"owner"`
+	Input Turn  `json:"input"`
+}
+
+type approvalAnswer struct {
+	Execution Execution `json:"execution"`
+	Request   string    `json:"request"`
+	OptionID  string    `json:"option_id"`
+}
+
+type surfaceAnswer struct {
+	Execution Execution       `json:"execution"`
+	Request   string          `json:"request"`
+	Reply     json.RawMessage `json:"reply"`
+}
+
+type replay struct {
+	Execution Execution `json:"execution"`
+	After     int64     `json:"after"`
+}
+
+type ExecutionState string
+
+const (
+	Prepared ExecutionState = "prepared"
+	Active   ExecutionState = "active"
+	Stopping ExecutionState = "stopping"
+	Finished ExecutionState = "finished"
+	Aborted  ExecutionState = "aborted"
+)
+
+// ExecutionStatus describes a single observation. Events in (After, Through]
+// are available for replay. Waiting lists open requests in issuance order.
+type ExecutionStatus struct {
+	Execution      Execution
+	State          ExecutionState
+	After, Through int64
+	Waiting        []string
+}
+
+var errInvalidControl = errors.New("invalid runner control response")
+
+// Only prepare can receive a new execution ID. Never accept a reply for
+// another writer, even if the runner reports the expected turn.
+func readStatus(body []byte, want Execution) (ExecutionStatus, error) {
+	var reply struct {
+		Execution Execution      `json:"execution"`
+		State     ExecutionState `json:"state"`
+		After     *int64         `json:"after"`
+		Through   *int64         `json:"through"`
+		Waiting   []string       `json:"waiting"`
+	}
+	if err := jsonv2.Unmarshal(body, &reply, jsonv2.RejectUnknownMembers(true)); err != nil ||
+		!reply.Execution.valid() || reply.Execution.Owner != want.Owner ||
+		(want.ExecutionID != uuid.Nil && reply.Execution.ExecutionID != want.ExecutionID) ||
+		reply.After == nil || reply.Through == nil || *reply.After < 0 || *reply.After > *reply.Through ||
+		reply.Waiting == nil {
+		return ExecutionStatus{}, errInvalidControl
+	}
+	s := ExecutionStatus{reply.Execution, reply.State, *reply.After, *reply.Through, reply.Waiting}
+	switch s.State {
+	case Prepared, Aborted:
+		if s.Through != 0 {
+			return ExecutionStatus{}, errInvalidControl
+		}
+	case Finished:
+		if s.Through == 0 {
+			return ExecutionStatus{}, errInvalidControl
+		}
+	case Active, Stopping:
+	default:
+		return ExecutionStatus{}, errInvalidControl
+	}
+	if len(s.Waiting) != 0 && s.State != Active {
+		return ExecutionStatus{}, errInvalidControl
+	}
+	var previous int64
+	for _, id := range s.Waiting {
+		n, err := strconv.ParseInt(id, 10, 64)
+		if err != nil || n <= previous || n > s.Through || strconv.FormatInt(n, 10) != id {
+			return ExecutionStatus{}, errInvalidControl
+		}
+		previous = n
+	}
+	return s, nil
+}
+
+// Rejection is a machine-readable reason for refusing a control command.
+type Rejection string
+
+const (
+	InvalidRequest    Rejection = "invalid_request"
+	ExecutionMissing  Rejection = "execution_missing"
+	SessionMismatch   Rejection = "session_mismatch"
+	StaleTurn         Rejection = "stale_turn"
+	TurnConflict      Rejection = "turn_conflict"
+	StaleControl      Rejection = "stale_control"
+	AdoptRequired     Rejection = "adopt_required"
+	ExecutionMismatch Rejection = "execution_mismatch"
+	InputConflict     Rejection = "input_conflict"
+	Busy              Rejection = "busy"
+	ExecutionAborted  Rejection = "aborted"
+	NotActive         Rejection = "not_active"
+	ReplayGap         Rejection = "replay_gap"
+	ReplayAhead       Rejection = "replay_ahead"
+)
+
+func (s ExecutionStatus) CheckReplay(after int64) error {
+	switch {
+	case after < 0:
+		return &ControlError{Reason: InvalidRequest}
+	case s.State == Prepared || s.State == Aborted:
+		return &ControlError{Reason: NotActive}
+	case after < s.After:
+		return &ControlError{Reason: ReplayGap}
+	case after > s.Through:
+		return &ControlError{Reason: ReplayAhead}
+	}
+	return nil
+}
+
+// ControlError carries a verified refusal. The current execution on busy
+// must be checked against the session's records before any cleanup.
+type ControlError struct {
+	Reason  Rejection  `json:"reason"`
+	Current *Execution `json:"current,omitempty"`
+}
+
+func (e *ControlError) Error() string {
+	return "runner refused command: " + string(e.Reason)
+}
+
+// A router's 404 or a malformed reply says nothing about an execution.
+func readRejection(status int, body []byte) error {
+	var e ControlError
+	if err := jsonv2.Unmarshal(body, &e, jsonv2.RejectUnknownMembers(true)); err != nil {
+		return errInvalidControl
+	}
+	want := http.StatusConflict
+	switch e.Reason {
+	case InvalidRequest:
+		want = http.StatusBadRequest
+	case ExecutionMissing:
+		want = http.StatusNotFound
+	case Busy:
+		if e.Current == nil || !e.Current.valid() {
+			return errInvalidControl
+		}
+	case SessionMismatch, StaleTurn, TurnConflict, StaleControl, AdoptRequired,
+		ExecutionMismatch, InputConflict, ExecutionAborted, NotActive, ReplayGap, ReplayAhead:
+	default:
+		return errInvalidControl
+	}
+	if status != want || (e.Reason != Busy && e.Current != nil) {
+		return errInvalidControl
+	}
+	return &e
+}

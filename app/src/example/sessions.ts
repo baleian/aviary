@@ -461,7 +461,7 @@ const opened: Record<string, Opened[]> = {
   research: [
     ["paper-reader", "Summarize the retrieval paper", 20, ada, [said("Summarize the retrieval paper.", "It claims a 4% gain from late interaction, on two benchmarks.")]],
     ["analyst", "Sign-ups this month", 31, ada, [["How did sign-ups go this month? Show me by plan.", signups]]],
-    ["analyst", "Renewal email to Northwind", 24, ada, [["Draft the renewal email to Kim at Northwind.", draft, "running", { waiting: true, surfaces: ["mail"] }]]],
+    ["analyst", "Renewal email to Northwind", 24, ada, [["Draft the renewal email to Kim at Northwind.", draft, "running", { waiting: true, surface_requests: [{ id: "mail", request: "1" }] }]]],
     ["analyst", "Blue Harbor discount", 52, ada, [["Blue Harbor wants a discount to renew. Ask me what to offer.", discount]]],
     ["analyst", "API latency this week", 97, ada, [["How did the API do this week?", latency], ["Is the release rolling out?", rollout]]],
   ],

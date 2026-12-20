@@ -24,7 +24,11 @@ import {
 import type { ActionPayload } from "@a2ui/web_core";
 import type { Sent } from "../../client/a2a.ts";
 import { ended } from "../../client/turn.ts";
-import { type Turn, waitingTurn } from "../../client/api.ts";
+import {
+  type SurfaceRequest,
+  type Turn,
+  waitingTurn,
+} from "../../client/api.ts";
 import { Notice } from "../../shell/Notice.tsx";
 import { Failure } from "../../shell/notices.tsx";
 import {
@@ -118,28 +122,6 @@ export function Conversation() {
       void queryClient.invalidateQueries({ queryKey: ["turns", id] });
     }
   }, [api, queryClient, talk, id, told]);
-
-  // A turn that waits for a person has no stream. That it goes on, as when
-  // someone else answers, the server tells as a change of the session,
-  // which says nothing new of the session's newest turn if the turn that
-  // waited is not that one. So the turns are read again whenever the
-  // session is told anew while a turn waits that no stream tells.
-  const known = useRef(session);
-  useEffect(() => {
-    const was = known.current;
-    known.current = session;
-    if (was === session || was.id !== session.id) return;
-    const waits = queryClient
-      .getQueryData(turnsQuery(api, id).queryKey)
-      ?.pages.flat()
-      .some(
-        (turn) =>
-          !ended(turn) &&
-          turn.waiting &&
-          !talk.turns(id).some((other) => other.id === turn.id),
-      );
-    if (waits) void queryClient.invalidateQueries({ queryKey: ["turns", id] });
-  }, [api, queryClient, talk, id, session]);
 
   // The thread stays at its end while the person is there, as more is
   // said, and where they are once they have gone up. Reading earlier turns
@@ -292,9 +274,10 @@ export function Conversation() {
         context: action.context,
       };
       if (!ended(turn)) {
-        if (!turn.surfaces?.includes(surface)) return false;
+        const target = turn.surface_requests?.find((q) => q.id === surface);
+        if (!target) return false;
         await talk.reply(agentId, id, turn.id, {
-          surface,
+          surface: target,
           text,
           action: pressed,
           data,
@@ -313,7 +296,7 @@ export function Conversation() {
   const reply = useCallback(
     (
       turn: string,
-      surface: string,
+      surface: SurfaceRequest,
       text: string,
       data?: Record<string, unknown>,
     ) => talk.reply(agentId, id, turn, { surface, text, data }),

@@ -65,7 +65,7 @@
     {
       "type": "stat",
       "title": "Turns",
-      "description": "Turns that have left the queue and not ended, whether starting, running or awaiting approval, and turns waiting in the queue, now.",
+      "description": "Dispatched turns include any still occupying a session slot in quarantine.",
       "id": 3,
       "gridPos": {"h": 4, "w": 4, "x": 4, "y": 1},
       "datasource": {"type": "prometheus", "uid": "${datasource}"},
@@ -74,7 +74,7 @@
           "datasource": {"type": "prometheus", "uid": "${datasource}"},
           "expr": "sum(aviary_turns{namespace=\"$namespace\", harness=~\"$harness\", state!=\"queued\"})",
           "instant": true,
-          "legendFormat": "running",
+          "legendFormat": "dispatched",
           "refId": "A"
         },
         {
@@ -503,6 +503,13 @@
           "instant": true,
           "legendFormat": "awaiting approval",
           "refId": "D"
+        },
+        {
+          "datasource": {"type": "prometheus", "uid": "${datasource}"},
+          "expr": "sum(aviary_turns{namespace=\"$namespace\", harness=~\"$harness\", state=\"quarantined\"})",
+          "instant": true,
+          "legendFormat": "quarantined",
+          "refId": "E"
         }
       ],
       "fieldConfig": {
@@ -521,6 +528,7 @@
           },
           {"matcher": {"id": "byName", "options": "starting"}, "properties": [{"id": "color", "value": {"mode": "fixed", "fixedColor": "blue"}}]},
           {"matcher": {"id": "byName", "options": "running"}, "properties": [{"id": "color", "value": {"mode": "fixed", "fixedColor": "green"}}]},
+          {"matcher": {"id": "byName", "options": "quarantined"}, "properties": [{"id": "color", "value": {"mode": "fixed", "fixedColor": "red"}}]},
           {"matcher": {"id": "byName", "options": "awaiting approval"}, "properties": [{"id": "color", "value": {"mode": "fixed", "fixedColor": "purple"}}]}
         ]
       },
@@ -539,7 +547,7 @@
     {
       "type": "timeseries",
       "title": "Turns by state",
-      "description": "Turns that have not ended. A turn that has left the queue is starting until its harness is ready for the message, and then running, or awaiting approval while one of its requests waits for a person.",
+      "description": "A quarantined turn still holds its session slot because the Supervisor could not confirm a stop.",
       "id": 101,
       "gridPos": {"h": 8, "w": 12, "x": 4, "y": 19},
       "datasource": {"type": "prometheus", "uid": "${datasource}"},
@@ -567,6 +575,12 @@
           "expr": "sum(aviary_turns{namespace=\"$namespace\", harness=~\"$harness\", state=\"queued\"})",
           "legendFormat": "queued",
           "refId": "D"
+        },
+        {
+          "datasource": {"type": "prometheus", "uid": "${datasource}"},
+          "expr": "sum(aviary_turns{namespace=\"$namespace\", harness=~\"$harness\", state=\"quarantined\"})",
+          "legendFormat": "quarantined",
+          "refId": "E"
         }
       ],
       "fieldConfig": {
@@ -578,6 +592,7 @@
           "custom": {"drawStyle": "line", "lineInterpolation": "stepAfter", "fillOpacity": 70, "lineWidth": 0, "showPoints": "never", "axisSoftMax": 1, "stacking": {"mode": "normal", "group": "A"}}
         },
         "overrides": [
+          {"matcher": {"id": "byName", "options": "quarantined"}, "properties": [{"id": "color", "value": {"mode": "fixed", "fixedColor": "red"}}]},
           {"matcher": {"id": "byName", "options": "awaiting approval"}, "properties": [{"id": "color", "value": {"mode": "fixed", "fixedColor": "purple"}}]},
           {"matcher": {"id": "byName", "options": "running"}, "properties": [{"id": "color", "value": {"mode": "fixed", "fixedColor": "green"}}]},
           {"matcher": {"id": "byName", "options": "starting"}, "properties": [{"id": "color", "value": {"mode": "fixed", "fixedColor": "blue"}}]},
@@ -620,6 +635,12 @@
           "expr": "max(aviary_turns_oldest_age_seconds{namespace=\"$namespace\", harness=~\"$harness\", state=\"awaiting_approval\"})",
           "legendFormat": "awaiting approval",
           "refId": "D"
+        },
+        {
+          "datasource": {"type": "prometheus", "uid": "${datasource}"},
+          "expr": "max(aviary_turns_oldest_age_seconds{namespace=\"$namespace\", harness=~\"$harness\", state=\"quarantined\"})",
+          "legendFormat": "quarantined",
+          "refId": "E"
         }
       ],
       "fieldConfig": {
@@ -633,6 +654,7 @@
           {"matcher": {"id": "byName", "options": "queued"}, "properties": [{"id": "color", "value": {"mode": "fixed", "fixedColor": "#d95926"}}]},
           {"matcher": {"id": "byName", "options": "starting"}, "properties": [{"id": "color", "value": {"mode": "fixed", "fixedColor": "semi-dark-blue"}}]},
           {"matcher": {"id": "byName", "options": "running"}, "properties": [{"id": "color", "value": {"mode": "fixed", "fixedColor": "semi-dark-green"}}]},
+          {"matcher": {"id": "byName", "options": "quarantined"}, "properties": [{"id": "color", "value": {"mode": "fixed", "fixedColor": "semi-dark-red"}}]},
           {"matcher": {"id": "byName", "options": "awaiting approval"}, "properties": [{"id": "color", "value": {"mode": "fixed", "fixedColor": "semi-dark-purple"}}]}
         ]
       },
@@ -985,7 +1007,7 @@
     {
       "type": "timeseries",
       "title": "Turns waiting for an answer",
-      "description": "Turns that wait for a person's answer to an approval request of their harness. Their sandboxes sleep meanwhile.",
+      "description": "Turns waiting for a person's answer to an approval request or on a surface.",
       "id": 103,
       "gridPos": {"h": 8, "w": 6, "x": 18, "y": 43},
       "datasource": {"type": "prometheus", "uid": "${datasource}"},

@@ -35,7 +35,7 @@ DATA ?=
 E2E_CLUSTER ?= aviary-e2e
 E2E_OUT := .out/e2e/$(E2E_CLUSTER)
 E2E_KUBECONFIG := $(CURDIR)/$(E2E_OUT)/host.kubeconfig
-E2E := $(filter e2e e2e-up e2e-run e2e-down,$(MAKECMDGOALS))
+E2E := $(filter e2e e2e-up e2e-run e2e-restore e2e-down,$(MAKECMDGOALS))
 ifneq ($(E2E),)
 CLUSTER := $(E2E_CLUSTER)
 KIND_CONFIG := hack/kind/e2e-cluster.yaml
@@ -123,7 +123,7 @@ NGINX_IMAGE = $(DOCKER_IO)/$(shell sed -n 's/^FROM [^ ]*\/\(nginxinc[^ ]*\).*/\1
 APP_SERVERS = NGINX_IMAGE=$(NGINX_IMAGE) docker compose --file test/app/compose.yaml --project-name aviary-test-app-$(CHECKOUT)
 AMONG_APP_SERVERS := --network aviary-test-app-$(CHECKOUT)_default --env AVIARY_TEST_APP=1 --network-alias api.test
 
-.PHONY: sqlc lint test test-supervisor test-cli test-mock-llm test-chart test-runner test-harness test-docs docs docs-dev app app-dev app-lint app-test app-test-server cli chart cluster-up cluster-down build images deploy gvisor keycloak openbao headlamp grafana e2e e2e-up e2e-run e2e-down
+.PHONY: sqlc lint test test-supervisor test-cli test-mock-llm test-chart test-runner test-harness test-docs docs docs-dev app app-dev app-lint app-test app-test-server cli chart cluster-up cluster-down build images deploy gvisor keycloak openbao headlamp grafana e2e e2e-up e2e-run e2e-restore e2e-down
 
 # Generates the Go code of the SQL queries. Run it after changing a query or
 # a migration.
@@ -203,6 +203,7 @@ test-chart: $(CHART_SUBSTRATE)
 	! $(RENDER) --set database.external.aviary=postgresql://aviary@db.example.com/aviary > /dev/null 2>&1
 	! $(RENDER) --set objectStorage.location=gs://bucket/ > /dev/null 2>&1
 	! $(RENDER) --set substrate.gvisor.location=https://mirror.example.com/gvisor > /dev/null 2>&1
+	! $(RENDER) --set events.retentionSeconds=0 > /dev/null 2>&1
 	! $(RENDER) --set supervisor.unknown=1 > /dev/null 2>&1
 	! $(RENDER) --set 'auth.issuers[0].url=idp.example.com' > /dev/null 2>&1
 	! $(RENDER) --set encryption.secret=keys > /dev/null 2>&1
@@ -522,7 +523,7 @@ E2E_HARNESSES ?= $(HARNESSES)
 # KUBECONFIG=.out/e2e/aviary-e2e/host.kubeconfig kubectl get pods --all-namespaces
 # make e2e-run runs the tests again, and make e2e-down deletes the cluster.
 e2e: e2e-up
-	$(MAKE) e2e-run
+	$(MAKE) e2e-run E2E_HANDOFF=1
 	$(MAKE) keycloak CLUSTER=$(CLUSTER)
 	$(MAKE) e2e-run
 	$(MAKE) e2e-down
@@ -542,12 +543,14 @@ e2e-up: $(CHART_SUBSTRATE)
 	$(MAKE) gvisor CLUSTER=$(CLUSTER) DATA=
 	$(KUBECTL) --namespace aviary-e2e rollout status deployment/mock-llm --timeout 120s
 
+# E2E_HANDOFF=1 replaces the Supervisor pod following a running turn.
 # The tests run on the kind network and reach the API at the node port that
 # hack/kind/api.yaml opens, as a client would, and Keycloak at its own.
 e2e-run:
 	mkdir -p $(E2E_OUT)
 	kind get kubeconfig --internal --name $(CLUSTER) > $(E2E_OUT)/kubeconfig
 	$(call GO,--network kind --env AVIARY_E2E_KUBECONFIG=/src/$(E2E_OUT)/kubeconfig \
+		--env AVIARY_E2E_HANDOFF=$(E2E_HANDOFF) \
 		--env AVIARY_E2E_API=http://$(CLUSTER)-control-plane:30080 \
 		--env AVIARY_E2E_KEYCLOAK=http://$(CLUSTER)-control-plane:30081 \
 		--env AVIARY_E2E_HARNESSES="$(E2E_HARNESSES)") test -count=1 -timeout 30m -v ./test/e2e/... $(TESTS); \
@@ -566,6 +569,12 @@ e2e-run:
 			$(KUBECTL) get events --all-namespaces --sort-by .lastTimestamp > $(E2E_OUT)/events.txt 2>&1; \
 			echo "e2e failed: the cluster $(CLUSTER) is kept, and its logs are in $(E2E_OUT)"; \
 		}; exit $$status
+
+# Run the control client in the isolated two-worker cluster from e2e-up.
+e2e-restore:
+	mkdir -p $(E2E_OUT)/restore
+	$(call GO,--env CGO_ENABLED=0) test -c -o $(E2E_OUT)/restore/sandbox.test ./supervisor/internal/sandbox
+	bash test/turn-control/restore.sh $(CLUSTER) $(E2E_OUT)/restore
 
 e2e-down: cluster-down
 	rm -f $(E2E_KUBECONFIG) $(E2E_OUT)/kubeconfig

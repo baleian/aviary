@@ -1,9 +1,10 @@
 import { skipToken, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect } from "react";
-import type { Context, Resources, Session } from "../../client/api.ts";
+import type { Context, Resources, Session, Turn } from "../../client/api.ts";
 import { follow } from "../../client/events.ts";
+import { ended } from "../../client/turn.ts";
 import { useApi, useMe, useTalk } from "../../shell/queries.ts";
-import { keepSession } from "./queries.ts";
+import { keepSession, turnsQuery } from "./queries.ts";
 
 // A sandbox that is readied for a turn: it starts, or it wakes.
 export interface Readying {
@@ -14,6 +15,7 @@ export interface Readying {
 const contextKey = (session: string) => ["context", session];
 const resourcesKey = (session: string) => ["resources", session];
 const readyingKey = (session: string) => ["readying", session];
+const waits = (turn: Turn) => turn.waiting && !ended(turn);
 
 // Follows what the server tells of the session, of a space, for as long
 // as the session is open here and has not ended: the session as it
@@ -38,6 +40,19 @@ export function useSessionEvents(space: string, session: Session) {
         last = event.id ?? last;
         if (event.type === "session") {
           keepSession(queryClient, space, me, event.session);
+          // The summary can stay identical as questions change. A waiting
+          // task stream may already have closed while history is loading.
+          const { queryKey } = turnsQuery(api, id);
+          const live = talk.turns(id);
+          const history = queryClient.getQueryData(queryKey);
+          const waitingInHistory = (turn: Turn) =>
+            waits(turn) && !live.some((other) => other.id === turn.id);
+          if (
+            live.some(waits) ||
+            history?.pages.some((page) => page.some(waitingInHistory))
+          ) {
+            void queryClient.invalidateQueries({ queryKey });
+          }
           // The stream of a session that has ended ends with it.
           if (event.session.ended_at) aborter.abort();
         } else if (event.type === "task") {

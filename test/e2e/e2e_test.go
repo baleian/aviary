@@ -366,6 +366,7 @@ type turn struct {
 	Seq        int                              `json:"seq"`
 	Sender     struct{ Issuer, Subject string } `json:"sender"`
 	State      string                           `json:"state"`
+	Incomplete bool                             `json:"incomplete"`
 	StartedAt  *time.Time                       `json:"started_at"`
 	EndedAt    *time.Time                       `json:"ended_at"`
 	StopReason string                           `json:"stop_reason"`
@@ -524,14 +525,19 @@ func metrics(t *testing.T, component string) string {
 	t.Helper()
 	var all strings.Builder
 	for _, pod := range pods(t, system, "app.kubernetes.io/name=aviary,app.kubernetes.io/component="+component) {
-		read, err := cluster.CoreV1().RESTClient().Get().Namespace(system).Resource("pods").
-			Name(pod.Name + ":9092").SubResource("proxy").Suffix("metrics").Do(ctx).Raw()
-		if err != nil {
-			t.Fatalf("get the metrics of %s: %v", pod.Name, err)
-		}
-		all.Write(read)
+		all.WriteString(podMetrics(t, pod.Name))
 	}
 	return all.String()
+}
+
+func podMetrics(t *testing.T, name string) string {
+	t.Helper()
+	read, err := cluster.CoreV1().RESTClient().Get().Namespace(system).Resource("pods").
+		Name(name + ":9092").SubResource("proxy").Suffix("metrics").Do(ctx).Raw()
+	if err != nil {
+		t.Fatalf("get the metrics of %s: %v", name, err)
+	}
+	return string(read)
 }
 
 // total sums the samples in the metrics whose name and labels begin with

@@ -23,7 +23,6 @@ import (
 	dynamicfake "k8s.io/client-go/dynamic/fake"
 
 	v1 "aviary/api/v1"
-	"aviary/supervisor/internal/driver"
 	"aviary/supervisor/internal/gateway"
 	"aviary/supervisor/internal/sandbox"
 	"aviary/supervisor/internal/spaces"
@@ -37,8 +36,7 @@ func init() {
 // resources of a fake cluster.
 func declaring(t *testing.T) (*installation, *dynamicfake.FakeDynamicClient) {
 	t.Helper()
-	// A deleted space's turns are cancelled, and stopped after the grace.
-	i := install(t, func(config *driver.Config) { config.CancelGrace = 200 * time.Millisecond })
+	i := install(t)
 	client := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(),
 		map[schema.GroupVersionResource]string{spaces.Resource: "SpaceList", {Version: "v1", Resource: "secrets"}: "SecretList"})
 	i.declared = &declared{client: client, namespace: "aviary-system"}
@@ -137,6 +135,11 @@ func TestSpacesFollowTheirDeclarations(t *testing.T) {
 	if err := client.Resource(spaces.Resource).Namespace("aviary-system").Delete(context.Background(), "team-a", metav1.DeleteOptions{}); err != nil {
 		t.Fatal(err)
 	}
+	given.Stopped(t)
+	if !i.service.Atespace(atespace) {
+		t.Fatal("space removed before its running turn stopped")
+	}
+	given.Tell("finished", map[string]string{"stop_reason": "cancelled"})
 	eventually(t, "team-a is emptied", func() bool { return !i.service.Atespace(atespace) })
 	if status := s.request("GET", "/v1/agents/"+agent, "", nil); status != http.StatusNotFound {
 		t.Errorf("GET the agent of the deleted space: status %d, want 404", status)

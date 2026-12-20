@@ -46,6 +46,58 @@ func TestLog(t *testing.T) {
 	}
 }
 
+// Limit only this test's account. Other tests share the server.
+func TestCheckWrites(t *testing.T) {
+	for _, scheme := range []string{"valkey", "redis"} {
+		t.Run(scheme, func(t *testing.T) {
+			address := eventstest.URL(t, scheme)
+			options, err := valkey.ParseURL(address)
+			if err != nil {
+				t.Fatal(err)
+			}
+			options.DisableCache = true
+			admin, err := valkey.NewClient(options)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer admin.Close()
+			user, password := uuid.NewString(), uuid.NewString()
+			acl := func(command string, rules ...string) {
+				t.Helper()
+				if err := admin.Do(ctx, admin.B().Arbitrary("ACL").Args(command, user).Args(rules...).Build()).Error(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			acl("SETUSER", "on", ">"+password, "~turn:*", "~{turn:*}:follower", "+@connection", "+cluster",
+				"+eval", "+evalsha", "+get", "+type", "+set", "+pexpire", "+xadd")
+			defer acl("DELUSER")
+			endpoint, err := url.Parse(address)
+			if err != nil {
+				t.Fatal(err)
+			}
+			endpoint.User = url.UserPassword(user, password)
+			log, err := resp.Open(endpoint.String())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer log.Close()
+			if err := log.CheckWrites(ctx); err != nil {
+				t.Fatal(err)
+			}
+			for _, command := range []string{"set", "pexpire", "xadd"} {
+				acl("SETUSER", "-"+command)
+				if err := log.CheckWrites(ctx); err == nil {
+					t.Errorf("ready without %s", command)
+				}
+				acl("SETUSER", "+"+command)
+				if err := log.CheckWrites(ctx); err != nil {
+					t.Fatalf("restored %s: %v", command, err)
+				}
+			}
+		})
+	}
+}
+
 func TestOpenKeepsThePasswordToItself(t *testing.T) {
 	t.Parallel()
 	_, err := resp.Open("valkey://default:secret@events:port")
@@ -156,7 +208,7 @@ func TestReadFailsWithoutTheServer(t *testing.T) {
 	}
 	t.Cleanup(log.Close)
 	turn := uuid.New()
-	if err := log.Append(ctx, turn, "message.delta", `{"text":"hello"}`); err != nil {
+	if err := log.AppendSession(ctx, turn, "message.delta", `{"text":"hello"}`, time.Hour); err != nil {
 		t.Fatal(err)
 	}
 	if recorded, err := log.Read(ctx, turn, events.Start, 0); err != nil || len(recorded) != 1 {

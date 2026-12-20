@@ -14,6 +14,9 @@ import (
 // names a file that another message named first.
 var ErrFileTaken = errors.New("a message of another session names the file")
 
+// FilePath precedes the file ID in a message part's stored URL.
+const FilePath = "/v1/files/"
+
 // File is a file that a client uploads for a message to name. The object
 // storage keeps its bytes.
 type File struct {

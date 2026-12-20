@@ -92,9 +92,10 @@ type chatScreen struct {
 	unseen bool
 	// expanded shows every thought, tool call and plan entry in full.
 	expanded bool
-	// older is set while the turns before the oldest load, and noEarlier
-	// once there are none.
-	older, noEarlier bool
+	// Only history pages advance this cursor. A live approval can be
+	// older than turns we have yet to fetch.
+	before int
+	older  bool
 	// recalling is how many of the person's messages back the input has
 	// gone, 0 if it has not, and draft is what the input held before.
 	recalling int
@@ -377,12 +378,7 @@ func (s *chatScreen) update(msg tea.Msg) tea.Cmd {
 		if !s.toldSession {
 			s.session = msg.session
 		}
-		for _, turn := range msg.turns {
-			// A turn that a stream told already is as new as the list.
-			if s.block(turn.ID) == nil {
-				s.put(blockOf(turn))
-			}
-		}
+		s.addPage(msg.turns)
 		s.layout()
 		s.refresh(true)
 		return s.followAll()
@@ -404,7 +400,7 @@ func (s *chatScreen) update(msg tea.Msg) tea.Cmd {
 	case streamed:
 		return s.streamed(msg)
 	case followAgain:
-		if b := s.block(msg.task); b != nil && !ended(b.state) && s.followed[msg.task] == 0 {
+		if s.needsTask(msg.task) {
 			return s.followTask(msg.task)
 		}
 	case cancelled:
@@ -588,22 +584,27 @@ func (s *chatScreen) recall(by int) bool {
 	return true
 }
 
-// loadOlder loads the turns before the oldest that the conversation shows.
-func (s *chatScreen) loadOlder() tea.Cmd {
-	oldest := 0
-	for _, b := range s.blocks {
-		if b.seq > 0 && (oldest == 0 || b.seq < oldest) {
-			oldest = b.seq
+func (s *chatScreen) addPage(turns []v1.Turn) {
+	s.before = 0
+	if len(turns) > 0 {
+		s.before = turns[len(turns)-1].Seq
+	}
+	for _, turn := range turns {
+		if s.block(turn.ID) == nil {
+			s.put(blockOf(turn))
 		}
 	}
+}
+
+func (s *chatScreen) loadOlder() tea.Cmd {
 	switch {
 	case s.older:
 		return nil
-	case s.noEarlier || oldest <= 1:
+	case s.before <= 1:
 		return told("No earlier turns.")
 	}
 	s.older = true
-	e, ctx, id := s.env, s.ctx, s.session.ID
+	e, ctx, id, oldest := s.env, s.ctx, s.session.ID, s.before
 	return func() tea.Msg {
 		turns, err := e.api.Turns(ctx, id, oldest, turnsShown)
 		return toMsg{s, olderLoaded{turns, err}}
@@ -617,17 +618,10 @@ func (s *chatScreen) earlier(msg olderLoaded) tea.Cmd {
 	if msg.err != nil {
 		return refused(msg.err)
 	}
-	if len(msg.turns) < turnsShown {
-		s.noEarlier = true
-	}
+	lines, offset, sticky := strings.Count(s.content, "\n"), s.scroll.YOffset(), s.sticky
+	s.addPage(msg.turns)
 	if len(msg.turns) == 0 {
 		return told("No earlier turns.")
-	}
-	lines, offset, sticky := strings.Count(s.content, "\n"), s.scroll.YOffset(), s.sticky
-	for _, turn := range msg.turns {
-		if s.block(turn.ID) == nil {
-			s.put(blockOf(turn))
-		}
 	}
 	s.refresh(false)
 	if !sticky {
@@ -873,11 +867,7 @@ func (s *chatScreen) sendingOf(text string) iter.Seq2[a2a.Event, error] {
 		}
 		message := a2a.NewMessage(a2a.MessageRoleUser, parts...)
 		message.ContextID = session
-		for event, err := range remote.SendStreamingMessage(ctx, &a2a.SendMessageRequest{Message: message}) {
-			if !yield(event, err) {
-				return
-			}
-		}
+		chat.Send(ctx, remote, message)(yield)
 	}
 }
 
@@ -942,7 +932,7 @@ func (s *chatScreen) answer(i int) tea.Cmd {
 		return refused(err)
 	}
 	s.asking = nil
-	st := streamOf(s.remote.SendStreamingMessage(s.ctx, &a2a.SendMessageRequest{Message: message}), s.ctx.Done())
+	st := streamOf(chat.Send(s.ctx, s.remote, message), s.ctx.Done())
 	st.task = q.turn.id
 	s.followed[st.task]++
 	s.layout()

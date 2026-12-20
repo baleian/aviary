@@ -33,7 +33,7 @@ own.
 
 | Target | What the tests run against |
 | --- | --- |
-| `test-supervisor` | PostgreSQL, Valkey and Redis in containers that the run starts and removes. The tests in `supervisor/internal/app` run the whole Supervisor with fake sandboxes and runners from `internal/sandbox/sandboxtest`. |
+| `test-supervisor` | The services in `test/compose.yaml`. The test starts and removes their containers. The tests in `supervisor/internal/app` run the whole Supervisor with fake sandboxes and runners from `internal/sandbox/sandboxtest`. |
 | `test-cli` | The CLI against a fake API, and its conversations against an A2A agent that follows a script. |
 | `test-runner` | The runner with `fake-harness`, a harness that does what its message says, sent requests as the Supervisor sends them. |
 | `test-chart` | The chart rendered with its default values and with the values files in `test/chart`. Values that the chart must refuse are checked too. |

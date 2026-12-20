@@ -305,8 +305,8 @@ type Session struct {
 	// Title is the title that a client gave the session, if one gave it.
 	Title     string    `json:"title,omitempty"`
 	CreatedAt time.Time `json:"created_at"`
-	// ActiveAt is when the newest message to the session came, by which a
-	// list with order=active orders the sessions.
+	// ActiveAt is when the newest message arrived, or when the fork opened
+	// if it has received none. Lists with order=active use this time.
 	ActiveAt time.Time  `json:"active_at"`
 	EndedAt  *time.Time `json:"ended_at,omitempty"`
 	// EndReason is "expired" for a session that ended because it was not
@@ -547,6 +547,39 @@ const (
 	TurnExpired   = "expired"
 )
 
+// Execution describes a stop or an unsuccessful outcome. A grant permits
+// the runner to act, but does not prove which external actions took effect.
+const (
+	ExecutionNotGranted  = "not_granted"
+	ExecutionGranted     = "granted"
+	ExecutionUnknown     = "unknown"
+	ExecutionStopping    = "stopping"
+	ExecutionQuarantined = "quarantined"
+)
+
+// ExecutionNotice describes what is known independently of the public task state.
+func ExecutionNotice(execution string) string {
+	switch execution {
+	case ExecutionNotGranted:
+		return "The request ended before execution."
+	case ExecutionGranted:
+		return "The request ended after execution was authorized."
+	case ExecutionUnknown:
+		return "Outcome unknown. Check whether external actions took effect before sending another request."
+	case ExecutionStopping:
+		return "Waiting for confirmation that execution stopped."
+	case ExecutionQuarantined:
+		return "Session quarantined. Execution may still be running."
+	}
+	return ""
+}
+
+// SurfaceRequest identifies one wait on a surface, which may ask again.
+type SurfaceRequest struct {
+	ID      string `json:"id"`
+	Request string `json:"request"`
+}
+
 // Turn is how a message to a session, and the work that the agent does in
 // reply, runs. It is the task of the A2A protocol with the same ID. Only the
 // list of a session's turns has Sender, Message, Items, Incomplete and what
@@ -556,22 +589,24 @@ type Turn struct {
 	// Seq is the turn's number in its session, from 1.
 	Seq int `json:"seq"`
 	// State is one of the turn states.
-	State string `json:"state"`
+	State     string `json:"state"`
+	Execution string `json:"execution,omitempty"`
 	// Waiting reports whether the turn waits for a person's answer to an
 	// approval request of its harness, or on a surface.
 	Waiting bool `json:"waiting,omitempty"`
 	// Surfaces are the surfaces on which calls of the turn wait for a
 	// person's answer, by ID, until the turn ends. Only the list of a
 	// session's turns has them.
-	Surfaces  []string  `json:"surfaces,omitempty"`
-	CreatedAt time.Time `json:"created_at"`
+	Surfaces        []string         `json:"surfaces,omitempty"`
+	SurfaceRequests []SurfaceRequest `json:"surface_requests,omitempty"`
+	CreatedAt       time.Time        `json:"created_at"`
 	// StartedAt is when the harness was ready for the message.
 	StartedAt *time.Time `json:"started_at,omitempty"`
 	EndedAt   *time.Time `json:"ended_at,omitempty"`
 	// StopReason is why the harness ended a completed turn, such as
 	// "end_turn".
 	StopReason string `json:"stop_reason,omitempty"`
-	// Failure is why a failed turn failed.
+	// Failure explains a failure or the decision to stop a turn.
 	Failure *Failure `json:"failure,omitempty"`
 	// Usage is the token usage that the harness reported.
 	Usage *Usage `json:"usage,omitempty"`
@@ -588,8 +623,7 @@ type Turn struct {
 	// which each began: what the turn's events amount to, as the activity
 	// extension of A2A describes them.
 	Items []json.RawMessage `json:"items,omitempty"`
-	// Incomplete reports that the turn's events were lost before its record
-	// was kept, so that its items are missing.
+	// Incomplete reports a gap in the saved history. Items can be partial.
 	Incomplete bool `json:"incomplete,omitempty"`
 	// ForgottenAt is when the Supervisor learned that the agent no longer
 	// remembers the turn, as after the session's sandbox went back to an

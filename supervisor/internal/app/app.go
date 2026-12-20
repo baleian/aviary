@@ -13,15 +13,18 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"math"
 	"net"
 	"net/http"
 	"net/netip"
 	"net/url"
 	"os"
 	"os/signal"
+	"runtime/debug"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -108,7 +111,7 @@ const (
 	apiAddr     = ":8080"
 	gatewayAddr = ":50051"
 	metricsAddr = ":9092"
-	// shutdownTimeout is how long in-flight HTTP requests get to finish.
+	// shutdownTimeout is how long in-flight HTTP and gateway requests get to finish.
 	shutdownTimeout = 10 * time.Second
 	// keepaliveInterval is the interval and the timeout of the gateway
 	// server's keepalive pings.
@@ -144,6 +147,22 @@ func Main() {
 	}
 }
 
+// A single large A2A response can leave hundreds of MiB of temporary
+// buffers behind. On cgroup v2 leave headroom for the next allocation
+// and for memory outside the Go heap. An explicit Go setting wins.
+func containerMemory() {
+	if _, set := os.LookupEnv("GOMEMLIMIT"); set {
+		return
+	}
+	data, err := os.ReadFile("/sys/fs/cgroup/memory.max")
+	if err != nil {
+		return
+	}
+	if limit, err := strconv.ParseInt(strings.TrimSpace(string(data)), 10, 64); err == nil && limit > 0 {
+		debug.SetMemoryLimit(limit - limit/3)
+	}
+}
+
 // Run serves until ctx is done. With the arguments "migrate [<version>]", it
 // instead migrates the database schema up to the latest version, or to the
 // given version, up or down. Serving does not migrate: an installation runs
@@ -157,7 +176,10 @@ func Run(ctx context.Context, args []string) error {
 	}
 	switch {
 	case len(args) == 0:
-		return serve(ctx, database)
+		containerMemory()
+		return runServer(ctx, handover, func(ctx context.Context, stop context.CancelCauseFunc) error {
+			return serve(ctx, stop, database)
+		})
 	case len(args) == 1 && args[0] == "migrate":
 		if err := reachable(ctx, database); err != nil {
 			return err
@@ -173,7 +195,9 @@ func Run(ctx context.Context, args []string) error {
 		}
 		return store.MigrateTo(ctx, database, version)
 	case len(args) == 1 && args[0] == "state-metrics":
-		return serveState(ctx, database)
+		return runServer(ctx, 0, func(ctx context.Context, stop context.CancelCauseFunc) error {
+			return serveState(ctx, stop, database)
+		})
 	}
 	return errors.New("usage: aviary-supervisor [migrate [<version>] | state-metrics]")
 }
@@ -204,7 +228,7 @@ func reachable(ctx context.Context, address string) error {
 
 // serveState serves the state metrics, which need the database and the names
 // of the harnesses.
-func serveState(ctx context.Context, database string) error {
+func serveState(ctx context.Context, stop context.CancelCauseFunc, database string) error {
 	configured, err := harnessSettings()
 	if err != nil {
 		return err
@@ -218,36 +242,57 @@ func serveState(ctx context.Context, database string) error {
 	if err != nil {
 		return err
 	}
-	return serveStateOn(ctx, on, st, slices.Sorted(maps.Keys(configured)))
+	return serveStateOn(ctx, stop, on, st, slices.Sorted(maps.Keys(configured)))
 }
 
 // serveStateOn serves the state metrics on the listener until ctx is done.
-func serveStateOn(ctx context.Context, on net.Listener, st *store.Store, harnesses []string) error {
+func serveStateOn(ctx context.Context, stop context.CancelCauseFunc, on net.Listener, st *store.Store, harnesses []string) error {
 	mux := http.NewServeMux()
 	mux.Handle("GET /metrics", metrics.NewState(st, harnesses).Handler())
-	server := &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second}
+	server := newHTTPServer(mux)
 	failed := make(chan error, 1)
-	go func() { failed <- server.Serve(on) }()
+	var serving sync.WaitGroup
+	serving.Go(func() { failed <- server.Serve(on) })
+	defer serving.Wait()
 	slog.Info("listening", "metrics", on.Addr().String())
 
+	var err error
 	select {
-	case err := <-failed:
-		return err
+	case err = <-failed:
+		stop(err)
 	case <-ctx.Done():
 	}
 	slog.Info("stopping")
 	stopping, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
 	defer cancel()
-	return server.Shutdown(stopping)
+	return errors.Join(err, server.shutdown(stopping))
 }
 
-func serve(ctx context.Context, database string) error {
-	st, err := store.Open(ctx, database)
+// The chart's startup probe bounds the wait for the first connection.
+// Configuration, authentication and schema errors still fail immediately.
+func openAtStartup[T any](ctx context.Context, name string, open func() (T, error)) (T, error) {
+	for {
+		client, err := open()
+		var network *net.OpError
+		if !errors.As(err, &network) {
+			return client, err
+		}
+		slog.WarnContext(ctx, "waiting for "+name, "error", network)
+		select {
+		case <-ctx.Done():
+			return client, ctx.Err()
+		case <-time.After(5 * time.Second):
+		}
+	}
+}
+
+func serve(ctx context.Context, stop context.CancelCauseFunc, database string) error {
+	st, err := openAtStartup(ctx, "the database", func() (*store.Store, error) { return store.Open(ctx, database) })
 	if err != nil {
 		return err
 	}
 	defer st.Close()
-	ev, err := eventStreams()
+	ev, err := openAtStartup(ctx, "the event log", eventStreams)
 	if err != nil {
 		return err
 	}
@@ -315,9 +360,12 @@ func serve(ctx context.Context, database string) error {
 		return err
 	}
 	if on.gateway, err = net.Listen("tcp", gatewayAddr); err != nil {
+		on.api.Close()
 		return err
 	}
 	if on.metrics, err = net.Listen("tcp", metricsAddr); err != nil {
+		on.api.Close()
+		on.gateway.Close()
 		return err
 	}
 	// The claim of the callers' names.
@@ -329,7 +377,7 @@ func serve(ctx context.Context, database string) error {
 		Sandboxes: tokens, Atespace: settings.Atespace, People: people, Admins: admins, DefaultSpace: space.Roles,
 		NameClaim: nameClaim, UserTokenHosts: tokenHosts, CLI: cli,
 	}
-	return serveOn(ctx, on, st, ev, client, config, address, secured, callers, declared, keys, space, outbound.Client(config.Localhost))
+	return serveOn(ctx, stop, on, st, ev, client, config, address, secured, callers, declared, keys, space, outbound.Client(config.Localhost))
 }
 
 // encryption reads the keys that seal the secrets that the API takes: the
@@ -470,7 +518,7 @@ type sandboxes interface {
 // only the default space if it is nil. keys seal and open secrets, or are
 // nil if the installation has no encryption key, and the default space has
 // the secret store of its spec, if it declares one.
-func serveOn(ctx context.Context, on ports, st *store.Store, ev *events.Streams, sandboxes sandboxes, config driver.Config,
+func serveOn(ctx context.Context, stop context.CancelCauseFunc, on ports, st *store.Store, ev *events.Streams, sandboxes sandboxes, config driver.Config,
 	address string, secured *tls.Config, callers api.Callers, declared *declared, keys *secret.Keys, defaultSpace spaces.Spec,
 	reach *http.Client) error {
 	atespace := callers.Atespace
@@ -495,11 +543,14 @@ func serveOn(ctx context.Context, on ports, st *store.Store, ev *events.Streams,
 		}
 		return vault.Store{}, false
 	})
-	apiServer := &http.Server{Handler: api.New(ctx, st, ev, dr, address, callers, api.Secrets{Keys: keys, Stores: stores}, reach), ReadHeaderTimeout: 10 * time.Second}
+	handler, waitChanges := api.New(ctx, st, ev, dr, address, callers, api.Secrets{Keys: keys, Stores: stores}, reach)
+	apiServer := newHTTPServer(handler)
 	// The egress gateway asks on a port of its own. A peer that disappears
 	// does not close its connections, so the server sends keepalive pings
 	// and permits the gateway's.
 	options := []grpc.ServerOption{
+		// Stop also waits for connections still in the handshake.
+		grpc.ConnectionTimeout(shutdownTimeout),
 		grpc.KeepaliveParams(keepalive.ServerParameters{Time: keepaliveInterval, Timeout: keepaliveInterval}),
 		grpc.KeepaliveEnforcementPolicy(keepalive.EnforcementPolicy{
 			MinTime:             keepaliveInterval / 2,
@@ -514,41 +565,49 @@ func serveOn(ctx context.Context, on ports, st *store.Store, ev *events.Streams,
 	credprovider.RegisterCredentialProviderServer(gatewayServer, answers)
 	extprocv3.RegisterExternalProcessorServer(gatewayServer, answers)
 	// Metrics have a port of their own, so that they are not exposed with the
-	// API. They are served until serveOn returns.
+	// API.
 	metricsMux := http.NewServeMux()
 	metricsMux.Handle("GET /metrics", m.Handler())
 	metricsServer := &http.Server{Handler: metricsMux, ReadHeaderTimeout: 10 * time.Second}
-	defer metricsServer.Close()
+	var workers sync.WaitGroup
 	failed := make(chan error, 3)
-	go func() { failed <- apiServer.Serve(on.api) }()
-	go func() { failed <- gatewayServer.Serve(on.gateway) }()
-	go func() { failed <- metricsServer.Serve(on.metrics) }()
-	go dr.Run(ctx)
+	workers.Go(func() { failed <- apiServer.Serve(on.api) })
+	workers.Go(func() { failed <- gatewayServer.Serve(on.gateway) })
+	workers.Go(func() { failed <- metricsServer.Serve(on.metrics) })
+	workers.Go(func() { dr.Run(ctx) })
 	if reconciler != nil {
-		go reconciler.Run(ctx)
+		workers.Go(func() { reconciler.Run(ctx) })
 	}
 	slog.Info("listening", "api", on.api.Addr().String(), "gateway", on.gateway.Addr().String(),
 		"metrics", on.metrics.Addr().String())
 
+	var err error
 	select {
-	case err := <-failed:
-		return err
+	case err = <-failed:
+		stop(err)
 	case <-ctx.Done():
 	}
-	// The driver stops with ctx, and the other Supervisors take over its
-	// turns. The API keeps serving for the handover, then drains.
 	slog.Info("stopping")
-	time.Sleep(handover)
+	// Keep serving during a planned handover. A failed listener instead
+	// starts the drain immediately.
+	if err == nil {
+		select {
+		case <-time.After(handover):
+		case err = <-failed:
+		}
+	}
 	stopping, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
 	defer cancel()
-	err := apiServer.Shutdown(stopping)
-	gatewayServer.GracefulStop()
-	return err
+	var gatewayErr error
+	workers.Go(func() { gatewayErr = stopGateway(stopping, gatewayServer) })
+	apiErr := apiServer.shutdown(stopping)
+	metricsServer.Close()
+	// The caller closes the sandbox client, event log and database on return.
+	workers.Wait()
+	waitChanges()
+	return errors.Join(err, apiErr, gatewayErr)
 }
 
-// eventStreams connects to the event log, which keeps the events of a turn
-// for an hour after the turn ends, unless AVIARY_EVENTS_RETENTION_SECONDS
-// says otherwise.
 func eventStreams() (*events.Streams, error) {
 	address, err := env(eventsURL)
 	if err != nil {
@@ -848,6 +907,9 @@ func number(name string, least int64, what string) (int64, error) {
 // duration reads a number of seconds, as number does.
 func duration(name string, least int64, what string) (time.Duration, error) {
 	seconds, err := number(name, least, what)
+	if seconds > math.MaxInt64/int64(time.Second) {
+		return 0, fmt.Errorf("%s exceeds the maximum duration", name)
+	}
 	return time.Duration(seconds) * time.Second, err
 }
 

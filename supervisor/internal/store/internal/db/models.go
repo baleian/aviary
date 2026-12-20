@@ -67,30 +67,45 @@ type Provider struct {
 }
 
 type Session struct {
-	ID                uuid.UUID
-	AgentID           uuid.UUID
-	Title             string
-	Sandbox           *string
-	SandboxState      *string
-	CreatedAt         time.Time
-	EndedAt           *time.Time
-	EndReason         *string
-	ParentID          *uuid.UUID
-	RootID            *uuid.UUID
-	Depth             int32
-	OwnerIssuer       *string
-	OwnerSubject      *string
-	ActiveAt          time.Time
-	TotalTokens       int64
-	InputTokens       int64
-	OutputTokens      int64
-	ThoughtTokens     *int64
-	CachedReadTokens  *int64
-	CachedWriteTokens *int64
-	SandboxUsedUntil  *time.Time
-	ForkedFrom        *uuid.UUID
-	Snapshot          *string
-	SnapshotUntil     *time.Time
+	ID                     uuid.UUID
+	AgentID                uuid.UUID
+	Title                  string
+	Sandbox                *string
+	SandboxState           *string
+	CreatedAt              time.Time
+	EndedAt                *time.Time
+	EndReason              *string
+	ParentID               *uuid.UUID
+	RootID                 *uuid.UUID
+	Depth                  int32
+	OwnerIssuer            *string
+	OwnerSubject           *string
+	ActiveAt               time.Time
+	TotalTokens            int64
+	InputTokens            int64
+	OutputTokens           int64
+	ThoughtTokens          *int64
+	CachedReadTokens       *int64
+	CachedWriteTokens      *int64
+	SandboxUsedUntil       *time.Time
+	ForkedFrom             *uuid.UUID
+	Snapshot               *string
+	SnapshotUntil          *time.Time
+	SandboxUid             *string
+	SandboxVersion         int64
+	SandboxSleepLeaseUntil *time.Time
+}
+
+type SessionCleanup struct {
+	ID         int64
+	SessionID  uuid.UUID
+	SpaceID    uuid.UUID
+	FileID     *uuid.UUID
+	Sandbox    *string
+	Snapshot   *string
+	RetryAt    time.Time
+	SandboxUid *string
+	ForkSource *string
 }
 
 type Space struct {
@@ -125,16 +140,40 @@ type Turn struct {
 	CachedWriteTokens  *int64
 	SenderIssuer       *string
 	SenderSubject      *string
-	RecordedAt         *time.Time
 	RecordIncomplete   bool
 	ForgottenAt        *time.Time
 	ForgottenAfter     *string
 	CancelledByIssuer  *string
 	CancelledBySubject *string
 	FailureData        []byte
+	RecordedSeq        int64
+	LastOutputSeq      int64
+	WriterID           *uuid.UUID
+	RecordRevision     int64
+	ExecutionID        *uuid.UUID
+	CopiedAfterGrant   bool
+	OutcomeUnknown     bool
+	ControlDeadline    *time.Time
+	StopControlSeq     *int64
+	RecordDigest       []byte
+	ReplayThrough      int64
+	ReplayFinished     bool
 }
 
-type TurnMessage struct {
-	TurnID  uuid.UUID
-	Message []byte
+type TurnRequest struct {
+	TurnID          uuid.UUID
+	RequestID       string
+	RequestSeq      int64
+	ItemSeq         int32
+	SurfaceID       *string
+	Request         []byte
+	AnsweredAt      *time.Time
+	AnswerMessageID *string
+	AnswerHash      []byte
+	Message         []byte
+	AnsweredBy      []byte
+	OptionID        *string
+	Reply           []byte
+	ResolvedSeq     *int64
+	Cancelled       bool
 }

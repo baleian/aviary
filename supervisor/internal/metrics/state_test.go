@@ -31,6 +31,7 @@ func TestStateCountsTurns(t *testing.T) {
 		{Harness: "opencode", State: store.TurnRunning, Started: true, Age: 10 * time.Minute},
 		{Harness: "codex", State: store.TurnRunning, Started: true, Waiting: true, Age: 45 * time.Second},
 		{Harness: "codex", State: store.TurnRunning, Started: true, Waiting: true, Age: 20 * time.Second},
+		{Harness: "codex", State: store.TurnRunning, Started: true, Quarantined: true, Age: 2 * time.Minute},
 		// A harness that is no longer configured.
 		{Harness: "retired", State: store.TurnRunning, Started: true, Age: time.Second},
 	}, []string{"codex", "opencode"})
@@ -49,6 +50,9 @@ func TestStateCountsTurns(t *testing.T) {
 		`aviary_turns{harness="codex",state="awaiting_approval"} 2`,
 		`aviary_turns_oldest_age_seconds{harness="codex",state="awaiting_approval"} 45`,
 		`aviary_turns{harness="codex",state="running"} 0`,
+		`aviary_turns{harness="codex",state="quarantined"} 1`,
+		`aviary_turns_oldest_age_seconds{harness="codex",state="quarantined"} 120`,
+		`aviary_turns{harness="opencode",state="quarantined"} 0`,
 		`aviary_turns{harness="retired",state="running"} 1`,
 	} {
 		if !slices.Contains(lines, line) {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -37,7 +38,8 @@ type control struct {
 	resume error
 	// busy is the number of deletions that find another operation on their
 	// actor in progress.
-	busy int
+	busy   int
+	getErr error
 	// workers are the workers and the actors that each hosts.
 	workers map[string][]*ateapi.ObjectRef
 	// draining are the workers that are going away.
@@ -135,6 +137,7 @@ func (c *control) CreateActor(_ context.Context, request *ateapi.CreateActorRequ
 		return nil, status.Error(codes.AlreadyExists, "actor exists")
 	}
 	actor.Metadata.Uid = uuid.NewString()
+	actor.Metadata.Version = 1
 	actor.Status = &ateapi.ActorStatus{State: ateapi.ActorState_ACTOR_STATE_SUSPENDED}
 	c.actors[actor.GetMetadata().GetName()] = actor
 	return actor, nil
@@ -143,6 +146,9 @@ func (c *control) CreateActor(_ context.Context, request *ateapi.CreateActorRequ
 func (c *control) GetActor(_ context.Context, request *ateapi.GetActorRequest) (*ateapi.Actor, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if c.getErr != nil {
+		return nil, c.getErr
+	}
 	if actor := c.actors[request.GetActor().GetName()]; actor != nil {
 		return actor, nil
 	}
@@ -188,7 +194,8 @@ func (c *control) ResumeActor(_ context.Context, request *ateapi.ResumeActorRequ
 		return nil, status.Error(codes.NotFound, "no actor")
 	}
 	actor.Status.State = ateapi.ActorState_ACTOR_STATE_RUNNING
-	return &ateapi.ResumeActorResponse{}, nil
+	actor.Metadata.Version++
+	return &ateapi.ResumeActorResponse{Actor: actor}, nil
 }
 
 func (c *control) DeleteActor(_ context.Context, request *ateapi.DeleteActorRequest) (*ateapi.Actor, error) {
@@ -267,7 +274,7 @@ func (c *control) ListWorkerActorAssignments(_ context.Context, request *ateapi.
 	defer c.mu.Unlock()
 	listed := &ateapi.ListWorkerActorAssignmentsResponse{}
 	for _, actor := range c.workers[request.GetWorker().GetName()] {
-		listed.ActorAssignments = append(listed.ActorAssignments, &ateapi.ActorAssignment{Actor: actor})
+		listed.ActorAssignments = append(listed.ActorAssignments, &ateapi.ActorAssignment{Actor: actor, Metadata: &ateapi.ResourceMetadata{Name: "uid-" + actor.GetName()}})
 	}
 	return listed, nil
 }
@@ -318,13 +325,13 @@ func TestCreate(t *testing.T) {
 	session := uuid.New()
 	name := Name(session)
 	egress := Egress{Hosts: []Host{{TLS: true, Name: "api.example.com", Port: 443}}}
-	if err := c.Create(ctx, Request{Session: session, Harness: "opencode", Egress: egress}); err != nil {
-		t.Fatal(err)
+	if uid, err := c.Create(ctx, Request{Session: session, Harness: "opencode", Egress: egress}); err != nil || uid == "" || uid != api.actors[name].Metadata.Uid {
+		t.Fatal(uid, err)
 	}
 	// Created again without egress, as by a dispatch that finds no sandbox
 	// while the turn's follower has made one.
-	if err := c.Create(ctx, Request{Session: session, Harness: "opencode"}); err != nil {
-		t.Fatalf("create again: %v", err)
+	if uid, err := c.Create(ctx, Request{Session: session, Harness: "opencode"}); err != nil || uid != "" {
+		t.Fatalf("create again: %q, %v", uid, err)
 	}
 	if len(api.templates) != 1 || len(api.actors) != 1 || !api.atespaces["aviary"] || api.updates != 0 {
 		t.Errorf("made %d templates, %d actors, atespaces %v, %d policy updates", len(api.templates), len(api.actors), api.atespaces, api.updates)
@@ -371,7 +378,7 @@ func TestCreate(t *testing.T) {
 	if err := c.SetEgress(ctx, Name(uuid.New()), changed); !errors.Is(err, ErrNotFound) {
 		t.Errorf("SetEgress of no sandbox = %v, want ErrNotFound", err)
 	}
-	if err := c.Create(ctx, Request{Session: uuid.New(), Harness: "codex"}); err == nil {
+	if _, err := c.Create(ctx, Request{Session: uuid.New(), Harness: "codex"}); err == nil {
 		t.Error("Create with a harness that is not configured succeeded")
 	}
 }
@@ -381,7 +388,7 @@ func TestCreate(t *testing.T) {
 func TestCreateInTheAtespaceOfTheInstallation(t *testing.T) {
 	c, api := served(t)
 	api.denied = true
-	if err := c.Create(context.Background(), Request{Session: uuid.New(), Harness: "opencode"}); err != nil {
+	if _, err := c.Create(context.Background(), Request{Session: uuid.New(), Harness: "opencode"}); err != nil {
 		t.Fatal(err)
 	}
 	if len(api.templates) != 1 || len(api.actors) != 1 {
@@ -446,30 +453,30 @@ func TestResume(t *testing.T) {
 	ctx := context.Background()
 	session := uuid.New()
 	name := Name(session)
-	if err := c.Create(ctx, Request{Session: session, Harness: "opencode"}); err != nil {
+	if _, err := c.Create(ctx, Request{Session: session, Harness: "opencode"}); err != nil {
 		t.Fatal(err)
 	}
 	api.resume = status.Error(codes.ResourceExhausted, "no worker has room")
-	if err := c.Resume(ctx, name); !errors.Is(err, ErrNoWorker) {
+	if _, err := c.Resume(ctx, name); !errors.Is(err, ErrNoWorker) {
 		t.Errorf("Resume without room = %v, want ErrNoWorker", err)
 	}
 	api.resume = status.Error(codes.Aborted, "another operation is in progress for this actor")
-	if err := c.Resume(ctx, name); !errors.Is(err, ErrOperating) {
+	if _, err := c.Resume(ctx, name); !errors.Is(err, ErrOperating) {
 		t.Errorf("Resume during another operation = %v, want ErrOperating", err)
 	}
 	api.actors[name].Status = &ateapi.ActorStatus{State: ateapi.ActorState_ACTOR_STATE_CRASHED, Crash: &ateapi.ActorCrash{Message: "out of memory"}}
 	api.resume = status.Error(codes.FailedPrecondition, "the actor has crashed")
-	if err := c.Resume(ctx, name); !errors.Is(err, ErrCrashed) || !strings.Contains(err.Error(), "out of memory") {
+	if _, err := c.Resume(ctx, name); !errors.Is(err, ErrCrashed) || !strings.Contains(err.Error(), "out of memory") {
 		t.Errorf("Resume of a crashed sandbox = %v, want ErrCrashed with its message", err)
 	}
 	api.actors[name].Status = &ateapi.ActorStatus{State: ateapi.ActorState_ACTOR_STATE_SUSPENDED}
-	if err := c.Resume(ctx, name); err != nil {
-		t.Fatal(err)
+	if resumed, err := c.Resume(ctx, name); err != nil || resumed.State != Running || resumed.Version != 2 || resumed.UID != api.actors[name].Metadata.Uid {
+		t.Fatalf("resumed = %+v, %v", resumed, err)
 	}
 	if seen, err := c.Sandbox(ctx, name); err != nil || seen.State != Running {
 		t.Errorf("Sandbox after Resume = %+v, %v; want it running", seen, err)
 	}
-	if err := c.Resume(ctx, Name(uuid.New())); !errors.Is(err, ErrNotFound) {
+	if _, err := c.Resume(ctx, Name(uuid.New())); !errors.Is(err, ErrNotFound) {
 		t.Errorf("Resume of no sandbox = %v, want ErrNotFound", err)
 	}
 }
@@ -481,7 +488,7 @@ func TestTagAndCreateFrom(t *testing.T) {
 	c, api := served(t)
 	ctx := context.Background()
 	source := Name(uuid.New())
-	if err := c.Create(ctx, Request{Session: uuid.MustParse(strings.TrimPrefix(source, prefix)), Harness: "opencode"}); err != nil {
+	if _, err := c.Create(ctx, Request{Session: uuid.MustParse(strings.TrimPrefix(source, prefix)), Harness: "opencode"}); err != nil {
 		t.Fatal(err)
 	}
 	taken := api.actors[source].GetActorTemplate().GetName()
@@ -496,8 +503,14 @@ func TestTagAndCreateFrom(t *testing.T) {
 	}
 	egress := Egress{Hosts: []Host{{TLS: true, Name: "api.example.com", Port: 443}}}
 	same := uuid.New()
-	if err := c.CreateFrom(ctx, Request{Session: same, Harness: "opencode", Egress: egress}, tag); err != nil {
+	if _, err := c.CreateFrom(ctx, Request{Session: same, Harness: "opencode", Egress: egress}, tag); err != nil {
 		t.Fatal(err)
+	}
+	if uid, err := c.CreateFrom(ctx, Request{Session: same}, tag); !errors.Is(err, ErrActorExists) || uid != "" {
+		t.Fatal("an existing actor was treated as a new fork")
+	}
+	if seen, err := c.Sandbox(ctx, Name(same)); err != nil || seen.SourceTag != tag {
+		t.Fatalf("source tag %q, want %q: %v", seen.SourceTag, tag, err)
 	}
 	if actor := api.actors[Name(same)]; actor.GetSourceTag().GetName() != "fork-1" || actor.GetActorTemplate().GetName() != taken ||
 		api.policies[Name(same)] == nil {
@@ -513,7 +526,7 @@ func TestTagAndCreateFrom(t *testing.T) {
 	}
 	c.templates["opencode"] = changed
 	later := uuid.New()
-	if err := c.CreateFrom(ctx, Request{Session: later, Harness: "opencode"}, tag); err != nil {
+	if _, err := c.CreateFrom(ctx, Request{Session: later, Harness: "opencode"}, tag); err != nil {
 		t.Fatal(err)
 	}
 	if actor := api.actors[Name(later)]; actor.GetSourceTag().GetName() != "fork-1" || actor.GetActorTemplate().GetName() != taken {
@@ -526,27 +539,33 @@ func TestTagAndCreateFrom(t *testing.T) {
 	if err := c.DeleteTag(ctx, tag); err != nil {
 		t.Errorf("DeleteTag of no tag = %v, want no error", err)
 	}
-	if err := c.CreateFrom(ctx, Request{Session: uuid.New(), Harness: "opencode"}, tag); err == nil {
+	if _, err := c.CreateFrom(ctx, Request{Session: uuid.New(), Harness: "opencode"}, tag); err == nil {
 		t.Error("CreateFrom a deleted tag succeeded")
 	}
 }
 
-// Sandboxes lists the sandboxes of sessions over pages, and Delete deletes
+func listedSandboxes(ctx context.Context, c *Client) ([]Sandbox, error) {
+	var all []Sandbox
+	err := c.WalkSandboxes(ctx, nil, func(s Sandbox) { all = append(all, s) })
+	return all, err
+}
+
+// WalkSandboxes lists the sandboxes of sessions over pages, and Delete deletes
 // one only if it has the UID, when the UID is given.
 func TestSandboxesAndDelete(t *testing.T) {
 	c, api := served(t)
 	ctx := context.Background()
-	if all, err := c.Sandboxes(ctx, nil); err != nil || len(all) != 0 {
+	if all, err := listedSandboxes(ctx, c); err != nil || len(all) != 0 {
 		t.Errorf("Sandboxes before the atespace exists = %v, %v; want none", all, err)
 	}
 	sessions := []uuid.UUID{uuid.New(), uuid.New(), uuid.New()}
 	for _, session := range sessions {
-		if err := c.Create(ctx, Request{Session: session, Harness: "opencode"}); err != nil {
+		if _, err := c.Create(ctx, Request{Session: session, Harness: "opencode"}); err != nil {
 			t.Fatal(err)
 		}
 	}
 	api.actors["another-actor"] = &ateapi.Actor{Metadata: &ateapi.ResourceMetadata{Atespace: "aviary", Name: "another-actor"}}
-	all, err := c.Sandboxes(ctx, nil)
+	all, err := listedSandboxes(ctx, c)
 	if err != nil || len(all) != len(sessions) {
 		t.Fatalf("Sandboxes = %v, %v; want the %d of the sessions", all, err, len(sessions))
 	}
@@ -564,6 +583,59 @@ func TestSandboxesAndDelete(t *testing.T) {
 	}
 }
 
+func TestWalkSandboxesRequiresEveryPage(t *testing.T) {
+	c, api := served(t)
+	for range 2 {
+		if _, err := c.Create(t.Context(), Request{Session: uuid.New(), Harness: "opencode"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// ListActors returns one actor per page. The atespace disappears
+	// between the first page and its continuation.
+	seen := 0
+	err := c.WalkSandboxes(t.Context(), nil, func(Sandbox) {
+		seen++
+		api.mu.Lock()
+		delete(api.atespaces, c.settings.Atespace)
+		api.mu.Unlock()
+	})
+	if seen != 1 || status.Code(err) != codes.NotFound {
+		t.Fatalf("visited %d, error %v, want one actor and a failed continuation", seen, err)
+	}
+}
+
+func TestDeleteByUIDWhileBusy(t *testing.T) {
+	c, api := served(t)
+	ctx := t.Context()
+	session := uuid.New()
+	name := Name(session)
+	if _, err := c.Create(ctx, Request{Session: session, Harness: "opencode"}); err != nil {
+		t.Fatal(err)
+	}
+	uid := api.actors[name].GetMetadata().GetUid()
+	api.busy = 3
+	if err := c.Delete(ctx, name, uid); !errors.Is(err, ErrOperating) || api.actors[name] == nil {
+		t.Fatalf("delete of busy actor = %v, want retry", err)
+	}
+	api.actors[name].Status.State = ateapi.ActorState_ACTOR_STATE_DELETING
+	if err := c.Delete(ctx, name, uid); !errors.Is(err, ErrOperating) {
+		t.Fatalf("delete still in progress = %v, want retry", err)
+	}
+	api.getErr = status.Error(codes.Unavailable, "cannot confirm the UID")
+	if err := c.Delete(ctx, name, uid); status.Code(err) != codes.Unavailable {
+		t.Fatalf("failed verification = %v", err)
+	}
+	// A successful delete needs no read.
+	if err := c.Delete(ctx, name, uid); err != nil || api.actors[name] != nil {
+		t.Fatalf("retry = %v, want actor gone", err)
+	}
+	api.getErr = nil
+	api.busy = 1
+	if err := c.Delete(ctx, name, uid); err != nil {
+		t.Fatalf("actor disappeared during conflict: %v", err)
+	}
+}
+
 // Delete waits for another operation on the sandbox, such as putting it to
 // sleep, to finish.
 func TestDeleteWhileBusy(t *testing.T) {
@@ -571,7 +643,7 @@ func TestDeleteWhileBusy(t *testing.T) {
 	ctx := context.Background()
 	session := uuid.New()
 	name := Name(session)
-	if err := c.Create(ctx, Request{Session: session, Harness: "opencode"}); err != nil {
+	if _, err := c.Create(ctx, Request{Session: session, Harness: "opencode"}); err != nil {
 		t.Fatal(err)
 	}
 	api.busy = 1
@@ -590,7 +662,8 @@ func TestDraining(t *testing.T) {
 	}
 	api.workers["worker-b"] = []*ateapi.ObjectRef{{Atespace: "aviary", Name: "session-d"}}
 	api.draining["worker-a"] = true
-	if names, err := c.Draining(context.Background(), []string{"team-a"}); err != nil || !slices.Equal(names, []string{"session-a", "team-a/session-b"}) {
+	want := []Assignment{{"session-a", "uid-session-a", "worker-a"}, {"team-a/session-b", "uid-session-b", "worker-a"}}
+	if names, err := c.Draining(context.Background(), []string{"team-a"}); err != nil || !slices.Equal(names, want) {
 		t.Errorf("Draining = %v, %v; want session-a and team-a/session-b", names, err)
 	}
 }
@@ -602,5 +675,50 @@ func TestRunnerThroughTheRouter(t *testing.T) {
 	runner := c.Runner("session-a")
 	if runner.address != "https://router.example.com" || runner.target != "aviary/session-a" {
 		t.Errorf("runner at %s for %s", runner.address, runner.target)
+	}
+}
+
+func TestSandboxSnapshotObservations(t *testing.T) {
+	c, api := served(t)
+	session := uuid.New()
+	if _, err := c.Create(ctx, Request{Session: session, Harness: "opencode"}); err != nil {
+		t.Fatal(err)
+	}
+	name := Name(session)
+	actor := api.actors[name]
+	actor.Status = &ateapi.ActorStatus{
+		State: ateapi.ActorState_ACTOR_STATE_RUNNING, LastAssignedGeneration: 9, AssignedNode: "node-a",
+		WorkerAssignment: &ateapi.WorkerAssignment{Worker: &ateapi.ObjectRef{Name: "worker-a"}, WorkerEpoch: 4},
+		Snapshots: []*ateapi.Snapshot{
+			{Uuid: "pending", Generation: 7, Fidelity: ateapi.SnapshotFidelity_SNAPSHOT_FIDELITY_ROOTFS},
+			{Uuid: "stored", Generation: 3, Fidelity: ateapi.SnapshotFidelity_SNAPSHOT_FIDELITY_MEMORY,
+				DurableSnapshot: &ateapi.SnapshotStorage{State: ateapi.SnapshotStorageState_SNAPSHOT_STORAGE_STATE_COMPLETED}},
+			{Uuid: "copy", Generation: 1, Owner: ateapi.SnapshotOwner_SNAPSHOT_OWNER_TAG, Fidelity: ateapi.SnapshotFidelity_SNAPSHOT_FIDELITY_VOLUMES},
+			{Uuid: "unknown", Generation: 2, Fidelity: 99},
+		},
+	}
+	s, err := c.Sandbox(ctx, name)
+	if err != nil || s.UID != actor.Metadata.Uid || s.LastAssignedGeneration != 9 || s.Node != "node-a" || s.Worker != "worker-a" || s.WorkerEpoch != 4 {
+		t.Fatalf("observation: %+v %v", s, err)
+	}
+	want := []Snapshot{
+		{UUID: "pending", Generation: 7, Fidelity: RootFS},
+		{UUID: "stored", Generation: 3, Fidelity: Memory, Durable: true},
+		{UUID: "copy", Generation: 1, Fidelity: Volumes, FromTag: true},
+		{UUID: "unknown", Generation: 2},
+	}
+	if !slices.Equal(s.Snapshots, want) {
+		t.Errorf("snapshots: %+v", s.Snapshots)
+	}
+	actor.Status.WorkerAssignment = nil
+	actor.Status.State = ateapi.ActorState_ACTOR_STATE_SUSPENDED
+	s, err = c.Sandbox(ctx, name)
+	if err != nil || s.Worker != "" || s.WorkerEpoch != 0 || s.Node != "node-a" || !slices.Equal(s.Snapshots, want) {
+		t.Fatalf("suspended: %+v %v", s, err)
+	}
+	list, err := listedSandboxes(ctx, c)
+	s.Snapshots = nil
+	if err != nil || len(list) != 1 || !reflect.DeepEqual(list[0], s) {
+		t.Errorf("listed: %+v %v, want the observation without snapshot history", list, err)
 	}
 }

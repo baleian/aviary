@@ -3,6 +3,7 @@ package store_test
 import (
 	"context"
 	"crypto/rand"
+	"errors"
 	"fmt"
 	"net/url"
 	"slices"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"aviary/supervisor/internal/store"
 	"aviary/supervisor/internal/store/storetest"
@@ -42,17 +44,21 @@ func rows(t *testing.T, database, query string) []string {
 	return texts
 }
 
-// schema describes the columns, constraints and indexes of the database.
 func schema(t *testing.T, database string) []string {
 	t.Helper()
 	return slices.Concat(
-		rows(t, database, `select table_name, column_name, data_type, is_nullable, coalesce(column_default, '-')
+		rows(t, database, `select table_name, column_name, data_type, is_nullable, column_default, generation_expression, identity_generation
 			from information_schema.columns
 			where table_schema = 'public' and table_name not like 'goose%' order by 1, 2`),
 		rows(t, database, `select conrelid::regclass::text, conname, pg_get_constraintdef(oid) from pg_constraint
 			where connamespace = 'public'::regnamespace and conrelid::regclass::text not like 'goose%' order by 1, 2`),
 		rows(t, database, `select indexdef from pg_indexes
 			where schemaname = 'public' and tablename not like 'goose%' order by 1`),
+		rows(t, database, `select pg_get_triggerdef(oid), tgenabled from pg_trigger
+			where not tgisinternal and tgrelid in (select oid from pg_class where relnamespace = 'public'::regnamespace)
+			order by 1`),
+		rows(t, database, `select pg_get_functiondef(oid) from pg_proc
+			where pronamespace = 'public'::regnamespace and proname like 'aviary_%' order by 1`),
 	)
 }
 
@@ -77,11 +83,14 @@ func TestMigrate(t *testing.T) {
 		t.Fatalf("Migrate on an up-to-date database: %v", err)
 	}
 
-	// Each migration can be undone on its own.
+	// Reapply each migration in isolation. Dropping a whole table later
+	// can otherwise hide a column or trigger left behind by a Down.
 	versions := rows(t, database, `select version_id from goose_db_version where version_id > 0 order by 1 desc`)
-	for i := range versions {
-		if err := store.MigrateTo(ctx, database, int64(len(versions)-i-1)); err != nil {
-			t.Fatal(err)
+	for version := int64(len(versions)); version > 0; version-- {
+		for _, target := range []int64{version - 1, version, version - 1} {
+			if err := store.MigrateTo(ctx, database, target); err != nil {
+				t.Fatalf("reapply migration %d at target %d: %v", version, target, err)
+			}
 		}
 	}
 	if left := schema(t, database); len(left) != 0 {
@@ -180,38 +189,58 @@ func TestSchemaOfItsOwn(t *testing.T) {
 	}
 }
 
-// Backfill a wait with newer queued work. A supervisor that knows nothing
-// about the new table can still resolve it, fail a turn and end the session.
-func TestMigrateSessionStatus(t *testing.T) {
+func TestTurnConstraints(t *testing.T) {
 	t.Parallel()
-	database := storetest.Empty(t)
-	if err := store.MigrateTo(ctx, database, 27); err != nil {
+	st := open(t)
+	session := st.session()
+	running := st.running(session)
+	queued := st.queue(session)
+	conn, err := pgx.Connect(ctx, st.database)
+	if err != nil {
 		t.Fatal(err)
 	}
-	storetest.Exec(t, database, `
-		with p as (insert into providers(id,name,url) values (gen_random_uuid(),'models','https://example.org') returning id),
-		a as (insert into agents(id,name,harness,provider_id,model)
-		      select gen_random_uuid(),'agent','opencode',id,'model' from p returning id),
-		s as (insert into sessions(id,agent_id) select gen_random_uuid(), id from a returning id)
-		insert into turns(id,session_id,seq,state,waiting_since)
-		select gen_random_uuid(),s.id,n,case n when 1 then 'running' else 'queued' end,case when n=1 then now() end
-		from s,generate_series(1,2) n`)
-	if err := store.Migrate(ctx, database); err != nil {
-		t.Fatal(err)
+	defer conn.Close(ctx)
+	reject := func(id uuid.UUID, change, constraint string) {
+		t.Helper()
+		_, err := conn.Exec(ctx, "update turns set "+change+" where id = $1", id)
+		var failure *pgconn.PgError
+		if !errors.As(err, &failure) || failure.ConstraintName != constraint {
+			t.Errorf("%s: %v, want rejection by %s", change, err, constraint)
+		}
 	}
+	reject(queued.ID, "state='unknown'", "turns_state")
+	reject(queued.ID, "state='completed'", "turns_state")
+	reject(queued.ID, "ended_at=now()", "turns_state")
+	reject(queued.ID, "state='dispatching'", "turns_dispatched_per_session")
+	reject(running.ID, "execution_id=null", "turns_execution")
+	reject(running.ID, "last_output_seq=recorded_seq+1", "turns_output_position")
+	reject(running.ID, "recorded_seq=1, record_digest=null", "turns_record_digest")
+	reject(running.ID, "replay_through=-1", "turns_replay_range")
+	reject(running.ID, "replay_finished=true", "turns_replay_terminal")
+	reject(running.ID, "stop_control_seq=1", "turns_control")
+}
+
+// A newer queued turn can become visible again when an older wait closes.
+func TestSessionStatusTriggers(t *testing.T) {
+	t.Parallel()
+	st := open(t)
+	session := st.session()
+	running := st.running(session)
+	storetest.Exec(t, st.database, "update turns set waiting_since=now() where id=$1", running.ID)
+	queued := st.queue(session)
 	check := func(want ...string) {
 		t.Helper()
-		if got := rows(t, database, "select status from session_status"); !slices.Equal(got, want) {
+		if got := rows(t, st.database, "select status from session_status"); !slices.Equal(got, want) {
 			t.Fatalf("session status = %v, want %v", got, want)
 		}
 	}
 	check("waiting")
-	storetest.Exec(t, database, "update turns set waiting_since=null where seq=1")
+	storetest.Exec(t, st.database, "update turns set waiting_since=null where id=$1", running.ID)
 	check("queued")
-	storetest.Exec(t, database, "update turns set state='completed', ended_at=now() where seq=1")
+	storetest.Exec(t, st.database, "update turns set state='completed', ended_at=now() where id=$1", running.ID)
 	check("queued")
-	storetest.Exec(t, database, "update turns set state='failed', ended_at=now() where seq=2")
+	storetest.Exec(t, st.database, "update turns set state='failed', ended_at=now() where id=$1", queued.ID)
 	check("failed")
-	storetest.Exec(t, database, "update sessions set ended_at=now()")
+	storetest.Exec(t, st.database, "update sessions set ended_at=now()")
 	check()
 }

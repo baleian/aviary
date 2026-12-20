@@ -9,9 +9,11 @@ import type {
   Item,
   Plan as PlanItem,
   SurfaceItem,
+  SurfaceRequest,
   Turn,
   Unsupported,
 } from "../../../client/api.ts";
+import { blocked, unanswered } from "../../../client/turn.ts";
 import { useApi } from "../../../shell/queries.ts";
 import { useCopy } from "../../../ui/copy.ts";
 import { Dot } from "../../../ui/Dot.tsx";
@@ -75,7 +77,7 @@ export const TurnView = memo(function TurnView({
   ) => Promise<boolean>;
   onReply?: (
     turn: string,
-    surface: string,
+    surface: SurfaceRequest,
     text: string,
     data?: Record<string, unknown>,
   ) => Promise<void>;
@@ -95,16 +97,12 @@ export const TurnView = memo(function TurnView({
     [api, parts, turn.id],
   );
   const ended = turn.state !== "queued" && turn.state !== "running";
-  const said = blocks(turn.items ?? []);
+  const accepts = !!turn.waiting && !ended && !blocked(turn);
+  const said = blocks(turn.items ?? [], accepts);
   const waiting = new Map<string, NonNullable<Approval["tool_call"]>>();
-  if (turn.waiting && !ended) {
+  if (accepts) {
     for (const item of turn.items ?? []) {
-      if (
-        item.type === "approval" &&
-        !item.outcome &&
-        !item.answered_by &&
-        item.tool_call
-      )
+      if (unanswered(item) && item.tool_call)
         waiting.set(item.tool_call.id, item.tool_call);
     }
   }
@@ -147,7 +145,11 @@ export const TurnView = memo(function TurnView({
       <SurfaceCard
         key={`surface:${block.item.id}`}
         item={block.item}
-        waits={turn.surfaces?.includes(block.item.id) ?? false}
+        target={
+          accepts
+            ? turn.surface_requests?.find((q) => q.id === block.item.id)
+            : undefined
+        }
         over={ended}
         agent={agent}
         left={left?.get(block.item.id)}
@@ -157,7 +159,7 @@ export const TurnView = memo(function TurnView({
               .length,
             // While the turn goes on, the requests that wait for a person
             // show; once it has ended, all of it.
-            shown: blocks(block.trail, false)
+            shown: blocks(block.trail, accepts, false)
               .filter(
                 (inner) =>
                   ended ||
@@ -191,7 +193,7 @@ export const TurnView = memo(function TurnView({
       </p>
     ) : (
       <Ask
-        key={index}
+        key={`approval:${turn.id}:${block.id}`}
         request={block}
         onAnswer={onAnswer && ((option) => onAnswer(turn.id, block.id, option))}
       />
@@ -278,21 +280,33 @@ function Outcome({
   return (
     <>
       {turn.incomplete && (
-        <p className={styles.state}>The record of this turn was lost.</p>
+        <p className={styles.state}>The saved history is incomplete.</p>
       )}
-      {turn.state === "running" && !(turn.waiting && answers) && (
+      {turn.execution && (
         <p className={styles.state}>
-          <Dot state={turn.waiting ? "waiting" : "running"} />
-          {turn.waiting ? "Waits for an answer" : "Working"}
+          {executionNotice[turn.execution]}
+          {turn.state !== "failed" &&
+            turn.failure &&
+            " " + (turn.failure.message || turn.failure.reason)}
         </p>
       )}
+      {turn.state === "running" &&
+        !blocked(turn) &&
+        !(turn.waiting && answers) && (
+          <p className={styles.state}>
+            <Dot state={turn.waiting ? "waiting" : "running"} />
+            {turn.waiting ? "Waits for an answer" : "Working"}
+          </p>
+        )}
       {turn.state === "failed" && (
         <p className={`${styles.state} ${styles.failed}`}>
           <Dot state="failed" />
           <span>
             {turn.failure?.message ?? turn.failure?.reason ?? "Failed"}
           </span>
-          {onAgain && <Again onAgain={() => onAgain(turn)} />}
+          {turn.execution !== "unknown" && onAgain && (
+            <Again onAgain={() => onAgain(turn)} />
+          )}
         </p>
       )}
       {turn.state === "cancelled" && (
@@ -301,7 +315,9 @@ function Outcome({
       {turn.state === "expired" && (
         <p className={styles.state}>
           Waited in the queue for too long
-          {onAgain && <Again onAgain={() => onAgain(turn)} />}
+          {turn.execution !== "unknown" && onAgain && (
+            <Again onAgain={() => onAgain(turn)} />
+          )}
         </p>
       )}
       {/* The sandbox went back to where the turn asked a person. */}
@@ -358,6 +374,15 @@ function Acts({ answer, onFork }: { answer?: string; onFork?: () => void }) {
 
 // Sends the message of a turn again, and says why if the server did not
 // take it.
+const executionNotice = {
+  not_granted: "The request ended before execution.",
+  granted: "The request ended after execution was authorized.",
+  unknown:
+    "Outcome unknown. Check whether external actions took effect before sending another request.",
+  stopping: "Waiting for confirmation that execution stopped.",
+  quarantined: "Session quarantined. Execution may still be running.",
+};
+
 function Again({ onAgain }: { onAgain: () => Promise<void> }) {
   const [sending, setSending] = useState(false);
   const [refused, setRefused] = useState<string>();
@@ -432,7 +457,7 @@ type Said =
   | Approval
   | Unsupported;
 
-function blocks(items: Item[], fold = true): Said[] {
+function blocks(items: Item[], accepts: boolean, fold = true): Said[] {
   const { shown, trails } = fold
     ? trailsOf(items)
     : { shown: items, trails: new Map<string, Item[]>() };
@@ -450,7 +475,7 @@ function blocks(items: Item[], fold = true): Said[] {
       }
     } else if (item.type === "plan" || item.type === "mcp_unsupported") {
       all.push(item);
-    } else if (item.type === "approval" && !item.outcome && !item.answered_by) {
+    } else if (accepts && unanswered(item)) {
       all.push(item);
     } else if (Array.isArray(last)) {
       last.push(item);

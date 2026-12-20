@@ -161,7 +161,7 @@ func TestAQuietCommandIsClosed(t *testing.T) {
 		t.Fatal(err)
 	}
 	sandbox := ran.Sandbox
-	eventually(t, "the sandbox sleeps", func() bool { return s.service.State(sandbox) == "Asleep" })
+	s.waitForSleep(session, sandbox)
 
 	cat, err := s.opened(session, "command=cat&stdin=true")
 	if err != nil {
@@ -174,7 +174,7 @@ func TestAQuietCommandIsClosed(t *testing.T) {
 	if got.closed.Code != websocket.StatusNormalClosure || got.closed.Reason != "no input or output for 500ms" {
 		t.Errorf("a quiet command closed with %+v", got.closed)
 	}
-	eventually(t, "the sandbox sleeps again", func() bool { return s.service.State(sandbox) == "Asleep" })
+	s.waitForSleep(session, sandbox)
 }
 
 // A command is refused without the protocol, and in a session that has ended.

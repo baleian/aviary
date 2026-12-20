@@ -94,23 +94,22 @@ func (s sandboxes) Collect(collected chan<- prometheus.Metric) {
 	}
 }
 
-// The states of an unfinished turn that the metrics tell apart. A turn that
-// has left the queue is starting until its harness is ready for the message.
-// From then on it is running, or awaiting approval while it waits for a
-// person's answer.
 const (
 	turnQueued           = "queued"
 	turnStarting         = "starting"
 	turnRunning          = "running"
 	turnAwaitingApproval = "awaiting_approval"
+	turnQuarantined      = "quarantined"
 )
 
-var turnStates = []string{turnQueued, turnStarting, turnRunning, turnAwaitingApproval}
+var turnStates = []string{turnQueued, turnStarting, turnRunning, turnAwaitingApproval, turnQuarantined}
 
 func stateOf(turn store.UnfinishedTurn) string {
 	switch {
 	case turn.State == store.TurnQueued:
 		return turnQueued
+	case turn.Quarantined:
+		return turnQuarantined
 	case turn.Waiting:
 		return turnAwaitingApproval
 	case turn.Started:

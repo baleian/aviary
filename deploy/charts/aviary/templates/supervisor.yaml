@@ -1,7 +1,7 @@
 {{- $harnesses := include "aviary.harnesses" . }}
-# The Supervisors' identity at Agent Substrate, and in the cluster, where it
-# may only read the Space resources of the release's namespace and report
-# their status.
+# The Supervisors use this identity with Substrate and Kubernetes.
+# In the release namespace they can read Spaces, report their status
+# and get Secrets by name.
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -55,6 +55,10 @@ metadata:
     {{- include "aviary.labels" (list $ "supervisor") | nindent 4 }}
 spec:
   replicas: {{ .Values.supervisor.replicas }}
+  strategy:
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
   selector:
     matchLabels:
       {{- include "aviary.labels" (list $ "supervisor") | nindent 6 }}
@@ -68,6 +72,17 @@ spec:
       {{- end }}
     spec:
       serviceAccountName: aviary-supervisor
+      {{- if gt (int .Values.supervisor.replicas) 1 }}
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          # Spread each rollout independently of the pods it replaces.
+          matchLabelKeys: [pod-template-hash]
+          labelSelector:
+            matchLabels:
+              {{- include "aviary.labels" (list $ "supervisor") | nindent 14 }}
+      {{- end }}
       # The token for the cluster's API, to read the Space resources.
       automountServiceAccountToken: true
       securityContext:
@@ -188,10 +203,18 @@ spec:
               containerPort: 50051
             - name: metrics
               containerPort: 9092
-          readinessProbe:
+          startupProbe:
             httpGet:
               path: /healthz
               port: http
+            periodSeconds: 2
+            failureThreshold: 150
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: http
+            periodSeconds: 2
+            failureThreshold: 1
           livenessProbe:
             httpGet:
               path: /healthz
@@ -262,6 +285,20 @@ spec:
           secret:
             secretName: {{ .Values.encryption.secret }}
         {{- end }}
+{{- if gt (int .Values.supervisor.replicas) 1 }}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: aviary-supervisor
+  labels:
+    {{- include "aviary.labels" (list $ "supervisor") | nindent 4 }}
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels:
+      {{- include "aviary.labels" (list $ "supervisor") | nindent 6 }}
+{{- end }}
 ---
 apiVersion: v1
 kind: Service
@@ -283,10 +320,9 @@ spec:
       port: 50051
       targetPort: gateway
 ---
-# Only Substrate's egress gateway reaches the gateway port; the Supervisors
-# check its certificate as well. The API and metrics ports take any caller:
-# the API authenticates no one, so what reaches it is the installation's to
-# decide.
+# Only Substrate's egress gateway can reach the gateway port. The API
+# and metrics ports accept traffic from any source. Without auth.issuers,
+# anyone who can reach the API has administrator access.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:

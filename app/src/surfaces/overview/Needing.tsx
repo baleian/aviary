@@ -1,7 +1,8 @@
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import type { Approval, Session } from "../../client/api.ts";
+import type { Session } from "../../client/api.ts";
+import { unanswered } from "../../client/turn.ts";
 import { useTalk } from "../../shell/queries.ts";
 import { Icon } from "../../ui/Icon.tsx";
 import { Inbox } from "lucide-react";
@@ -79,10 +80,7 @@ function Waits({
   const talk = useTalk();
   const task = useQuery(requestQuery(talk, session));
   const turn = task.data;
-  const request = turn?.items?.find(
-    (item): item is Approval =>
-      item.type === "approval" && item.outcome === undefined,
-  );
+  const request = turn?.items?.find(unanswered);
   return (
     <li>
       <p>
@@ -110,6 +108,7 @@ function Waits({
       )}
       {turn && request && (
         <Ask
+          key={`${turn.id}:${request.id}`}
           request={request}
           onAnswer={(option) =>
             talk.answer(

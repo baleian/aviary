@@ -3,49 +3,45 @@ title: Capacity
 description: How many sessions run at once, how turns wait for room, and the limits that bound a turn.
 ---
 
+Size the worker pool for the sandboxes that need to be awake at the
+same time. Sleeping sandboxes take no room on a worker.
+
 ## Workers and sandboxes
 
-The workers hold the awake sandboxes. A worker takes as many sandboxes as fit
-in `workers.resources`, by each sandbox's CPU and memory limits:
-`sandbox.resources`, or a harness's own `harnesses.<name>.resources`.
-`workers.replicas` sets the number of workers, and so how many sessions run
-at once. Sleeping sessions take no room, so there can be many more sessions
-than that.
-
-If a worker goes away, its sandboxes sleep, and their sessions wake on
-another worker.
+A sandbox must fit on a single worker. To run more sessions at once,
+[add workers](../reference/configuration.md#workers) or adjust the
+[resource limits](../reference/configuration.md#harnesses-and-sandboxes)
+of the sandboxes.
 
 ## Turns
 
-A turn waits in the queue until the turns before it in its session have
-ended and a worker has room for its sandbox. Turns get room in the order
-they were sent. When no worker has room, the session that has been idle
-longest is put to sleep; a session whose turn waits for a person counts as
-idle.
+Each session runs one turn at a time. A turn waits for earlier turns in
+its session and for a worker with room. When workers are full, Aviary can
+put idle sandboxes to sleep to make room.
 
-The installation can bound:
-
-- how many turns wait in the queue: beyond that, new messages are refused,
-  and the client is told to retry later;
-- how long a turn may wait in the queue before it expires;
-- how long a turn may take to start, including waking its sandbox and
-  pulling the harness image;
-- how long a turn may run, not counting the time it waits for a person.
-
-[Limits](../reference/configuration.md#limits) in the Configuration
-reference has the name, default and constraints of each.
+Set [limits](../reference/configuration.md#limits) on queue length,
+queue time, startup time and run time.
 
 ## Idle sessions
 
-`sandbox.idleSeconds`, five minutes by default, is how long a session with
-no running turn stays awake. A shorter time frees room sooner; a longer one
-answers the next message sooner.
+A shorter [idle timeout](../reference/configuration.md#harnesses-and-sandboxes)
+frees room sooner. A longer one avoids waking the sandbox between messages.
 
 ## The Supervisors
 
-Any Supervisor serves any request and runs any turn, and a Supervisor that
-goes away leaves its turns to the others. Run two or more
-(`supervisor.replicas`) so that turns go on while one is replaced.
+Run [multiple Supervisors](../reference/configuration.md#supervisor) so
+another can take over if one stops. A turn can continue only if the
+runner still has the same execution and its history.
+
+With two or more replicas, the chart favors separate nodes and sets a
+disruption budget of one unavailable Supervisor. Leave room for one
+extra pod during rolling updates. The new pod must pass the
+[readiness check](../reference/api/overview.md) before an old one stops.
+
+Allow memory for the largest task a client reads. A single response can
+include the same text in history, artifacts and activity. On cgroup v2,
+the Supervisor sets Go's soft memory limit to two thirds of the container
+limit at startup unless `GOMEMLIMIT` is set.
 
 [Observability](./observability.md) shows how full the queue and the
 workers are.

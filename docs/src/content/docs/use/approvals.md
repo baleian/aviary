@@ -3,21 +3,20 @@ title: Approvals
 description: What happens when a harness asks a person for permission, and how to answer.
 ---
 
-The harness images run their harnesses without asking: an agent reads,
-writes and runs what it needs to in its sandbox. A harness can still ask a
-person for permission, such as before it carries out a plan.
+An agent can ask for permission before carrying out a plan. It can also
+read files, write them and run commands in its sandbox without asking.
 
 ## A turn that waits
 
-When the harness asks, the turn waits for an answer. Its task asks for input,
-with the request and its options, such as "Allow once" and "Reject". If the
-wait lasts longer than sessions stay idle, the sandbox goes to sleep, and the
-answer wakes it. Waiting does not count toward the turn's time limit.
+The sandbox can sleep while you decide. Your answer wakes it. Time spent
+waiting for you does not count against the turn's time limit.
 
 ## Answer
 
-`aviary chat` and the [terminal UI](./terminal-ui.md#talk-to-an-agent) show
-the request and its options. An A2A client answers with a message to the
-task: see [Approvals](../reference/api/a2a.md#approvals) in the A2A
-reference. The first answer stands, and cancelling the turn cancels the
-request.
+Choose an option such as "Allow once" or "Reject". If several requests
+are open, answer each separately. The first answer to each request stands.
+
+To handle approvals in your application, see
+[Approvals in the A2A reference](../reference/api/a2a.md#approvals).
+You can also answer in `aviary chat` or the
+[terminal UI](./terminal-ui.md#talk-to-an-agent).

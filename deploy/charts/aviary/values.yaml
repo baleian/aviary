@@ -109,8 +109,8 @@ stateMetrics:
     limits: {memory: 128Mi}
 
 # The harnesses that agents can use, by name. Substrate takes an image only by
-# its digest. resources, if set, replaces sandbox.resources for the
-# harness's sandboxes. Changes apply to new sessions. For example:
+# its digest. Each harness overrides only the fields of sandbox.resources
+# that it sets in resources. Changes apply to new sessions. For example:
 #   opencode:
 #     image: registry.example.com/aviary-harness-opencode@sha256:...
 #     resources:
@@ -124,10 +124,8 @@ runner:
   # harnesses. Changes apply to new sessions.
   image: ""
   # Milliseconds for which the runner gathers what an agent says or thinks
-  # before it reports it as one event. A model sends its text a token at a
-  # time, and every event is written to the event log and sent to each client
-  # that follows the turn. 0 reports each piece as it comes. Changes apply to
-  # the turns that start after them.
+  # before it reports it as one event. Larger batches reduce the number
+  # of live updates. 0 reports each piece as it comes.
   batchMilliseconds: 0
 
 # Each session runs in a sandbox of its own: a Substrate actor that runs the
@@ -141,11 +139,11 @@ sandbox:
   # sandbox leaves its worker, and a snapshot keeps its processes, their memory
   # and its files. The next turn wakes it on a worker with room. A turn that
   # has waited this long for a person's answer sleeps too, until the answer.
-  # With 0, a session sleeps only when another sandbox needs its room or its
-  # worker goes away.
+  # 0 disables idle sleep. Worker pressure, worker shutdown and surface
+  # waits can still put a sandbox to sleep.
   idleSeconds: 300
-  # Seconds after its last message after which a session ends, and its
-  # sandbox is deleted. 0 keeps a session until it is ended.
+  # Seconds of inactivity before a session ends and its sandbox is deleted.
+  # Opening a fork or receiving a message starts a new period. 0 disables expiration.
   retentionSeconds: 0
   # Seconds that the snapshot of an ended session's sandbox is kept after the
   # sandbox is deleted, in the object storage of snapshots. Until then the
@@ -193,8 +191,8 @@ limits:
   # worker. 0 means no limit.
   maxStartupSeconds: 120
   # Seconds a turn may run after it leaves the queue, not counting the time
-  # it waits for a person's answer. A turn that runs longer fails. Must be
-  # positive.
+  # it waits for a person's answer. Recovery and stop confirmation have
+  # separate deadlines. Must be positive.
   maxTurnSeconds: 1800
   # Bytes of a request that sends an agent a message, at most, with the bytes
   # of the files and pictures in it. The database keeps each message. Larger
@@ -236,11 +234,10 @@ database:
       # Empty: the cluster's default storage class.
       storageClass: ""
 
-# The event log, Valkey or Redis, which carries the events of running turns
-# between the Supervisors.
+# Valkey or Redis carries live output, notifications and turn leases.
 events:
-  # Seconds that the log keeps the events of a turn after the turn's record is
-  # in the database, for clients that follow the turn.
+  # Each turn or session stream expires this many seconds after its last
+  # new entry, even during a turn. Minimum 1. Reads do not extend it.
   retentionSeconds: 3600
   # An existing Valkey or Redis. Empty: the chart's Valkey below.
   external:
@@ -253,7 +250,8 @@ events:
   # policy admits only the Supervisors.
   valkey:
     image: valkey/valkey:9.1.3@sha256:3add1a336a920ea54770a001ab6feb3da5fceea96a40373a3a2cd469b815f0b7
-    resources: {}
+    resources:
+      requests: {memory: 256Mi}
 
 # The snapshots of sleeping sandboxes. The node where a snapshot is taken
 # keeps it and uploads it to the object storage, through its S3 API. A sandbox

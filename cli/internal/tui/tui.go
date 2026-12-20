@@ -6,12 +6,11 @@ package tui
 import (
 	"context"
 	"errors"
-	"iter"
 	"os"
 
 	tea "charm.land/bubbletea/v2"
-	"github.com/a2aproject/a2a-go/v2/a2a"
 
+	"aviary/cli/internal/chat"
 	"aviary/cli/internal/client"
 )
 
@@ -31,11 +30,7 @@ type Config struct {
 }
 
 // Remote is what the UI uses of an A2A client of an agent.
-type Remote interface {
-	SendStreamingMessage(ctx context.Context, request *a2a.SendMessageRequest) iter.Seq2[a2a.Event, error]
-	SubscribeToTask(ctx context.Context, request *a2a.SubscribeToTaskRequest) iter.Seq2[a2a.Event, error]
-	CancelTask(ctx context.Context, request *a2a.CancelTaskRequest) (*a2a.Task, error)
-}
+type Remote = chat.Remote
 
 // Run shows the UI until the person quits or ctx is done.
 func Run(ctx context.Context, config Config) error {

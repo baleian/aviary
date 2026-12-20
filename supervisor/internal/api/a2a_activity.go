@@ -8,8 +8,10 @@ import (
 	"github.com/a2aproject/a2a-go/v2/a2a"
 	"github.com/a2aproject/a2a-go/v2/a2asrv"
 
+	v1 "aviary/api/v1"
 	"aviary/supervisor/internal/events"
 	"aviary/supervisor/internal/store"
+	"aviary/supervisor/internal/turnrecord"
 )
 
 // The activity extension tells a caller that asks for it what Aviary records
@@ -32,7 +34,7 @@ func tellsActivity(ctx context.Context) bool {
 	return found && extensions.Requested(&activitySupport)
 }
 
-// turnRecord is the record of a turn: how it runs, and its items. Until the
+// turnRecord describes a turn apart from its output items. Until the
 // turn ends, Approvals holds its approval requests that wait for an answer,
 // and Surfaces the surfaces on which calls wait: the task's status asks for
 // the oldest of them.
@@ -44,6 +46,7 @@ type turnRecord struct {
 	// callers sign in.
 	Sender     *sender        `json:"sender,omitempty"`
 	State      string         `json:"state"`
+	Execution  string         `json:"execution,omitempty"`
 	CreatedAt  time.Time      `json:"created_at"`
 	StartedAt  *time.Time     `json:"started_at,omitempty"`
 	EndedAt    *time.Time     `json:"ended_at,omitempty"`
@@ -52,13 +55,11 @@ type turnRecord struct {
 	Usage      *store.Usage   `json:"usage,omitempty"`
 	// CancelledBy is the person or service that cancelled the turn, if it
 	// ended cancelled at someone's request.
-	CancelledBy *sender `json:"cancelled_by,omitempty"`
-	// Incomplete reports that the event log lost the turn's events before
-	// the store had its record, so that its items are missing.
-	Incomplete bool              `json:"incomplete,omitempty"`
-	Items      []json.RawMessage `json:"items,omitempty"`
-	Approvals  []json.RawMessage `json:"approvals,omitempty"`
-	Surfaces   []string          `json:"surfaces,omitempty"`
+	CancelledBy     *sender             `json:"cancelled_by,omitempty"`
+	Incomplete      bool                `json:"incomplete,omitempty"`
+	Approvals       []json.RawMessage   `json:"approvals,omitempty"`
+	Surfaces        []string            `json:"surfaces,omitempty"`
+	SurfaceRequests []v1.SurfaceRequest `json:"surface_requests,omitempty"`
 }
 
 // sender is a person whom the record of a turn names, as the sender or the
@@ -72,9 +73,9 @@ type sender struct {
 // recorded returns the metadata of a turn's task for a caller of the
 // activity extension: the turn's record, with its items if withItems, and
 // with the names of the people whom it names.
-func recorded(turn store.Turn, names named, items []json.RawMessage, record *events.Record, withItems bool) (map[string]any, error) {
+func recorded(turn store.Turn, names named, items []json.RawMessage, waiting []turnrecord.Request, withItems bool) (map[string]any, error) {
 	shown := turnRecord{
-		ID: turn.ID.String(), SessionID: turn.SessionID.String(), Seq: turn.Seq, State: turnShown(turn).State,
+		ID: turn.ID.String(), SessionID: turn.SessionID.String(), Seq: turn.Seq, State: turnShown(turn).State, Execution: executionOf(turn),
 		CreatedAt: turn.CreatedAt, StartedAt: turn.StartedAt, EndedAt: turn.EndedAt,
 		StopReason: turn.StopReason, Failure: turn.Failure, Usage: turn.Usage, Incomplete: turn.RecordIncomplete,
 	}
@@ -84,16 +85,12 @@ func recorded(turn store.Turn, names named, items []json.RawMessage, record *eve
 	if turn.State == store.TurnCancelled && !turn.CancelledBy.IsZero() {
 		shown.CancelledBy = &sender{Issuer: turn.CancelledBy.Issuer, Subject: turn.CancelledBy.Subject, Name: names.canceller}
 	}
-	if withItems {
-		shown.Items = items
-	}
-	if turn.EndedAt == nil {
-		for _, request := range waitingIn(record) {
-			if request.Surface != "" {
-				shown.Surfaces = append(shown.Surfaces, request.Surface)
-				continue
+	if canAnswer(turn) {
+		shown.Surfaces, shown.SurfaceRequests = surfaceWaits(waiting)
+		for _, request := range waiting {
+			if request.Surface == "" {
+				shown.Approvals = append(shown.Approvals, request.Question)
 			}
-			shown.Approvals = append(shown.Approvals, request.Request)
 		}
 	}
 	encoded, err := json.Marshal(shown)
@@ -104,6 +101,17 @@ func recorded(turn store.Turn, names named, items []json.RawMessage, record *eve
 	var plain map[string]any
 	if err := json.Unmarshal(encoded, &plain); err != nil {
 		return nil, err
+	}
+	// Items already have their wire representation. Decode them directly
+	// instead of building a second JSON document with all the bodies.
+	if withItems && len(items) != 0 {
+		output := make([]any, len(items))
+		for i, item := range items {
+			if err := json.Unmarshal(item, &output[i]); err != nil {
+				return nil, err
+			}
+		}
+		plain["items"] = output
 	}
 	return map[string]any{activityExtension: plain}, nil
 }
@@ -128,12 +136,10 @@ func telling(told a2a.Event, eventType, data string, begins bool) a2a.Event {
 	return told
 }
 
-// lastOf returns the last event of the ended turn, which is made of the
-// turn's record, as the event log has it unless it lost the event. canceller
-// is the name of who cancelled the turn, if anyone did.
+// Reconstruct the final event from the committed outcome, even after stream expiry.
 func lastOf(turn store.Turn, canceller string) (eventType, data string) {
 	eventType, fields := events.Last(turn, canceller)
-	// The fields are plain values.
+	fields.Execution = executionOf(turn)
 	encoded, _ := json.Marshal(fields)
 	return eventType, string(encoded)
 }

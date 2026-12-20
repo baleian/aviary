@@ -219,3 +219,22 @@ func TestSpaceEvents(t *testing.T) {
 		t.Errorf("the events of a missing space: %v", err)
 	}
 }
+
+func TestHistoryAcrossShortPages(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.RawQuery {
+		case "limit=3":
+			io.WriteString(w, `{"turns":[{"seq":4}]}`)
+		case "before=4&limit=2":
+			io.WriteString(w, `{"turns":[{"seq":3},{"seq":2}]}`)
+		default:
+			t.Errorf("unexpected query %q", r.URL.RawQuery)
+			http.Error(w, "unexpected query", http.StatusBadRequest)
+		}
+	}))
+	defer server.Close()
+	turns, err := New(server.URL, server.Client()).History(t.Context(), "s", 3)
+	if err != nil || len(turns) != 3 || turns[0].Seq != 4 || turns[1].Seq != 3 || turns[2].Seq != 2 {
+		t.Fatalf("history = %+v, %v", turns, err)
+	}
+}

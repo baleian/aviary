@@ -27,6 +27,9 @@ metadata:
     {{- include "aviary.labels" (list $ "valkey") | nindent 4 }}
 spec:
   replicas: 1
+  # Two independent event logs could grant the same turn lease.
+  strategy:
+    type: Recreate
   selector:
     matchLabels:
       {{- include "aviary.labels" (list $ "valkey") | nindent 6 }}

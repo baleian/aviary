@@ -25,7 +25,8 @@ use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 use tokio::time;
 
-use support::{Event, Following, Session, said};
+use support::{Event, Following, Session, reserve, said, status};
+use uuid::Uuid;
 
 /// How long a test waits for a container to start or for the next event of a
 /// turn.
@@ -226,7 +227,10 @@ impl Bench {
     /// sandbox wakes from a snapshot that kept only its files.
     async fn again(&self, sitting: Sitting) -> Sitting {
         docker(&["rm", "--force", &sitting.harness]).await;
-        self.sitting(sitting.home).await
+        let mut resumed = self.sitting(sitting.home).await;
+        resumed.session_id = sitting.session_id;
+        resumed.turns = sitting.turns;
+        resumed
     }
 
     /// Starts a session container on the `home` volume, run as a sandbox runs
@@ -274,6 +278,7 @@ impl Bench {
             harness,
             home,
             runner: Session::at(String::new()),
+            session_id: Uuid::new_v4(),
             turns: AtomicU32::new(0),
         };
         // The ways to the runner, one through each forwarder.
@@ -328,11 +333,9 @@ impl Bench {
 /// connection to a container that has just started can hang.
 async fn listens(runner: &Session) -> bool {
     let client = reqwest::Client::new();
-    let asking = client
-        .get(format!("{}/turns/none/events", runner.url))
-        .send();
+    let asking = client.get(format!("{}/healthz", runner.url)).send();
     let asked = time::timeout(Duration::from_secs(2), asking).await;
-    matches!(asked, Ok(Ok(answer)) if answer.status() == StatusCode::NOT_FOUND)
+    matches!(asked, Ok(Ok(answer)) if answer.status() == StatusCode::OK)
 }
 
 impl Drop for Bench {
@@ -375,6 +378,7 @@ struct Sitting {
     harness: String,
     home: String,
     runner: Session,
+    session_id: Uuid,
     turns: AtomicU32,
 }
 
@@ -395,7 +399,12 @@ impl Sitting {
 
     /// Starts the next turn of the session.
     async fn start(&self, message: Message<'_>) -> Turn<'_> {
-        let id = format!("t{}", self.turns.fetch_add(1, Ordering::Relaxed) + 1);
+        let owner = json!({
+            "session_id": self.session_id,
+            "turn_id": Uuid::new_v4(),
+            "turn_seq": self.turns.fetch_add(1, Ordering::Relaxed) + 1,
+            "control_seq": 1,
+        });
         let environment = json!({
             "AVIARY_LLM_BASE_URL": "http://model:8080/v1",
             "AVIARY_LLM_MODEL": if message.model.is_empty() { "mock" } else { message.model },
@@ -406,26 +415,25 @@ impl Sitting {
             "http_proxy": PROXY, "https_proxy": PROXY, "no_proxy": "localhost,127.0.0.1,::1,model",
             "NODE_USE_ENV_PROXY": "1",
         });
-        let started = self
-            .runner
-            .turn_with(
-                &id,
-                json!({
-                    "prompt": message.prompt.unwrap_or_else(|| json!([{"type": "text", "text": message.text}])),
-                    "instructions": message.instructions,
-                    "environment": environment,
-                    "mcp_servers": message.mcp_servers,
-                    "surfaces": message.surfaces,
-                    "action": message.action,
-                }),
-            )
-            .await;
-        assert_eq!(started, StatusCode::NO_CONTENT, "{}: {id}", self.image);
-        let following = self.runner.follow(&id, 0).await;
-        assert_eq!(following.status, StatusCode::OK, "{}: {id}", self.image);
+        let input = json!({
+            "prompt": message.prompt.unwrap_or_else(|| json!([{"type": "text", "text": message.text}])),
+            "instructions": message.instructions,
+            "environment": environment,
+            "mcp_servers": message.mcp_servers,
+            "surfaces": message.surfaces,
+            "action": message.action,
+        });
+        let execution = reserve(
+            &self.runner,
+            json!({"prepare":{"owner":owner, "input":input}}),
+        )
+        .await;
+        let started = status(&self.runner, json!({"activate":execution})).await;
+        assert_eq!(started["state"], "active", "{}", self.image);
+        let following = self.runner.replay(&execution, 0).await;
         Turn {
             sitting: self,
-            id,
+            execution,
             following,
             events: Vec::new(),
         }
@@ -503,7 +511,7 @@ impl Sitting {
 /// A running turn.
 struct Turn<'a> {
     sitting: &'a Sitting,
-    id: String,
+    execution: Value,
     following: Following,
     /// The events read so far.
     events: Vec<Event>,
@@ -549,8 +557,8 @@ impl Turn<'_> {
     }
 
     async fn cancel(&mut self) {
-        let told = self.sitting.runner.cancel(&self.id).await;
-        assert_eq!(told, StatusCode::NO_CONTENT);
+        let told = status(&self.sitting.runner, json!({"stop":self.execution})).await;
+        assert_eq!(told["state"], "stopping");
     }
 
     /// Waits for the turn to end.
@@ -1757,8 +1765,13 @@ async fn the_agent_waits_on_a_surface_for_an_answer() {
             "text": "Send it now", "action": {"name": "send_now", "context": {"body": "Hi Kim"}},
             "data": {"body": "Hi Kim"},
         });
-        let answered = session.runner.answer_surface(&turn.id, "1", answer).await;
-        assert_eq!(answered, StatusCode::NO_CONTENT, "{}", bench.image);
+        let answered = session
+            .runner
+            .control(json!({"answer_surface":{
+                "execution":turn.execution, "request":"1", "reply":answer,
+            }}))
+            .await;
+        assert_eq!(answered.status(), StatusCode::NO_CONTENT, "{}", bench.image);
         let ended = turn.end().await;
         ended.completed().says("Send it now").says("send_now");
         assert!(

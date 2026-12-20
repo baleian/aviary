@@ -3,13 +3,15 @@ title: Storage
 description: Where Aviary keeps its records, what is said in turns, the files of messages, and the snapshots of sleeping sessions.
 ---
 
+PostgreSQL keeps the session history. The event log carries live updates.
+Object storage holds snapshots and uploaded files.
+
 ## The database
 
-PostgreSQL keeps the agents, model providers, MCP servers, sessions and
-turns: each turn's message, how it ran, and, once it has ended, what the
-agent said and did in it. Substrate keeps its records in the same database,
-in a schema of its own. See
-[Installation](./installation.md#your-own-database).
+Aviary saves agents, model providers, MCP servers and sessions in
+PostgreSQL. It records messages, answers and output as each turn runs.
+Substrate uses [a separate schema](./installation.md#your-own-database)
+in the same database.
 
 Provider keys and header values are stored in plain text, or encrypted if
 they are given as secrets: see
@@ -19,18 +21,22 @@ stored. Restrict who can read the database and its backups.
 
 ## The event log
 
-Valkey or Redis carries the events of running turns: what the agent says
-and does, and requests for permission and their answers. Any Supervisor can
-append to a turn's events and stream them to clients. When a turn ends, its
-record goes to the database, and its events are deleted
-`events.retentionSeconds` later, an hour by default.
+All Supervisors share one event log. The chart runs a single Valkey in
+memory. Replacing it interrupts the log and clears its contents. For
+failover, use [an external Valkey or Redis](./installation.md#your-own-event-log-and-object-storage).
+Restrict access to the log. It carries live output and holds
+[encrypted user tokens](./sign-in.md#users-tokens) where enabled.
 
-An agent's text arrives a token at a time, and each piece is an event. To
-write fewer events, set `runner.batchMilliseconds`: the runner then reports
-the text that arrives within that time as one event.
+Size memory for active turns and recently ended turns. Each new entry extends the
+[retention period](../reference/configuration.md#event-log) of the whole
+stream. [Batching text](../reference/configuration.md#harnesses-and-sandboxes)
+reduces the number of entries. Keep spare capacity and disable key eviction.
+Eviction can drop turn leases, and a full log can reject writes.
 
-The event log needs no persistence and no replicas. If it loses its data,
-running turns take their events from their runners again.
+If the log loses data, clients may need to
+[reconnect](../reference/api/a2a.md#streams). Saved turns and accepted
+answers remain in PostgreSQL. If the runner also loses its history,
+recent output may be missing.
 
 ## Snapshots
 
@@ -69,3 +75,10 @@ memory and the files, stays in the object storage of snapshots for
 can be forked. Then it is deleted, and cannot be recovered. A deleted
 agent's sessions keep no snapshot. The session's record and its turns stay
 in the database, and the files of its messages in the object storage.
+
+When a client [deletes the record](../reference/api/sessions.md), the same
+database transaction removes the session, its turns and file records and
+queues their external resources for deletion. The Supervisor starts deleting
+the files, sandbox and snapshot after the commit. If storage is unavailable
+or the Supervisor stops, any Supervisor can finish the work. The client
+does not need to repeat the request.

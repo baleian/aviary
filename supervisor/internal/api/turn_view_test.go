@@ -1,0 +1,515 @@
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"strings"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/a2aproject/a2a-go/v2/a2a"
+	"github.com/google/uuid"
+
+	v1 "aviary/api/v1"
+	"aviary/supervisor/internal/events"
+	"aviary/supervisor/internal/events/eventstest"
+	"aviary/supervisor/internal/events/memory"
+	"aviary/supervisor/internal/events/resp"
+	"aviary/supervisor/internal/store"
+	"aviary/supervisor/internal/turnrecord"
+)
+
+type observedLog struct {
+	events.Log
+	beforeTail func()
+	tail       func()
+	reads      int
+}
+
+func (l *observedLog) Tail(ctx context.Context, id uuid.UUID) (string, error) {
+	if l.beforeTail != nil {
+		l.beforeTail()
+	}
+	last, err := l.Log.Tail(ctx, id)
+	if l.tail != nil {
+		l.tail()
+	}
+	return last, err
+}
+
+func (l *observedLog) Read(ctx context.Context, id uuid.UUID, after string, wait time.Duration) ([]events.Event, error) {
+	l.reads++
+	batch, err := l.Log.Read(ctx, id, after, wait)
+	if len(batch) > 2 {
+		batch = batch[:2]
+	}
+	return batch, err
+}
+
+func TestTurnReadCheckpointInFlight(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := t.Context()
+		log := memory.New()
+		h := api{events: events.New(log, time.Minute)}
+		id, writer := uuid.New(), uuid.New()
+		if ok, err := log.Follow(ctx, id, writer, time.Minute); err != nil || !ok {
+			t.Fatal(ok, err)
+		}
+		go func() {
+			for seq := uint64(1); seq <= 3; seq++ {
+				time.Sleep(10 * time.Millisecond)
+				out := events.Output{Seq: seq, Prev: seq - 1, Type: "tool.call", PrevSaved: true}
+				if err := h.events.Publish(ctx, id, writer, out); err != nil {
+					t.Error(err)
+					return
+				}
+			}
+		}()
+		start := time.Now()
+		var seen int
+		err := h.through(ctx, id, 0, 4, 50*time.Millisecond, func(events.Event) error {
+			seen++
+			return nil
+		})
+		if !errors.Is(err, events.ErrGap) || seen != 3 || time.Since(start) != 50*time.Millisecond {
+			t.Fatalf("read %d events in %s: %v", seen, time.Since(start), err)
+		}
+	})
+}
+
+func messageProgress(last uint64, startAt int64, text string) store.TurnProgress {
+	body := json.RawMessage(`"` + text + `"`)
+	if startAt == 0 {
+		body = json.RawMessage(`{"type":"message","text":"` + text + `"}`)
+	}
+	return store.TurnProgress{Through: last + 1, LastOutput: last, Digest: [32]byte{byte(last)}, Items: []turnrecord.Item{
+		{Seq: 1, StartAt: startAt, Item: body},
+	}}
+}
+
+func TestTurnReadBounded(t *testing.T) {
+	t.Run("memory", func(t *testing.T) { checkTurnRead(t, memory.New()) })
+	for _, scheme := range []string{"redis", "valkey"} {
+		t.Run(scheme, func(t *testing.T) {
+			log, err := resp.Open(eventstest.URL(t, scheme))
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(log.Close)
+			checkTurnRead(t, log)
+		})
+	}
+}
+
+func checkTurnRead(t *testing.T, backend events.Log) {
+	ctx, st, turn, cp := newRecordedTurn(t)
+	log := &observedLog{Log: backend}
+	h := a2aHandler{&api{store: st, events: events.New(log, time.Second)}}
+	writer := cp.WriterID
+	if ok, err := h.events.Follow(ctx, turn.ID, writer, time.Minute); err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+	prefix := strings.Repeat("A", 1024)
+	cp, err := st.SaveTurnCheckpoint(ctx, writer, cp, messageProgress(2, 0, prefix))
+	if err != nil {
+		t.Fatal(err)
+	}
+	add := func(prev, seq uint64, text string) {
+		t.Helper()
+		if err := h.events.Publish(ctx, turn.ID, writer, events.Output{Seq: seq, Prev: prev, PrevSaved: prev <= cp.LastOutputSeq, Type: "message.delta", Data: `{"text":"` + text + `"}`}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	add(2, 5, "B")
+	add(5, 7, "C")
+	add(7, 11, "D")
+	log.tail = func() { add(11, 13, "E") }
+	check := func(want string, position uint64) {
+		t.Helper()
+		task, view, err := h.snapshot(ctx, turn, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		shown := view.shown()
+		if view.output != position || shown.Incomplete || len(shown.Items) != 1 || len(task.Artifacts) != 1 || task.Artifacts[0].Parts[0].Text() != want {
+			t.Fatalf("got %#v, %#v at %d, want %q", shown, task, view.output, want)
+		}
+		var got struct{ Text string }
+		if json.Unmarshal(shown.Items[0], &got) != nil || got.Text != want {
+			t.Fatalf("session item %s, want %q", shown.Items[0], want)
+		}
+	}
+	check(prefix+"BCD", 11)
+	if log.reads != 2 {
+		t.Fatal(log.reads)
+	}
+	log.tail = nil
+	check(prefix+"BCDE", 13)
+	eventstest.WaitEmpty(t, log, turn.ID)
+	check(prefix, 2)
+	// A missed publication is a hole until the checkpoint catches up.
+	if err := h.events.Publish(ctx, turn.ID, writer, events.Output{Seq: 13, Prev: 11, PrevSaved: true, Type: "message.delta", Data: `{"text":"E"}`}); err != nil {
+		t.Fatal(err)
+	}
+	check(prefix, 2)
+	cp, err = st.SaveTurnCheckpoint(ctx, writer, cp, messageProgress(11, int64(len(prefix)), "BCD"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	check(prefix+"BCDE", 13)
+	log.tail = func() { t.Fatal("ended turn touched the stream") }
+	final := messageProgress(13, int64(len(prefix)+3), "E")
+	if _, err := st.FinishTurnRecord(ctx, writer, cp, &final, store.Outcome{StopReason: "end_turn"}); err != nil {
+		t.Fatal(err)
+	}
+	check(prefix+"BCDE", 13)
+}
+
+func TestTurnReadSubscription(t *testing.T) {
+	for _, missing := range []bool{false, true} {
+		t.Run(map[bool]string{false: "missed final notice", true: "missing suffix"}[missing], func(t *testing.T) {
+			ctx, st, turn, cp := newRecordedTurn(t)
+			ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+			defer cancel()
+			h := a2aHandler{&api{store: st, events: events.New(memory.New(), time.Minute), watching: newWatching()}}
+			writer := cp.WriterID
+			if ok, err := h.events.Follow(ctx, turn.ID, writer, time.Minute); err != nil || !ok {
+				t.Fatal(ok, err)
+			}
+			if err := h.events.Publish(ctx, turn.ID, writer, events.Output{Seq: 2, Type: "message.delta", Data: `{"text":"A"}`}); err != nil {
+				t.Fatal(err)
+			}
+			var got string
+			var last a2a.TaskState
+			var lost error
+			h.stream(ctx, turn, nil, nil, func(event a2a.Event, err error) bool {
+				if err != nil {
+					lost = err
+					return false
+				}
+				switch e := event.(type) {
+				case *a2a.Task:
+					got = e.Artifacts[0].Parts[0].Text()
+					final := messageProgress(5, 0, "AB")
+					if _, err := st.FinishTurnRecord(ctx, writer, cp, &final, store.Outcome{StopReason: "end_turn"}); err != nil {
+						t.Fatal(err)
+					}
+					if !missing {
+						if err := h.events.Publish(ctx, turn.ID, writer, events.Output{Seq: 5, Prev: 2, Type: "message.delta", Data: `{"text":"B"}`}); err != nil {
+							t.Fatal(err)
+						}
+					}
+					// No final stream entry. The database changes while the
+					// subscriber is still sending the first snapshot.
+					h.watching.note(store.Change{Kind: store.KindSession, ID: turn.SessionID})
+				case *a2a.TaskArtifactUpdateEvent:
+					if !e.Append {
+						t.Fatal("replaced prefix")
+					}
+					got += e.Artifact.Parts[0].Text()
+				case *a2a.TaskStatusUpdateEvent:
+					last = e.Status.State
+				}
+				return true
+			})
+			if missing {
+				if !errors.Is(lost, events.ErrGap) || last == a2a.TaskStateCompleted || got != "A" {
+					t.Fatal(got, last, lost)
+				}
+			} else if lost != nil || last != a2a.TaskStateCompleted || got != "AB" {
+				t.Fatal(got, last, lost)
+			}
+			task, _, err := h.snapshot(ctx, turn, nil)
+			if err != nil || task.Status.State != a2a.TaskStateCompleted || task.Artifacts[0].Parts[0].Text() != "AB" {
+				t.Fatal(task, err)
+			}
+			if len(h.watching.turns) != 0 {
+				t.Fatal("subscriber leaked")
+			}
+		})
+	}
+}
+
+func TestTurnReadStop(t *testing.T) {
+	ctx, st, turn, cp := newRecordedTurn(t)
+	h := a2aHandler{&api{store: st, events: events.New(memory.New(), time.Minute), watching: newWatching()}}
+	r := turnrecord.New()
+	delta, err := r.Add("approval.requested", `{"id":"1","options":[{"id":"once"}]}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	items, err := r.ChangedItems()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cp, _, err = st.SaveTurnRequest(ctx, cp.WriterID, cp, store.TurnProgress{Through: 1, LastOutput: 1, Items: items}, *delta.Request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := func(execution string, state a2a.TaskState) {
+		t.Helper()
+		task, view, err := h.snapshot(ctx, turn, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		shown := view.shown()
+		waiting := state == a2a.TaskStateInputRequired
+		if shown.Execution != execution || shown.Waiting != waiting || task.Status.State != state {
+			t.Fatal(shown, task.Status)
+		}
+		if waiting && !task.Status.Timestamp.Equal(view.turn.WaitingSince.Truncate(time.Millisecond)) {
+			t.Fatal(task.Status.Timestamp)
+		}
+		metadata, err := recorded(view.turn, named{}, view.items, waitingIn(view.record), true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		record := metadata[activityExtension].(map[string]any)
+		if (record["approvals"] != nil) != waiting || execution != "" && record["execution"] != execution {
+			t.Fatal(record)
+		}
+		latest, err := st.LastTurns(ctx, []uuid.UUID{turn.SessionID})
+		if err != nil || (latest[turn.SessionID].WaitingTurnID != nil) != waiting {
+			t.Fatal(latest, err)
+		}
+		list, err := st.Sessions(ctx, []uuid.UUID{agentOf(ctx).ID}, store.Listing{Statuses: []string{"waiting"}, Limit: 1})
+		if err != nil || (len(list) > 0) != waiting {
+			t.Fatal(list, err)
+		}
+	}
+	check("", a2a.TaskStateInputRequired)
+	if _, _, err := st.CreateTurn(ctx, uuid.New(), turn.SessionID, nil, store.Person{}, "", 0); err != nil {
+		t.Fatal(err)
+	}
+	check("", a2a.TaskStateInputRequired)
+	cp, err = st.RequestStop(ctx, cp, store.StopDecision{Failure: store.Failure{Reason: store.FailureRunner, Message: "lost contact"}, ControlSeq: 1, Deadline: time.Now().Add(time.Minute)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	check(v1.ExecutionStopping, a2a.TaskStateWorking)
+	if err := st.QuarantineTurn(ctx, cp); err != nil {
+		t.Fatal(err)
+	}
+	check(v1.ExecutionQuarantined, a2a.TaskStateWorking)
+	if current, err := h.until(ctx, turn, true); err != nil || !current.Quarantined {
+		t.Fatal(current, err)
+	}
+}
+
+func TestTurnReadOutcome(t *testing.T) {
+	now := time.Now()
+	for _, tc := range []struct {
+		state             string
+		granted, unknown  bool
+		execution, notice string
+	}{
+		{store.TurnFailed, false, false, v1.ExecutionNotGranted, "before execution"},
+		{store.TurnFailed, true, false, v1.ExecutionGranted, "execution was authorized"},
+		{store.TurnCancelled, true, true, v1.ExecutionUnknown, "Check whether external actions"},
+		{store.TurnFailed, true, true, v1.ExecutionUnknown, "Check whether external actions"},
+	} {
+		turn := store.Turn{ID: uuid.New(), State: tc.state, EndedAt: &now, Granted: tc.granted, OutcomeUnknown: tc.unknown, RecordIncomplete: true, Failure: &store.Failure{Reason: store.FailureRunner, Message: "disconnected"}}
+		task, err := taskOf(t.Context(), &turnView{turn: turn}, named{}, nil, true, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if shown := turnShown(turn); shown.Execution != tc.execution || !shown.Incomplete {
+			t.Fatal(shown)
+		}
+		if task.Status.Message == nil || !strings.Contains(task.Status.Message.Parts[0].Text(), tc.notice) {
+			t.Fatal(task.Status)
+		}
+		_, data := lastOf(turn, "")
+		var final v1.Turn
+		if json.Unmarshal([]byte(data), &final) != nil || final.Execution != tc.execution || !final.Incomplete {
+			t.Fatal(data)
+		}
+	}
+}
+
+func TestListTasksAnswerDuringRead(t *testing.T) {
+	ctx, st, turn, cp := newRecordedTurn(t)
+	r := turnrecord.New()
+	delta, err := r.Add("approval.requested", `{"id":"1","options":[{"id":"once"}]}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	items, err := r.ChangedItems()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := st.SaveTurnRequest(ctx, cp.WriterID, cp, store.TurnProgress{Through: 1, LastOutput: 1, Items: items}, *delta.Request); err != nil {
+		t.Fatal(err)
+	}
+
+	log := &observedLog{Log: memory.New()}
+	h := answerHandler(st, log)
+	log.tail = func() { t.Fatal("status-only read touched the output stream") }
+	req := &a2a.ListTasksRequest{ContextID: turn.SessionID.String(), Status: a2a.TaskStateInputRequired, HistoryLength: new(int)}
+	page, err := h.ListTasks(ctx, req)
+	if err != nil || page.TotalSize != 1 || len(page.Tasks) != 1 || page.Tasks[0].Status.Message == nil ||
+		page.Tasks[0].Status.State != req.Status || len(page.Tasks[0].History) != 0 {
+		t.Fatal(page, err)
+	}
+	log.tail = func() {
+		log.tail = nil
+		msg := a2a.NewMessageForTask(a2a.MessageRoleUser, page.Tasks[0], a2a.NewTextPart("once"))
+		if _, again, err := h.answer(ctx, msg); err != nil || again != nil {
+			t.Fatal(again, err)
+		}
+	}
+	req.HistoryLength = nil
+	if got, err := h.ListTasks(ctx, req); err != nil || got.TotalSize != 0 || len(got.Tasks) != 0 || got.NextPageToken != "" {
+		t.Fatalf("page after answer = %+v, %v", got, err)
+	}
+	req.Status = a2a.TaskStateWorking
+	if got, err := h.ListTasks(ctx, req); err != nil || got.TotalSize != 1 || len(got.Tasks) != 1 || got.Tasks[0].Status.State != req.Status {
+		t.Fatalf("working page = %+v, %v", got, err)
+	}
+}
+
+func TestListTasksFinishDuringRead(t *testing.T) {
+	ctx, st, turn, cp := newRecordedTurn(t)
+	log := &observedLog{Log: memory.New()}
+	h := answerHandler(st, log)
+	if held, err := h.events.Follow(ctx, turn.ID, cp.WriterID, time.Minute); err != nil || !held {
+		t.Fatal(held, err)
+	}
+	log.beforeTail = func() {
+		log.beforeTail = nil
+		progress := messageProgress(1, 0, "done")
+		ended, err := st.FinishTurnRecord(ctx, cp.WriterID, cp, &progress, store.Outcome{StopReason: "end_turn"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := h.events.PublishLast(ctx, ended, cp.WriterID, ended.LastOutputSeq, ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	req := &a2a.ListTasksRequest{ContextID: turn.SessionID.String(), Status: a2a.TaskStateWorking}
+	if got, err := h.ListTasks(ctx, req); err != nil || got.TotalSize != 0 || len(got.Tasks) != 0 || got.NextPageToken != "" {
+		t.Fatalf("working page after finish = %+v, %v", got, err)
+	}
+	req.Status = a2a.TaskStateCompleted
+	got, err := h.ListTasks(ctx, req)
+	if err != nil || got.TotalSize != 1 || len(got.Tasks) != 1 || got.Tasks[0].Status.State != req.Status ||
+		len(got.Tasks[0].History) != 1 || got.Tasks[0].History[0].Parts[0].Text() != "done" {
+		t.Fatalf("completed page = %+v, %v", got, err)
+	}
+}
+
+func TestTurnReadAnswerWhileStreaming(t *testing.T) {
+	ctx, st, turn, cp := newRecordedTurn(t)
+	h := answerHandler(st, memory.New())
+	task, view, err := h.snapshot(ctx, turn, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if held, err := h.events.Follow(ctx, turn.ID, cp.WriterID, time.Minute); err != nil || !held {
+		t.Fatal(held, err)
+	}
+	r := turnrecord.New()
+	push := func(seq uint64, kind, body string) {
+		t.Helper()
+		delta, err := r.Add(kind, body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		items, err := r.ChangedItems()
+		if err != nil {
+			t.Fatal(err)
+		}
+		progress := store.TurnProgress{Through: seq, LastOutput: seq, Items: items}
+		if delta.Request != nil {
+			cp, _, err = st.SaveTurnRequest(ctx, cp.WriterID, cp, progress, *delta.Request)
+		} else {
+			cp, err = st.SaveTurnCheckpoint(ctx, cp.WriterID, cp, progress)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.MarkSaved()
+		if err := h.events.Publish(ctx, turn.ID, cp.WriterID, events.Output{Seq: seq, Prev: seq - 1, Type: kind, Data: body}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	push(1, "approval.requested", `{"id":"1","options":[{"id":"once"}]}`)
+	push(2, "approval.requested", `{"id":"2","options":[{"id":"once"}]}`)
+	push(3, "message.delta", `{"text":"still working"}`)
+	var prompts []string
+	stream := taskStream{a2aHandler: h, turnView: view, task: task, activity: true, yield: func(event a2a.Event, err error) bool {
+		switch update := event.(type) {
+		case *a2a.TaskArtifactUpdateEvent:
+			msg := a2a.NewMessageForTask(a2a.MessageRoleUser, task, a2a.NewTextPart("once"))
+			if _, again, err := h.answer(ctx, msg); again != nil || err != nil {
+				t.Fatal(again, err)
+			}
+		case *a2a.TaskStatusUpdateEvent:
+			activity := update.Metadata[activityExtension].(map[string]any)
+			if update.Status.State == a2a.TaskStateInputRequired {
+				prompts = append(prompts, activity["data"].(map[string]any)["id"].(string))
+			} else if activity["waiting"] != false {
+				t.Fatal(activity)
+			}
+		}
+		return true
+	}}
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	if err := stream.follow(ctx, nil, 10*time.Millisecond); err != nil {
+		t.Fatal(err)
+	}
+	if len(prompts) != 1 || prompts[0] != "2" {
+		t.Fatal(prompts)
+	}
+}
+
+func TestTurnReadSilentEnd(t *testing.T) {
+	ctx, st, turn, cp := newRecordedTurn(t)
+	h := a2aHandler{&api{store: st, events: events.New(memory.New(), time.Hour)}}
+	task, view, err := h.snapshot(ctx, turn, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.FinishTurnRecord(ctx, cp.WriterID, cp, nil, store.Outcome{Unknown: true, Failure: store.Failure{Reason: store.FailureRunner}}); err != nil {
+		t.Fatal(err)
+	}
+	var last *a2a.TaskStatusUpdateEvent
+	stream := taskStream{a2aHandler: h, turnView: view, task: task, activity: true, yield: func(event a2a.Event, err error) bool {
+		last = event.(*a2a.TaskStatusUpdateEvent)
+		return true
+	}}
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	if err := stream.follow(ctx, nil, time.Millisecond); err != nil {
+		t.Fatal(err)
+	}
+	if last == nil || last.Status.State != a2a.TaskStateFailed || !strings.Contains(last.Status.Message.Parts[0].Text(), "Outcome unknown") {
+		t.Fatal(last)
+	}
+}
+
+func TestSessionSnapshotBound(t *testing.T) {
+	log := &observedLog{Log: memory.New()}
+	streams := events.New(log, time.Minute)
+	ctx, id := t.Context(), uuid.New()
+	publish := func(used uint64) {
+		if err := streams.TellContext(ctx, id, events.ContextTold{Used: used}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := uint64(1); i <= 9; i++ {
+		publish(i)
+	}
+	log.tail = func() { publish(10) }
+	after, held, err := streams.SessionSnapshot(ctx, id)
+	if err != nil || len(held) != 1 || held[events.SessionContext].Data != `{"used":9}` {
+		t.Fatal(held, err)
+	}
+	next, err := streams.ReadSession(ctx, id, after, 0)
+	if err != nil || len(next) != 1 || next[0].Data != `{"used":10}` {
+		t.Fatal(next, err)
+	}
+}

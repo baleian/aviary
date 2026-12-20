@@ -197,7 +197,7 @@ async fn called(runner: Arc<Runner>, call: UnixStream) {
                         Reply::Error("The turn has ended.".to_owned())
                     }),
                     _ = read.read_to_end(&mut rest) => {
-                        runner.unwait(&turn, Some(&request), "The call was cancelled.");
+                        runner.unwait(&turn, request);
                         return;
                     }
                 }

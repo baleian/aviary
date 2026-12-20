@@ -64,7 +64,7 @@ func (i *installation) recorded(turn a2a.TaskID) bool {
 	if err != nil {
 		i.t.Fatal(err)
 	}
-	return read.RecordedAt != nil
+	return read.EndedAt != nil
 }
 
 // naming returns a message in the context, or in a new one if contextID is

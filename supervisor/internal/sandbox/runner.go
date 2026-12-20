@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -42,11 +43,10 @@ func (r *Refusal) Is(target error) bool {
 	return target == ErrNotFound && r.Status == http.StatusNotFound
 }
 
-// ErrBusy is returned by Start when the runner is running another turn. The
-// runner then stops that turn.
-var ErrBusy = errors.New("runner is busy with another turn")
+// ErrInvalidEvent marks a gap, duplicate or malformed event on a runner stream.
+var ErrInvalidEvent = errors.New("invalid runner event")
 
-// ErrEventTooLarge is returned by Events for an event that is larger than an
+// ErrEventTooLarge is returned by Replay for an event that is larger than an
 // event may be. Reading the events again returns it again.
 var ErrEventTooLarge = errors.New("the runner sent an event larger than 8 MiB")
 
@@ -145,38 +145,6 @@ type Event struct {
 	Data json.RawMessage
 }
 
-// Start gives the turn to the runner. It is idempotent, and returns ErrBusy
-// if the runner is running another turn, which the runner then stops.
-func (r *Runner) Start(ctx context.Context, turn uuid.UUID, start Turn) error {
-	err := r.tell(ctx, http.MethodPut, "/turns/"+turn.String(), start)
-	var refusal *Refusal
-	if errors.As(err, &refusal) && refusal.Status == http.StatusConflict {
-		return fmt.Errorf("%w: %w", ErrBusy, err)
-	}
-	return err
-}
-
-// Cancel asks the runner to stop the turn. It returns ErrNotFound if the
-// runner does not have the turn.
-func (r *Runner) Cancel(ctx context.Context, turn uuid.UUID) error {
-	return r.tell(ctx, http.MethodPost, "/turns/"+turn.String()+"/cancel", nil)
-}
-
-// Answer sends the runner the option that a person chose for one of the
-// turn's approval requests. It returns ErrNotFound if the runner does not
-// have the turn.
-func (r *Runner) Answer(ctx context.Context, turn uuid.UUID, request, option string) error {
-	path := "/turns/" + turn.String() + "/approvals/" + url.PathEscape(request)
-	return r.tell(ctx, http.MethodPut, path, map[string]string{"option_id": option})
-}
-
-// AnswerSurface gives the call of show that waits on request a person's
-// answer on its surface, as the call returns it.
-func (r *Runner) AnswerSurface(ctx context.Context, turn uuid.UUID, request string, reply json.RawMessage) error {
-	path := "/turns/" + turn.String() + "/surfaces/" + url.PathEscape(request)
-	return r.tell(ctx, http.MethodPut, path, reply)
-}
-
 // ErrNoRoom is returned by PutFile when the sandbox has no room for the file.
 var ErrNoRoom = errors.New("the sandbox has no room for the file")
 
@@ -241,12 +209,7 @@ func (r *Runner) Exec(ctx context.Context, query url.Values) (*websocket.Conn, e
 	return conn, nil
 }
 
-// Events calls each for the events of the turn after the one numbered after,
-// in order, until the stream ends or breaks or each returns an error. The
-// runner ends the stream once the turn has ended. To resume, call Events
-// again with the number of the last event received. It returns ErrNotFound
-// if the runner does not have the turn.
-func (r *Runner) Events(ctx context.Context, turn uuid.UUID, after uint64, each func(Event) error) error {
+func (r *Runner) readEvents(ctx context.Context, after uint64, each func(Event) error, open func(context.Context) (*http.Response, error)) error {
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
 	// The runner sends keepalives on an idle stream, so silence means that
@@ -254,24 +217,11 @@ func (r *Runner) Events(ctx context.Context, turn uuid.UUID, after uint64, each 
 	silence := time.AfterFunc(r.quiet, func() { cancel(errSilent) })
 	defer silence.Stop()
 
-	path := "/turns/" + turn.String() + "/events"
-	request, err := r.request(ctx, http.MethodGet, path, nil)
+	answer, err := open(ctx)
 	if err != nil {
 		return err
 	}
-	request.Header.Set("Accept", "text/event-stream")
-	if after > 0 {
-		request.Header.Set("Last-Event-ID", strconv.FormatUint(after, 10))
-	}
-	answer, err := r.http.Do(request)
-	if err != nil {
-		return r.cut(ctx, err)
-	}
 	defer answer.Body.Close()
-	if answer.StatusCode != http.StatusOK {
-		return refused(answer, http.MethodGet+" "+path)
-	}
-
 	lines := bufio.NewScanner(answer.Body)
 	lines.Buffer(nil, eventLimit)
 	var event Event
@@ -286,9 +236,8 @@ func (r *Runner) Events(ctx context.Context, turn uuid.UUID, after uint64, each 
 			if whole.Name == "" {
 				continue
 			}
-			if whole.Seq != after+1 || !json.Valid(whole.Data) {
-				return fmt.Errorf("invalid event %q with ID %d for turn %s after event %d",
-					whole.Name, whole.Seq, turn, after)
+			if whole.Seq != after+1 || whole.Seq == 0 || whole.Seq > math.MaxInt64 || !json.Valid(whole.Data) {
+				return fmt.Errorf("%w after event %d", ErrInvalidEvent, after)
 			}
 			if err := each(whole); err != nil {
 				return err
@@ -304,6 +253,9 @@ func (r *Runner) Events(ctx context.Context, turn uuid.UUID, after uint64, each 
 		case "event":
 			event.Name = string(value)
 		case "data":
+			if len(event.Data)+len(value)+1 > eventLimit {
+				return ErrEventTooLarge
+			}
 			if event.Data != nil {
 				event.Data = append(event.Data, '\n')
 			}
@@ -330,46 +282,6 @@ func (r *Runner) cut(ctx context.Context, err error) error {
 		return fmt.Errorf("%w for %s", errSilent, r.quiet)
 	}
 	return fmt.Errorf("runner: %w", err)
-}
-
-// tell sends a request that the runner answers at once, and returns an error
-// unless the response is a success.
-func (r *Runner) tell(ctx context.Context, method, path string, body any) error {
-	ctx, cancel := context.WithTimeout(ctx, told)
-	defer cancel()
-	request, err := r.request(ctx, method, path, body)
-	if err != nil {
-		return err
-	}
-	answer, err := r.http.Do(request)
-	if err != nil {
-		return fmt.Errorf("runner: %w", err)
-	}
-	defer answer.Body.Close()
-	if answer.StatusCode < 200 || answer.StatusCode > 299 {
-		return refused(answer, method+" "+path)
-	}
-	return nil
-}
-
-func (r *Runner) request(ctx context.Context, method, path string, body any) (*http.Request, error) {
-	var sent io.Reader
-	if body != nil {
-		encoded, err := json.Marshal(body)
-		if err != nil {
-			return nil, err
-		}
-		sent = bytes.NewReader(encoded)
-	}
-	request, err := http.NewRequestWithContext(ctx, method, r.address+path, sent)
-	if err != nil {
-		return nil, err
-	}
-	r.name(request)
-	if body != nil {
-		request.Header.Set("Content-Type", "application/json")
-	}
-	return request, nil
 }
 
 // name names the runner's sandbox in the request, for the router.

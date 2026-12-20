@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -98,6 +99,10 @@ func New(st *store.Store, atespaces Atespaces, agents Agents, client dynamic.Int
 	return r
 }
 
+// HasSynced reports whether the initial list of Space declarations
+// is available for role and secret store lookups.
+func (r *Reconciler) HasSynced() bool { return r.informer.HasSynced() }
+
 // Watch calls changed with the name of each Space as it is declared,
 // changes or goes.
 func (r *Reconciler) Watch(changed func(name string)) {
@@ -129,12 +134,15 @@ func (r *Reconciler) enqueue(object any) {
 
 // Run follows the Spaces until ctx is done.
 func (r *Reconciler) Run(ctx context.Context) {
+	var workers sync.WaitGroup
+	defer workers.Wait()
+	// Wake a worker blocked in Get before waiting for it.
 	defer r.queue.ShutDown()
-	go r.informer.Run(ctx.Done())
+	workers.Go(func() { r.informer.RunWithContext(ctx) })
 	if !cache.WaitForCacheSync(ctx.Done(), r.informer.HasSynced) {
 		return
 	}
-	go r.work(ctx)
+	workers.Go(func() { r.work(ctx) })
 	ticker := time.NewTicker(r.every)
 	defer ticker.Stop()
 	for {
@@ -177,12 +185,12 @@ func (r *Reconciler) lookAgain(ctx context.Context) {
 }
 
 func (r *Reconciler) work(ctx context.Context) {
-	for {
+	for ctx.Err() == nil {
 		name, shutdown := r.queue.Get()
 		if shutdown {
 			return
 		}
-		if err := r.reconcile(ctx, name); err != nil {
+		if err := r.reconcile(ctx, name); err != nil && ctx.Err() == nil {
 			slog.WarnContext(ctx, "reconcile space", "space", name, "error", err)
 			r.queue.AddRateLimited(name)
 		} else {

@@ -49,15 +49,16 @@ type Service struct {
 }
 
 type made struct {
-	request sandbox.Request
-	uid     string
-	state   sandbox.State
-	message string
-	created time.Time
+	request    sandbox.Request
+	uid        string
+	version    int64
+	generation int32
+	state      sandbox.State
+	message    string
+	created    time.Time
 	// woken counts the resumes, and durable the durable suspensions.
 	woken, durable int
-	// operating is the number of resumes that find another operation in
-	// progress.
+	// operating counts operations that will find the sandbox busy.
 	operating int
 	runner    *runnertest.Runner
 	// from is the tag that the sandbox was created from, if any.
@@ -94,22 +95,32 @@ func New(t testing.TB) *Service {
 	return s
 }
 
-func (s *Service) Create(_ context.Context, request sandbox.Request) error {
+func (s *Service) Create(_ context.Context, request sandbox.Request) (string, error) {
+	return s.create(request, "")
+}
+
+func (s *Service) create(request sandbox.Request, tag string) (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if request.Atespace != "" && !s.atespaces[request.Atespace] {
-		return fmt.Errorf("create sandbox in atespace %s, which does not exist", request.Atespace)
+		return "", fmt.Errorf("create sandbox in atespace %s, which does not exist", request.Atespace)
+	}
+	if tag != "" && s.tags[tag] == "" {
+		return "", fmt.Errorf("tag %s does not exist", tag)
 	}
 	name := sandbox.ID(request.Atespace, request.Session)
-	// A sandbox that exists keeps its egress.
 	if s.sandboxes[name] != nil {
-		return nil
+		if tag != "" {
+			return "", sandbox.ErrActorExists
+		}
+		return "", nil
 	}
+	uid := uuid.NewString()
 	s.sandboxes[name] = &made{
-		request: request, uid: uuid.NewString(), state: sandbox.Asleep, created: time.Now(),
-		runner: s.Runners.Runner(name),
+		request: request, uid: uid, version: 1, state: sandbox.Asleep, created: time.Now(),
+		runner: s.Runners.Runner(name), from: tag,
 	}
-	return nil
+	return uid, nil
 }
 
 func (s *Service) SetEgress(_ context.Context, name string, egress sandbox.Egress) error {
@@ -125,23 +136,28 @@ func (s *Service) Sandbox(_ context.Context, name string) (sandbox.Sandbox, erro
 	}
 	// A starting sandbox becomes ready when it is read, unless slow is set.
 	if m.state == sandbox.Starting && !s.slow {
+		m.version++
 		m.state = sandbox.Running
 	}
 	return s.seen(name, m), nil
 }
 
-// Sandboxes returns the sandboxes in the installation's atespace and in the
-// given ones.
-func (s *Service) Sandboxes(_ context.Context, atespaces []string) ([]sandbox.Sandbox, error) {
+func (s *Service) WalkSandboxes(ctx context.Context, atespaces []string, visit func(sandbox.Sandbox)) error {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	all := []sandbox.Sandbox{}
+	var listed []sandbox.Sandbox
 	for name, m := range s.sandboxes {
 		if m.request.Atespace == "" || slices.Contains(atespaces, m.request.Atespace) {
-			all = append(all, s.seen(name, m))
+			listed = append(listed, s.seen(name, m))
 		}
 	}
-	return all, nil
+	s.mu.Unlock()
+	for _, made := range listed {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		visit(made)
+	}
+	return nil
 }
 
 // CreateAtespace creates the atespace of a space unless it exists.
@@ -174,39 +190,39 @@ func (s *Service) Atespace(atespace string) bool {
 }
 
 func (s *Service) seen(name string, m *made) sandbox.Sandbox {
-	return sandbox.Sandbox{Name: name, UID: m.uid, Session: m.request.Session.String(), State: m.state, Message: m.message, Created: m.created}
+	return sandbox.Sandbox{Name: name, UID: m.uid, Version: m.version, LastAssignedGeneration: m.generation, Session: m.request.Session.String(), SourceTag: m.from, State: m.state, Message: m.message, Created: m.created}
 }
 
 // Resume wakes the sandbox up. It runs at once unless slow is set, which
 // keeps it starting. A crashed sandbox is not woken up.
-func (s *Service) Resume(_ context.Context, name string) error {
+func (s *Service) Resume(_ context.Context, name string) (sandbox.Sandbox, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	m := s.sandboxes[name]
 	switch {
 	case m == nil:
-		return fmt.Errorf("sandbox %s: %w", name, sandbox.ErrNotFound)
+		return sandbox.Sandbox{}, fmt.Errorf("sandbox %s: %w", name, sandbox.ErrNotFound)
 	case m.state == sandbox.Crashed:
-		return fmt.Errorf("sandbox %s: %w", name, sandbox.ErrCrashed)
+		return sandbox.Sandbox{}, fmt.Errorf("sandbox %s: %w", name, sandbox.ErrCrashed)
 	case m.state != sandbox.Asleep:
-		return nil
+		return s.seen(name, m), nil
 	case m.operating > 0:
 		m.operating--
-		return fmt.Errorf("sandbox %s: %w", name, sandbox.ErrOperating)
+		return sandbox.Sandbox{}, fmt.Errorf("sandbox %s: %w", name, sandbox.ErrOperating)
 	case s.room > 0 && s.awake() >= s.room:
-		return fmt.Errorf("sandbox %s: %w", name, sandbox.ErrNoWorker)
+		return sandbox.Sandbox{}, fmt.Errorf("sandbox %s: %w", name, sandbox.ErrNoWorker)
 	}
+	m.version++
 	m.woken++
 	m.state = sandbox.Running
 	if s.slow {
 		m.state = sandbox.Starting
 	}
-	return nil
+	return s.seen(name, m), nil
 }
 
-// Operate makes the next attempts calls to Resume that would wake the sandbox,
-// and to Suspend, return sandbox.ErrOperating, as while another operation on
-// it is in progress.
+// Operate makes the next attempts to wake, suspend or delete the sandbox
+// return sandbox.ErrOperating.
 func (s *Service) Operate(name string, attempts int) {
 	s.change(name, func(m *made) { m.operating = attempts })
 }
@@ -233,38 +249,45 @@ func (s *Service) awake() int {
 
 // Suspend puts the sandbox to sleep, which cuts off the event streams of its
 // runner.
-func (s *Service) Suspend(_ context.Context, name string, durable bool) error {
-	busy := false
-	err := s.change(name, func(m *made) {
-		if m.operating > 0 {
-			m.operating--
-			busy = true
-			return
-		}
-		if durable {
-			m.durable++
-		}
-		s.sleep(name, m)
-	})
-	if busy {
-		return fmt.Errorf("sandbox %s: %w", name, sandbox.ErrOperating)
+func (s *Service) Suspend(_ context.Context, name string, durable bool) (sandbox.Sandbox, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	m := s.sandboxes[name]
+	if m == nil {
+		return sandbox.Sandbox{}, sandbox.ErrNotFound
 	}
-	return err
+	if m.operating > 0 {
+		m.operating--
+		return sandbox.Sandbox{}, sandbox.ErrOperating
+	}
+	if m.state == sandbox.Running {
+		m.generation++
+	}
+	if durable {
+		m.durable++
+	}
+	s.sleep(name, m)
+	return s.seen(name, m), nil
 }
 
-// Revert puts the sandbox to sleep at its last snapshot, which the fake takes
-// to have no turn: the sandbox wakes up with a runner that has none.
-func (s *Service) Revert(_ context.Context, name string) error {
-	return s.change(name, func(m *made) {
-		m.message = ""
-		s.sleep(name, m)
-		m.runner = s.Runners.Runner(name)
-	})
+// Revert puts the sandbox to sleep with a runner that has no turn.
+func (s *Service) Revert(_ context.Context, name string) (sandbox.Sandbox, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	m := s.sandboxes[name]
+	if m == nil {
+		return sandbox.Sandbox{}, sandbox.ErrNotFound
+	}
+	m.message = ""
+	s.sleep(name, m)
+	m.runner = s.Runners.Runner(name)
+	return s.seen(name, m), nil
 }
 
 // sleep cuts off the event streams of the sandbox's runner, which goes unless
 // the snapshots keep the processes.
 func (s *Service) sleep(name string, m *made) {
+	m.version++
 	m.state = sandbox.Asleep
 	m.runner.Gone()
 	if !s.keeps {
@@ -287,6 +310,10 @@ func (s *Service) Delete(_ context.Context, name, uid string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if m := s.sandboxes[name]; m != nil && (uid == "" || uid == m.uid) {
+		if m.operating > 0 && uid != "" {
+			m.operating--
+			return sandbox.ErrOperating
+		}
 		m.runner.Gone()
 		delete(s.sandboxes, name)
 		delete(s.draining, name)
@@ -315,17 +342,8 @@ func (s *Service) Tag(_ context.Context, name, tag string) (string, error) {
 
 // CreateFrom creates the request's session's sandbox from the tag, asleep,
 // with a runner that has no turn.
-func (s *Service) CreateFrom(ctx context.Context, request sandbox.Request, tag string) error {
-	s.mu.Lock()
-	_, found := s.tags[tag]
-	s.mu.Unlock()
-	if !found {
-		return fmt.Errorf("tag %s does not exist", tag)
-	}
-	if err := s.Create(ctx, request); err != nil {
-		return err
-	}
-	return s.change(sandbox.ID(request.Atespace, request.Session), func(m *made) { m.from = tag })
+func (s *Service) CreateFrom(_ context.Context, request sandbox.Request, tag string) (string, error) {
+	return s.create(request, tag)
 }
 
 // DeleteTag deletes the tag, if it exists.
@@ -355,16 +373,16 @@ func (s *Service) From(name string) string {
 }
 
 // Draining returns the sandboxes that Drain marked, while they run.
-func (s *Service) Draining(context.Context, []string) ([]string, error) {
+func (s *Service) Draining(context.Context, []string) ([]sandbox.Assignment, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	var names []string
+	var assignments []sandbox.Assignment
 	for name := range s.draining {
 		if m := s.sandboxes[name]; m != nil && m.state == sandbox.Running {
-			names = append(names, name)
+			assignments = append(assignments, sandbox.Assignment{Name: name, UID: m.uid})
 		}
 	}
-	return names, nil
+	return assignments, nil
 }
 
 // Runner returns a client of the sandbox's runner.
@@ -420,6 +438,7 @@ func (s *Service) Restart(name string) {
 // until it is reverted.
 func (s *Service) Crash(name, why string) {
 	_ = s.change(name, func(m *made) {
+		m.version++
 		m.state, m.message = sandbox.Crashed, why
 		m.runner.Gone()
 		m.runner = s.Runners.Runner(name)
@@ -450,7 +469,7 @@ func (s *Service) UID(name string) string {
 
 // Terminate leaves the sandbox being deleted: lost, and still listed.
 func (s *Service) Terminate(name string) {
-	_ = s.change(name, func(m *made) { m.state = sandbox.Lost })
+	_ = s.change(name, func(m *made) { m.version++; m.state = sandbox.Lost })
 }
 
 // Woken returns how often the sandbox was woken up.

@@ -15,7 +15,6 @@ import (
 	"time"
 
 	"github.com/a2aproject/a2a-go/v2/a2a"
-	"github.com/a2aproject/a2a-go/v2/a2aclient"
 	"github.com/a2aproject/a2a-go/v2/a2aext/structuredinput"
 	"github.com/a2aproject/a2a-go/v2/a2asrv"
 	"github.com/google/jsonschema-go/jsonschema"
@@ -140,8 +139,7 @@ func talking(t *testing.T, input string) (*Conversation, *script, *lockedBuffer,
 	agent := &script{cancelled: make(chan struct{})}
 	server := httptest.NewServer(a2asrv.NewRESTHandler(a2asrv.NewHandler(agent)))
 	t.Cleanup(server.Close)
-	served := []*a2a.AgentInterface{a2a.NewAgentInterface(server.URL, a2a.TransportProtocolHTTPJSON)}
-	remote, err := a2aclient.NewFromEndpoints(context.Background(), served, a2aclient.WithRESTTransport(server.Client()))
+	remote, err := NewAgent(t.Context(), server.URL, server.Client().Transport)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -326,5 +324,50 @@ func TestRecalling(t *testing.T) {
 		"> and you?\n· the turn has not ended\n"
 	if notes.String() != want {
 		t.Errorf("notes =\n%s\nwant\n%s", notes.String(), want)
+	}
+}
+
+type lostStream struct {
+	Remote
+	sends, gets, subscriptions int
+}
+
+func (s *lostStream) SendStreamingMessage(context.Context, *a2a.SendMessageRequest) iter.Seq2[a2a.Event, error] {
+	s.sends++
+	return func(yield func(a2a.Event, error) bool) {
+		task := &a2a.Task{ID: "t", ContextID: "s", Status: a2a.TaskStatus{State: a2a.TaskStateWorking}}
+		if yield(task, nil) && yield(a2a.NewArtifactEvent(task, a2a.NewTextPart("Hi")), nil) {
+			yield(nil, errors.New("stream lost"))
+		}
+	}
+}
+
+func (s *lostStream) GetTask(context.Context, *a2a.GetTaskRequest) (*a2a.Task, error) {
+	s.gets++
+	task := &a2a.Task{ID: "t", ContextID: "s", Status: a2a.TaskStatus{State: a2a.TaskStateWorking}}
+	text := "Hi"
+	if s.gets > 1 {
+		task.Status.State = a2a.TaskStateCanceled
+		task.Status.Message = a2a.NewMessageForTask(a2a.MessageRoleAgent, task, a2a.NewTextPart(v1.ExecutionNotice(v1.ExecutionUnknown)))
+		text += " there"
+	}
+	task.Artifacts = []*a2a.Artifact{a2a.NewArtifactEvent(task, a2a.NewTextPart(text)).Artifact}
+	return task, nil
+}
+
+func (s *lostStream) SubscribeToTask(context.Context, *a2a.SubscribeToTaskRequest) iter.Seq2[a2a.Event, error] {
+	s.subscriptions++
+	return func(yield func(a2a.Event, error) bool) { yield(nil, errors.New("task ended")) }
+}
+
+func TestRecoverConversation(t *testing.T) {
+	remote := &lostStream{}
+	out, notes := new(bytes.Buffer), new(bytes.Buffer)
+	c := Conversation{Remote: remote, Out: out, Notes: notes}
+	if err := c.Say(t.Context(), "hi"); err != nil {
+		t.Fatal(err)
+	}
+	if remote.sends != 1 || remote.gets != 2 || remote.subscriptions != 1 || out.String() != "Hi there\n" || !strings.Contains(notes.String(), "Outcome unknown") {
+		t.Fatal(remote, out, notes)
 	}
 }

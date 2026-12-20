@@ -4,6 +4,7 @@ import (
 	"context"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -19,19 +20,20 @@ type supervisor struct {
 	*store.Store
 	t        *testing.T
 	database string
+	writer   uuid.UUID
 }
 
 // open returns a Supervisor on a database of the test's own.
 func open(t *testing.T) supervisor {
 	t.Helper()
 	database := storetest.New(t)
-	return supervisor{Store: storetest.Open(t, database), t: t, database: database}
+	return supervisor{Store: storetest.Open(t, database), t: t, database: database, writer: uuid.New()}
 }
 
 // another returns one more Supervisor on the same database.
 func (s supervisor) another() supervisor {
 	s.t.Helper()
-	return supervisor{Store: storetest.Open(s.t, s.database), t: s.t, database: s.database}
+	return supervisor{Store: storetest.Open(s.t, s.database), t: s.t, database: s.database, writer: uuid.New()}
 }
 
 // supervisors returns count Supervisors on the same database.
@@ -101,21 +103,46 @@ func (s supervisor) queue(session uuid.UUID) store.Turn {
 func (s supervisor) dispatch() store.QueuedTurn {
 	s.t.Helper()
 	next, err := s.NextTurns(ctx, 1)
-	if err != nil || len(next) != 1 {
+	if err != nil || len(next) == 0 {
 		s.t.Fatalf("NextTurns = %+v: %v", next, err)
 	}
-	if dispatched, err := s.DispatchTurn(ctx, next[0].TurnID); err != nil || !dispatched {
-		s.t.Fatalf("DispatchTurn = %t, %v", dispatched, err)
+	if at, err := s.DispatchTurn(ctx, next[0].TurnID); err != nil || at.IsZero() {
+		s.t.Fatalf("DispatchTurn = %v, %v", at, err)
 	}
 	return next[0]
 }
 
-// running queues the session's next turn, the only queued one, and returns
-// it followed.
+func (s supervisor) grant(id uuid.UUID) store.Grant {
+	s.t.Helper()
+	turn, err := s.FollowTurn(ctx, id)
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	if turn.Sandbox == "" {
+		s.sandbox(turn.SessionID, "session-"+turn.SessionID.String(), store.SandboxAwake)
+		turn, err = s.FollowTurn(ctx, id)
+		if err != nil {
+			s.t.Fatal(err)
+		}
+	}
+	return store.Grant{SessionID: turn.SessionID, Sandbox: turn.Sandbox, SandboxUID: turn.SandboxUID, ExecutionID: uuid.New()}
+}
+
+// authorize claims the dispatched turn and commits the decision to start it.
+func (s supervisor) authorize(id uuid.UUID) {
+	s.t.Helper()
+	from := s.claim(id, s.writer)
+	if _, err := s.GrantTurn(ctx, s.writer, from, s.grant(id), time.Minute); err != nil {
+		s.t.Fatal(err)
+	}
+}
+
 func (s supervisor) running(session uuid.UUID) store.FollowedTurn {
 	s.t.Helper()
 	s.queue(session)
-	followed, err := s.FollowTurn(ctx, s.dispatch().TurnID)
+	id := s.dispatch().TurnID
+	s.authorize(id)
+	followed, err := s.FollowTurn(ctx, id)
 	if err != nil {
 		s.t.Fatal(err)
 	}
@@ -132,22 +159,19 @@ func (s supervisor) turn(id uuid.UUID) store.Turn {
 }
 
 // end ends the turn, which has not ended.
-func (s supervisor) end(id uuid.UUID, succeeded bool, failure store.Failure) store.Turn {
+func (s supervisor) end(id uuid.UUID, outcome store.Outcome) store.Turn {
 	s.t.Helper()
-	turn, changed, err := s.EndTurn(ctx, id, succeeded, failure)
-	if err != nil || !changed {
-		s.t.Fatalf("EndTurn = %t, %v", changed, err)
-	}
-	return turn
+	return s.finishRecord(id, s.writer, outcome)
 }
 
 // sandbox gives the session a sandbox in the state.
 func (s supervisor) sandbox(session uuid.UUID, name, state string) {
 	s.t.Helper()
-	if set, err := s.SetSandbox(ctx, session, "", name); err != nil || !set {
+	uid := uuid.NewString()
+	if set, err := s.SetSandbox(ctx, session, name, uid); err != nil || !set {
 		s.t.Fatalf("SetSandbox = %t, %v", set, err)
 	}
-	if err := s.SetSandboxState(ctx, session, name, state); err != nil {
+	if err := s.SetSandboxState(ctx, session, uid, 1, state); err != nil {
 		s.t.Fatal(err)
 	}
 }

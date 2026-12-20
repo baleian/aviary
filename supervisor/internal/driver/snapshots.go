@@ -20,29 +20,51 @@ func (d *Driver) keep(ctx context.Context, session store.Session) error {
 	if err != nil || agent.DeletedAt != nil {
 		return err
 	}
-	seen, err := d.sandboxes.Sandbox(ctx, session.Sandbox)
-	switch {
-	case errors.Is(err, sandbox.ErrNotFound), err == nil && seen.State == sandbox.Lost:
+	tag, err := d.tagSandbox(ctx, session, sandbox.Name(session.ID))
+	if errors.Is(err, sandbox.ErrNotFound) {
 		return nil
-	case err != nil:
-		return err
-	case seen.State == sandbox.Crashed:
-		err = d.patiently(ctx, func() error { return d.sandboxes.Revert(ctx, session.Sandbox) })
-	default:
-		err = d.patiently(ctx, func() error { return d.sandboxes.Suspend(ctx, session.Sandbox, true) })
 	}
-	if err != nil {
-		return err
-	}
-	var tag string
-	err = d.patiently(ctx, func() (err error) {
-		tag, err = d.sandboxes.Tag(ctx, session.Sandbox, sandbox.Name(session.ID))
-		return err
-	})
 	if err != nil {
 		return err
 	}
 	return d.store.KeepSnapshot(ctx, session.ID, tag, d.config.SnapshotRetention)
+}
+
+// Fork and retention both need a durable suspension of this actor. Only
+// an ended session may fall back to its last snapshot after a crash.
+func (d *Driver) tagSandbox(ctx context.Context, session store.Session, name string) (string, error) {
+	err := d.patiently(ctx, func() error {
+		seen, err := d.lookupActor(ctx, session.Sandbox, session.SandboxUID)
+		if err != nil {
+			return err
+		}
+		switch seen.State {
+		case sandbox.Lost:
+			return sandbox.ErrNotFound
+		case sandbox.Crashed:
+			if session.EndedAt == nil {
+				return sandbox.ErrCrashed
+			}
+			return d.halt(ctx, session.ID, session.Sandbox, session.SandboxUID)
+		}
+		asleep, err := d.sandboxes.Suspend(ctx, session.Sandbox, true)
+		if err != nil {
+			return err
+		}
+		return d.recordSandbox(ctx, session.ID, session.SandboxUID, asleep)
+	})
+	if err != nil {
+		return "", err
+	}
+	var tag string
+	err = d.patiently(ctx, func() (err error) {
+		if _, err := d.lookupActor(ctx, session.Sandbox, session.SandboxUID); err != nil {
+			return err
+		}
+		tag, err = d.sandboxes.Tag(ctx, session.Sandbox, name)
+		return err
+	})
+	return tag, err
 }
 
 // drop deletes the snapshots of ended sessions that are no longer kept.

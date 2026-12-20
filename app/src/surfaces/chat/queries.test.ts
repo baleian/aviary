@@ -7,6 +7,7 @@ import {
   keepSession,
   refreshFilters,
   sessionsQuery,
+  turnsQuery,
 } from "./queries.ts";
 
 const me: Me = { kind: "person", issuer: "idp", subject: "ada", admin: false };
@@ -241,4 +242,20 @@ test("keys searches by normalized criteria and lets the server decide membership
   expect(client.getQueryState(requests)?.isInvalidated).toBe(false);
   refreshFilters(client, "platform", new Map([["e", session("e", 50)]]));
   expect(client.getQueryState(requests)?.isInvalidated).toBe(true);
+});
+
+test("follows short turn pages through the first turn", async () => {
+  const seen: (number | undefined)[] = [];
+  const api = {
+    turns: async (_: string, before?: number) => {
+      seen.push(before);
+      return [{ seq: (before ?? 4) - 1 }];
+    },
+  } as Api;
+  const data = await new QueryClient().fetchInfiniteQuery({
+    ...turnsQuery(api, "s"),
+    pages: 5,
+  });
+  expect(seen).toEqual([undefined, 3, 2]);
+  expect(data.pages.flat().map((turn) => turn.seq)).toEqual([3, 2, 1]);
 });

@@ -39,7 +39,11 @@ export function App({
       (session) =>
         Promise.all(
           [["turns", session], ["session", session], ["sessions"]].map(
-            (queryKey) => queryClient.invalidateQueries({ queryKey }),
+            (queryKey) =>
+              queryClient.invalidateQueries(
+                { queryKey },
+                { throwOnError: queryKey[0] === "turns" },
+              ),
           ),
         ),
       // The session takes the title that the harness gives the

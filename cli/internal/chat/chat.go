@@ -33,6 +33,8 @@ const noteWidth = 100
 
 // Remote is what a conversation uses of an A2A client.
 type Remote interface {
+	GetTask(ctx context.Context, request *a2a.GetTaskRequest) (*a2a.Task, error)
+	SubscribeToTask(ctx context.Context, request *a2a.SubscribeToTaskRequest) iter.Seq2[a2a.Event, error]
 	SendStreamingMessage(ctx context.Context, request *a2a.SendMessageRequest) iter.Seq2[a2a.Event, error]
 	CancelTask(ctx context.Context, request *a2a.CancelTaskRequest) (*a2a.Task, error)
 }
@@ -219,6 +221,12 @@ func (c *Conversation) recall(recalled v1.Turn) {
 	}
 	t.flushThought()
 	c.endLine()
+	if notice := v1.ExecutionNotice(recalled.Execution); notice != "" {
+		c.note(notice)
+	}
+	if recalled.Incomplete {
+		c.note("The saved history is incomplete.")
+	}
 	switch recalled.State {
 	case v1.TurnCancelled:
 		c.note("cancelled")
@@ -256,7 +264,8 @@ type turn struct {
 	thought strings.Builder
 	state   a2a.TaskState
 	// status is the turn's last status message.
-	status *a2a.Message
+	status     *a2a.Message
+	lastNotice string
 }
 
 // errDropped means that the person interrupted before the agent took the
@@ -292,7 +301,7 @@ func (t *turn) stream(ctx context.Context, message *a2a.Message) error {
 			}
 		}
 	}(id)
-	for event, err := range c.Remote.SendStreamingMessage(streaming, &a2a.SendMessageRequest{Message: message}) {
+	for event, err := range Send(streaming, c.Remote, message) {
 		if err != nil {
 			select {
 			case <-dropped:
@@ -327,7 +336,13 @@ func (t *turn) tell(ctx context.Context, event a2a.Event) {
 			}
 		}
 		// A task that is streamed again has what was shown already.
-		t.say(strings.TrimPrefix(said.String(), t.said))
+		if more, ok := strings.CutPrefix(said.String(), t.said); ok {
+			t.say(more)
+		} else {
+			c.note("The saved reply differs from the live output. Saved reply follows.")
+			t.said = ""
+			t.say(said.String())
+		}
 		t.status, t.state = event.Status.Message, event.Status.State
 	case *a2a.TaskArtifactUpdateEvent:
 		for _, part := range event.Artifact.Parts {
@@ -336,6 +351,12 @@ func (t *turn) tell(ctx context.Context, event a2a.Event) {
 	case *a2a.TaskStatusUpdateEvent:
 		t.status, t.state = event.Status.Message, event.Status.State
 		t.act(ctx, event.Metadata)
+	}
+	if t.state == a2a.TaskStateWorking && t.status != nil && t.status.ID != t.lastNotice {
+		if why := textOf(t.status); why != "" {
+			c.note(why)
+			t.lastNotice = t.status.ID
+		}
 	}
 }
 
@@ -446,6 +467,9 @@ func (t *turn) end() error {
 	case a2a.TaskStateCompleted:
 		return nil
 	case a2a.TaskStateCanceled:
+		if why != "" {
+			c.note(why)
+		}
 		c.note("cancelled")
 		return nil
 	case a2a.TaskStateFailed:

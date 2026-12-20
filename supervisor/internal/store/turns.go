@@ -12,18 +12,13 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"aviary/supervisor/internal/store/internal/db"
+	"aviary/supervisor/internal/turnrecord"
 )
 
-// CreateSession creates a session of the agent with its first turn, queued
-// under turnID, with the message that began it, and also returns how many
-// turns are then queued. parent is
-// the session from which an agent opens the session, or nil if a client
-// opens it, and owner owns it and sends its first turn. name is the owner's
-// name, which the store keeps as the owner's, or empty. files are the files
-// that the message is the first to name, as CreateTurn has them. It returns
-// ErrNotFound if the agent does not exist, ErrAgentDeleted if it is deleted,
-// and ErrQueueFull and ErrFileTaken as CreateTurn does. A session that is
-// not created leaves nothing behind.
+// CreateSession opens a session and queues its first turn as CreateTurn
+// does. The owner sends the first message. A non-nil parent is the session
+// whose agent opens this one. A missing or deleted agent gives ErrNotFound
+// or ErrAgentDeleted. A refused message leaves no session behind.
 func (s *Store) CreateSession(ctx context.Context, agentID, turnID uuid.UUID, message json.RawMessage, maxQueued int, parent *Session, owner Person, name string, files ...uuid.UUID) (Session, Turn, int, error) {
 	id, err := uuid.NewV7()
 	if err != nil {
@@ -35,18 +30,17 @@ func (s *Store) CreateSession(ctx context.Context, agentID, turnID uuid.UUID, me
 		root := parent.RootID()
 		params.ParentID, params.RootID, params.Depth = &parent.ID, &root, int32(parent.Depth+1)
 	}
-	tx, err := s.pool.Begin(ctx)
+	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
 		return Session{}, Turn{}, 0, err
 	}
 	defer tx.Rollback(ctx)
 	queries := s.queries.WithTx(tx)
-	if err := limiting(ctx, queries, maxQueued); err != nil {
-		return Session{}, Turn{}, 0, err
-	}
 	row, err := queries.CreateSession(ctx, params)
 	if errors.Is(err, pgx.ErrNoRows) {
-		if _, err := s.Agent(ctx, agentID); err != nil {
+		if _, err := queries.GetAgent(ctx, agentID); errors.Is(err, pgx.ErrNoRows) {
+			return Session{}, Turn{}, 0, ErrNotFound
+		} else if err != nil {
 			return Session{}, Turn{}, 0, err
 		}
 		return Session{}, Turn{}, 0, ErrAgentDeleted
@@ -73,48 +67,31 @@ func (s *Store) CreateSession(ctx context.Context, agentID, turnID uuid.UUID, me
 // ErrFileTaken if another message named one of the files first. A maxQueued
 // of 0 means no limit.
 func (s *Store) CreateTurn(ctx context.Context, id, sessionID uuid.UUID, message json.RawMessage, sender Person, name string, maxQueued int, files ...uuid.UUID) (Turn, int, error) {
-	tx, err := s.pool.Begin(ctx)
+	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
 		return Turn{}, 0, err
 	}
 	defer tx.Rollback(ctx)
 	queries := s.queries.WithTx(tx)
-	if err := limiting(ctx, queries, maxQueued); err != nil {
+	// Lock the session before its status, as EndTurn does. Read the next
+	// sequence number in a separate statement after any prior writer commits.
+	if n, err := queries.SetSessionActive(ctx, sessionID); err != nil {
 		return Turn{}, 0, err
-	}
-	if _, err := queries.HoldSession(ctx, sessionID); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return Turn{}, 0, ErrNotFound
-		}
-		return Turn{}, 0, err
-	}
-	if err := queries.LockSessionTurns(ctx, sessionID); err != nil {
-		return Turn{}, 0, err
+	} else if n == 0 {
+		return Turn{}, 0, ErrNotFound
 	}
 	turn, queued, err := queue(ctx, queries, id, sessionID, message, sender, name, maxQueued, files)
 	if err != nil {
 		return Turn{}, 0, err
 	}
-	if err := queries.SetSessionActive(ctx, sessionID); err != nil {
-		return Turn{}, 0, err
-	}
 	return turn, queued, tx.Commit(ctx)
-}
-
-// limiting accepts messages one at a time across Supervisors until the
-// transaction ends, so that the queue limit holds.
-func limiting(ctx context.Context, queries *db.Queries, maxQueued int) error {
-	if maxQueued == 0 {
-		return nil
-	}
-	return queries.LockQueue(ctx)
 }
 
 // queue adds the turn with its message to the session in the transaction of
 // queries, gives it the files, and returns it with the number of queued
 // turns.
 func queue(ctx context.Context, queries *db.Queries, id, sessionID uuid.UUID, message json.RawMessage, sender Person, name string, maxQueued int, files []uuid.UUID) (Turn, int, error) {
-	params := db.CreateTurnParams{ID: id, SessionID: sessionID}
+	params := db.CreateTurnParams{ID: id, SessionID: sessionID, Message: message}
 	params.SenderIssuer, params.SenderSubject = sender.nullable()
 	row, err := queries.CreateTurn(ctx, params)
 	switch {
@@ -122,11 +99,6 @@ func queue(ctx context.Context, queries *db.Queries, id, sessionID uuid.UUID, me
 		return Turn{}, 0, ErrSessionEnded
 	case err != nil:
 		return Turn{}, 0, err
-	}
-	if message != nil {
-		if err := queries.CreateTurnMessage(ctx, db.CreateTurnMessageParams{TurnID: id, Message: message}); err != nil {
-			return Turn{}, 0, err
-		}
 	}
 	if len(files) > 0 {
 		named, err := queries.NameFiles(ctx, db.NameFilesParams{TurnID: &id, Ids: files})
@@ -142,6 +114,13 @@ func queue(ctx context.Context, queries *db.Queries, id, sessionID uuid.UUID, me
 			return Turn{}, 0, err
 		}
 	}
+	// Only the count and commit need to run one at a time. Count in a
+	// separate statement so it sees admissions committed while we waited.
+	if maxQueued > 0 {
+		if err := queries.LockQueue(ctx); err != nil {
+			return Turn{}, 0, err
+		}
+	}
 	queued, err := queries.CountQueuedTurns(ctx)
 	if err != nil {
 		return Turn{}, 0, err
@@ -149,7 +128,7 @@ func queue(ctx context.Context, queries *db.Queries, id, sessionID uuid.UUID, me
 	if maxQueued > 0 && queued > int64(maxQueued) {
 		return Turn{}, 0, ErrQueueFull
 	}
-	return turnFrom(row), int(queued), nil
+	return turnFrom(db.Turn(row)), int(queued), nil
 }
 
 func (s *Store) Turn(ctx context.Context, id uuid.UUID) (Turn, error) {
@@ -160,10 +139,16 @@ func (s *Store) Turn(ctx context.Context, id uuid.UUID) (Turn, error) {
 	return turnFrom(row), err
 }
 
+func (s *Store) HasUnfinishedTurn(ctx context.Context, sessionID uuid.UUID) (bool, error) {
+	return s.queries.HasUnfinishedTurn(ctx, sessionID)
+}
+
 // Turns returns up to limit turns of the session with sequence numbers below
 // before, newest first.
 func (s *Store) Turns(ctx context.Context, sessionID uuid.UUID, before, limit int) ([]Turn, error) {
-	rows, err := s.queries.ListTurns(ctx, db.ListTurnsParams{SessionID: sessionID, Before: int32(before), Count: int32(limit)})
+	rows, err := s.queries.ListTurns(ctx, db.ListTurnsParams{
+		SessionID: sessionID, Before: int32(before), Count: int32(limit),
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -198,18 +183,18 @@ func (s *Store) LastTurns(ctx context.Context, sessionIDs []uuid.UUID) (map[uuid
 type QueuedTurn struct {
 	TurnID, SessionID uuid.UUID
 	Harness           string
-	// Sandbox and SandboxState are empty if the session has no sandbox.
-	Sandbox, SandboxState string
+	// The sandbox fields are empty if the session has no sandbox.
+	Sandbox, SandboxUID, SandboxState string
 	// Atespace holds the sandboxes of the agent's space, or is empty for the
 	// installation's atespace.
 	Atespace string
-	// Waited is how long the turn has waited in the queue: since its message,
-	// or since the turns before it in its session ended.
-	Waited time.Duration
+	// QueuedSince is the later of the message and the end of earlier
+	// turns in the session, on the database clock.
+	QueuedSince time.Time
 }
 
-// NextTurns returns up to limit queued turns that are next in their
-// sessions, the longest waiting first.
+// NextTurns returns queued turns that are next in their sessions, oldest
+// first. The limit applies separately to awake sandboxes and all others.
 func (s *Store) NextTurns(ctx context.Context, limit int) ([]QueuedTurn, error) {
 	rows, err := s.queries.NextTurns(ctx, int32(limit))
 	if err != nil {
@@ -219,22 +204,25 @@ func (s *Store) NextTurns(ctx context.Context, limit int) ([]QueuedTurn, error) 
 	for i, row := range rows {
 		turns[i] = QueuedTurn{
 			TurnID: row.TurnID, SessionID: row.SessionID, Harness: row.Harness,
-			Sandbox: row.Sandbox, SandboxState: row.SandboxState, Atespace: row.Atespace, Waited: seconds(row.Waited),
+			Sandbox: row.Sandbox, SandboxUID: row.SandboxUid, SandboxState: row.SandboxState,
+			Atespace: row.Atespace, QueuedSince: row.QueuedSince,
 		}
 	}
 	return turns, nil
 }
 
-// DispatchTurn dispatches the turn if it is still queued, and reports whether
-// it did.
-func (s *Store) DispatchTurn(ctx context.Context, turnID uuid.UUID) (bool, error) {
+// DispatchTurn returns the time of dispatch, or zero if the turn already
+// left the queue.
+func (s *Store) DispatchTurn(ctx context.Context, turnID uuid.UUID) (time.Time, error) {
 	dispatched, err := s.queries.DispatchTurn(ctx, turnID)
-	return dispatched == 1, err
+	if errors.Is(err, pgx.ErrNoRows) {
+		return time.Time{}, nil
+	}
+	return dispatched, err
 }
 
-// ExpireTurns ends the turns that are next in their sessions and have waited
-// in the queue for longer than wait, as QueuedTurn.Waited counts it, as
-// expired, and returns them.
+// ExpireTurns expires and returns the next turns in their sessions
+// for which more than wait has passed since QueuedSince.
 func (s *Store) ExpireTurns(ctx context.Context, wait time.Duration) ([]Turn, error) {
 	rows, err := s.queries.ExpireTurns(ctx, wait.Seconds())
 	if err != nil {
@@ -252,9 +240,9 @@ type DispatchedTurn struct {
 	ID uuid.UUID
 	// Cancelling is how long ago cancellation was requested, or zero if it
 	// was not.
-	Cancelling time.Duration
-	// Waiting reports whether the turn waits for a person's answer.
-	Waiting bool
+	Cancelling  time.Duration
+	CheckInput  bool
+	Quarantined bool
 }
 
 func (s *Store) DispatchedTurns(ctx context.Context) ([]DispatchedTurn, error) {
@@ -264,7 +252,7 @@ func (s *Store) DispatchedTurns(ctx context.Context) ([]DispatchedTurn, error) {
 	}
 	turns := make([]DispatchedTurn, len(rows))
 	for i, row := range rows {
-		turns[i] = DispatchedTurn{ID: row.ID, Cancelling: seconds(row.Cancelling), Waiting: row.Waiting}
+		turns[i] = DispatchedTurn{ID: row.ID, Cancelling: seconds(row.Cancelling), CheckInput: row.CheckInput, Quarantined: row.Quarantined}
 	}
 	return turns, nil
 }
@@ -279,7 +267,8 @@ type UnfinishedTurn struct {
 	// the message.
 	Started bool
 	// Waiting reports whether the turn waits for a person's answer.
-	Waiting bool
+	Waiting     bool
+	Quarantined bool
 	// Age is how long ago the turn left the queue or, for a queued turn, how
 	// long ago its message was sent.
 	Age time.Duration
@@ -295,7 +284,8 @@ func (s *Store) UnfinishedTurns(ctx context.Context) ([]UnfinishedTurn, error) {
 	turns := make([]UnfinishedTurn, len(rows))
 	for i, row := range rows {
 		turns[i] = UnfinishedTurn{
-			Harness: row.Harness, State: row.State, Started: row.Started, Waiting: row.Waiting, Age: seconds(row.Age),
+			Harness: row.Harness, State: row.State, Started: row.Started, Waiting: row.Waiting,
+			Quarantined: row.Quarantined, Age: seconds(row.Age),
 		}
 	}
 	return turns, nil
@@ -305,13 +295,16 @@ func (s *Store) UnfinishedTurns(ctx context.Context) ([]UnfinishedTurn, error) {
 // run it.
 type FollowedTurn struct {
 	Turn
-	AgentID uuid.UUID
+	Checkpoint TurnCheckpoint
+	Clock      TurnClock
+	AgentID    uuid.UUID
 	// Harness, Instructions and Model come from the session's agent.
 	Harness      string
 	Instructions string
 	Model        string
-	// Sandbox and SandboxState are empty if the session has no sandbox.
+	// The sandbox fields are empty if the session has no sandbox.
 	Sandbox      string
+	SandboxUID   string
 	SandboxState string
 	// Atespace holds the sandboxes of the agent's space, or is empty for the
 	// installation's atespace.
@@ -323,16 +316,10 @@ type FollowedTurn struct {
 	Message json.RawMessage
 }
 
-// FollowTurn marks a dispatched turn as running and returns it to the
-// Supervisor that follows it, which runs the turn and records its outcome.
-// Which Supervisor follows a turn is settled in the event log. FollowTurn
-// returns ErrNotFound if there is no such turn or it is still queued, and
-// ErrTurnEnded if it has ended.
+// FollowTurn reads a dispatched turn without claiming it or authorizing
+// execution. It returns ErrNotFound for queued or missing turns. To
+// continue saved output, load the history with ReadTurnCheckpoint first.
 func (s *Store) FollowTurn(ctx context.Context, turnID uuid.UUID) (FollowedTurn, error) {
-	given, err := s.queries.FollowTurn(ctx, turnID)
-	if err != nil {
-		return FollowedTurn{}, err
-	}
 	row, err := s.queries.FollowedTurn(ctx, turnID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return FollowedTurn{}, ErrNotFound
@@ -341,19 +328,21 @@ func (s *Store) FollowTurn(ctx context.Context, turnID uuid.UUID) (FollowedTurn,
 		return FollowedTurn{}, err
 	}
 	turn := turnFrom(row.Turn)
-	switch {
-	case given == 1:
-	case turn.State == TurnQueued:
+	switch turn.State {
+	case TurnDispatching, TurnRunning:
+	case TurnQueued:
 		return FollowedTurn{}, ErrNotFound
 	default:
 		return FollowedTurn{}, ErrTurnEnded
 	}
-	followed := FollowedTurn{
-		Turn: turn, AgentID: row.AgentID, Harness: row.Harness, Instructions: row.Instructions, Model: row.Model,
+	followed := FollowedTurn{Clock: clockOf(row.Turn),
+		Checkpoint: checkpointOf(row.Turn, int(row.ItemCount), turnrecord.Tail{}),
+		Turn:       turn, AgentID: row.AgentID, Harness: row.Harness, Instructions: row.Instructions, Model: row.Model,
 		Atespace: row.Atespace, Dispatched: seconds(row.Dispatched),
 	}
 	if row.Sandbox != nil {
 		followed.Sandbox = *row.Sandbox
+		followed.SandboxUID = *row.SandboxUid
 	}
 	if row.SandboxState != nil {
 		followed.SandboxState = *row.SandboxState
@@ -362,35 +351,6 @@ func (s *Store) FollowTurn(ctx context.Context, turnID uuid.UUID) (FollowedTurn,
 	return followed, nil
 }
 
-// RecordTurn writes the items of the ended turn, what the agent said and did
-// in it in the order in which each item began, unless they are written.
-// incomplete reports that the event log had lost the turn's events, so that
-// items are missing. It reports whether it wrote the items.
-func (s *Store) RecordTurn(ctx context.Context, id uuid.UUID, items []json.RawMessage, incomplete bool) (bool, error) {
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return false, err
-	}
-	defer tx.Rollback(ctx)
-	queries := s.queries.WithTx(tx)
-	recorded, err := queries.RecordTurn(ctx, db.RecordTurnParams{ID: id, Incomplete: incomplete})
-	if err != nil || recorded == 0 {
-		return false, err
-	}
-	if len(items) > 0 {
-		encoded := make([][]byte, len(items))
-		for i, item := range items {
-			encoded[i] = withoutNUL(item)
-		}
-		if err := queries.CreateTurnItems(ctx, db.CreateTurnItemsParams{TurnID: id, Items: encoded}); err != nil {
-			return false, err
-		}
-	}
-	return true, tx.Commit(ctx)
-}
-
-// nulEscape is how JSON writes the NUL character, which PostgreSQL cannot
-// store in text or jsonb.
 var nulEscape = []byte(`\u0000`)
 
 // withoutNUL returns the JSON value with the NUL characters removed from its
@@ -436,52 +396,15 @@ func (s *Store) TurnMessage(ctx context.Context, id uuid.UUID) (json.RawMessage,
 	return message, err
 }
 
-// TurnItems returns the items of the turn as RecordTurn wrote them.
+// TurnItems returns the saved items in the order they began.
 func (s *Store) TurnItems(ctx context.Context, id uuid.UUID) ([]json.RawMessage, error) {
-	rows, err := s.queries.ListTurnItems(ctx, id)
-	if err != nil {
-		return nil, err
-	}
-	items := make([]json.RawMessage, len(rows))
-	for i, row := range rows {
-		items[i] = row
-	}
-	return items, nil
+	items, err := s.ItemsOf(ctx, []uuid.UUID{id})
+	return items[id], err
 }
 
-// MessagesOf returns the messages that began the turns, as their senders
-// sent them, by turn. A turn whose message is not kept has none.
-func (s *Store) MessagesOf(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID]json.RawMessage, error) {
-	rows, err := s.queries.ListTurnsMessages(ctx, ids)
-	if err != nil {
-		return nil, err
-	}
-	messages := make(map[uuid.UUID]json.RawMessage, len(rows))
-	for _, row := range rows {
-		messages[row.TurnID] = row.Message
-	}
-	return messages, nil
-}
-
-// ItemsOf returns the items of the turns as RecordTurn wrote them, by turn.
+// ItemsOf returns the saved items grouped by turn.
 func (s *Store) ItemsOf(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID][]json.RawMessage, error) {
-	rows, err := s.queries.ListTurnsItems(ctx, ids)
-	if err != nil {
-		return nil, err
-	}
-	items := make(map[uuid.UUID][]json.RawMessage, len(ids))
-	for _, row := range rows {
-		items[row.TurnID] = append(items[row.TurnID], row.Item)
-	}
-	return items, nil
-}
-
-// UnrecordedTurn is an ended turn whose items are yet to be written.
-type UnrecordedTurn struct {
-	ID uuid.UUID
-	// Started reports whether the turn's harness had the message, so that
-	// the turn may have items.
-	Started bool
+	return itemsOf(ctx, s.pool, ids, nil)
 }
 
 // Remembered is what the harness of a session remembers, as the runner tells
@@ -498,20 +421,23 @@ type Remembered struct {
 	Waiting string
 }
 
-// Forget records what the agent of the turn's session no longer remembers
+// forget records what the agent of the turn's session no longer remembers
 // when the turn starts: the turns before it that its harness had after
 // remembered, or all of them if remembered is nil, and of a left turn what
 // came after its waiting request. A remembered turn that is not one of the
 // session's is ignored.
-func (s *Store) Forget(ctx context.Context, turn Turn, remembered *Remembered) error {
+func forget(ctx context.Context, q *db.Queries, turn db.StartTurnRow, remembered *Remembered) error {
 	var after int32
 	if remembered != nil {
-		seq, err := s.queries.TurnSeq(ctx, db.TurnSeqParams{ID: remembered.Turn, SessionID: turn.SessionID})
+		seq, err := q.TurnSeq(ctx, db.TurnSeqParams{ID: remembered.Turn, SessionID: turn.SessionID})
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
 		}
 		if err != nil {
 			return err
+		}
+		if seq >= turn.Seq {
+			return nil
 		}
 		after = seq
 		if remembered.Left {
@@ -519,26 +445,12 @@ func (s *Store) Forget(ctx context.Context, turn Turn, remembered *Remembered) e
 			if remembered.Waiting != "" {
 				request = &remembered.Waiting
 			}
-			if err := s.queries.ForgetTurnAfter(ctx, db.ForgetTurnAfterParams{ID: remembered.Turn, Request: request}); err != nil {
+			if err := q.ForgetTurnAfter(ctx, db.ForgetTurnAfterParams{ID: remembered.Turn, Request: request}); err != nil {
 				return err
 			}
 		}
 	}
-	return s.queries.ForgetTurns(ctx, db.ForgetTurnsParams{SessionID: turn.SessionID, After: after, Before: int32(turn.Seq)})
-}
-
-// UnrecordedTurns returns up to limit turns that ended before before and
-// whose items are yet to be written, the earliest ended first.
-func (s *Store) UnrecordedTurns(ctx context.Context, before time.Time, limit int) ([]UnrecordedTurn, error) {
-	rows, err := s.queries.ListUnrecordedTurns(ctx, db.ListUnrecordedTurnsParams{Before: before, Max: int32(limit)})
-	if err != nil {
-		return nil, err
-	}
-	turns := make([]UnrecordedTurn, len(rows))
-	for i, row := range rows {
-		turns[i] = UnrecordedTurn{ID: row.ID, Started: row.Started}
-	}
-	return turns, nil
+	return q.ForgetTurns(ctx, db.ForgetTurnsParams{SessionID: turn.SessionID, After: after, Before: turn.Seq})
 }
 
 // Origin identifies the source of a request from a sandbox: a turn of the
@@ -554,14 +466,13 @@ type Origin struct {
 	Sender Person
 }
 
-// RunningTurn returns the ID of the turn that runs in the session. It returns
-// ErrNotFound if no turn runs in the session.
-func (s *Store) RunningTurn(ctx context.Context, sessionID uuid.UUID) (uuid.UUID, error) {
-	id, err := s.queries.RunningTurn(ctx, sessionID)
+// RunningTurn returns the turn on whose behalf the sandbox may act.
+func (s *Store) RunningTurn(ctx context.Context, sessionID uuid.UUID) (Turn, error) {
+	row, err := s.queries.RunningTurn(ctx, sessionID)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return uuid.Nil, ErrNotFound
+		return Turn{}, ErrNotFound
 	}
-	return id, err
+	return turnFrom(row), err
 }
 
 // RunningProvider returns the turn that runs in the session, and the provider
@@ -621,17 +532,6 @@ func (s *Store) SandboxOrigin(ctx context.Context, sessionID uuid.UUID) (origin 
 	return origin, row.Held, nil
 }
 
-// StartTurn records that the turn's harness is ready for the message, and
-// returns the time since the turn's dispatch. It reports false, and changes
-// nothing, if the turn had already started or does not exist.
-func (s *Store) StartTurn(ctx context.Context, turnID uuid.UUID) (time.Duration, bool, error) {
-	startup, err := s.queries.StartTurn(ctx, turnID)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return 0, false, nil
-	}
-	return seconds(startup), err == nil, err
-}
-
 // TurnHarness returns the harness of the turn's agent, or ErrNotFound if
 // there is no such turn.
 func (s *Store) TurnHarness(ctx context.Context, turnID uuid.UUID) (string, error) {
@@ -640,33 +540,6 @@ func (s *Store) TurnHarness(ctx context.Context, turnID uuid.UUID) (string, erro
 		return "", ErrNotFound
 	}
 	return harness, err
-}
-
-// SetFinished records why the harness ended the turn and, if usage is not
-// nil, the turn's token usage.
-func (s *Store) SetFinished(ctx context.Context, turnID uuid.UUID, stopReason string, usage *Usage) error {
-	params := db.SetFinishedParams{ID: turnID, StopReason: stopReason}
-	if usage != nil {
-		params.TotalTokens, params.InputTokens, params.OutputTokens = &usage.TotalTokens, &usage.InputTokens, &usage.OutputTokens
-		params.ThoughtTokens, params.CachedReadTokens, params.CachedWriteTokens = usage.ThoughtTokens, usage.CachedReadTokens, usage.CachedWriteTokens
-	}
-	return s.queries.SetFinished(ctx, params)
-}
-
-// BeginWaiting records that the turn waits for a person from now. It does
-// nothing if the turn already waits or has ended.
-func (s *Store) BeginWaiting(ctx context.Context, turnID uuid.UUID) error {
-	return s.queries.BeginWaiting(ctx, turnID)
-}
-
-// EndWaiting records that the turn no longer waits for a person, and returns
-// how long it waited this time. It reports false if the turn did not wait.
-func (s *Store) EndWaiting(ctx context.Context, turnID uuid.UUID) (time.Duration, bool, error) {
-	lasted, err := s.queries.EndWaiting(ctx, turnID)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return 0, false, nil
-	}
-	return seconds(lasted), err == nil, err
 }
 
 // Waited returns how long the turn has waited for people in all, including
@@ -705,21 +578,27 @@ func (s *Store) CancelTurn(ctx context.Context, id uuid.UUID, by Person, name st
 	return turnFrom(row), true, nil
 }
 
-// EndTurn ends the turn: as completed if succeeded is true and SetFinished
-// recorded a stop reason, and otherwise as failed with failure. A turn whose
-// cancellation was requested ends as cancelled, unless its harness had ended
-// it by itself. The session then accepts its next message, and its usage and
-// its agent's count the turn's. EndTurn reports false if the turn had already
-// ended or does not exist.
-func (s *Store) EndTurn(ctx context.Context, turnID uuid.UUID, succeeded bool, failure Failure) (Turn, bool, error) {
-	row, err := s.queries.EndTurn(ctx, db.EndTurnParams{
-		ID: turnID, Succeeded: succeeded, Reason: failure.Reason,
-		Message: strings.ReplaceAll(failure.Message, "\x00", ""), Data: withoutNUL(failure.Data),
-	})
-	if errors.Is(err, pgx.ErrNoRows) {
-		return Turn{}, false, nil
+// Outcome holds the harness's stop reason and optional usage, or a failure
+// if the harness did not finish the turn.
+type Outcome struct {
+	Unknown, Incomplete bool
+	StopReason          string
+	Usage               *Usage
+	Failure             Failure
+}
+
+func endParams(turnID, writer uuid.UUID, outcome Outcome) db.EndTurnParams {
+	params := db.EndTurnParams{ID: turnID, Writer: writer, StopReason: outcome.StopReason, Unknown: outcome.Unknown, Incomplete: outcome.Incomplete}
+	if outcome.StopReason == "" || outcome.Unknown {
+		params.Reason = outcome.Failure.Reason
+		params.Message = strings.ReplaceAll(outcome.Failure.Message, "\x00", "")
+		params.Data = withoutNUL(outcome.Failure.Data)
 	}
-	return turnFrom(row), err == nil, err
+	if usage := outcome.Usage; outcome.StopReason != "" && usage != nil {
+		params.TotalTokens, params.InputTokens, params.OutputTokens = &usage.TotalTokens, &usage.InputTokens, &usage.OutputTokens
+		params.ThoughtTokens, params.CachedReadTokens, params.CachedWriteTokens = usage.ThoughtTokens, usage.CachedReadTokens, usage.CachedWriteTokens
+	}
+	return params
 }
 
 func turnFrom(row db.Turn) Turn {
@@ -727,8 +606,15 @@ func turnFrom(row db.Turn) Turn {
 		ID: row.ID, SessionID: row.SessionID, Seq: int(row.Seq), State: row.State,
 		CreatedAt: row.CreatedAt, StartedAt: row.StartedAt, CancelRequestedAt: row.CancelRequestedAt,
 		EndedAt: row.EndedAt, WaitingSince: row.WaitingSince, StopReason: row.StopReason,
-		RecordedAt: row.RecordedAt, RecordIncomplete: row.RecordIncomplete,
-		ForgottenAt: row.ForgottenAt, ForgottenAfter: row.ForgottenAfter,
+		RecordIncomplete: row.RecordIncomplete,
+		ForgottenAt:      row.ForgottenAt, ForgottenAfter: row.ForgottenAfter,
+	}
+	turn.OutcomeUnknown = row.OutcomeUnknown
+	turn.Granted = row.ExecutionID != nil || row.CopiedAfterGrant
+	turn.LastOutputSeq = uint64(row.LastOutputSeq)
+	turn.Quarantined = row.FailureReason != nil && row.ControlDeadline != nil && !time.Now().Before(*row.ControlDeadline)
+	if row.ExecutionID != nil {
+		turn.ExecutionID = *row.ExecutionID
 	}
 	if row.FailureReason != nil {
 		turn.Failure = &Failure{Reason: *row.FailureReason, Data: row.FailureData}

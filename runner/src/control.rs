@@ -1,0 +1,197 @@
+//! Supervisor commands for a particular turn and its reserved execution.
+
+use axum::http::StatusCode;
+use serde::{Deserialize, Serialize};
+use serde_json::value::RawValue;
+use sha2::{Digest, Sha256};
+use uuid::NonNilUuid;
+
+use crate::turn::{Answered, Start, request_number};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Owner {
+    pub session_id: NonNilUuid,
+    pub turn_seq: i32,
+    pub turn_id: NonNilUuid,
+    /// The revision at which this writer took over, fixed for its tenure.
+    pub control_seq: i64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Execution {
+    pub owner: Owner,
+    pub execution_id: NonNilUuid,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Fork {
+    pub parent: NonNilUuid,
+    pub child: NonNilUuid,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum Command {
+    Fork(Fork),
+    Prepare {
+        owner: Owner,
+        input: Box<Input>,
+    },
+    Activate(Execution),
+    Inspect(Execution),
+    Adopt(Execution),
+    Stop(Execution),
+    AnswerApproval {
+        execution: Execution,
+        request: String,
+        option_id: String,
+    },
+    AnswerSurface {
+        execution: Execution,
+        request: String,
+        reply: Answered,
+    },
+    Events {
+        execution: Execution,
+        after: i64,
+    },
+}
+
+impl Command {
+    pub fn parse(body: &[u8]) -> Result<Self, Rejection> {
+        let command: Self = serde_json::from_slice(body).map_err(|_| Rejection::InvalidRequest)?;
+        let owner = match &command {
+            Self::Fork(fork) => {
+                if fork.parent == fork.child {
+                    return Err(Rejection::InvalidRequest);
+                }
+                return Ok(command);
+            }
+            Self::Prepare { owner, .. } => owner,
+            Self::AnswerApproval {
+                request, option_id, ..
+            } if request_number(request).is_none() || option_id.is_empty() => {
+                return Err(Rejection::InvalidRequest);
+            }
+            Self::AnswerSurface { request, .. } if request_number(request).is_none() => {
+                return Err(Rejection::InvalidRequest);
+            }
+            Self::Events { after, .. } if *after < 0 => return Err(Rejection::InvalidRequest),
+            Self::Activate(target)
+            | Self::Inspect(target)
+            | Self::Adopt(target)
+            | Self::Stop(target)
+            | Self::AnswerApproval {
+                execution: target, ..
+            }
+            | Self::AnswerSurface {
+                execution: target, ..
+            }
+            | Self::Events {
+                execution: target, ..
+            } => &target.owner,
+        };
+        if owner.turn_seq <= 0 || owner.control_seq <= 0 {
+            return Err(Rejection::InvalidRequest);
+        }
+        Ok(command)
+    }
+}
+
+pub struct Input {
+    pub start: Start,
+    pub fingerprint: [u8; 32],
+}
+
+impl Input {
+    pub fn check_retry(&self, reserved: &[u8; 32]) -> Result<(), Rejection> {
+        if self.fingerprint != *reserved {
+            return Err(Rejection::InputConflict);
+        }
+        Ok(())
+    }
+}
+
+impl<'de> Deserialize<'de> for Input {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let raw = <&RawValue>::deserialize(deserializer)?.get();
+        // Start drops unknown fields. They still count when comparing retries.
+        Ok(Self {
+            start: serde_json::from_str(raw).map_err(serde::de::Error::custom)?,
+            fingerprint: Sha256::digest(raw.as_bytes()).into(),
+        })
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum State {
+    Prepared,
+    Active,
+    Stopping,
+    Finished,
+    Aborted,
+}
+
+#[derive(Serialize)]
+pub struct Status {
+    pub execution: Execution,
+    pub state: State,
+    /// Events in (after, through] are available for replay.
+    pub after: i64,
+    pub through: i64,
+    pub waiting: Vec<String>,
+}
+
+impl Status {
+    pub fn check_replay(&self, after: i64) -> Result<(), Rejection> {
+        if after < 0 {
+            return Err(Rejection::InvalidRequest);
+        }
+        if matches!(self.state, State::Prepared | State::Aborted) {
+            return Err(Rejection::NotActive);
+        }
+        if after < self.after {
+            return Err(Rejection::ReplayGap);
+        }
+        if after > self.through {
+            return Err(Rejection::ReplayAhead);
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize)]
+#[serde(tag = "reason", rename_all = "snake_case")]
+pub enum Rejection {
+    InvalidRequest,
+    ExecutionMissing,
+    SessionMismatch,
+    StaleTurn,
+    TurnConflict,
+    StaleControl,
+    AdoptRequired,
+    ExecutionMismatch,
+    InputConflict,
+    Busy { current: Execution },
+    Aborted,
+    NotActive,
+    ReplayGap,
+    ReplayAhead,
+}
+
+impl Rejection {
+    pub fn status(&self) -> StatusCode {
+        match self {
+            Self::InvalidRequest => StatusCode::BAD_REQUEST,
+            Self::ExecutionMissing => StatusCode::NOT_FOUND,
+            _ => StatusCode::CONFLICT,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

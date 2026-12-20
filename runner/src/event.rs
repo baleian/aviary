@@ -170,10 +170,13 @@ pub fn requested(id: &str, request: &RequestPermissionRequest) -> Value {
     })
 }
 
-/// Returns the data of an approval.resolved event. The outcome is "selected",
-/// with the option that a person chose, or "cancelled" if the turn was
-/// cancelled before anyone answered.
-pub fn resolved(id: &str, outcome: &str, option_id: Option<&str>) -> Value {
+/// A request is cancelled if no choice reached the harness.
+pub fn resolved(id: &str, option_id: Option<&str>) -> Value {
+    let outcome = if option_id.is_some() {
+        "selected"
+    } else {
+        "cancelled"
+    };
     object([
         ("id", Some(json!(id))),
         ("outcome", Some(json!(outcome))),
@@ -509,11 +512,11 @@ mod tests {
             })
         );
         assert_eq!(
-            resolved("3", "selected", Some("b")),
+            resolved("3", Some("b")),
             json!({"id": "3", "outcome": "selected", "option_id": "b"})
         );
         assert_eq!(
-            resolved("3", "cancelled", None),
+            resolved("3", None),
             json!({"id": "3", "outcome": "cancelled"})
         );
     }

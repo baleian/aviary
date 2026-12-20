@@ -1,8 +1,7 @@
 // Package store keeps the Supervisor's records in PostgreSQL: the model
 // providers, MCP servers and agents that callers register, the sessions of
-// the agents, and how each turn of a session runs. What is said in a turn is
-// not stored here. The queries are in queries.sql, from which `make sqlc`
-// generates internal/db.
+// the agents, and the turns and their records. `make sqlc` generates internal/db
+// from queries.sql. items.sql and sandboxes.sql stream rows directly through pgx.
 package store
 
 import (
@@ -27,9 +26,6 @@ var (
 	ErrQueueFull    = errors.New("turn queue is full")
 	ErrTurnEnded    = errors.New("turn has ended")
 	ErrAgentDeleted = errors.New("agent is deleted")
-	// ErrUnrecorded means that a turn has ended but has no record yet, which
-	// it gets right after.
-	ErrUnrecorded = errors.New("a turn has no record yet")
 	// ErrInUse means that a provider cannot be deleted because an agent uses
 	// it.
 	ErrInUse = errors.New("in use")
@@ -40,14 +36,12 @@ var (
 	// ErrSpaceExists means that a space that is not deleted has the name, or
 	// that a space has had the atespace.
 	ErrSpaceExists = errors.New("space exists")
-	// ErrChanged means that a resource was not replaced because it was
-	// replaced after the time that the replacement names.
+	// ErrChanged means the caller no longer has the current version.
 	ErrChanged = errors.New("changed")
 )
 
-// Turn states. A queued turn waits to run, a dispatching turn waits for a
-// Supervisor to follow it, and a running turn is followed. A turn ends as
-// completed, failed or cancelled, or as expired if it was queued too long.
+// A dispatching turn is being prepared. A running turn may already be
+// with the runner, even before the harness reports that it is ready.
 const (
 	TurnQueued      = "queued"
 	TurnDispatching = "dispatching"
@@ -70,9 +64,8 @@ const (
 
 // End reasons for sessions that no caller ended.
 const (
-	// EndExpired is the end reason of a session whose last message is older
-	// than the installation keeps sandboxes: its sandbox was deleted with
-	// the agent's files.
+	// EndExpired is the end reason of a session that was inactive for
+	// the installation's retention period.
 	EndExpired = "expired"
 	// EndAgentDeleted is the end reason of a session whose agent was
 	// deleted.
@@ -238,7 +231,8 @@ type Session struct {
 	// Title is a display title. It is empty until the session has one.
 	Title     string
 	CreatedAt time.Time
-	// ActiveAt is when the newest message to the session came.
+	// ActiveAt starts at CreatedAt and advances when a message arrives.
+	// Turns copied into a fork keep their original times.
 	ActiveAt time.Time
 	EndedAt  *time.Time
 	// EndReason is EndExpired or EndAgentDeleted if the session ended for
@@ -247,7 +241,9 @@ type Session struct {
 	EndReason string
 	// Sandbox is the name of the session's sandbox, or empty if the session
 	// has none.
-	Sandbox string
+	Sandbox        string
+	SandboxUID     string
+	SandboxVersion int64
 	// SandboxState is one of the sandbox states. It is empty if the session
 	// has no sandbox.
 	SandboxState string
@@ -313,11 +309,20 @@ func (s Session) RootID() uuid.UUID {
 // Turn is how a message to a session, and the work that the agent does in
 // reply, runs.
 type Turn struct {
-	ID        uuid.UUID
-	SessionID uuid.UUID
-	Seq       int
-	State     string
-	CreatedAt time.Time
+	// ExecutionID identifies the granted reservation. Copies never inherit it.
+	ExecutionID uuid.UUID
+	// Granted includes grants of the original turn in a fork.
+	Granted bool
+	// Quarantined is true after the deadline to confirm a stop.
+	Quarantined   bool
+	LastOutputSeq uint64
+	// OutcomeUnknown warns of possible external effects, even on cancellation.
+	OutcomeUnknown bool
+	ID             uuid.UUID
+	SessionID      uuid.UUID
+	Seq            int
+	State          string
+	CreatedAt      time.Time
 	// StartedAt is when the harness was ready for the message.
 	StartedAt         *time.Time
 	CancelRequestedAt *time.Time
@@ -334,11 +339,7 @@ type Turn struct {
 	Sender Person
 	// CancelledBy is the person or service that first asked the turn to
 	// stop, where callers sign in. It is zero if no one did.
-	CancelledBy Person
-	// RecordedAt is when the items of the ended turn were written, and
-	// RecordIncomplete reports whether the event log had lost the turn's
-	// events by then, so that its items are missing.
-	RecordedAt       *time.Time
+	CancelledBy      Person
 	RecordIncomplete bool
 	// ForgottenAt is when the Supervisor learned that the agent no longer
 	// remembers the turn, as after the session's sandbox went back to an
@@ -375,9 +376,8 @@ const (
 	// FailureSandboxLost means that the session's sandbox was lost with the
 	// agent's files, or crashed and went back to its last snapshot.
 	FailureSandboxLost = "sandbox_lost"
-	// FailureSessionExpired means that the session's previous message is
-	// older than the installation keeps sandboxes and its sandbox is gone,
-	// with the agent's files: the session has ended.
+	// FailureSessionExpired means that the message arrived after the
+	// retention period and the session's sandbox was gone.
 	FailureSessionExpired = "session_expired"
 	// FailureMessageLost means that the store does not have the turn's
 	// message, so that the turn did not run: its sender sends it again.
@@ -411,8 +411,9 @@ type Usage struct {
 // installation share. Its guarantees hold when Supervisors call it
 // concurrently.
 //
-// Methods that read one record by ID return ErrNotFound if there is none. A
-// method whose context is done fails without effect.
+// Methods that read one record by ID return ErrNotFound if there is none.
+// A lost commit reply leaves the caller uncertain. Read the record again
+// before retrying a write.
 type Store struct {
 	pool    *pgxpool.Pool
 	queries *db.Queries

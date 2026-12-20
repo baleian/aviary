@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -46,15 +47,39 @@ func sessionShown(session store.Session, last *store.Turn) v1.Session {
 	return shown
 }
 
-// turnShown returns the turn as a response shows it. A turn that waits for a
-// Supervisor to follow it is running.
+func canAnswer(turn store.Turn) bool {
+	return turn.EndedAt == nil && turn.CancelRequestedAt == nil && turn.Failure == nil
+}
+
+func executionOf(turn store.Turn) string {
+	switch {
+	case turn.EndedAt == nil:
+		if turn.Quarantined {
+			return v1.ExecutionQuarantined
+		}
+		if !canAnswer(turn) {
+			return v1.ExecutionStopping
+		}
+	case turn.OutcomeUnknown:
+		return v1.ExecutionUnknown
+	case turn.State != store.TurnCompleted:
+		if turn.Granted {
+			return v1.ExecutionGranted
+		}
+		return v1.ExecutionNotGranted
+	}
+	return ""
+}
+
+// The public running state includes preparation.
 func turnShown(turn store.Turn) v1.Turn {
 	state := turn.State
 	if state == store.TurnDispatching {
 		state = store.TurnRunning
 	}
 	shown := v1.Turn{
-		ID: turn.ID.String(), Seq: turn.Seq, State: state, Waiting: turn.WaitingSince != nil && turn.EndedAt == nil,
+		ID: turn.ID.String(), Seq: turn.Seq, State: state, Waiting: turn.WaitingSince != nil && canAnswer(turn),
+		Execution: executionOf(turn), Incomplete: turn.RecordIncomplete,
 		CreatedAt: turn.CreatedAt, StartedAt: turn.StartedAt, EndedAt: turn.EndedAt,
 	}
 	if turn.StopReason != nil {
@@ -421,6 +446,9 @@ func (a *api) endSession(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	session, err = a.driver.EndSession(r.Context(), session.ID)
+	if errors.Is(err, sandbox.ErrOperating) {
+		return errSandboxBusy
+	}
 	if err != nil {
 		return err
 	}
@@ -484,10 +512,12 @@ func (a *api) deleteSession(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
-// listTurns lists the session's turns, newest first, a page at a time: limit
-// turns with numbers below before. Each has its message, as its sender sent
-// it, and its items: from the store once the turn's record is written there,
-// and else as the turn's events in the log have them so far.
+// historyBytes limits the saved input and output per page, before JSON
+// framing, file addressing and any live suffix.
+const historyBytes = 10 << 20
+
+// listTurns reads saved history in bulk. Only the active turn can have
+// more output beyond its checkpoint.
 func (a *api) listTurns(w http.ResponseWriter, r *http.Request) error {
 	session, err := a.session(r)
 	if err != nil {
@@ -502,49 +532,19 @@ func (a *api) listTurns(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	ctx := r.Context()
-	turns, err := a.store.Turns(ctx, session.ID, before, limit)
+	page, err := a.readHistory(ctx, session.ID, store.HistoryQuery{
+		Before: before, Limit: limit, Budget: historyBytes, Messages: true, Items: true, Details: true,
+	})
 	if err != nil {
 		return err
 	}
-	ids := make([]uuid.UUID, len(turns))
-	for i, turn := range turns {
-		ids[i] = turn.ID
-	}
-	messages, err := a.store.MessagesOf(ctx, ids)
-	if err != nil {
-		return err
-	}
-	items, err := a.store.ItemsOf(ctx, ids)
-	if err != nil {
-		return err
-	}
-	names := map[store.Person]string{}
+	turns := page.Turns
+	names := page.Names
 	shown := make([]v1.Turn, len(turns))
 	for i, turn := range turns {
-		shown[i] = turnShown(turn)
-		if shown[i].Message, err = addressedFiles(ctx, messages[turn.ID]); err != nil {
+		shown[i] = page.view(turn).shown()
+		if shown[i].Message, err = addressedFiles(ctx, page.Messages[turn.ID]); err != nil {
 			return err
-		}
-		shown[i].Items, shown[i].Incomplete = items[turn.ID], turn.RecordIncomplete
-		shown[i].ForgottenAt = turn.ForgottenAt
-		if turn.ForgottenAfter != nil {
-			shown[i].ForgottenAfter = *turn.ForgottenAfter
-		}
-		if turn.RecordedAt == nil {
-			record, _, err := a.events.Record(ctx, turn.ID)
-			if err != nil {
-				return err
-			}
-			if shown[i].Items, err = record.Items(); err != nil {
-				return err
-			}
-			if turn.EndedAt == nil {
-				for _, request := range waitingIn(record) {
-					if request.Surface != "" {
-						shown[i].Surfaces = append(shown[i].Surfaces, request.Surface)
-					}
-				}
-			}
 		}
 		if shown[i].Sender, err = a.personShown(ctx, turn.Sender, names); err != nil {
 			return err
@@ -575,6 +575,8 @@ func (a *api) sessionEvents(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	ctx, stop := a.untilStopping(r.Context())
+	var reader sync.WaitGroup
+	defer reader.Wait()
 	defer stop()
 	agent, err := a.store.Agent(ctx, session.AgentID)
 	if err != nil {
@@ -589,26 +591,23 @@ func (a *api) sessionEvents(w http.ResponseWriter, r *http.Request) error {
 	}
 	after := r.Header.Get("Last-Event-ID")
 	newest := map[string]told{}
-	for after == "" {
-		// The events that the log holds already, which a new client skips but
-		// for the newest context, sandbox and resources events.
-		held, err := a.events.ReadSession(ctx, session.ID, after, 0)
+	if after == events.Start {
+		last, held, err := a.events.SessionSnapshot(ctx, session.ID)
 		if err != nil {
 			return err
 		}
-		if len(held) == 0 {
-			break
-		}
+		after = last
 		for _, event := range held {
-			if name, shown := sessionEventShown(event); name == "context" || name == "sandbox" || name == "resources" {
-				data, err := json.Marshal(shown)
-				if err != nil {
-					return err
-				}
-				newest[name] = told{name: name, data: data}
+			name, shown := sessionEventShown(event)
+			if name == "" {
+				continue
 			}
+			data, err := json.Marshal(shown)
+			if err != nil {
+				return err
+			}
+			newest[name] = told{name: name, data: data}
 		}
-		after = held[len(held)-1].ID
 	}
 	if session, err = a.store.Session(ctx, session.ID); err != nil {
 		return err
@@ -631,7 +630,7 @@ func (a *api) sessionEvents(w http.ResponseWriter, r *http.Request) error {
 		}
 	}
 	logged := make(chan []events.Event)
-	go func() {
+	reader.Go(func() {
 		defer close(logged)
 		for from := after; ; {
 			batch, err := a.events.ReadSession(ctx, session.ID, from, keepalive)
@@ -651,7 +650,7 @@ func (a *api) sessionEvents(w http.ResponseWriter, r *http.Request) error {
 				return
 			}
 		}
-	}()
+	})
 	ends := time.NewTimer(lifeOfAStream())
 	defer ends.Stop()
 	idle := time.NewTicker(keepalive)

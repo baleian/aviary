@@ -5,20 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"time"
 
 	"github.com/google/uuid"
 
 	"aviary/supervisor/internal/objects"
 	"aviary/supervisor/internal/sandbox"
 	"aviary/supervisor/internal/store"
-)
-
-const (
-	// recording is how long a fork waits for the record of a turn that has
-	// just ended, and recorded how often it looks.
-	recording = 5 * time.Second
-	recorded  = 50 * time.Millisecond
 )
 
 // ErrNoSnapshot means that an ended session's snapshot is no longer kept.
@@ -41,7 +33,7 @@ func (d *Driver) Fork(ctx context.Context, id uuid.UUID, owner store.Person, tit
 	if err != nil {
 		return store.Session{}, err
 	}
-	seq, err := d.forkPoint(ctx, id)
+	seq, err := d.store.ForkPoint(ctx, id)
 	if err != nil {
 		return store.Session{}, err
 	}
@@ -56,64 +48,79 @@ func (d *Driver) Fork(ctx context.Context, id uuid.UUID, owner store.Person, tit
 	if fork.ID, err = uuid.NewV7(); err != nil {
 		return store.Session{}, err
 	}
-	// What a fork that fails has made goes, even if the request is cancelled.
-	undo := context.WithoutCancel(ctx)
 	tag, made, err := d.snapshotOf(ctx, session, fork.ID)
 	if err != nil {
 		return store.Session{}, err
 	}
+	left := store.ForkCleanup{SessionID: fork.ID, SpaceID: agent.Space}
 	if made {
-		defer func() {
-			if err := d.sandboxes.DeleteTag(undo, tag); err != nil {
-				slog.ErrorContext(ctx, "delete the tag of a fork", "session", fork.ID, "tag", tag, "error", err)
-			}
-		}()
+		left.Tag = tag
 	}
+	defer func() { d.cleanFork(ctx, id, left) }()
+
 	request := sandbox.Request{Session: fork.ID, Atespace: sandbox.AtespaceOf(tag), Harness: agent.Harness}
 	fork.Sandbox = sandbox.ID(request.Atespace, fork.ID)
-	var copied []string
-	fail := func(err error) (store.Session, error) {
-		if err := d.sandboxes.Delete(undo, fork.Sandbox, ""); err != nil {
-			slog.ErrorContext(ctx, "delete the sandbox of a fork that failed", "session", fork.ID, "error", err)
+	fork.SandboxUID, err = d.sandboxes.CreateFrom(ctx, request, tag)
+	if fork.SandboxUID == "" {
+		if !errors.Is(err, sandbox.ErrActorExists) {
+			left.SourceTag = tag
 		}
-		for _, key := range copied {
-			if err := d.config.Objects.Delete(undo, key); err != nil {
-				slog.ErrorContext(ctx, "delete a file of a fork that failed", "session", fork.ID, "key", key, "error", err)
-			}
-		}
-		return store.Session{}, err
+		return store.Session{}, fmt.Errorf("create fork sandbox: %w", err)
 	}
-	if err := d.sandboxes.CreateFrom(ctx, request, tag); err != nil {
-		return fail(err)
+	left.Sandbox, left.SandboxUID = fork.Sandbox, fork.SandboxUID
+	if err != nil {
+		return store.Session{}, err
 	}
 	// Put to sleep once, the new sandbox has a snapshot of its own, and no
 	// longer needs the tag.
-	if err := d.rest(ctx, fork.Sandbox); err != nil {
-		return fail(err)
+	if err := d.rest(ctx, id, fork); err != nil {
+		return store.Session{}, err
 	}
 	files, err := d.store.SessionFiles(ctx, id)
 	if err != nil {
-		return fail(err)
+		return store.Session{}, err
 	}
 	for _, file := range files {
 		to, err := uuid.NewV7()
 		if err != nil {
-			return fail(err)
+			return store.Session{}, err
 		}
+		// A lost copy reply can still leave the object at its new key.
+		left.Files = append(left.Files, store.SessionFile{ID: to, SpaceID: file.SpaceID})
 		key := fileKey(file.SpaceID, to)
 		// A file whose bytes are gone stays so in the fork.
 		if err := d.config.Objects.Copy(ctx, fileKey(file.SpaceID, file.ID), key); err != nil && !errors.Is(err, objects.ErrNotFound) {
-			return fail(err)
+			return store.Session{}, err
 		}
 		fork.Files[file.ID] = to
-		copied = append(copied, key)
 	}
 	forked, err := d.store.ForkSession(ctx, id, fork)
 	if err != nil {
-		return fail(err)
+		return store.Session{}, err
 	}
+	left.Sandbox, left.SandboxUID, left.Files = "", "", nil
 	slog.InfoContext(ctx, "session forked", "session", forked.ID, "from", id, "sandbox", fork.Sandbox)
 	return forked, nil
+}
+
+// Record the whole cleanup before the first external delete. The immediate
+// attempt gets one budget regardless of the number of copied files.
+func (d *Driver) cleanFork(ctx context.Context, source uuid.UUID, left store.ForkCleanup) {
+	if left.SandboxUID == "" && left.Tag == "" && left.SourceTag == "" {
+		return
+	}
+	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), storeTimeout)
+	defer cancel()
+	batch, err := d.store.QueueForkCleanup(cleanup, source, left, storeTimeout)
+	if err != nil {
+		slog.ErrorContext(ctx, "queue fork cleanup", "session", left.SessionID, "sandbox", left.Sandbox, "tag", left.Tag, "error", err)
+		return
+	}
+	// With a lost response the actor can still be appearing. Leave
+	// the lookup to the first scheduled retry.
+	if left.SourceTag == "" {
+		d.removeResources(cleanup, batch)
+	}
 }
 
 // snapshotOf returns the tag of the snapshot from which to fork the session,
@@ -134,62 +141,61 @@ func (d *Driver) snapshotOf(ctx context.Context, session store.Session, fork uui
 	if session.Sandbox == "" || session.SandboxState == store.SandboxLost {
 		return "", false, ErrNoSandbox
 	}
-	seen, err := d.sandboxes.Sandbox(ctx, session.Sandbox)
-	switch {
-	case errors.Is(err, sandbox.ErrNotFound), err == nil && seen.State == sandbox.Lost:
+	tag, err := d.tagSandbox(ctx, session, "fork-"+fork.String())
+	if errors.Is(err, sandbox.ErrNotFound) || errors.Is(err, errActorChanged) {
 		return "", false, ErrNoSandbox
-	case err != nil:
-		return "", false, err
-	case seen.State == sandbox.Crashed:
-		return "", false, fmt.Errorf("sandbox %s: %w", session.Sandbox, sandbox.ErrCrashed)
 	}
-	err = d.patiently(ctx, func() error { return d.sandboxes.Suspend(ctx, session.Sandbox, true) })
-	if err != nil {
-		return "", false, err
-	}
-	if err := d.store.SetSandboxState(ctx, session.ID, session.Sandbox, store.SandboxAsleep); err != nil {
-		return "", false, err
-	}
-	var tag string
-	err = d.patiently(ctx, func() (err error) {
-		tag, err = d.sandboxes.Tag(ctx, session.Sandbox, "fork-"+fork.String())
-		return err
-	})
 	return tag, err == nil, err
-}
-
-// forkPoint returns the session's last turn as store.ForkPoint does. A turn
-// that has just ended may still be getting its record: forkPoint waits for it
-// for a while, and then returns store.ErrSessionBusy.
-func (d *Driver) forkPoint(ctx context.Context, id uuid.UUID) (int, error) {
-	patience := time.After(recording)
-	for {
-		seq, err := d.store.ForkPoint(ctx, id)
-		if !errors.Is(err, store.ErrUnrecorded) {
-			return seq, err
-		}
-		select {
-		case <-time.After(recorded):
-		case <-patience:
-			return 0, store.ErrSessionBusy
-		case <-ctx.Done():
-			return 0, ctx.Err()
-		}
-	}
 }
 
 // rest wakes the sandbox and puts it to sleep, durably. Idle sandboxes are put
 // to sleep to make room for it, and rest waits for room as rise does.
-func (d *Driver) rest(ctx context.Context, id string) error {
+func (d *Driver) rest(ctx context.Context, parent uuid.UUID, fork store.Fork) error {
+	id := fork.Sandbox
+	resume := func() error {
+		if _, err := d.lookupActor(ctx, id, fork.SandboxUID); err != nil {
+			return err
+		}
+		_, err := d.sandboxes.Resume(ctx, id)
+		return err
+	}
 	err := d.patiently(ctx, func() error {
-		err := d.sandboxes.Resume(ctx, id)
+		err := resume()
 		for errors.Is(err, sandbox.ErrNoWorker) && d.makeRoom(ctx) {
-			err = d.sandboxes.Resume(ctx, id)
+			err = resume()
 		}
 		return err
 	}, sandbox.ErrNoWorker)
 	if err != nil {
 		return err
 	}
-	return d.patiently(ctx, func() error { return d.sandboxes.Suspend(ctx, id, true) })
+	// The source is checked against the store before copying and again by
+	// ForkSession under lock. Bind only the unpublished child we created.
+	seen, err := d.sandboxes.Sandbox(ctx, id)
+	if err != nil {
+		return err
+	}
+	if seen.UID != fork.SandboxUID || seen.Session != fork.ID.String() || seen.State != sandbox.Running {
+		return ErrNoSandbox
+	}
+	if err := d.sandboxes.Runner(id).BindFork(ctx, parent, fork.ID); err != nil {
+		return err
+	}
+	if err := d.patiently(ctx, func() error {
+		if _, err := d.lookupActor(ctx, id, fork.SandboxUID); err != nil {
+			return err
+		}
+		_, err := d.sandboxes.Suspend(ctx, id, true)
+		return err
+	}); err != nil {
+		return err
+	}
+	seen, err = d.sandboxes.Sandbox(ctx, id)
+	if err != nil {
+		return err
+	}
+	if seen.UID != fork.SandboxUID || seen.State != sandbox.Asleep {
+		return ErrNoSandbox
+	}
+	return nil
 }

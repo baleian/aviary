@@ -32,22 +32,6 @@ const (
 	readBatch = 1000
 )
 
-// receive records message ARGV[1] of the turn's runner and, if ARGV[2] is not
-// empty, appends the event of type ARGV[2] with data ARGV[3] to the stream,
-// atomically. It ignores a message that is already recorded, since
-// Supervisors that follow the same turn, or read its events again, receive
-// the same messages. It returns -1 for a message that does not follow the
-// last recorded one.
-var receive = valkey.NewLuaScript(`
-local last = tonumber(redis.call('GET', KEYS[2]) or '0')
-local seq = tonumber(ARGV[1])
-if seq <= last then return 0 end
-if seq > last + 1 then return -1 end
-if ARGV[2] ~= '' then redis.call('XADD', KEYS[1], '*', 'type', ARGV[2], 'data', ARGV[3]) end
-redis.call('SET', KEYS[2], ARGV[1])
-return 1
-`)
-
 // follow grants the lease on the turn to ARGV[1] for ARGV[2] milliseconds,
 // unless another follower holds it.
 var follow = valkey.NewLuaScript(`
@@ -55,6 +39,12 @@ local follower = redis.call('GET', KEYS[1])
 if follower and follower ~= ARGV[1] then return 0 end
 redis.call('SET', KEYS[1], ARGV[1], 'PX', ARGV[2])
 return 1
+`)
+
+// renew extends a lease only while ARGV[1] holds it.
+var renew = valkey.NewLuaScript(`
+if redis.call('GET', KEYS[1]) ~= ARGV[1] then return 0 end
+return redis.call('PEXPIRE', KEYS[1], ARGV[2])
 `)
 
 // leave releases the lease if ARGV[1] holds it.
@@ -96,29 +86,23 @@ func (l *log) Close() {
 	l.client.Close()
 }
 
-func (l *log) Append(ctx context.Context, turnID uuid.UUID, eventType, data string) error {
-	return l.client.Do(ctx, l.client.B().Xadd().Key(key(turnID)).Id("*").
-		FieldValue().FieldValue("type", eventType).FieldValue("data", data).Build()).Error()
-}
+// PING can succeed on a read-only or full server. Exercise the same
+// commands as a lease and an append. XX and NOMKSTREAM keep the keys
+// absent, including when a later command is denied.
+var checkWrites = valkey.NewLuaScript(`
+if redis.call('GET', KEYS[2]) or redis.call('TYPE', KEYS[1]).ok ~= 'none' then
+    return redis.error_reply('probe keys in use')
+end
+redis.call('SET', KEYS[2], 'check', 'XX', 'PX', 1)
+redis.call('PEXPIRE', KEYS[2], 1)
+redis.call('XADD', KEYS[1], 'NOMKSTREAM', '*', 'type', 'check')
+redis.call('PEXPIRE', KEYS[1], 1)
+return 1
+`)
 
-func (l *log) Receive(ctx context.Context, turnID uuid.UUID, seq uint64, eventType, data string) error {
-	recorded, err := receive.Exec(ctx, l.client, []string{key(turnID), receivedKey(turnID)},
-		[]string{strconv.FormatUint(seq, 10), eventType, data}).AsInt64()
-	if err != nil {
-		return err
-	}
-	if recorded < 0 {
-		return events.ErrGap
-	}
-	return nil
-}
-
-func (l *log) Received(ctx context.Context, turnID uuid.UUID) (uint64, error) {
-	seq, err := l.client.Do(ctx, l.client.B().Get().Key(receivedKey(turnID)).Build()).AsUint64()
-	if valkey.IsValkeyNil(err) {
-		return 0, nil
-	}
-	return seq, err
+func (l *log) CheckWrites(ctx context.Context) error {
+	id := uuid.New()
+	return checkWrites.Exec(ctx, l.client, []string{key(id), followerKey(id)}, nil).Error()
 }
 
 func (l *log) Read(ctx context.Context, turnID uuid.UUID, after string, wait time.Duration) ([]events.Event, error) {
@@ -146,24 +130,23 @@ func (l *log) Read(ctx context.Context, turnID uuid.UUID, after string, wait tim
 	}
 	batch := make([]events.Event, len(entries))
 	for i, entry := range entries {
-		batch[i] = events.Event{ID: entry.ID, Type: entry.FieldValues["type"], Data: entry.FieldValues["data"]}
+		batch[i] = events.Event{ID: entry.ID, Prev: entry.FieldValues["prev"], Type: entry.FieldValues["type"], Data: entry.FieldValues["data"]}
 	}
 	return batch, nil
 }
 
-func (l *log) Expire(ctx context.Context, turnID uuid.UUID, after time.Duration) error {
-	for _, key := range []string{key(turnID), receivedKey(turnID)} {
-		if err := l.client.Do(ctx, l.client.B().Pexpire().Key(key).Milliseconds(after.Milliseconds()).Build()).Error(); err != nil {
-			return err
-		}
-	}
-	return nil
+func (l *log) Follow(ctx context.Context, turnID, follower uuid.UUID, lease time.Duration) (bool, error) {
+	return l.lease(ctx, follow, turnID, follower, lease)
 }
 
-func (l *log) Follow(ctx context.Context, turnID, follower uuid.UUID, lease time.Duration) (bool, error) {
+func (l *log) Renew(ctx context.Context, turnID, follower uuid.UUID, lease time.Duration) (bool, error) {
+	return l.lease(ctx, renew, turnID, follower, lease)
+}
+
+func (l *log) lease(ctx context.Context, script *valkey.Lua, turnID, follower uuid.UUID, lease time.Duration) (bool, error) {
 	// PX requires a positive number of milliseconds.
 	milliseconds := max(lease.Milliseconds(), 1)
-	given, err := follow.Exec(ctx, l.client, []string{followerKey(turnID)},
+	given, err := script.Exec(ctx, l.client, []string{followerKey(turnID)},
 		[]string{follower.String(), strconv.FormatInt(milliseconds, 10)}).AsInt64()
 	return given == 1, err
 }
@@ -218,13 +201,6 @@ func keptKey(name string) string {
 // key returns the key of the turn's stream.
 func key(turnID uuid.UUID) string {
 	return "turn:" + turnID.String()
-}
-
-// receivedKey returns the key that holds the sequence number of the last
-// recorded message. Its hash tag puts it in the cluster slot of the turn's
-// stream, so that one script can use both.
-func receivedKey(turnID uuid.UUID) string {
-	return "{turn:" + turnID.String() + "}:received"
 }
 
 // followerKey returns the key that holds the turn's follower for the

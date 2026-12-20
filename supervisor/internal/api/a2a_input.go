@@ -12,8 +12,8 @@ import (
 	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/google/uuid"
 
-	"aviary/supervisor/internal/events"
 	"aviary/supervisor/internal/store"
+	"aviary/supervisor/internal/turnrecord"
 )
 
 // asked is a request of a turn's harness that waits for a person's answer:
@@ -42,10 +42,13 @@ type asked struct {
 
 // waitingIn returns the requests of the turn's record that wait for a
 // person's answer, oldest first.
-func waitingIn(record *events.Record) []events.Asked {
-	var waiting []events.Asked
-	for _, request := range record.Asked() {
-		if request.Request != nil && !request.Answered() && !request.Resolved {
+func waitingIn(record *turnrecord.Record) []turnrecord.Request {
+	if record == nil {
+		return nil
+	}
+	var waiting []turnrecord.Request
+	for _, request := range record.Requests() {
+		if request.Waiting() {
 			waiting = append(waiting, request)
 		}
 	}
@@ -53,11 +56,11 @@ func waitingIn(record *events.Record) []events.Asked {
 }
 
 // askingFor returns the request of a turn that has waited since the time.
-func askingFor(request events.Asked, since time.Time) (*asked, error) {
+func askingFor(request turnrecord.Request, since time.Time) (*asked, error) {
 	if request.Surface != "" {
 		return &asked{ID: request.ID, surface: request.Surface, since: since}, nil
 	}
-	return asking(request.Request, since)
+	return asking(request.Question, since)
 }
 
 // asking returns the approval request, as its runner reported it, of a turn
@@ -104,7 +107,7 @@ func (a *asked) parts(preface string) []*a2a.Part {
 	if a.surface != "" {
 		return []*a2a.Part{
 			a2a.NewTextPart(preface + "Waiting for an answer on surface " + strconv.Quote(a.surface) + "."),
-			a2a.NewDataPart(map[string]any{"surface": map[string]any{"id": a.surface}}),
+			a2a.NewDataPart(map[string]any{"surface": map[string]any{"id": a.surface, "request": a.ID}}),
 		}
 	}
 	text := preface + "Permission required: " + a.what() + "."
@@ -134,9 +137,13 @@ func (a *asked) status(turn store.Turn, task *a2a.Task) a2a.TaskStatus {
 		message.Extensions = []string{structuredinput.URI}
 	}
 	// The same request has the same message, however often it is read.
-	message.ID = uuid.NewSHA1(turn.ID, []byte("input "+a.ID)).String()
+	message.ID = a.messageID(turn)
 	at := a.since
 	return a2a.TaskStatus{State: a2a.TaskStateInputRequired, Message: message, Timestamp: &at}
+}
+
+func (a *asked) messageID(turn store.Turn) string {
+	return uuid.NewSHA1(turn.ID, []byte("input "+a.ID)).String()
 }
 
 // chosen returns the ID of the option that the message chooses: with a

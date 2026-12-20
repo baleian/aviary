@@ -26,11 +26,11 @@ var a2uiSupport = a2a.AgentExtension{
 	Params:      map[string]any{"supportedCatalogIds": []any{driver.AgentCatalog}},
 }
 
-// The media type of a part that carries A2UI messages, and the key of a
-// message's metadata under which a client sends the data of its surfaces.
+// The media type and renderer metadata used by the A2UI extension.
 const (
-	a2uiType = "application/a2ui+json"
-	a2uiData = "a2uiRendererDataModel"
+	a2uiType         = "application/a2ui+json"
+	a2uiCapabilities = "a2uiRendererCapabilities"
+	a2uiData         = "a2uiRendererDataModel"
 )
 
 // actionsIn returns the A2UI actions that the message reports: those of the
@@ -63,6 +63,12 @@ func textOf(message *a2a.Message) string {
 	return strings.TrimSpace(strings.Join(texts, "\n"))
 }
 
+func surfaceData(message *a2a.Message) map[string]any {
+	model, _ := message.Metadata[a2uiData].(map[string]any)
+	surfaces, _ := model["surfaces"].(map[string]any)
+	return surfaces
+}
+
 // said is a person's answer on a surface, as the call that waits on it
 // returns it: what they wrote or the text of the button that they pressed,
 // the button's action, and the surface's data as they left it.
@@ -91,9 +97,7 @@ func (a *asked) heard(task *a2a.Task, message *a2a.Message) (json.RawMessage, *a
 		return nil, &a2a.TaskStatus{State: a2a.TaskStateInputRequired, Message: asks, Timestamp: &at}, nil
 	}
 	answer := said{Text: textOf(message)}
-	model, _ := message.Metadata[a2uiData].(map[string]any)
-	surfaces, _ := model["surfaces"].(map[string]any)
-	answer.Data, _ = surfaces[a.surface].(map[string]any)
+	answer.Data, _ = surfaceData(message)[a.surface].(map[string]any)
 	actions := actionsIn(message)
 	switch {
 	case len(actions) > 1:
@@ -169,11 +173,7 @@ func (h a2aHandler) acted(ctx context.Context, message *a2a.Message, session uui
 	case turn.SessionID != session || turn.EndedAt == nil:
 		return invalid("referenceTaskIds names an ended task of the message's context")
 	}
-	record, _, err := h.events.Record(ctx, turn.ID)
-	if err != nil {
-		return err
-	}
-	items, err := itemsOf(ctx, h.store, turn, record)
+	items, err := h.store.TurnItems(ctx, turn.ID)
 	if err != nil {
 		return err
 	}

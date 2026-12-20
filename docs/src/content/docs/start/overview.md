@@ -32,8 +32,8 @@ messages.
   the installation allows, its model provider and its space's MCP servers.
   Every connection is logged with the turn, session, agent, space and user
   that it is for.
-- **A person in the loop.** When a harness asks a person for permission,
-  the turn waits for the answer while its sandbox sleeps.
+- **Approvals.** An agent can [ask for permission](../use/approvals.md)
+  before taking an action.
 - **Sign-in with your identity provider.** Callers can
   [sign in](../operate/sign-in.md) with OpenID Connect tokens, and their
   claims give them roles in [spaces](../operate/spaces.md).

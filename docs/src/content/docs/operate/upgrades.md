@@ -3,9 +3,12 @@ title: Upgrades and rollbacks
 description: How a release migrates the database, and how to go back to an earlier release.
 ---
 
-Install a new release of Aviary over the current one with `helm upgrade`.
-The database's schema changes through migrations, which the release
-applies before its Supervisors start.
+Use a separate installation for development builds. Start with an empty
+Aviary schema, a fresh event log and new sandboxes. Do not restore
+snapshots from incompatible builds.
+
+For compatible releases, run `helm upgrade`. The chart applies database
+migrations before the new Supervisors start.
 
 ## How the migrations run
 

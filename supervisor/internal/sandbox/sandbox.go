@@ -59,14 +59,15 @@ var (
 	// ErrNotFound is returned for a sandbox, or a runner's turn, that does
 	// not exist.
 	ErrNotFound = errors.New("not found")
+	// ErrActorExists means that a fork's target was already occupied.
+	ErrActorExists = errors.New("sandbox already exists")
 	// ErrNoWorker is returned when no worker in the pool has room for a
 	// sandbox being woken up.
 	ErrNoWorker = errors.New("no worker has room for the sandbox")
 	// ErrCrashed is returned when waking a sandbox that has crashed. It runs
 	// again once it is reverted to its last snapshot.
 	ErrCrashed = errors.New("the sandbox has crashed")
-	// ErrOperating is returned when waking a sandbox is aborted, as when
-	// another operation on it is in progress, such as putting it to sleep.
+	// ErrOperating means a conflicting sandbox operation can be retried.
 	ErrOperating = errors.New("another operation on the sandbox is in progress")
 	// ErrNotEmpty means that an atespace still holds sandboxes.
 	ErrNotEmpty = errors.New("the atespace still holds sandboxes")
@@ -95,13 +96,43 @@ type Sandbox struct {
 	// Name is the sandbox's ID, as ID makes it.
 	Name string
 	// UID tells the sandbox apart from earlier ones with the same name.
-	UID     string
+	UID string
+	// Version increases with each mutation of this UID, including a revert.
+	Version int64
 	Session string
-	State   State
+	// SourceTag is the immutable tag used to create a fork.
+	SourceTag string
+	State     State
 	// Message says why a Crashed or Lost sandbox is not running.
 	Message string
 	Created time.Time
+	// LastAssignedGeneration counts snapshot assignments. Revert does not
+	// roll it back, so it cannot identify the snapshot that was restored.
+	LastAssignedGeneration int32
+	Snapshots              []Snapshot
+	// The node can retain a local snapshot after the worker lets go.
+	Node, Worker string
+	WorkerEpoch  int64
 }
+
+// Snapshot is a generation still visible on the actor. An upload in
+// progress can coexist with an earlier durable snapshot.
+type Snapshot struct {
+	UUID       string
+	Generation int32
+	Fidelity   Fidelity
+	Durable    bool
+	FromTag    bool
+}
+
+// Fidelity describes what was captured. The zero value means unknown.
+type Fidelity string
+
+const (
+	Volumes Fidelity = "volumes"
+	RootFS  Fidelity = "rootfs"
+	Memory  Fidelity = "memory"
+)
 
 // Harness is a harness as the installation configures it.
 type Harness struct {
@@ -405,23 +436,38 @@ func (c *Client) DeleteAtespace(ctx context.Context, atespace string) error {
 
 // Create creates the session's sandbox, asleep, with the request's egress, in
 // the request's atespace from the harness's template in the installation's.
-// It is not an error if the sandbox exists: it then keeps its egress, which
-// may be that of a turn running in it.
-func (c *Client) Create(ctx context.Context, request Request) error {
+// Only a newly created sandbox returns a UID, even if setting egress
+// fails. An existing sandbox keeps its egress and returns an empty UID.
+func (c *Client) Create(ctx context.Context, request Request) (string, error) {
 	template, err := c.prepare(ctx, request.Harness)
 	if err != nil {
-		return err
+		return "", err
 	}
+	return c.createActor(ctx, request, template, nil)
+}
+
+func (c *Client) createActor(ctx context.Context, request Request, template string, source *ateapi.ObjectRef) (string, error) {
 	id := ID(request.Atespace, request.Session)
 	at := c.ref(id)
-	_, err = c.control.CreateActor(ctx, &ateapi.CreateActorRequest{Actor: &ateapi.Actor{
+	actor, err := c.control.CreateActor(ctx, &ateapi.CreateActorRequest{Actor: &ateapi.Actor{
 		Metadata:      &ateapi.ResourceMetadata{Atespace: at.GetAtespace(), Name: at.GetName()},
 		ActorTemplate: &ateapi.ObjectRef{Atespace: c.settings.Atespace, Name: template},
+		SourceTag:     source,
 	}})
-	if err != nil && status.Code(err) != codes.AlreadyExists {
-		return fmt.Errorf("create actor %s: %w", id, err)
+	if status.Code(err) == codes.AlreadyExists {
+		if source != nil {
+			return "", fmt.Errorf("create actor %s: %w", id, ErrActorExists)
+		}
+		return "", c.setEgress(ctx, id, request.Egress, false)
 	}
-	return c.setEgress(ctx, id, request.Egress, false)
+	if err != nil {
+		return "", fmt.Errorf("create actor %s: %w", id, err)
+	}
+	uid := actor.GetMetadata().GetUid()
+	if uid == "" {
+		return "", errors.New("created actor has no UID")
+	}
+	return uid, c.setEgress(ctx, id, request.Egress, false)
 }
 
 // SetEgress sets where the sandbox may connect. The sandbox and the egress
@@ -479,26 +525,26 @@ func (c *Client) Sandbox(ctx context.Context, id string) (Sandbox, error) {
 	return c.seen(actor), nil
 }
 
-// Sandboxes returns the sandboxes of all sessions: those in the
-// installation's atespace and in the atespaces of the spaces.
-func (c *Client) Sandboxes(ctx context.Context, atespaces []string) ([]Sandbox, error) {
-	var all []Sandbox
+// WalkSandboxes visits the installation's sandboxes and those of its spaces.
+// It omits snapshot histories. Only a successful walk establishes which
+// sandboxes were absent.
+func (c *Client) WalkSandboxes(ctx context.Context, atespaces []string, visit func(Sandbox)) error {
 	for _, atespace := range append([]string{c.settings.Atespace}, atespaces...) {
 		page := ""
 		for {
 			listed, err := c.control.ListActors(ctx, &ateapi.ListActorsRequest{
 				Atespace: atespace, Options: &ateapi.ListOptions{PageSize: pageSize, PageToken: page},
 			})
-			if status.Code(err) == codes.NotFound {
+			if page == "" && status.Code(err) == codes.NotFound {
 				// The atespace is made with the first sandbox, or is gone.
 				break
 			}
 			if err != nil {
-				return nil, err
+				return err
 			}
 			for _, actor := range listed.GetActors() {
 				if strings.HasPrefix(actor.GetMetadata().GetName(), prefix) {
-					all = append(all, c.seen(actor))
+					visit(c.summary(actor))
 				}
 			}
 			if page = listed.GetNextPageToken(); page == "" {
@@ -506,16 +552,22 @@ func (c *Client) Sandboxes(ctx context.Context, atespaces []string) ([]Sandbox, 
 			}
 		}
 	}
-	return all, nil
+	return nil
 }
 
-func (c *Client) seen(actor *ateapi.Actor) Sandbox {
+func (c *Client) summary(actor *ateapi.Actor) Sandbox {
 	metadata := actor.GetMetadata()
+	status := actor.GetStatus()
+	assignment := status.GetWorkerAssignment()
 	sandbox := Sandbox{
-		Name: c.idOf(metadata.GetAtespace(), metadata.GetName()), UID: metadata.GetUid(),
+		Name: c.idOf(metadata.GetAtespace(), metadata.GetName()), UID: metadata.GetUid(), Version: metadata.GetVersion(),
 		Session: strings.TrimPrefix(metadata.GetName(), prefix), Created: metadata.GetCreateTime().AsTime(),
+		LastAssignedGeneration: status.GetLastAssignedGeneration(),
+		Node:                   status.GetAssignedNode(),
+		Worker:                 assignment.GetWorker().GetName(),
+		WorkerEpoch:            assignment.GetWorkerEpoch(),
 	}
-	switch state := actor.GetStatus().GetState(); {
+	switch state := status.GetState(); {
 	case metadata.GetDeleteTime() != nil || state == ateapi.ActorState_ACTOR_STATE_DELETING:
 		sandbox.State, sandbox.Message = Lost, "it is being deleted"
 	case state == ateapi.ActorState_ACTOR_STATE_RUNNING:
@@ -523,9 +575,37 @@ func (c *Client) seen(actor *ateapi.Actor) Sandbox {
 	case state == ateapi.ActorState_ACTOR_STATE_SUSPENDED || state == ateapi.ActorState_ACTOR_STATE_SUSPENDING:
 		sandbox.State = Asleep
 	case state == ateapi.ActorState_ACTOR_STATE_CRASHED || state == ateapi.ActorState_ACTOR_STATE_REVERTING:
-		sandbox.State, sandbox.Message = Crashed, actor.GetStatus().GetCrash().GetMessage()
+		sandbox.State, sandbox.Message = Crashed, status.GetCrash().GetMessage()
 	default:
 		sandbox.State = Starting
+	}
+	return sandbox
+}
+
+func (c *Client) seen(actor *ateapi.Actor) Sandbox {
+	sandbox := c.summary(actor)
+	if tag := actor.GetSourceTag(); tag != nil {
+		sandbox.SourceTag = c.idOf(tag.GetAtespace(), tag.GetName())
+	}
+	status := actor.GetStatus()
+	if n := len(status.GetSnapshots()); n > 0 {
+		sandbox.Snapshots = make([]Snapshot, n)
+	}
+	for i, snapshot := range status.GetSnapshots() {
+		var fidelity Fidelity
+		switch snapshot.GetFidelity() {
+		case ateapi.SnapshotFidelity_SNAPSHOT_FIDELITY_VOLUMES:
+			fidelity = Volumes
+		case ateapi.SnapshotFidelity_SNAPSHOT_FIDELITY_ROOTFS:
+			fidelity = RootFS
+		case ateapi.SnapshotFidelity_SNAPSHOT_FIDELITY_MEMORY:
+			fidelity = Memory
+		}
+		sandbox.Snapshots[i] = Snapshot{
+			UUID: snapshot.GetUuid(), Generation: snapshot.GetGeneration(), Fidelity: fidelity,
+			Durable: snapshot.GetDurableSnapshot().GetState() == ateapi.SnapshotStorageState_SNAPSHOT_STORAGE_STATE_COMPLETED,
+			FromTag: snapshot.GetOwner() == ateapi.SnapshotOwner_SNAPSHOT_OWNER_TAG,
+		}
 	}
 	return sandbox
 }
@@ -534,21 +614,21 @@ func (c *Client) seen(actor *ateapi.Actor) Sandbox {
 // runner serves. It returns ErrNoWorker if no worker has room for it now,
 // ErrCrashed if it has crashed, and ErrOperating if waking it is aborted, as
 // while another operation on it is in progress.
-func (c *Client) Resume(ctx context.Context, name string) error {
-	_, err := c.control.ResumeActor(ctx, &ateapi.ResumeActorRequest{Actor: c.ref(name)})
+func (c *Client) Resume(ctx context.Context, name string) (Sandbox, error) {
+	response, err := c.control.ResumeActor(ctx, &ateapi.ResumeActorRequest{Actor: c.ref(name)})
 	switch status.Code(err) {
 	case codes.OK:
-		return nil
+		return c.seen(response.GetActor()), nil
 	case codes.ResourceExhausted:
-		return fmt.Errorf("sandbox %s: %w", name, ErrNoWorker)
+		return Sandbox{}, fmt.Errorf("sandbox %s: %w", name, ErrNoWorker)
 	case codes.Aborted:
-		return fmt.Errorf("sandbox %s: %w", name, ErrOperating)
+		return Sandbox{}, fmt.Errorf("sandbox %s: %w", name, ErrOperating)
 	case codes.FailedPrecondition:
 		if seen, readErr := c.Sandbox(ctx, name); readErr == nil && seen.State == Crashed {
-			return fmt.Errorf("sandbox %s: %w: %s", name, ErrCrashed, seen.Message)
+			return Sandbox{}, fmt.Errorf("sandbox %s: %w: %s", name, ErrCrashed, seen.Message)
 		}
 	}
-	return found(name, err)
+	return Sandbox{}, found(name, err)
 }
 
 // Suspend puts the sandbox to sleep. A durable suspension of a running
@@ -556,30 +636,35 @@ func (c *Client) Resume(ctx context.Context, name string) error {
 // the worker's node. Otherwise the snapshot is uploaded later, and lost if
 // the node goes first. Suspend returns ErrOperating while another operation
 // on the sandbox is in progress.
-func (c *Client) Suspend(ctx context.Context, name string, durable bool) error {
+func (c *Client) Suspend(ctx context.Context, name string, durable bool) (Sandbox, error) {
 	mode := ateapi.DurabilityMode_DURABILITY_MODE_ASYNCHRONOUS
 	if durable {
 		mode = ateapi.DurabilityMode_DURABILITY_MODE_SYNCHRONOUS
 	}
-	_, err := c.control.SuspendActor(ctx, &ateapi.SuspendActorRequest{Actor: c.ref(name), Options: &ateapi.SuspendOptions{Mode: mode}})
+	response, err := c.control.SuspendActor(ctx, &ateapi.SuspendActorRequest{Actor: c.ref(name), Options: &ateapi.SuspendOptions{Mode: mode}})
 	if status.Code(err) == codes.Aborted {
-		return fmt.Errorf("sandbox %s: %w", name, ErrOperating)
+		return Sandbox{}, fmt.Errorf("sandbox %s: %w", name, ErrOperating)
 	}
-	return found(name, err)
+	if err != nil {
+		return Sandbox{}, found(name, err)
+	}
+	return c.seen(response.GetActor()), nil
 }
 
 // Revert stops whatever runs in the sandbox, and puts it to sleep at its last
 // snapshot in object storage. What the sandbox did since is lost.
-func (c *Client) Revert(ctx context.Context, name string) error {
-	_, err := c.control.RevertActor(ctx, &ateapi.RevertActorRequest{Actor: c.ref(name)})
-	return found(name, err)
+func (c *Client) Revert(ctx context.Context, name string) (Sandbox, error) {
+	response, err := c.control.RevertActor(ctx, &ateapi.RevertActorRequest{Actor: c.ref(name)})
+	if err != nil {
+		return Sandbox{}, found(name, err)
+	}
+	return c.seen(response.GetActor()), nil
 }
 
-// Delete deletes the sandbox and its snapshot. It is not an error if there is
-// no sandbox to delete. With a uid, it deletes only the sandbox with that UID,
-// so a newer one with the same name stays, and it does nothing while another
-// operation on the sandbox is in progress. Without one, it waits a while for
-// such an operation, since Substrate runs one at a time on a sandbox.
+// Delete deletes the sandbox and its snapshot. With a UID it succeeds once
+// that incarnation is gone, leaving any replacement alone. On conflict it
+// returns ErrOperating for the caller to retry. Without a UID it waits for
+// other operations for up to busyWait.
 func (c *Client) Delete(ctx context.Context, name, uid string) error {
 	deadline := time.Now().Add(busyWait)
 	for {
@@ -588,7 +673,19 @@ func (c *Client) Delete(ctx context.Context, name, uid string) error {
 		case code == codes.OK || code == codes.NotFound:
 			return nil
 		case code == codes.Aborted && uid != "":
-			return nil
+			// Substrate takes the operation lease before checking the UID.
+			// Either conflict can return Aborted.
+			seen, err := c.Sandbox(ctx, name)
+			switch {
+			case errors.Is(err, ErrNotFound):
+				return nil
+			case err != nil:
+				return err
+			case seen.UID != "" && seen.UID != uid:
+				return nil
+			default:
+				return fmt.Errorf("delete sandbox %s: %w", name, ErrOperating)
+			}
 		case code != codes.Aborted || time.Now().After(deadline):
 			return found(name, err)
 		}
@@ -645,26 +742,16 @@ func (c *Client) Tag(ctx context.Context, id, name string) (string, error) {
 // only between templates with the same volumes, and the runner's image is one
 // of them. Until it has a snapshot of its own, which putting it to sleep
 // takes, the sandbox needs the tag.
-func (c *Client) CreateFrom(ctx context.Context, request Request, tag string) error {
+func (c *Client) CreateFrom(ctx context.Context, request Request, tag string) (string, error) {
 	kept, err := c.control.GetTag(ctx, &ateapi.GetTagRequest{Tag: c.ref(tag)})
 	if err != nil {
-		return fmt.Errorf("tag %s: %w", tag, err)
+		return "", fmt.Errorf("tag %s: %w", tag, err)
 	}
 	taken, err := c.templateOf(ctx, kept.GetStatus().GetActorTemplateUid())
 	if err != nil {
-		return err
+		return "", err
 	}
-	id := ID(request.Atespace, request.Session)
-	at := c.ref(id)
-	_, err = c.control.CreateActor(ctx, &ateapi.CreateActorRequest{Actor: &ateapi.Actor{
-		Metadata:      &ateapi.ResourceMetadata{Atespace: at.GetAtespace(), Name: at.GetName()},
-		ActorTemplate: &ateapi.ObjectRef{Atespace: c.settings.Atespace, Name: taken},
-		SourceTag:     c.ref(tag),
-	}})
-	if err != nil && status.Code(err) != codes.AlreadyExists {
-		return fmt.Errorf("create actor %s: %w", id, err)
-	}
-	return c.setEgress(ctx, id, request.Egress, false)
+	return c.createActor(ctx, request, taken, c.ref(tag))
 }
 
 // templateOf returns the name of the installation's template with the UID.
@@ -698,12 +785,17 @@ func (c *Client) DeleteTag(ctx context.Context, tag string) error {
 	return nil
 }
 
+// Assignment identifies an actor on a particular worker.
+type Assignment struct {
+	Name, UID, Worker string
+}
+
 // Draining returns the sandboxes that run on workers that are going away, in
 // the installation's atespace and in the atespaces of the spaces. Each is to
 // be put to sleep, durably, before its worker goes.
-func (c *Client) Draining(ctx context.Context, atespaces []string) ([]string, error) {
+func (c *Client) Draining(ctx context.Context, atespaces []string) ([]Assignment, error) {
 	ours := append([]string{c.settings.Atespace}, atespaces...)
-	var names []string
+	var assignments []Assignment
 	page := ""
 	for {
 		listed, err := c.control.ListWorkers(ctx, &ateapi.ListWorkersRequest{Options: &ateapi.ListOptions{PageSize: pageSize, PageToken: page}})
@@ -718,17 +810,17 @@ func (c *Client) Draining(ctx context.Context, atespaces []string) ([]string, er
 			if err != nil {
 				return nil, err
 			}
-			names = append(names, hosted...)
+			assignments = append(assignments, hosted...)
 		}
 		if page = listed.GetNextPageToken(); page == "" {
-			return names, nil
+			return assignments, nil
 		}
 	}
 }
 
 // hosted returns the sandboxes in the atespaces that the named worker hosts.
-func (c *Client) hosted(ctx context.Context, worker string, atespaces []string) ([]string, error) {
-	var names []string
+func (c *Client) hosted(ctx context.Context, worker string, atespaces []string) ([]Assignment, error) {
+	var assignments []Assignment
 	page := ""
 	for {
 		listed, err := c.control.ListWorkerActorAssignments(ctx, &ateapi.ListWorkerActorAssignmentsRequest{
@@ -740,11 +832,15 @@ func (c *Client) hosted(ctx context.Context, worker string, atespaces []string) 
 		for _, assigned := range listed.GetActorAssignments() {
 			actor := assigned.GetActor()
 			if slices.Contains(atespaces, actor.GetAtespace()) && strings.HasPrefix(actor.GetName(), prefix) {
-				names = append(names, c.idOf(actor.GetAtespace(), actor.GetName()))
+				// Substrate names the assignment after the actor UID.
+				assignments = append(assignments, Assignment{
+					Name: c.idOf(actor.GetAtespace(), actor.GetName()),
+					UID:  assigned.GetMetadata().GetName(), Worker: worker,
+				})
 			}
 		}
 		if page = listed.GetNextPageToken(); page == "" {
-			return names, nil
+			return assignments, nil
 		}
 	}
 }

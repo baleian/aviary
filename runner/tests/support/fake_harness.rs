@@ -15,6 +15,7 @@
 //!                      session information without a title
 //!   ask [<n>]          sends n permission requests at once (default 1), then
 //!                      says the option or outcome that each one got
+//!   ask-any <n>        like ask, but goes on after the first answer
 //!   ask-for <title>    sends a permission request for a tool call with the
 //!                      title, then says the option or outcome that it got
 //!   show <arguments>   calls show on the runner's MCP server with the JSON
@@ -446,10 +447,8 @@ impl Harness {
         self.cancels > 0 && !self.deaf
     }
 
-    /// Sends a permission request for each of the tool calls, and returns the
-    /// option or outcome that each one got, in order. The answers may come
-    /// in any order.
-    fn ask(&mut self, session: &str, calls: &[Value]) -> Vec<String> {
+    /// Sends the permission requests together and waits for `answers` replies.
+    fn ask(&mut self, session: &str, calls: &[Value], answers: usize) -> Vec<String> {
         let requests: Vec<String> = (0..calls.len())
             .map(|request| format!("permission-{request}"))
             .collect();
@@ -469,7 +468,7 @@ impl Harness {
         }
         let mut given = vec![String::from("nothing"); requests.len()];
         let until = Instant::now() + Duration::from_secs(5);
-        let mut left = requests.len();
+        let mut left = answers;
         while left > 0 {
             let Ok(message) = self
                 .incoming
@@ -650,7 +649,7 @@ impl Harness {
                     }
                     self.update(session, info);
                 }
-                "ask" => {
+                "ask" | "ask-any" => {
                     let calls: Vec<Value> = (0..rest.parse().unwrap_or(1))
                         .map(|call| {
                             json!({
@@ -659,12 +658,13 @@ impl Harness {
                             })
                         })
                         .collect();
-                    let given = self.ask(session, &calls);
+                    let answers = if word == "ask-any" { 1 } else { calls.len() };
+                    let given = self.ask(session, &calls, answers);
                     self.say(session, &given.join(" "));
                 }
                 "ask-for" => {
                     let call = json!({"toolCallId": "call-asked", "title": rest, "kind": "other"});
-                    let given = self.ask(session, &[call]);
+                    let given = self.ask(session, &[call], 1);
                     self.say(session, &given.join(" "));
                 }
                 "show" | "giveup" => {

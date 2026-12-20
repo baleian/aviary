@@ -1,0 +1,625 @@
+package driver
+
+import (
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+
+	"aviary/supervisor/internal/sandbox"
+	"aviary/supervisor/internal/store"
+	"aviary/supervisor/internal/store/storetest"
+	"aviary/supervisor/internal/turnrecord"
+)
+
+func readRecording(t *testing.T, c *connection, r *run) recordChange {
+	t.Helper()
+	timer := time.NewTimer(time.Hour)
+	defer timer.Stop()
+	if err := c.wait(t.Context(), r.follower, timer, time.Now().Add(3*time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	event := c.next
+	c.next = sandbox.Event{}
+	defer c.stream.release(event)
+	return applyPacket(t, c, event)
+}
+
+func TestRecordReplayHandoff(t *testing.T) {
+	i, d, r, runner := recordingTurn(t)
+	c := openRecording(t, d, r, runner, time.Minute)
+	given := i.service.Turn(t)
+	given.Tell("started", started)
+	given.Tell("message.delta", map[string]string{"text": "he", "message_id": "m"})
+	middle := strings.Repeat("가", 24<<10)
+	given.Tell("message.delta", map[string]string{"text": middle, "message_id": "m"})
+	given.Tell("message.delta", map[string]string{"text": "llo", "message_id": "m"})
+	for range 4 {
+		readRecording(t, c, r)
+	}
+	before := checkpoint(t, i, r, 3, 3)
+	c.disconnect()
+	if err := i.log.Leave(ctx, r.turn.ID, r.follower.id); err != nil {
+		t.Fatal(err)
+	}
+	next := i.driverWithLog(i.log)
+	owner := i.claim(next, r.turn.ID)
+	if _, err := runner.Adopt(ctx, owner.execution()); err != nil {
+		t.Fatal(err)
+	}
+	given.Tell("resources.update", map[string]int{"used": 1})
+	given.Tell("finished", map[string]any{"stop_reason": "end_turn", "usage": store.Usage{TotalTokens: 5, InputTokens: 3, OutputTokens: 2}})
+	other := openRecording(t, next, owner, runner, time.Minute)
+	claimed := checkpoint(t, i, owner, 3, 3).Checkpoint
+	other.input = true
+	for j := 1; j <= 5; j++ {
+		if step, _ := other.plan(owner, next.config, time.Now()); step != waitForInput {
+			t.Fatalf("step before catch-up = %v", step)
+		}
+		got := readRecording(t, other, owner)
+		if got.replayed != (j <= 3) || got.ended != nil || got.startup != 0 {
+			t.Fatalf("event %d: %+v", j, got)
+		}
+		if s := checkpoint(t, i, owner, 3, 3); s.Checkpoint != claimed || !s.Turn.StartedAt.Equal(*before.Turn.StartedAt) {
+			t.Fatal("replayed committed events")
+		}
+	}
+	got := readRecording(t, other, owner)
+	if got.ended == nil || got.ended.State != store.TurnCompleted || got.ended.Usage == nil || got.ended.Usage.TotalTokens != 5 {
+		t.Fatalf("end = %+v", got.ended)
+	}
+	s := checkpoint(t, i, owner, 6, 4)
+	if s.Turn.RecordIncomplete || len(s.Items) != 1 || string(s.Items[0].Item) != `{"type":"message","text":"he`+middle+`llo"}` || i.service.Activations() != 1 {
+		t.Fatal("wrong replay or activation count")
+	}
+	if _, err := other.accept(ctx, packet(7, "resources.update", "{}"), time.Now()); !errors.Is(err, store.ErrTurnEnded) {
+		t.Fatal(err)
+	}
+}
+
+func TestRecordReplayRange(t *testing.T) {
+	i, d, r, runner := recordingTurn(t)
+	c := openRecording(t, d, r, runner, time.Minute)
+	applyPacket(t, c, packet(1, "started", "{}"))
+	applyPacket(t, c, packet(2, "message.delta", `{"text":"a"}`))
+	c.disconnect()
+	for _, test := range []struct {
+		after, through int64
+		reason         sandbox.Rejection
+	}{
+		{0, 1, sandbox.ReplayAhead}, {1, 3, sandbox.ReplayGap}, {3, 4, sandbox.ReplayGap},
+	} {
+		status := sandbox.ExecutionStatus{Execution: r.execution(), State: sandbox.Active, After: test.after, Through: test.through}
+		if err := c.openRecord(ctx, d, r, runner, status, time.Minute); !refused(err, test.reason) {
+			t.Fatalf("range %+v: %v", test, err)
+		}
+	}
+	status := sandbox.ExecutionStatus{Execution: r.execution(), State: sandbox.Finished, Through: 2}
+	if err := c.openRecord(ctx, d, r, runner, status, time.Minute); !errors.Is(err, turnrecord.ErrConflict) {
+		t.Fatal(err)
+	}
+	status.Execution.ExecutionID = uuid.New()
+	status.Through++
+	if err := c.openRecord(ctx, d, r, runner, status, time.Minute); !errors.Is(err, turnrecord.ErrConflict) {
+		t.Fatal(err)
+	}
+	checkpoint(t, i, r, 2, 2)
+}
+
+func TestRecordReplayDiscontinuity(t *testing.T) {
+	i, d, r, runner := recordingTurn(t)
+	given := i.service.Turn(t)
+	c := openRecording(t, d, r, runner, time.Minute)
+	a := packet(1, "started", "{}")
+	b := packet(2, "plan.update", `{"version":1}`)
+	last := packet(3, "plan.update", `{"version":2}`)
+	tail := packet(4, "resources.update", "{}")
+	for _, e := range []sandbox.Event{a, b, last} {
+		given.Tell(e.Name, e.Data)
+		readRecording(t, c, r)
+	}
+	if err := c.recording.flush(ctx); err != nil {
+		t.Fatal(err)
+	}
+	saved := checkpoint(t, i, r, 3, 3).Checkpoint
+	c.disconnect()
+	for _, test := range []struct {
+		name   string
+		stream []sandbox.Event
+	}{
+		{"duplicate before checkpoint", []sandbox.Event{a, b, b}},
+		{"gap before checkpoint", []sandbox.Event{a, last}},
+		{"changed overwritten plan", []sandbox.Event{a, packet(2, "plan.update", `{"version":0}`), last}},
+		{"duplicate checkpoint", []sandbox.Event{a, b, last, last}},
+		{"gap after checkpoint", []sandbox.Event{a, b, last, packet(5, "resources.update", "{}")}},
+		{"duplicate after checkpoint", []sandbox.Event{a, b, last, tail, tail}},
+		{"changed after checkpoint", []sandbox.Event{a, b, last, tail, packet(4, "resources.update", `{"used":3}`)}},
+		{"premature terminal", []sandbox.Event{a, packet(2, "failed", "{}")}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			c := openRecording(t, d, r, runner, time.Minute)
+			for j, e := range test.stream {
+				_, err := c.accept(ctx, e, time.Now())
+				if j < len(test.stream)-1 && err != nil || j == len(test.stream)-1 && !errors.Is(err, turnrecord.ErrConflict) {
+					t.Fatalf("event %d: %v", e.Seq, err)
+				}
+			}
+			if err := c.recording.flush(ctx); !errors.Is(err, turnrecord.ErrConflict) {
+				t.Fatal(err)
+			}
+			if checkpoint(t, i, r, 3, 3).Checkpoint != saved {
+				t.Fatal("advanced through a conflict")
+			}
+		})
+	}
+}
+
+func TestRecordReplayAfterRollback(t *testing.T) {
+	i, d, r, runner := recordingTurn(t)
+	c := openRecording(t, d, r, runner, time.Minute)
+	given := i.service.Turn(t)
+	given.Tell("started", started)
+	readRecording(t, c, r)
+	storetest.Exec(t, i.database, `alter table turn_items add constraint reject_output check (false)`)
+	e := packet(2, "message.delta", `{"text":"once"}`)
+	given.Tell(e.Name, e.Data)
+	if _, err := c.accept(ctx, e, time.Now()); err == nil {
+		t.Fatal("save succeeded")
+	}
+	c.disconnect()
+	if len(checkpoint(t, i, r, 1, 1).Items) != 0 {
+		t.Fatal("partial save")
+	}
+	storetest.Exec(t, i.database, `alter table turn_items drop constraint reject_output`)
+	c = openRecording(t, d, r, runner, time.Minute)
+	if !readRecording(t, c, r).replayed || readRecording(t, c, r).replayed || !c.recording.caughtUp() {
+		t.Fatal("incorrect recovery")
+	}
+	s := checkpoint(t, i, r, 2, 2)
+	if len(s.Items) != 1 || !strings.Contains(string(s.Items[0].Item), `"once"`) {
+		t.Fatal("wrong output")
+	}
+}
+
+func TestRecordReplayWireGap(t *testing.T) {
+	i, d, r, runner := recordingTurn(t)
+	c := openRecording(t, d, r, runner, time.Minute)
+	applyPacket(t, c, packet(1, "started", "{}"))
+	c.disconnect()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		io.WriteString(w, "id: 1\nevent: started\ndata: {}\n\nid: 3\nevent: message.delta\ndata: {\"text\":\"lost\"}\n\n")
+	}))
+	defer server.Close()
+	status := sandbox.ExecutionStatus{Execution: r.execution(), State: sandbox.Active, Through: 3}
+	if err := c.openRecord(t.Context(), d, r, sandbox.RunnerAt(server.URL), status, time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	c.input = true
+	if !readRecording(t, c, r).replayed {
+		t.Fatal("prefix reapplied")
+	}
+	until := c.recording.progressAt.Add(d.config.CancelGrace)
+	if step, wake := c.plan(r, d.config, until.Add(-1)); step != waitForInput || !wake.Equal(until) {
+		t.Fatal(step, wake)
+	}
+	if step, _ := c.plan(r, d.config, until); step != replayStalled {
+		t.Fatal(step)
+	}
+	timer := time.NewTimer(time.Hour)
+	defer timer.Stop()
+	err := c.wait(t.Context(), r.follower, timer, time.Now().Add(3*time.Second))
+	if !errors.Is(err, sandbox.ErrInvalidEvent) || !errors.Is(err, turnrecord.ErrConflict) {
+		t.Fatal(err)
+	}
+	if err := disconnected(r, err); err != nil || r.givenUp == nil {
+		t.Fatal("kept retrying a gap", err)
+	}
+	checkpoint(t, i, r, 1, 1)
+}
+
+func TestRecordReplayRequests(t *testing.T) {
+	i, d, r, runner := recordingTurn(t)
+	c := openRecording(t, d, r, runner, time.Minute)
+	given := i.service.Turn(t)
+	given.Tell("started", started)
+	given.Tell("approval.requested", asks)
+	given.Tell("surface.update", map[string]any{"id": "form", "message": map[string]string{"name": "email"}})
+	given.Tell("surface.waiting", map[string]string{"id": "form", "request": "2"})
+	for range 3 {
+		readRecording(t, c, r)
+	}
+	checkpoint(t, i, r, 2, 2)
+	readRecording(t, c, r)
+	if len(checkpoint(t, i, r, 4, 4).Requests) != 2 {
+		t.Fatal("missing surface")
+	}
+	c.disconnect()
+	answer := turnrecord.Answer{OptionID: "once", Message: json.RawMessage(`{"messageId":"m"}`), By: &turnrecord.Person{Issuer: "i", Subject: "ada"}}
+	if _, _, err := i.store.AnswerTurnRequest(ctx, r.turn.ID, "1", answer); err != nil {
+		t.Fatal(err)
+	}
+	given.Tell("approval.resolved", map[string]string{"id": "1", "outcome": "selected", "option_id": "once"})
+	given.Tell("surface.cancelled", map[string]string{"id": "form", "request": "2"})
+	c = openRecording(t, d, r, runner, time.Minute)
+	c.input = true
+	for range 4 {
+		if !readRecording(t, c, r).replayed {
+			t.Fatal("reapplied question")
+		}
+	}
+	if c.recording.caughtUp() {
+		t.Fatal("delivered before reading resolutions")
+	}
+	readRecording(t, c, r)
+	s := checkpoint(t, i, r, 5, 5)
+	if !s.Requests[0].Resolved || !s.Requests[1].Waiting() || s.Turn.WaitingSince == nil {
+		t.Fatal("lost pending surface")
+	}
+	readRecording(t, c, r)
+	s = checkpoint(t, i, r, 6, 6)
+	if !s.Requests[1].Cancelled || s.Turn.WaitingSince != nil {
+		t.Fatal("lost cancellation")
+	}
+	if step, _ := c.plan(r, d.config, time.Now()); step != readInput {
+		t.Fatal(step)
+	}
+	c.disconnect()
+	c = openRecording(t, d, r, runner, time.Minute)
+	for range 6 {
+		readRecording(t, c, r)
+	}
+	if !c.recording.caughtUp() || checkpoint(t, i, r, 6, 6).Checkpoint != s.Checkpoint {
+		t.Fatal("resolution replay changed state")
+	}
+	given.Tell("finished", finished)
+	if end := readRecording(t, c, r).ended; end == nil || end.State != store.TurnCompleted {
+		t.Fatalf("finish after replay: %+v", end)
+	}
+	after := checkpoint(t, i, r, 7, 6)
+	if !reflect.DeepEqual(after.Requests, s.Requests) || !reflect.DeepEqual(after.Items, s.Items) || after.Turn.WaitingSince != nil {
+		t.Fatal("finish changed the replayed approval or surface")
+	}
+}
+
+func TestRecordReplayDeadlineAcrossDisconnects(t *testing.T) {
+	i, d, r, runner := recordingTurn(t)
+	c := openRecording(t, d, r, runner, time.Minute)
+	applyPacket(t, c, packet(1, "started", "{}"))
+	applyPacket(t, c, packet(2, "approval.requested", `{"id":"1","options":[{"id":"once"}]}`))
+	c.disconnect()
+	if err := r.refresh(ctx, d); err != nil {
+		t.Fatal(err)
+	}
+	if at, _ := r.limit(d.config); !at.IsZero() {
+		t.Fatal("expected paused MaxTurn", at)
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		io.WriteString(w, `id: 1
+event: started
+data: {}
+
+id: 2
+event: approval.requested
+data: {"id":"1","options":[{"id":"once"}]}
+
+`)
+	}))
+	defer server.Close()
+	timer := time.NewTimer(time.Hour)
+	defer timer.Stop()
+	var first time.Time
+	for attempt := range 3 {
+		if attempt == 2 {
+			if err := i.log.Leave(ctx, r.turn.ID, r.follower.id); err != nil {
+				t.Fatal(err)
+			}
+			d = i.driverWithLog(i.log)
+			r = i.claim(d, r.turn.ID)
+			if _, err := runner.Adopt(ctx, r.execution()); err != nil {
+				t.Fatal(err)
+			}
+		}
+		before := checkpoint(t, i, r, 2, 2).Checkpoint
+		r.awaiting = awaitingUser
+		status := sandbox.ExecutionStatus{Execution: r.execution(), State: sandbox.Active, Through: 3}
+		if err := c.openRecord(t.Context(), d, r, sandbox.RunnerAt(server.URL), status, time.Minute); err != nil {
+			t.Fatal(err)
+		}
+		for range 2 {
+			readRecording(t, c, r)
+		}
+		if c.recording.caughtUp() {
+			t.Fatal("missing advertised event")
+		}
+		if r.turn.Clock.Deadline == nil {
+			t.Fatal("no replay deadline")
+		}
+		if attempt == 0 {
+			first = *r.turn.Clock.Deadline
+		} else if c.recording.saved != before {
+			t.Fatalf("attempt %d wrote the same range again", attempt)
+		}
+		if step, at := c.plan(r, d.config, first.Add(-1)); step != waitForInput || !at.Equal(first) {
+			t.Fatalf("attempt %d: step %v, wake %v, want %v", attempt, step, at, first)
+		}
+		if step, at := c.plan(r, d.config, first); step != checkLimit {
+			t.Fatalf("attempt %d still waiting at original limit, next wake %v later", attempt, at.Sub(first))
+		}
+		err := c.wait(t.Context(), r.follower, timer, time.Now().Add(3*time.Second))
+		if !errors.Is(err, errDisconnected) {
+			t.Fatal(err)
+		}
+		c.disconnect()
+		if err := disconnected(r, err); err != nil {
+			t.Fatal(err)
+		}
+		if err := d.startRecovery(ctx, r, time.Now()); err != nil {
+			t.Fatal(err)
+		}
+		clock, err := i.store.TurnClock(ctx, r.turn.ID, r.follower.id)
+		if err != nil || clock.Deadline == nil || !clock.Deadline.Equal(first) || clock.Replay.Through != 3 {
+			t.Fatalf("attempt %d durable clock %+v, %v", attempt, clock, err)
+		}
+		c.input = true
+		if step, _ := c.plan(r, d.config, time.Now()); step != attachRunner {
+			t.Fatalf("attempt %d processed input before replay", attempt)
+		}
+	}
+}
+
+func TestRecordReplayFinishBeforeCatchUp(t *testing.T) {
+	i, d, r, runner := recordingTurn(t)
+	c := openRecording(t, d, r, runner, time.Minute)
+	given := i.service.Turn(t)
+	given.Tell("started", started)
+	given.Tell("message.delta", map[string]string{"text": "saved"})
+	readRecording(t, c, r)
+	readRecording(t, c, r)
+	c.disconnect()
+	given.Tell("message.delta", map[string]string{"text": "missing"})
+	c = openRecording(t, d, r, runner, time.Minute)
+	readRecording(t, c, r)
+	readRecording(t, c, r)
+	if c.recording.prefix != nil || c.recording.caughtUp() {
+		t.Fatal("expected a verified prefix and an unread suffix")
+	}
+	c.disconnect()
+	d.giveUp(ctx, r, store.Failure{Reason: store.FailureTimedOut, Message: "expired"})
+	s := checkpoint(t, i, r, 2, 2)
+	if !failed(s.Turn, store.FailureTimedOut) || !s.Turn.OutcomeUnknown || !s.Turn.RecordIncomplete {
+		t.Fatalf("stop before catch-up = %+v", s.Turn)
+	}
+}
+
+func TestRecordReplayWaitStartsDuringCatchUp(t *testing.T) {
+	i, d, r, runner := recordingTurn(t)
+	given := i.service.Turn(t)
+	given.Tell("started", started)
+	given.Tell("approval.requested", asks)
+	given.Tell("resources.update", map[string]int{"used": 1})
+	c := openRecording(t, d, r, runner, time.Minute)
+	readRecording(t, c, r)
+	if s := checkpoint(t, i, r, 1, 1); s.Clock.Deadline != nil || s.Clock.Replay.Through != 3 {
+		t.Fatalf("running clock = %+v", s.Clock)
+	}
+	readRecording(t, c, r)
+	waiting := checkpoint(t, i, r, 2, 2)
+	if waiting.Clock.Deadline == nil || waiting.Clock.Waiting == nil || waiting.Clock.Replay.Through != 3 {
+		t.Fatalf("paused clock = %+v", waiting.Clock)
+	}
+	first := *waiting.Clock.Deadline
+	c.disconnect()
+	given.Tell("resources.update", map[string]int{"used": 2})
+	c = openRecording(t, d, r, runner, time.Minute)
+	revision := c.recording.saved.Revision()
+	if clock := r.turn.Clock; clock.Deadline == nil || !clock.Deadline.Equal(first) || clock.Replay.Through != 4 {
+		t.Fatalf("extended replay = %+v", clock)
+	}
+	for range 3 {
+		readRecording(t, c, r)
+	}
+	if step, _ := c.plan(r, d.config, first); step != checkLimit {
+		t.Fatal("partial replay bought more time", step)
+	}
+	readRecording(t, c, r)
+	done := checkpoint(t, i, r, 4, 2)
+	if done.Checkpoint.Revision() != revision+1 {
+		t.Fatal("expected one write for final output and replay completion")
+	}
+	if !c.recording.caughtUp() || done.Clock.Deadline != nil || done.Clock.Replay.Through != 0 || done.Clock.Waiting == nil {
+		t.Fatalf("caught up = %+v", done.Clock)
+	}
+	if at, _ := r.limit(d.config); !at.IsZero() {
+		t.Fatalf("timed a human wait: %v", at)
+	}
+	c.disconnect()
+	c = openRecording(t, d, r, runner, time.Minute)
+	if r.turn.Clock.Deadline == nil {
+		t.Fatal("unbounded prefix verification")
+	}
+	for range 4 {
+		readRecording(t, c, r)
+	}
+	if clock := checkpoint(t, i, r, 4, 2).Clock; clock.Deadline != nil || clock.Replay.Through != 0 {
+		t.Fatal("verified prefix still timed", clock)
+	}
+}
+
+func TestRecordReplayKeepsAnswerDeadline(t *testing.T) {
+	i, d, r, runner := recordingTurn(t)
+	c := openRecording(t, d, r, runner, time.Minute)
+	given := i.service.Turn(t)
+	given.Tell("started", started)
+	given.Tell("approval.requested", asks)
+	given.Tell("approval.requested", map[string]any{"id": "2", "options": asks["options"]})
+	for range 3 {
+		readRecording(t, c, r)
+	}
+	c.disconnect()
+	if _, _, err := i.store.AnswerTurnRequest(ctx, r.turn.ID, "1", turnrecord.Answer{OptionID: "once", Message: json.RawMessage(`{"messageId":"m"}`)}); err != nil {
+		t.Fatal(err)
+	}
+	until := time.Now().Add(10 * time.Second).Truncate(time.Microsecond)
+	if err := d.setRecoveryDeadline(ctx, r, &until); err != nil {
+		t.Fatal(err)
+	}
+	given.Tell("resources.update", map[string]int{"used": 1})
+	c = openRecording(t, d, r, runner, time.Minute)
+	for range 4 {
+		readRecording(t, c, r)
+	}
+	clock := checkpoint(t, i, r, 4, 3).Clock
+	if clock.Deadline == nil || !clock.Deadline.Equal(until) || clock.Replay.Through != 0 || !c.recording.caughtUp() {
+		t.Fatalf("unconfirmed answer = %+v", clock)
+	}
+	c.disconnect()
+	given.Tell("approval.resolved", map[string]string{"id": "1", "outcome": "selected", "option_id": "once"})
+	c = openRecording(t, d, r, runner, time.Minute)
+	for range 5 {
+		readRecording(t, c, r)
+	}
+	if clock := checkpoint(t, i, r, 5, 5).Clock; clock.Deadline != nil || clock.Replay.Through != 0 || clock.Waiting == nil {
+		t.Fatalf("after resolution = %+v", clock)
+	}
+}
+
+func TestRecordReplayShorterRangeOnHandoff(t *testing.T) {
+	i, d, r, runner := recordingTurn(t)
+	given := i.service.Turn(t)
+	given.Tell("started", started)
+	given.Tell("message.delta", map[string]string{"text": "seen"})
+	given.Tell("message.delta", map[string]string{"text": "lost"})
+	c := openRecording(t, d, r, runner, time.Minute)
+	readRecording(t, c, r)
+	readRecording(t, c, r)
+	c.disconnect()
+	if err := i.log.Leave(ctx, r.turn.ID, r.follower.id); err != nil {
+		t.Fatal(err)
+	}
+	d = i.driverWithLog(i.log)
+	r = i.claim(d, r.turn.ID)
+	status := sandbox.ExecutionStatus{Execution: r.execution(), State: sandbox.Active, Through: 2}
+	if err := c.openRecord(t.Context(), d, r, runner, status, time.Minute); !refused(err, sandbox.ReplayAhead) {
+		t.Fatal("accepted a shorter history", err)
+	}
+	failure := store.Failure{Reason: store.FailureRunner, Message: "lost history"}
+	stopped, err := i.store.RequestStop(ctx, r.turn.Checkpoint, store.StopDecision{Failure: failure, Deadline: time.Now().Add(time.Minute), ControlSeq: r.follower.controlSeq})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ended, err := i.store.FinishTurnRecord(ctx, r.follower.id, stopped, nil, store.Outcome{Unknown: true})
+	if err != nil || !ended.RecordIncomplete || !ended.OutcomeUnknown || !checkpoint(t, i, r, 2, 2).Turn.RecordIncomplete {
+		t.Fatalf("DB-only stop = %+v, %v", ended, err)
+	}
+}
+
+// The first reader disconnects before seeing the advertised last event.
+// Inject a different observation for the same execution after a restore.
+func TestRecordReplayTerminalState(t *testing.T) {
+	for _, test := range []struct {
+		name        string
+		first, next sandbox.ExecutionState
+		through     int64
+	}{
+		{"finished becomes active", sandbox.Finished, sandbox.Active, 3},
+		{"finished moves forward", sandbox.Finished, sandbox.Finished, 4},
+		{"active ends without an event", sandbox.Active, sandbox.Finished, 3},
+	} {
+		for _, attempt := range []string{"reconnect", "handoff"} {
+			t.Run(test.name+"/"+attempt, func(t *testing.T) {
+				i, d, r, runner := recordingTurn(t)
+				given := i.service.Turn(t)
+				given.Tell("started", started)
+				given.Tell("message.delta", map[string]string{"text": "a"})
+				if test.first == sandbox.Finished {
+					given.Tell("finished", finished)
+				} else {
+					given.Tell("message.delta", map[string]string{"text": "b"})
+				}
+				c := openRecording(t, d, r, runner, time.Minute)
+				readRecording(t, c, r)
+				readRecording(t, c, r)
+				c.disconnect()
+				if attempt == "handoff" {
+					if err := i.log.Leave(ctx, r.turn.ID, r.follower.id); err != nil {
+						t.Fatal(err)
+					}
+					d = i.driverWithLog(i.log)
+					r = i.claim(d, r.turn.ID)
+					if _, err := runner.Adopt(ctx, r.execution()); err != nil {
+						t.Fatal(err)
+					}
+				}
+				before := checkpoint(t, i, r, 2, 2)
+				status := sandbox.ExecutionStatus{Execution: r.execution(), State: test.next, Through: test.through}
+				err := c.openRecord(t.Context(), d, r, runner, status, time.Minute)
+				if !errors.Is(err, turnrecord.ErrConflict) || c.runner != nil {
+					t.Errorf("%s accepted %s(3) -> %s(%d): %v", attempt, test.first, test.next, test.through, err)
+				}
+				c.disconnect()
+				if after := checkpoint(t, i, r, 2, 2); after.Checkpoint != before.Checkpoint || after.Turn.EndedAt != nil {
+					t.Errorf("%s changed the checkpoint", attempt)
+				}
+				// A retry of the same terminal observation and a later terminal
+				// event after a non-terminal observation are both valid.
+				last := uint64(3)
+				if test.first == sandbox.Active {
+					given.Tell("finished", finished)
+					last++
+				}
+				c = openRecording(t, d, r, runner, time.Minute)
+				for range last {
+					readRecording(t, c, r)
+				}
+				s := checkpoint(t, i, r, last, last-1)
+				if s.Turn.State != store.TurnCompleted || s.Turn.RecordIncomplete || i.service.Activations() != 1 {
+					t.Fatal("valid recovery failed")
+				}
+			})
+		}
+	}
+}
+
+func TestRecordReplayMissingLastPart(t *testing.T) {
+	i, d, r, runner := recordingTurn(t)
+	c := openRecording(t, d, r, runner, time.Minute)
+	given := i.service.Turn(t)
+	given.Tell("started", started)
+	given.Tell("message.delta", map[string]string{"text": "prefix"})
+	given.Tell("message.delta", map[string]string{"text": strings.Repeat("a", 64<<10)})
+	for range 3 {
+		readRecording(t, c, r)
+	}
+	checkpoint(t, i, r, 3, 3)
+	c.disconnect()
+
+	// Simulate damage outside the save transaction. The digest still
+	// matches the runner, so only the assembled item exposes this loss.
+	storetest.Exec(t, i.database, "delete from turn_item_parts where turn_id = $1", r.turn.ID)
+	c = openRecording(t, d, r, runner, time.Minute)
+	readRecording(t, c, r)
+	readRecording(t, c, r)
+	timer := time.NewTimer(time.Hour)
+	defer timer.Stop()
+	if err := c.wait(t.Context(), r.follower, timer, time.Now().Add(3*time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.apply(ctx, c); !errors.Is(err, turnrecord.ErrConflict) {
+		t.Fatalf("verified truncated history: %v", err)
+	}
+	if _, err := c.accept(ctx, packet(4, "finished", `{"stop_reason":"end_turn"}`), time.Now()); !errors.Is(err, turnrecord.ErrConflict) {
+		t.Fatalf("finished after failed replay: %v", err)
+	}
+	if saved := checkpoint(t, i, r, 3, 3); saved.Turn.EndedAt != nil {
+		t.Fatal("a replay conflict committed an outcome")
+	}
+}
