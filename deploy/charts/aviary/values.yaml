@@ -109,8 +109,8 @@ stateMetrics:
     limits: {memory: 128Mi}
 
 # The harnesses that agents can use, by name. Substrate takes an image only by
-# its digest. resources, if set, replaces sandbox.resources for the
-# harness's sandboxes. Changes apply to new sessions. For example:
+# its digest. Each harness overrides only the fields of sandbox.resources
+# that it sets in resources. Changes apply to new sessions. For example:
 #   opencode:
 #     image: registry.example.com/aviary-harness-opencode@sha256:...
 #     resources:

@@ -1,7 +1,7 @@
 {{- $harnesses := include "aviary.harnesses" . }}
-# The Supervisors' identity at Agent Substrate, and in the cluster, where it
-# may only read the Space resources of the release's namespace and report
-# their status.
+# The Supervisors use this identity with Substrate and Kubernetes.
+# In the release namespace they can read Spaces, report their status
+# and get Secrets by name.
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -320,10 +320,9 @@ spec:
       port: 50051
       targetPort: gateway
 ---
-# Only Substrate's egress gateway reaches the gateway port; the Supervisors
-# check its certificate as well. The API and metrics ports take any caller:
-# the API authenticates no one, so what reaches it is the installation's to
-# decide.
+# Only Substrate's egress gateway can reach the gateway port. The API
+# and metrics ports accept traffic from any source. Without auth.issuers,
+# anyone who can reach the API has administrator access.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
