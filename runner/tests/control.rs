@@ -5,43 +5,14 @@ mod support;
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 use support::{
-    Home, Session, ending, names, open_call, prompt, reserve, runner, said, start, status,
+    Home, ending, names, open_call, prepare, refused, reserve, runner, said, start, status,
 };
 use uuid::Uuid;
-
-fn owner(seq: u64, writer: i64) -> Value {
-    json!({
-        "session_id": Uuid::from_u128(100),
-        "turn_id": Uuid::from_u128(seq.into()),
-        "turn_seq": seq,
-        "control_seq": writer,
-    })
-}
-
-fn prepare(seq: u64, writer: i64, script: &str) -> Value {
-    json!({"prepare": {
-        "owner": owner(seq, writer),
-        "input": {"prompt":prompt(script)},
-    }})
-}
 
 fn handoff(execution: &Value, writer: i64) -> Value {
     let mut next = execution.clone();
     next["owner"]["control_seq"] = json!(writer);
     next
-}
-
-async fn refused(runner: &Session, command: Value, reason: &str) -> Value {
-    let response = runner.control(command).await;
-    let code = match reason {
-        "invalid_request" => StatusCode::BAD_REQUEST,
-        "execution_missing" => StatusCode::NOT_FOUND,
-        _ => StatusCode::CONFLICT,
-    };
-    assert_eq!(response.status(), code, "expected {reason}");
-    let body: Value = response.json().await.unwrap();
-    assert_eq!(body["reason"], reason, "{body}");
-    body
 }
 
 #[tokio::test]
@@ -68,7 +39,6 @@ async fn only_the_owner_can_retry_replace_or_revoke_a_reservation() {
         "not_active",
     )
     .await;
-    assert_eq!(runner.turn("late", "say late").await, StatusCode::CONFLICT);
 
     let second = reserve(&runner, prepare(3, 9, "say new")).await;
     assert_ne!(first["execution_id"], second["execution_id"]);
@@ -236,16 +206,19 @@ async fn a_late_start_or_wrong_target_never_stops_another_execution() {
     status(&runner, json!({"activate":second})).await;
     let mut events = runner.replay(&second, 0).await;
     events.until("approval.requested").await;
-    let id = second["owner"]["turn_id"].as_str().unwrap();
-    assert_eq!(runner.turn(id, "say old").await, StatusCode::CONFLICT);
-    assert_eq!(runner.turn("late", "say old").await, StatusCode::CONFLICT);
-    assert_eq!(runner.cancel(id).await, StatusCode::NOT_FOUND);
-    assert_eq!(
-        runner.answer(id, "1", "always").await,
-        StatusCode::NOT_FOUND
-    );
-    assert_eq!(runner.follow(id, 0).await.status, StatusCode::NOT_FOUND);
-
+    refused(&runner, prepare(2, 3, "say old"), "input_conflict").await;
+    refused(
+        &runner,
+        json!({"events":{"execution":first,"after":0}}),
+        "stale_turn",
+    )
+    .await;
+    refused(
+        &runner,
+        json!({"answer_approval":{"execution":first,"request":"1","option_id":"always"}}),
+        "stale_turn",
+    )
+    .await;
     refused(&runner, prepare(1, 9, "say one"), "stale_turn").await;
     refused(&runner, json!({"stop":first}), "stale_turn").await;
     let mut wrong = second.clone();
@@ -461,16 +434,19 @@ async fn concurrent_stop_and_activate_either_revoke_or_cancel_once() {
 }
 
 #[tokio::test]
-async fn invalid_commands_do_not_bind_the_runner_or_bypass_a_direct_start() {
+async fn invalid_commands_do_not_bind_the_runner() {
     let home = Home::new();
     let runner = start(runner(&home)).await;
     refused(&runner, json!({}), "invalid_request").await;
     refused(&runner, prepare(1, 0, "ask"), "invalid_request").await;
-    assert_eq!(runner.turn("direct", "ask").await, StatusCode::NO_CONTENT);
-    let mut events = runner.follow("direct", 0).await;
+    let mut request = prepare(1, 1, "ask");
+    request["prepare"]["owner"]["session_id"] = json!(Uuid::new_v4());
+    let execution = reserve(&runner, request).await;
+    status(&runner, json!({"activate":execution})).await;
+    let mut events = runner.replay(&execution, 0).await;
     events.until("approval.requested").await;
     refused(&runner, prepare(1, 1, "say late"), "session_mismatch").await;
-    runner.answer("direct", "1", "once").await;
+    runner.answer(&execution, "1", "once").await;
     assert_eq!(said(&events.rest().await), "once");
 }
 
@@ -522,4 +498,28 @@ async fn a_fork_discards_the_parents_commands_but_never_an_active_turn() {
     );
     status(&runner, json!({"stop":current})).await;
     events.rest().await;
+}
+
+#[tokio::test]
+async fn a_turn_id_alone_cannot_control_a_turn() {
+    let home = Home::new();
+    let runner = start(runner(&home)).await;
+    let client = reqwest::Client::new();
+    let request = prepare(1, 1, "ask");
+    let id = request["prepare"]["owner"]["turn_id"].as_str().unwrap();
+    let url = format!("{}/turns/{id}", runner.url);
+    for call in [
+        client.put(&url).json(&request["prepare"]["input"]),
+        client.get(format!("{url}/events")),
+        client.post(format!("{url}/cancel")),
+        client
+            .put(format!("{url}/approvals/1"))
+            .json(&json!({"option_id":"once"})),
+        client
+            .put(format!("{url}/surfaces/1"))
+            .json(&json!({"text":"ok"})),
+    ] {
+        assert_eq!(call.send().await.unwrap().status(), StatusCode::NOT_FOUND);
+    }
+    reserve(&runner, request).await;
 }

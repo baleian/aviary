@@ -51,8 +51,7 @@ command. Preserve the formatting inside each input when editing this file.
 The Runner keeps one reservation and the most recent started execution in
 memory. Only activation replaces that execution's replay buffer. Restarting
 with just the files loses both identities. A delayed activation cannot
-recreate a reservation. The first direct start or reservation selects the
-protocol for the lifetime of the process.
+recreate a reservation.
 
 When a later prepare gets `busy`, the Runner remembers its owner and input
 fingerprint. Earlier prepares and delayed activation of an older unused

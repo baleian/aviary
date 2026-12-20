@@ -333,11 +333,9 @@ impl Bench {
 /// connection to a container that has just started can hang.
 async fn listens(runner: &Session) -> bool {
     let client = reqwest::Client::new();
-    let asking = client
-        .get(format!("{}/turns/none/events", runner.url))
-        .send();
+    let asking = client.get(format!("{}/healthz", runner.url)).send();
     let asked = time::timeout(Duration::from_secs(2), asking).await;
-    matches!(asked, Ok(Ok(answer)) if answer.status() == StatusCode::NOT_FOUND)
+    matches!(asked, Ok(Ok(answer)) if answer.status() == StatusCode::OK)
 }
 
 impl Drop for Bench {

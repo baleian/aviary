@@ -1,66 +1,16 @@
-//! The runner of a session. It runs in the session's sandbox, takes turns
-//! over HTTP one at a time, drives the harness over the Agent Client Protocol
-//! (ACP), and records what the agent does as the numbered events of each turn.
+//! Each session has one Runner. The Supervisor reserves a turn over
+//! `/control` and activates it after committing the execution ID. The Runner
+//! drives the harness over the Agent Client Protocol (ACP) and keeps the
+//! current execution's numbered events for replay until the next activation.
 //!
-//!   POST /control                            controls a reserved execution
-//!   PUT  /turns/{turn}                       starts a turn
-//!   GET  /turns/{turn}/events                streams the turn's events
-//!   POST /turns/{turn}/cancel                cancels the turn
-//!   PUT  /turns/{turn}/approvals/{request}   answers an approval request
-//!   PUT  /turns/{turn}/surfaces/{request}    answers the surface that a call waits on
-//!   PUT  /files/{path}                       writes a file of a message
-//!   …    /workspace…                         reads and changes the workspace
-//!   GET  /exec                               runs a command over a WebSocket
-//!   GET  /healthz                            answers once the runner serves
+//! Requests from the sandbox itself cannot control the Runner. Retrying a
+//! control command requires its original identity. A new `/exec` connection
+//! starts another command.
 //!
-//! The first reservation or direct start selects the protocol for this
-//! runner. Commands from the other protocol cannot control its turns.
-//!
-//! A turn's prompt is the content blocks of its message, which the harness is
-//! given as they are. The files that the message names are written into the
-//! home before the turn, and its prompt links them.
-//!
-//! A request can be retried by a caller that does not know its outcome:
-//! all are idempotent but those that move a workspace entry or write a file
-//! on a condition, which are refused the second time. Requests from the
-//! runner's own sandbox are refused, so that the agent cannot start or cancel
-//! turns, or answer its own approval requests.
-//!
-//! A permission request from the harness becomes an approval request of the
-//! turn, which waits until a person answers it or the turn is cancelled or
-//! ends.
-//!
-//! A turn's started event tells the turn that the runner ran before it, in
-//! `before`, so that the Supervisor learns what the harness remembers of the
-//! session. An interrupted turn restored from files or stopped to clear the
-//! way for a later turn is reported as left, with its oldest open request.
-//!
-//! The harness is started for the first turn and kept for later turns. A turn
-//! gets a new harness if the last one exited or failed, or if the turn has a
-//! different environment, instructions or set of MCP servers, or draws
-//! surfaces where the last did not or the other way. The runner
-//! stores the harness session ID in the home, which outlives the sandbox's
-//! processes, so a new harness, or a new runner in a sandbox that kept only
-//! its files, resumes the same session.
-//!
-//! A harness that draws surfaces also gets the runner's own MCP server,
-//! `aviary`, which it starts as `aviary-runner mcp`: the server's tool `show`
-//! draws surfaces in the conversation, and the runner checks what each call
-//! draws and reports it as events of the turn (see crate::surfaces). A call
-//! may wait on one of the surfaces until a person answers there: the wait is
-//! a request of the turn, numbered with its approval requests, and the answer
-//! is the call's result. A message that reports a button's action on a
-//! surface of an earlier turn tells the agent of it after the message's text.
-//!
-//! While a turn runs, `resources.update` events report how much of the
-//! sandbox's CPU and memory is in use, as often as the turn's start says.
-//!
-//! A harness reaches its MCP servers by itself: those over HTTP at their
-//! URLs, with each server's headers, and those over stdio by starting their
-//! commands. A server whose transport the harness does not support is left
-//! out, and every turn of that harness names it in an `mcp.unsupported`
-//! event. Calls of a server's tools name the server and the tool in `mcp`, if
-//! the image says how the harness titles them.
+//! The harness session ID survives in the home directory. A new harness can
+//! resume the conversation even when only the files survived. The `started`
+//! event reports the previous turn and, if interrupted, its oldest open
+//! request so the Supervisor can reconcile the harness with saved history.
 
 use std::convert::Infallible;
 use std::env;
@@ -71,8 +21,8 @@ use std::sync::Arc;
 
 use axum::body::Bytes;
 use axum::extract::connect_info::Connected;
-use axum::extract::{ConnectInfo, DefaultBodyLimit, Path as Named, Request, State};
-use axum::http::{HeaderMap, StatusCode, header};
+use axum::extract::{ConnectInfo, DefaultBodyLimit, Request, State};
+use axum::http::StatusCode;
 use axum::middleware;
 use axum::response::sse::{self, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
@@ -80,12 +30,11 @@ use axum::routing::{get, post, put};
 use axum::serve::IncomingStream;
 use axum::{Json, Router};
 use futures::Stream;
-use serde::Deserialize;
 use tokio::net::TcpListener;
 use tokio::signal::unix::{SignalKind, signal};
 
-use crate::control::{Command, Input, Rejection};
-use crate::turn::{Answered, Events, Outcome, Runner, Told};
+use crate::control::{Command, Rejection};
+use crate::turn::{Events, Outcome, Runner};
 
 mod a2ui;
 mod confine;
@@ -154,14 +103,6 @@ async fn serve() -> Result<(), Box<dyn Error>> {
         // No limit here: the Supervisor limits a message before it passes
         // the message on, and the same text is longer as JSON.
         .route("/control", post(control).layer(DefaultBodyLimit::disable()))
-        .route(
-            "/turns/{turn}",
-            put(start).layer(DefaultBodyLimit::disable()),
-        )
-        .route("/turns/{turn}/events", get(events))
-        .route("/turns/{turn}/cancel", post(cancel))
-        .route("/turns/{turn}/approvals/{request}", put(answer))
-        .route("/turns/{turn}/surfaces/{request}", put(answer_surface))
         // No limit here: the Supervisor limits a file before it passes the
         // file on.
         .route(
@@ -244,34 +185,6 @@ impl IntoResponse for Rejection {
     }
 }
 
-async fn start(
-    State(runner): State<Arc<Runner>>,
-    Named(id): Named<String>,
-    Json(input): Json<Input>,
-) -> StatusCode {
-    if runner.start(id, input) {
-        StatusCode::NO_CONTENT
-    } else {
-        StatusCode::CONFLICT
-    }
-}
-
-async fn events(
-    State(runner): State<Arc<Runner>>,
-    Named(id): Named<String>,
-    headers: HeaderMap,
-) -> Result<impl IntoResponse, StatusCode> {
-    let after = headers
-        .get(header::HeaderName::from_static("last-event-id"))
-        .and_then(|after| after.to_str().ok())
-        .and_then(|after| after.parse::<usize>().ok())
-        .unwrap_or(0);
-    runner
-        .follow(&id, after)
-        .map(stream)
-        .ok_or(StatusCode::NOT_FOUND)
-}
-
 fn stream(events: Events) -> Sse<impl Stream<Item = Result<sse::Event, Infallible>>> {
     let stream = futures::stream::unfold(events, |mut events| async move {
         let (seq, event) = events.next().await?;
@@ -282,42 +195,4 @@ fn stream(events: Events) -> Sse<impl Stream<Item = Result<sse::Event, Infallibl
         Some((Ok(sent), events))
     });
     Sse::new(stream).keep_alive(KeepAlive::default())
-}
-
-async fn cancel(State(runner): State<Arc<Runner>>, Named(id): Named<String>) -> StatusCode {
-    told(&runner, &id, Told::Stop)
-}
-
-/// The request body that answers an approval request.
-#[derive(Deserialize)]
-struct Answer {
-    option_id: String,
-}
-
-async fn answer(
-    State(runner): State<Arc<Runner>>,
-    Named((id, request)): Named<(String, String)>,
-    Json(answer): Json<Answer>,
-) -> StatusCode {
-    let option_id = answer.option_id;
-    told(&runner, &id, Told::Approval { request, option_id })
-}
-
-/// Gives the answer to the call of show that waits on the request, or returns
-/// 404 if the turn is not the current turn.
-async fn answer_surface(
-    State(runner): State<Arc<Runner>>,
-    Named((id, request)): Named<(String, String)>,
-    Json(answer): Json<Answered>,
-) -> StatusCode {
-    told(&runner, &id, Told::Surface { request, answer })
-}
-
-/// Sends `told` to turn `id`, or returns 404 if it is not the current turn.
-fn told(runner: &Runner, id: &str, told: Told) -> StatusCode {
-    if runner.tell(id, told) {
-        StatusCode::NO_CONTENT
-    } else {
-        StatusCode::NOT_FOUND
-    }
 }

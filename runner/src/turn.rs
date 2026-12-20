@@ -53,8 +53,7 @@ pub const SURFACE_ANSWERED: &str = "surface.answered";
 /// stopped or ended, or the harness cancelled the call.
 pub const SURFACE_CANCELLED: &str = "surface.cancelled";
 
-/// The request body that starts a turn. Fields that the runner does not know
-/// are ignored: whoever sends the turn may be newer than the runner.
+/// The input reserved by prepare. Unknown fields still count for retries.
 #[derive(Deserialize)]
 pub struct Start {
     /// The user's message: what the harness is given, in order.
@@ -154,7 +153,7 @@ struct Session {
 
 struct Turn {
     id: String,
-    execution: Option<Execution>,
+    execution: Execution,
     fingerprint: [u8; 32],
     /// An event's number is its index plus one.
     events: Vec<Event>,
@@ -358,34 +357,13 @@ impl Runner {
         (Arc::new(runner), ordered)
     }
 
-    /// A runner that has taken a reservation never accepts unscoped commands.
-    pub fn start(self: &Arc<Self>, id: String, input: Input) -> bool {
-        let mut session = self.session.lock().expect("session lock poisoned");
-        if session.pending.is_some() || session.fork.is_some() {
-            return false;
-        }
-        if let Some(turn) = &session.current {
-            if turn.execution.is_some() {
-                return false;
-            }
-            if turn.id == id {
-                return input.check_retry(&turn.fingerprint).is_ok();
-            }
-            if turn.phase != Phase::Ended {
-                return false;
-            }
-        }
-        self.begin(&mut session, id, None, input);
-        true
-    }
-
     fn begin<'a>(
         self: &Arc<Self>,
         session: &'a mut Session,
-        id: String,
-        execution: Option<Execution>,
+        execution: Execution,
         input: Input,
     ) -> &'a Turn {
+        let id = execution.owner.turn_id.to_string();
         let before = match session.current.take() {
             Some(turn) => Some(turn.before()),
             None => kept(),
@@ -707,36 +685,13 @@ impl Runner {
         }
     }
 
-    pub fn follow(self: &Arc<Self>, id: &str, after: usize) -> Option<Events> {
-        let session = self.session.lock().expect("session lock poisoned");
-        let turn = session
-            .current
-            .as_ref()
-            .filter(|t| t.id == id && t.execution.is_none())?;
-        Some(self.stream(turn, after))
-    }
-
     fn stream(self: &Arc<Self>, turn: &Turn, after: usize) -> Events {
         Events {
             runner: Arc::clone(self),
-            id: turn.id.clone(),
             execution: turn.execution,
             changed: self.changed.subscribe(),
             after,
         }
-    }
-
-    pub fn tell(&self, id: &str, told: Told) -> bool {
-        let mut session = self.session.lock().expect("session lock poisoned");
-        let Some(turn) = session
-            .current
-            .as_mut()
-            .filter(|t| t.id == id && t.execution.is_none())
-        else {
-            return false;
-        };
-        turn.tell(told);
-        true
     }
 }
 
@@ -744,8 +699,7 @@ impl Runner {
 /// an idle reader so it can observe that its authority has ended.
 pub struct Events {
     runner: Arc<Runner>,
-    id: String,
-    execution: Option<Execution>,
+    execution: Execution,
     changed: watch::Receiver<()>,
     after: usize,
 }
@@ -759,7 +713,7 @@ impl Events {
                 let turn = session
                     .current
                     .as_ref()
-                    .filter(|turn| turn.id == self.id && turn.execution == self.execution)?;
+                    .filter(|turn| turn.execution == self.execution)?;
                 if let Some(event) = turn.events.get(self.after) {
                     self.after += 1;
                     return Some((self.after, event.clone()));

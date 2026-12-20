@@ -12,7 +12,8 @@ use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::time;
 
 use support::{
-    Event, Home, PATIENCE, Session, ending, names, on_path, prompt, runner, said, start,
+    Event, Home, PATIENCE, Session, ending, names, on_path, owner, prepare, prompt, refused,
+    runner, said, start, status,
 };
 
 #[tokio::test(flavor = "multi_thread")]
@@ -23,11 +24,8 @@ async fn text_is_gathered_for_the_batch_of_a_turn() {
     // does something else.
     let script = "think it over ; think once more ; say Hello there ; tool ls ; say . Done now";
     let gathers = json!({"prompt": prompt(script), "batch_milliseconds": 60_000});
-    assert_eq!(
-        runner.turn_with("t1", gathers).await,
-        StatusCode::NO_CONTENT
-    );
-    let events = runner.events("t1").await;
+    let execution = runner.turn_with(1, gathers).await;
+    let events = runner.events(&execution).await;
     assert_eq!(
         names(&events),
         [
@@ -47,8 +45,8 @@ async fn text_is_gathered_for_the_batch_of_a_turn() {
     // What nothing follows is reported once the batch has passed.
     let script = "say Hello there ; sleep 1500 ; say . Done";
     let waits = json!({"prompt": prompt(script), "batch_milliseconds": 50});
-    assert_eq!(runner.turn_with("t2", waits).await, StatusCode::NO_CONTENT);
-    let mut following = runner.follow("t2", 0).await;
+    let execution = runner.turn_with(2, waits).await;
+    let mut following = runner.replay(&execution, 0).await;
     let began = time::Instant::now();
     assert_eq!(
         following.until("message.delta").await.data,
@@ -71,7 +69,7 @@ async fn turn_events_are_streamed_in_order() {
     let runner = start(runner(&home)).await;
     let events = runner
         .run(
-            "t1",
+            1,
             "think so ; say Hello there ; tool ls -a ; plan answer ; say . Done",
         )
         .await;
@@ -127,7 +125,7 @@ async fn context_that_the_harness_tells_is_reported() {
     let home = Home::new();
     let runner = start(runner(&home)).await;
     let events = runner
-        .run("t1", "context 30 200 ; say done ; context 45 200")
+        .run(1, "context 30 200 ; say done ; context 45 200")
         .await;
     assert_eq!(
         names(&events),
@@ -150,11 +148,8 @@ async fn resources_in_use_are_reported_as_often_as_the_turn_says() {
     let home = Home::new();
     let runner = start(runner(&home)).await;
     let reports = json!({"prompt": prompt("sleep 500 ; say done"), "resources_milliseconds": 20});
-    assert_eq!(
-        runner.turn_with("t1", reports).await,
-        StatusCode::NO_CONTENT
-    );
-    let events = runner.events("t1").await;
+    let execution = runner.turn_with(1, reports).await;
+    let events = runner.events(&execution).await;
     let reported: Vec<&Event> = events
         .iter()
         .filter(|event| event.name == "resources.update")
@@ -173,7 +168,7 @@ async fn resources_in_use_are_reported_as_often_as_the_turn_says() {
     assert_eq!(ending(&events).name, "finished");
 
     // A turn that does not say reports none, also right after one that did.
-    let events = runner.run("t2", "sleep 100 ; say done").await;
+    let events = runner.run(2, "sleep 100 ; say done").await;
     assert_eq!(names(&events), ["started", "message.delta", "finished"]);
 }
 
@@ -183,7 +178,7 @@ async fn session_title_of_the_harness_is_reported() {
     let runner = start(runner(&home)).await;
     // Session information without a title is not reported.
     let events = runner
-        .run("t1", "title ; title Fix the build ; say done")
+        .run(1, "title ; title Fix the build ; say done")
         .await;
     assert_eq!(
         names(&events),
@@ -196,7 +191,7 @@ async fn session_title_of_the_harness_is_reported() {
 async fn notices_of_the_harness_are_not_in_the_turn() {
     let home = Home::new();
     let runner = start(runner(&home)).await;
-    let events = runner.run("t1", "notice Unknown model ; say done").await;
+    let events = runner.run(1, "notice Unknown model ; say done").await;
     assert_eq!(names(&events), ["started", "message.delta", "finished"]);
     assert_eq!(said(&events), "done");
 }
@@ -205,9 +200,9 @@ async fn notices_of_the_harness_are_not_in_the_turn() {
 async fn harness_is_reused_across_turns() {
     let home = Home::new();
     let runner = start(runner(&home)).await;
-    let first = runner.run("t1", "say one").await;
-    let second = runner.run("t2", "recall").await;
-    let third = runner.run("t3", "recall").await;
+    let first = runner.run(1, "say one").await;
+    let second = runner.run(2, "recall").await;
+    let third = runner.run(3, "recall").await;
 
     assert_eq!(said(&second), "say one");
     assert_eq!(said(&third), "say one\nrecall");
@@ -219,8 +214,8 @@ async fn harness_is_reused_across_turns() {
             first[0].data["harness_session_id"]
         );
     }
-    let calls = runner.run("t4", "tool a").await;
-    let more = runner.run("t5", "tool b").await;
+    let calls = runner.run(4, "tool a").await;
+    let more = runner.run(5, "tool b").await;
     assert_eq!(calls[1].data["id"], "call-1");
     assert_eq!(more[1].data["id"], "call-2");
 }
@@ -229,27 +224,19 @@ async fn harness_is_reused_across_turns() {
 async fn starting_a_turn_is_idempotent() {
     let home = Home::new();
     let runner = start(runner(&home)).await;
-    assert_eq!(
-        runner.turn("t1", "say once ; sleep 300").await,
-        StatusCode::NO_CONTENT
-    );
-    assert_eq!(
-        runner.turn("t1", "say once ; sleep 300").await,
-        StatusCode::NO_CONTENT
-    );
-    let events = runner.events("t1").await;
+    let input = "say once ; sleep 300";
+    let execution = runner.turn(1, input).await;
+    let retry = status(&runner, prepare(1, 1, input)).await;
+    assert_eq!(retry["execution"], execution);
+    let events = runner.events(&execution).await;
     assert_eq!(names(&events), ["started", "message.delta", "finished"]);
-    assert_eq!(runner.turn("t1", "say once").await, StatusCode::CONFLICT);
-    assert_eq!(
-        runner.turn("t1", "say once ; sleep 300").await,
-        StatusCode::NO_CONTENT
-    );
-    assert_eq!(runner.events("t1").await, events);
+    refused(&runner, prepare(1, 1, "say once"), "input_conflict").await;
+    let retry = status(&runner, prepare(1, 1, input)).await;
+    assert_eq!(retry["execution"], execution);
+    assert_eq!(retry["state"], "finished");
+    assert_eq!(runner.events(&execution).await, events);
 
-    assert_eq!(
-        said(&runner.run("t2", "recall").await),
-        "say once ; sleep 300"
-    );
+    assert_eq!(said(&runner.run(2, "recall").await), "say once ; sleep 300");
 }
 
 /// Whoever sends a turn may be newer than the runner, and know fields that
@@ -265,11 +252,8 @@ async fn harness_is_given_the_prompt_as_it_is() {
         {"type": "image", "data": "iVBORw0KGgo=", "mimeType": "image/png"},
         {"type": "resource_link", "uri": "https://files.example.com/report.pdf", "name": "report.pdf", "mimeType": "application/pdf"},
     ]);
-    assert_eq!(
-        runner.turn_with("t1", json!({"prompt": prompt})).await,
-        StatusCode::NO_CONTENT
-    );
-    let events = runner.events("t1").await;
+    let execution = runner.turn_with(1, json!({"prompt": prompt})).await;
+    let events = runner.events(&execution).await;
     assert_eq!(
         said(&events),
         "text image:image/png resource_link:application/pdf"
@@ -289,17 +273,19 @@ async fn unknown_fields_of_a_turn_are_ignored() {
         "deadline": {"seconds": 30},
         "priority": "high",
     });
-    assert_eq!(runner.turn_with("t1", start).await, StatusCode::NO_CONTENT);
-    let events = runner.events("t1").await;
+    let execution = runner.turn_with(1, start).await;
+    let events = runner.events(&execution).await;
     assert_eq!(said(&events), "hellostdio notes notes-mcp");
     assert_eq!(ending(&events).name, "finished");
 
     // A turn without a message is not one.
     let start = json!({"instructions": "Answer in French."});
-    assert_eq!(
-        runner.turn_with("t2", start).await,
-        StatusCode::UNPROCESSABLE_ENTITY
-    );
+    refused(
+        &runner,
+        json!({"prepare":{"owner":owner(2,1), "input":start}}),
+        "invalid_request",
+    )
+    .await;
 }
 
 /// The runner sets no limit on a turn: the Supervisor limits a message before
@@ -310,33 +296,36 @@ async fn turn_larger_than_the_http_library_takes_by_default_is_accepted() {
     let runner = start(runner(&home)).await;
     // axum refuses a body of more than 2 MiB unless told otherwise.
     let text = format!("size{}", " ".repeat(3 << 20));
-    assert_eq!(said(&runner.run("t1", &text).await), text.len().to_string());
+    assert_eq!(said(&runner.run(1, &text).await), text.len().to_string());
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn another_start_does_not_cancel_a_turn() {
     let home = Home::new();
     let runner = start(runner(&home)).await;
-    runner.turn("t1", "ask").await;
-    let mut events = runner.follow("t1", 0).await;
+    let execution = runner.turn(1, "ask").await;
+    let mut events = runner.replay(&execution, 0).await;
     events.until("approval.requested").await;
-    assert_eq!(runner.turn("t2", "say two").await, StatusCode::CONFLICT);
-    runner.answer("t1", "1", "once").await;
+    refused(&runner, prepare(2, 1, "say two"), "busy").await;
+    runner.answer(&execution, "1", "once").await;
     let rest = events.rest().await;
     assert_eq!(said(&rest), "once");
     assert_eq!(ending(&rest).data["stop_reason"], "end_turn");
-    let next = runner.run("t2", "say two").await;
-    assert_eq!(next[0].data["before"], json!({"turn": "t1"}));
+    let next = runner.run(2, "say two").await;
+    assert_eq!(
+        next[0].data["before"],
+        json!({"turn": owner(1,1)["turn_id"]})
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_turn_left_while_it_waited_tells_the_request() {
-    let left = json!({"turn": "t1", "left": true, "waiting": "1"});
+    let left = json!({"turn": owner(1,1)["turn_id"], "left": true, "waiting": "1"});
     let home = Home::new();
     let first = start(runner(&home)).await;
-    first.turn("t1", "ask").await;
+    let execution = first.turn(1, "ask").await;
     first
-        .follow("t1", 0)
+        .replay(&execution, 0)
         .await
         .until("approval.requested")
         .await;
@@ -344,40 +333,43 @@ async fn a_turn_left_while_it_waited_tells_the_request() {
     // files.
     drop(first);
     let again = start(runner(&home)).await;
-    let next = again.run("t2", "say two").await;
+    let next = again.run(2, "say two").await;
     assert_eq!(next[0].data["before"], left);
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn unknown_turn_is_not_found() {
+async fn missing_and_replaced_executions_are_distinct() {
     let home = Home::new();
     let runner = start(runner(&home)).await;
-    assert_eq!(runner.follow("t1", 0).await.status, StatusCode::NOT_FOUND);
-    assert_eq!(runner.cancel("t1").await, StatusCode::NOT_FOUND);
-    assert_eq!(
-        runner.answer("t1", "1", "once").await,
-        StatusCode::NOT_FOUND
-    );
-
-    runner.run("t1", "say one").await;
-    runner.run("t2", "say two").await;
-    // Only the latest turn is kept.
-    assert_eq!(runner.follow("t1", 0).await.status, StatusCode::NOT_FOUND);
-    assert_eq!(runner.cancel("t1").await, StatusCode::NOT_FOUND);
-    // Cancelling a turn that has ended is not an error.
-    assert_eq!(runner.cancel("t2").await, StatusCode::NO_CONTENT);
+    let missing = json!({"owner":owner(1,1), "execution_id":uuid::Uuid::new_v4()});
+    for command in [
+        json!({"events":{"execution":missing,"after":0}}),
+        json!({"stop":missing}),
+        json!({"answer_approval":{"execution":missing,"request":"1","option_id":"once"}}),
+    ] {
+        refused(&runner, command, "execution_missing").await;
+    }
+    let first = runner.turn(1, "say one").await;
+    runner.events(&first).await;
+    let second = runner.turn(2, "say two").await;
+    runner.events(&second).await;
+    refused(
+        &runner,
+        json!({"events":{"execution":first,"after":0}}),
+        "stale_turn",
+    )
+    .await;
+    refused(&runner, json!({"stop":first}), "stale_turn").await;
+    runner.cancel(&second).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn events_resume_after_last_event_id() {
+async fn events_resume_after_the_given_cursor() {
     let home = Home::new();
     let runner = start(runner(&home)).await;
-    assert_eq!(
-        runner.turn("t1", "say a b ; sleep 300 ; say c d").await,
-        StatusCode::NO_CONTENT
-    );
+    let execution = runner.turn(1, "say a b ; sleep 300 ; say c d").await;
 
-    let mut reader = runner.follow("t1", 0).await;
+    let mut reader = runner.replay(&execution, 0).await;
     let mut read = Vec::new();
     for _ in 0..3 {
         read.push(reader.next().await.unwrap());
@@ -385,8 +377,8 @@ async fn events_resume_after_last_event_id() {
     drop(reader);
     assert_eq!(names(&read), ["started", "message.delta", "message.delta"]);
 
-    let mut rest = runner.follow("t1", 3).await;
-    let mut all = runner.follow("t1", 0).await;
+    let mut rest = runner.replay(&execution, 3).await;
+    let mut all = runner.replay(&execution, 0).await;
     while let Some(event) = rest.next().await {
         read.push(event);
     }
@@ -399,8 +391,8 @@ async fn events_resume_after_last_event_id() {
     assert_eq!(ending(&read).name, "finished");
     assert_eq!(ending(&read).seq, 6);
 
-    assert_eq!(runner.events("t1").await, whole);
-    assert!(runner.follow("t1", 6).await.next().await.is_none());
+    assert_eq!(runner.events(&execution).await, whole);
+    assert!(runner.replay(&execution, 6).await.next().await.is_none());
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -408,7 +400,7 @@ async fn harness_error_fails_the_turn() {
     let home = Home::new();
     let runner = start(runner(&home)).await;
     let events = runner
-        .run("t1", "say I try ; fail the model is out of order")
+        .run(1, "say I try ; fail the model is out of order")
         .await;
     assert_eq!(
         names(&events),
@@ -419,7 +411,7 @@ async fn harness_error_fails_the_turn() {
         json!({"reason": "harness_error", "message": "the model is out of order"})
     );
 
-    let next = runner.run("t2", "recall").await;
+    let next = runner.run(2, "recall").await;
     assert_eq!(said(&next), "say I try ; fail the model is out of order");
     assert_eq!(
         next[0].data["harness_session_id"],
@@ -437,15 +429,15 @@ async fn exited_harness_is_restarted() {
     let mut logged = BufReader::new(runner.child.stderr.take().unwrap()).lines();
 
     // The harness exits mid-turn.
-    let died = runner.run("t1", "say going ; die").await;
+    let died = runner.run(1, "say going ; die").await;
     assert_eq!(ending(&died).name, "failed");
     assert_eq!(ending(&died).data["reason"], "harness_error");
-    let next = runner.run("t2", "recall").await;
+    let next = runner.run(2, "recall").await;
     assert_eq!(said(&next), "say going ; die");
     assert_eq!(ending(&next).name, "finished");
 
     // The harness exits between turns.
-    let left = runner.run("t3", "say bye ; leave").await;
+    let left = runner.run(3, "say bye ; leave").await;
     assert_eq!(ending(&left).name, "finished");
     let exited = time::timeout(PATIENCE, async {
         while let Some(line) = logged.next_line().await.unwrap() {
@@ -458,7 +450,7 @@ async fn exited_harness_is_restarted() {
     exited
         .await
         .expect("runner did not log that the harness exited");
-    let back = runner.run("t4", "say back").await;
+    let back = runner.run(4, "say back").await;
     assert_eq!(said(&back), "back", "{back:?}");
     assert_eq!(ending(&back).name, "finished");
     assert_eq!(
@@ -471,10 +463,10 @@ async fn exited_harness_is_restarted() {
 async fn lost_harness_session_fails_every_turn() {
     let home = Home::new();
     let runner = start(runner(&home)).await;
-    runner.run("t1", "say one ; die").await;
+    runner.run(1, "say one ; die").await;
     // Deletes the sessions that the fake harness stored.
     fs::remove_dir_all(home.path().join("workspace/.fake-harness")).unwrap();
-    for turn in ["t2", "t3"] {
+    for turn in [2, 3] {
         let events = runner.run(turn, "say two").await;
         assert_eq!(names(&events), ["failed"]);
         assert_eq!(ending(&events).data["reason"], "resume_failed");
@@ -487,19 +479,22 @@ async fn lost_harness_session_fails_every_turn() {
 async fn new_runner_resumes_the_session() {
     let home = Home::new();
     let first = start(runner(&home)).await;
-    let before = first.run("t1", "say one").await;
+    let before = first.run(1, "say one").await;
     // As when a sandbox wakes from a snapshot that kept only its files: a new
     // runner in the same home.
     drop(first);
     let runner = start(runner(&home)).await;
-    let after = runner.run("t2", "recall").await;
+    let after = runner.run(2, "recall").await;
     assert_eq!(said(&after), "say one");
     assert_eq!(
         after[0].data["harness_session_id"],
         before[0].data["harness_session_id"]
     );
     // The new runner tells the turn before from the home.
-    assert_eq!(after[0].data["before"], json!({"turn": "t1"}));
+    assert_eq!(
+        after[0].data["before"],
+        json!({"turn": owner(1,1)["turn_id"]})
+    );
 }
 
 /// A turn's started event tells the turn that the runner ran before it, if
@@ -508,13 +503,19 @@ async fn new_runner_resumes_the_session() {
 async fn started_tells_the_turn_before() {
     let home = Home::new();
     let runner = start(runner(&home)).await;
-    let first = runner.run("t1", "say one").await;
+    let first = runner.run(1, "say one").await;
     assert_eq!(first[0].data.get("before"), None);
     // The harness exits after this turn, and the next one gets a new harness.
-    let leaving = runner.run("t2", "say two ; leave").await;
-    assert_eq!(leaving[0].data["before"], json!({"turn": "t1"}));
-    let next = runner.run("t3", "say three").await;
-    assert_eq!(next[0].data["before"], json!({"turn": "t2"}));
+    let leaving = runner.run(2, "say two ; leave").await;
+    assert_eq!(
+        leaving[0].data["before"],
+        json!({"turn": owner(1,1)["turn_id"]})
+    );
+    let next = runner.run(3, "say three").await;
+    assert_eq!(
+        next[0].data["before"],
+        json!({"turn": owner(2,1)["turn_id"]})
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -522,8 +523,8 @@ async fn turn_runs_on_after_sigterm() {
     let home = Home::new();
     let mut runner = start(runner(&home)).await;
     let input = "say on ; sleep 60000";
-    runner.turn("t1", input).await;
-    let mut events = runner.follow("t1", 0).await;
+    let execution = runner.turn(1, input).await;
+    let mut events = runner.replay(&execution, 0).await;
     assert_eq!(events.next().await.unwrap().name, "started");
     // As when the sandbox's worker goes away: the sandbox must still be
     // suspended, with the turn in it, before the worker goes.
@@ -540,7 +541,10 @@ async fn turn_runs_on_after_sigterm() {
         "runner exited on SIGTERM"
     );
     assert_eq!(runner.healthy().await, StatusCode::OK);
-    assert_eq!(runner.turn("t1", input).await, StatusCode::NO_CONTENT);
+    assert_eq!(
+        status(&runner, prepare(1, 1, input)).await["execution"],
+        execution
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -552,22 +556,19 @@ async fn requests_from_own_sandbox_are_forbidden() {
     let port = runner.url.rsplit(':').next().unwrap().to_owned();
     for address in ["127.0.0.1".to_owned(), own_address()] {
         let ours = Session::at(format!("http://{address}:{port}"));
-        assert_eq!(
-            ours.turn("t1", "say hello").await,
-            StatusCode::FORBIDDEN,
-            "{address}"
-        );
-        assert_eq!(ours.cancel("t1").await, StatusCode::FORBIDDEN, "{address}");
-        assert_eq!(
-            ours.control(json!({})).await.status(),
-            StatusCode::FORBIDDEN,
-            "{address}"
-        );
-        assert_eq!(
-            ours.answer("t1", "1", "once").await,
-            StatusCode::FORBIDDEN,
-            "{address}"
-        );
+        let execution = json!({"owner":owner(1,1), "execution_id":uuid::Uuid::new_v4()});
+        for command in [
+            prepare(1, 1, "say hello"),
+            json!({"stop":execution}),
+            json!({"answer_approval":{"execution":execution,"request":"1","option_id":"once"}}),
+            json!({}),
+        ] {
+            assert_eq!(
+                ours.control(command).await.status(),
+                StatusCode::FORBIDDEN,
+                "{address}"
+            );
+        }
     }
 }
 
@@ -588,7 +589,7 @@ async fn misconfigured_runner_fails_the_turn() {
     let mut command = runner(&home);
     command.env_remove("AVIARY_HARNESS_COMMAND");
     let runner = start(command).await;
-    let events = runner.run("t1", "say Hello").await;
+    let events = runner.run(1, "say Hello").await;
     assert_eq!(names(&events), ["failed"]);
     assert_eq!(
         ending(&events).data,
@@ -598,7 +599,7 @@ async fn misconfigured_runner_fails_the_turn() {
     let mut command = support::runner(&home);
     command.env("AVIARY_HARNESS_COMMAND", "/nowhere/harness");
     let runner = start(command).await;
-    let events = runner.run("t1", "say Hello").await;
+    let events = runner.run(1, "say Hello").await;
     assert_eq!(names(&events), ["failed"]);
     assert_eq!(ending(&events).data["reason"], "harness_error");
 }
@@ -609,34 +610,31 @@ async fn instructions_file_is_written_every_turn() {
     let mut command = runner(&home);
     command.env("AVIARY_INSTRUCTIONS_FILE", home.instructions());
     let runner = start(command).await;
-    assert_eq!(
-        runner
-            .turn_with(
-                "t1",
-                json!({"prompt": prompt("instructions"), "instructions": "Answer in French."})
-            )
-            .await,
-        StatusCode::NO_CONTENT
-    );
-    assert_eq!(said(&runner.events("t1").await), "Answer in French.");
+    let execution = runner
+        .turn_with(
+            1,
+            json!({"prompt": prompt("instructions"), "instructions": "Answer in French."}),
+        )
+        .await;
+    assert_eq!(said(&runner.events(&execution).await), "Answer in French.");
     // Without instructions, the file is emptied.
     assert_eq!(
-        said(&runner.run("t2", "instructions").await),
+        said(&runner.run(2, "instructions").await),
         "no instructions"
     );
 
     // Without AVIARY_INSTRUCTIONS_FILE, only agents without instructions run.
     let other = Home::new();
     let runner = start(support::runner(&other)).await;
-    assert_eq!(said(&runner.run("t1", "instructions").await), "no file");
+    assert_eq!(said(&runner.run(1, "instructions").await), "no file");
     let runner = start(support::runner(&other)).await;
-    runner
+    let execution = runner
         .turn_with(
-            "t1",
+            1,
             json!({"prompt": prompt("instructions"), "instructions": "Answer in French."}),
         )
         .await;
-    let events = runner.events("t1").await;
+    let events = runner.events(&execution).await;
     assert_eq!(names(&events), ["failed"]);
     assert_eq!(ending(&events).data["reason"], "runner_error");
     let message = ending(&events).data["message"].as_str().unwrap();
@@ -650,23 +648,23 @@ async fn harness_starts_with_the_instructions() {
     let mut command = runner(&home);
     command.env("AVIARY_INSTRUCTIONS_FILE", home.instructions());
     let runner = start(command).await;
-    let run = async |id: &str, instructions: &str| {
+    let run = async |id: u64, instructions: &str| {
         let start = json!({"prompt": prompt("instructed ; tool a"), "instructions": instructions});
-        assert_eq!(runner.turn_with(id, start).await, StatusCode::NO_CONTENT);
-        runner.events(id).await
+        let execution = runner.turn_with(id, start).await;
+        runner.events(&execution).await
     };
     // The fake harness numbers tool calls per process.
     let call = |events: &[Event]| {
         let call = events.iter().find(|event| event.name == "tool.call");
         call.unwrap().data["id"].clone()
     };
-    let first = run("t1", "Answer in French.").await;
+    let first = run(1, "Answer in French.").await;
     assert_eq!(said(&first), "Answer in French.");
-    let same = run("t2", "Answer in French.").await;
+    let same = run(2, "Answer in French.").await;
     assert_eq!(call(&same), "call-2");
 
     // Other instructions: a new harness, which has them.
-    let other = run("t3", "Answer in German.").await;
+    let other = run(3, "Answer in German.").await;
     assert_eq!(said(&other), "Answer in German.");
     assert_eq!(call(&other), "call-1");
 }
@@ -677,16 +675,16 @@ async fn harness_starts_with_the_turn_environment() {
     let mut command = runner(&home);
     command.env("FROM_THE_IMAGE", "image");
     let runner = start(command).await;
-    runner
+    let execution = runner
         .turn_with(
-            "t1",
+            1,
             json!({
                 "prompt": prompt("env AVIARY_LLM_MODEL ; say , ; env FROM_THE_IMAGE"),
                 "environment": {"AVIARY_LLM_MODEL": "a-model"},
             }),
         )
         .await;
-    assert_eq!(said(&runner.events("t1").await), "a-model,image");
+    assert_eq!(said(&runner.events(&execution).await), "a-model,image");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -694,20 +692,20 @@ async fn turn_with_other_settings_gets_a_new_harness() {
     let home = Home::new();
     let runner = start(runner(&home)).await;
     // Runs a turn with the model.
-    let run = async |id: &str, text: &str, model: &str| {
+    let run = async |id: u64, text: &str, model: &str| {
         let start = json!({"prompt": prompt(text), "environment": {"AVIARY_LLM_MODEL": model}});
-        assert_eq!(runner.turn_with(id, start).await, StatusCode::NO_CONTENT);
-        runner.events(id).await
+        let execution = runner.turn_with(id, start).await;
+        runner.events(&execution).await
     };
     // The fake harness numbers tool calls per process.
-    let first = run("t1", "env AVIARY_LLM_MODEL ; tool a", "one").await;
+    let first = run(1, "env AVIARY_LLM_MODEL ; tool a", "one").await;
     assert_eq!(said(&first), "one");
     assert_eq!(first[2].data["id"], "call-1");
-    let same = run("t2", "tool b", "one").await;
+    let same = run(2, "tool b", "one").await;
     assert_eq!(same[1].data["id"], "call-2");
 
     // Another model: a new harness, which resumes the session.
-    let other = run("t3", "env AVIARY_LLM_MODEL ; tool c", "two").await;
+    let other = run(3, "env AVIARY_LLM_MODEL ; tool c", "two").await;
     assert_eq!(said(&other), "two");
     assert_eq!(other[2].data["id"], "call-1");
     assert_eq!(
@@ -716,7 +714,7 @@ async fn turn_with_other_settings_gets_a_new_harness() {
     );
 
     // And back: a new harness, which has the whole session.
-    let back = run("t4", "recall", "one").await;
+    let back = run(4, "recall", "one").await;
     assert_eq!(
         said(&back),
         "env AVIARY_LLM_MODEL ; tool a\ntool b\nenv AVIARY_LLM_MODEL ; tool c"
@@ -735,17 +733,17 @@ async fn harness_starts_with_the_mcp_servers_of_the_turn() {
         "headers": [{"name": "authorization", "value": "aviary"}, {"name": "x-team", "value": "a-team"}]});
     let notes = json!({"id": "2", "name": "notes", "transport": "stdio", "command": "uvx",
         "args": ["notes-mcp", "--read-only"], "env": {"NOTES_DIR": "/home/notes", "LEVEL": "debug"}});
-    let run = async |id: &str, text: &str, servers: Value| {
+    let run = async |id: u64, text: &str, servers: Value| {
         let start = json!({"prompt": prompt(text), "mcp_servers": servers});
-        assert_eq!(runner.turn_with(id, start).await, StatusCode::NO_CONTENT);
-        runner.events(id).await
+        let execution = runner.turn_with(id, start).await;
+        runner.events(&execution).await
     };
     // The fake harness numbers tool calls per process.
     let call = |events: &[Event]| {
         let call = events.iter().find(|event| event.name == "tool.call");
         call.unwrap().data["id"].clone()
     };
-    let first = run("t1", "mcp ; tool a", json!([tracker, notes])).await;
+    let first = run(1, "mcp ; tool a", json!([tracker, notes])).await;
     assert_eq!(
         said(&first),
         "http tracker https://tracker.example.com/mcp authorization=aviary x-team=a-team\n\
@@ -761,11 +759,11 @@ async fn harness_starts_with_the_mcp_servers_of_the_turn() {
             "finished"
         ]
     );
-    let same = run("t2", "tool b", json!([tracker, notes])).await;
+    let same = run(2, "tool b", json!([tracker, notes])).await;
     assert_eq!(call(&same), "call-2");
 
     // Other servers: a new harness, which resumes the session with them.
-    let other = run("t3", "mcp ; tool c ; say , ; recall", json!([notes])).await;
+    let other = run(3, "mcp ; tool c ; say , ; recall", json!([notes])).await;
     assert_eq!(call(&other), "call-1");
     assert_eq!(
         said(&other),
@@ -775,13 +773,13 @@ async fn harness_starts_with_the_mcp_servers_of_the_turn() {
     // The same server with another argument is another server.
     let mut changed = notes.clone();
     changed["args"] = json!(["notes-mcp"]);
-    let changed = run("t4", "mcp ; tool d", json!([changed])).await;
+    let changed = run(4, "mcp ; tool d", json!([changed])).await;
     assert_eq!(call(&changed), "call-1");
     assert_eq!(
         said(&changed),
         "stdio notes uvx notes-mcp LEVEL=debug NOTES_DIR=/home/notes"
     );
-    let none = run("t5", "mcp", json!([])).await;
+    let none = run(5, "mcp", json!([])).await;
     assert_eq!(said(&none), "none");
 }
 
@@ -817,11 +815,11 @@ async fn mcp_servers_that_the_harness_does_not_support_are_left_out() {
         command.env("FAKE_HARNESS_MCP", takes);
         let runner = start(command).await;
         // Every turn of the harness says which it goes without.
-        for id in ["t1", "t2"] {
-            runner
+        for id in [1, 2] {
+            let execution = runner
                 .turn_with(id, json!({"prompt": prompt("mcp"), "mcp_servers": servers}))
                 .await;
-            let events = runner.events(id).await;
+            let events = runner.events(&execution).await;
             assert_eq!(names(&events)[..2], ["started", "mcp.unsupported"]);
             assert_eq!(events[1].data, left_out, "{takes:?}");
             assert_eq!(said(&events), given, "{takes:?}");
@@ -844,8 +842,8 @@ async fn calls_of_mcp_tools_name_their_server() {
         "prompt": prompt("tool tracker: search ; tool ls ; ask-for tracker: delete ; ask-for rm"),
         "mcp_servers": [server],
     });
-    runner.turn_with("t1", turn).await;
-    let mut events = runner.follow("t1", 0).await;
+    let execution = runner.turn_with(1, turn).await;
+    let mut events = runner.replay(&execution, 0).await;
     let mut calls = Vec::new();
     for _ in 0..2 {
         calls.push(events.until("tool.call").await.data);
@@ -864,13 +862,13 @@ async fn calls_of_mcp_tools_name_their_server() {
             "mcp": {"server": "1", "slug": "tracker", "tool": "delete"},
         })
     );
-    runner.answer("t1", "1", "once").await;
+    runner.answer(&execution, "1", "once").await;
     let asked = events.until("approval.requested").await.data;
     assert_eq!(
         asked["tool_call"],
         json!({"id": "call-asked", "title": "rm", "kind": "other"})
     );
-    runner.answer("t1", "2", "never").await;
+    runner.answer(&execution, "2", "never").await;
     let rest = events.rest().await;
     assert_eq!(said(&rest), "never");
     assert_eq!(ending(&rest).name, "finished");
@@ -880,7 +878,7 @@ async fn calls_of_mcp_tools_name_their_server() {
 async fn tool_output_is_whole() {
     let home = Home::new();
     let runner = start(runner(&home)).await;
-    let events = runner.run("t1", "big 1000000").await;
+    let events = runner.run(1, "big 1000000").await;
     let output = events[2].data["output"]["output"].as_str().unwrap();
     assert_eq!(output, "x".repeat(1_000_000));
 }
@@ -889,8 +887,8 @@ async fn tool_output_is_whole() {
 async fn approval_requests_wait_for_an_answer() {
     let home = Home::new();
     let runner = start(runner(&home)).await;
-    runner.turn("t1", "ask ; ask").await;
-    let mut events = runner.follow("t1", 0).await;
+    let execution = runner.turn(1, "ask ; ask").await;
+    let mut events = runner.replay(&execution, 0).await;
     assert_eq!(events.next().await.unwrap().name, "started");
     let asked = events.next().await.unwrap();
     assert_eq!(asked.name, "approval.requested");
@@ -910,23 +908,11 @@ async fn approval_requests_wait_for_an_answer() {
     );
 
     // Answers with an unknown option or request are accepted and ignored.
-    assert_eq!(
-        runner.answer("t1", "1", "perhaps").await,
-        StatusCode::NO_CONTENT
-    );
-    assert_eq!(
-        runner.answer("t1", "7", "once").await,
-        StatusCode::NO_CONTENT
-    );
-    assert_eq!(
-        runner.answer("t1", "1", "never").await,
-        StatusCode::NO_CONTENT
-    );
+    runner.answer(&execution, "1", "perhaps").await;
+    runner.answer(&execution, "7", "once").await;
+    runner.answer(&execution, "1", "never").await;
     // Only the first valid answer counts.
-    assert_eq!(
-        runner.answer("t1", "1", "always").await,
-        StatusCode::NO_CONTENT
-    );
+    runner.answer(&execution, "1", "always").await;
     let resolved = events.next().await.unwrap();
     assert_eq!(resolved.name, "approval.resolved");
     assert_eq!(
@@ -940,7 +926,7 @@ async fn approval_requests_wait_for_an_answer() {
         (again.name.as_str(), &again.data["id"]),
         ("approval.requested", &json!("2"))
     );
-    runner.answer("t1", "2", "always").await;
+    runner.answer(&execution, "2", "always").await;
     assert_eq!(
         events.next().await.unwrap().data,
         json!({"id": "2", "outcome": "selected", "option_id": "always"})
@@ -954,17 +940,17 @@ async fn approval_requests_wait_for_an_answer() {
 async fn concurrent_approval_requests_get_their_own_answers() {
     let home = Home::new();
     let runner = start(runner(&home)).await;
-    runner.turn("t1", "ask 3").await;
-    let mut events = runner.follow("t1", 0).await;
+    let execution = runner.turn(1, "ask 3").await;
+    let mut events = runner.replay(&execution, 0).await;
     assert_eq!(events.next().await.unwrap().name, "started");
     for request in ["1", "2", "3"] {
         let asked = events.next().await.unwrap();
         assert_eq!(asked.name, "approval.requested");
         assert_eq!(asked.data["id"], request);
     }
-    runner.answer("t1", "2", "never").await;
-    runner.answer("t1", "3", "once").await;
-    runner.answer("t1", "1", "always").await;
+    runner.answer(&execution, "2", "never").await;
+    runner.answer(&execution, "3", "once").await;
+    runner.answer(&execution, "1", "always").await;
     let mut rest = Vec::new();
     while let Some(event) = events.next().await {
         rest.push(event);
@@ -983,12 +969,12 @@ async fn the_turn_resolves_approvals_the_harness_left_open() {
         let home = Home::new();
         let runner = start(runner(&home)).await;
         let turn = json!({"prompt": prompt(script), "batch_milliseconds": 60000});
-        assert_eq!(runner.turn_with("t1", turn).await, StatusCode::NO_CONTENT);
-        let mut events = runner.follow("t1", 0).await;
+        let execution = runner.turn_with(1, turn).await;
+        let mut events = runner.replay(&execution, 0).await;
         for id in ["1", "2", "3"] {
             assert_eq!(events.until("approval.requested").await.data["id"], id);
         }
-        runner.answer("t1", "2", "once").await;
+        runner.answer(&execution, "2", "once").await;
         let rest = events.rest().await;
         let outcomes: Vec<_> = rest
             .iter()
@@ -1017,14 +1003,21 @@ async fn the_turn_resolves_approvals_the_harness_left_open() {
                 ]
             );
         }
-        runner.answer("t1", "1", "always").await;
-        runner.cancel("t1").await;
+        runner.answer(&execution, "1", "always").await;
+        runner.cancel(&execution).await;
         assert_eq!(
-            runner.follow("t1", rest[0].seq - 1).await.rest().await,
+            runner
+                .replay(&execution, rest[0].seq - 1)
+                .await
+                .rest()
+                .await,
             rest
         );
-        let next = runner.run("t2", "say ok").await;
-        assert_eq!(next[0].data["before"], json!({"turn": "t1"}));
+        let next = runner.run(2, "say ok").await;
+        assert_eq!(
+            next[0].data["before"],
+            json!({"turn": owner(1,1)["turn_id"]})
+        );
     }
 }
 
@@ -1032,12 +1025,12 @@ async fn the_turn_resolves_approvals_the_harness_left_open() {
 async fn cancel_resolves_pending_approval_requests() {
     let home = Home::new();
     let runner = start(runner(&home)).await;
-    runner.turn("t1", "ask 2 ; say on").await;
-    let mut events = runner.follow("t1", 0).await;
+    let execution = runner.turn(1, "ask 2 ; say on").await;
+    let mut events = runner.replay(&execution, 0).await;
     for name in ["started", "approval.requested", "approval.requested"] {
         assert_eq!(events.next().await.unwrap().name, name);
     }
-    assert_eq!(runner.cancel("t1").await, StatusCode::NO_CONTENT);
+    runner.cancel(&execution).await;
     let mut rest = Vec::new();
     while let Some(event) = events.next().await {
         rest.push(event);
@@ -1046,10 +1039,7 @@ async fn cancel_resolves_pending_approval_requests() {
     assert_eq!(rest[1].data, json!({"id": "2", "outcome": "cancelled"}));
     assert!(said(&rest).starts_with("cancelled cancelled"), "{rest:?}");
     assert_eq!(ending(&rest).data["stop_reason"], "cancelled");
-    assert_eq!(
-        runner.answer("t1", "1", "once").await,
-        StatusCode::NO_CONTENT
-    );
+    runner.answer(&execution, "1", "once").await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1058,19 +1048,16 @@ async fn cancelled_turn_is_stopped_by_the_harness() {
     let mut command = runner(&home);
     command.env("FAKE_HARNESS_STOP_MS", "300");
     let runner = start(command).await;
-    runner
-        .turn(
-            "t1",
-            "drawl one two three four five six seven eight nine ten",
-        )
+    let execution = runner
+        .turn(1, "drawl one two three four five six seven eight nine ten")
         .await;
-    let mut events = runner.follow("t1", 0).await;
+    let mut events = runner.replay(&execution, 0).await;
     for _ in 0..3 {
         events.next().await.unwrap();
     }
     // Repeated cancellations reach the harness once.
     for _ in 0..3 {
-        assert_eq!(runner.cancel("t1").await, StatusCode::NO_CONTENT);
+        runner.cancel(&execution).await;
     }
     let mut rest = Vec::new();
     while let Some(event) = events.next().await {
@@ -1082,7 +1069,7 @@ async fn cancelled_turn_is_stopped_by_the_harness() {
     assert_eq!(ending(&rest).data["stop_reason"], "cancelled");
 
     // The cancellation does not carry over to the next turn.
-    let next = runner.run("t2", "sleep 100 ; say on").await;
+    let next = runner.run(2, "sleep 100 ; say on").await;
     assert_eq!(said(&next), "on");
     assert_eq!(ending(&next).data["stop_reason"], "end_turn");
 }
@@ -1093,25 +1080,25 @@ async fn turn_cancelled_before_prompt_is_not_sent() {
     let mut command = runner(&home);
     command.env("FAKE_HARNESS_START_MS", "500");
     let runner = start(command).await;
-    runner.turn("t1", "say Hello").await;
-    assert_eq!(runner.cancel("t1").await, StatusCode::NO_CONTENT);
-    let events = runner.events("t1").await;
+    let execution = runner.turn(1, "say Hello").await;
+    runner.cancel(&execution).await;
+    let events = runner.events(&execution).await;
     assert_eq!(names(&events), ["started", "finished"]);
     assert_eq!(ending(&events).data, json!({"stop_reason": "cancelled"}));
-    assert_eq!(said(&runner.run("t2", "recall").await), "nothing");
+    assert_eq!(said(&runner.run(2, "recall").await), "nothing");
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn idle_runner_uses_no_cpu() {
     let home = Home::new();
     let runner = start(runner(&home)).await;
-    runner.run("t1", "say Hello").await;
+    runner.run(1, "say Hello").await;
     // Measures an idle second with the harness running, then a turn that
     // waits on the harness.
     let before = cpu(runner.child.id().unwrap());
     time::sleep(Duration::from_secs(1)).await;
-    runner.turn("t2", "sleep 1000").await;
-    runner.events("t2").await;
+    let execution = runner.turn(2, "sleep 1000").await;
+    runner.events(&execution).await;
     let used = cpu(runner.child.id().unwrap()) - before;
     assert!(used < 0.2, "runner CPU = {used}s in 2s, want < 0.2s");
 }
@@ -1147,7 +1134,7 @@ async fn harness_runs_confined() {
         home = home.path().display(),
         own = own.display(),
     );
-    let events = runner.run("t1", &script).await;
+    let events = runner.run(1, &script).await;
     let read_only = std::io::ErrorKind::ReadOnlyFilesystem.to_string();
     assert_eq!(
         said(&events),

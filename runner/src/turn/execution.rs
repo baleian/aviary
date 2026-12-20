@@ -53,7 +53,7 @@ impl Turn {
             Phase::Ended => State::Finished,
         };
         Status {
-            execution: self.execution.expect("controlled turn"),
+            execution: self.execution,
             state,
             after: 0,
             through: self.events.len() as i64,
@@ -153,9 +153,7 @@ impl Session {
                 .as_ref()
                 .is_some_and(|b| b.owner.session_id != fork.parent)
             || self.current.as_ref().is_some_and(|t| {
-                t.phase != Phase::Ended
-                    || t.execution
-                        .is_none_or(|e| e.owner.session_id != fork.parent)
+                t.phase != Phase::Ended || t.execution.owner.session_id != fork.parent
             })
         {
             return Err(Rejection::SessionMismatch);
@@ -192,7 +190,7 @@ impl Session {
             }
         }
         if let Some(turn) = &self.current {
-            let current = turn.execution.ok_or(Rejection::SessionMismatch)?;
+            let current = turn.execution;
             match owner.preparation(current.owner, &input, &turn.fingerprint)? {
                 Preparation::Retry => return Ok(turn.status()),
                 Preparation::NewWriter => return Err(Rejection::AdoptRequired),
@@ -238,7 +236,7 @@ impl Session {
         let Some(turn) = self.current.as_mut() else {
             return Err(missing);
         };
-        let current = turn.execution.as_mut().ok_or(Rejection::SessionMismatch)?;
+        let current = &mut turn.execution;
         match asked.owner.compare_turn(current.owner)? {
             Ordering::Less => return Err(Rejection::StaleTurn),
             Ordering::Greater => return Err(missing),
@@ -292,13 +290,7 @@ impl Runner {
                         fingerprint: pending.fingerprint,
                     };
                     session.pending = None;
-                    self.begin(
-                        &mut session,
-                        execution.owner.turn_id.to_string(),
-                        Some(execution),
-                        input,
-                    )
-                    .status()
+                    self.begin(&mut session, execution, input).status()
                 }
             },
             Command::Inspect(execution) => session.target(execution, false)?.status(),
