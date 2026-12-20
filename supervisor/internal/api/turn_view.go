@@ -16,7 +16,7 @@ import (
 	"aviary/supervisor/internal/turnrecord"
 )
 
-// A turnView owns the prefix shown by both APIs. output is the last
+// A turnView owns the prefix of an A2A task. output is the last
 // public event included, which can be ahead of the saved checkpoint.
 type turnView struct {
 	turn    store.Turn
@@ -81,6 +81,18 @@ func (a *api) savedPage(ctx context.Context, session uuid.UUID, query store.Hist
 	return page, nil
 }
 
+func (a *api) outputBound(ctx context.Context, id uuid.UUID) (uint64, error) {
+	tail, err := a.events.Tail(ctx, id)
+	if err != nil || tail == events.Start {
+		return 0, err
+	}
+	number, kind, _ := strings.Cut(tail, "-")
+	if kind != "0" {
+		return 0, events.ErrGap
+	}
+	return strconv.ParseUint(number, 10, 63)
+}
+
 // Fix each live suffix once. A changed question or a committed event can
 // move a task across the cursor, so refresh the entire page together.
 func (a *api) readHistory(ctx context.Context, session uuid.UUID, query store.HistoryQuery) (historyPage, error) {
@@ -91,18 +103,11 @@ func (a *api) readHistory(ctx context.Context, session uuid.UUID, query store.Hi
 	}
 	bounds := make(map[uuid.UUID]uint64, len(page.active))
 	for id := range page.active {
-		tail, err := a.events.Tail(ctx, id)
+		bound, err := a.outputBound(ctx, id)
 		if err != nil {
 			return read()
 		}
-		if tail != events.Start {
-			number, kind, _ := strings.Cut(tail, "-")
-			through, err := strconv.ParseUint(number, 10, 63)
-			if err != nil || kind != "0" {
-				return read()
-			}
-			bounds[id] = through
-		}
+		bounds[id] = bound
 	}
 	for range 2 {
 		refresh := false

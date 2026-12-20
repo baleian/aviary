@@ -1,10 +1,67 @@
 import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { expect, test, vi } from "vitest";
-import { draft } from "../../../example/surfaces.ts";
+import { draft, surface } from "../../../example/surfaces.ts";
 import { SurfaceCard, type OnAct } from "./SurfaceCard.tsx";
 
 const mail = draft.find((item) => item.type === "surface")!;
+
+test("only the card waiting for its input closes its open modal", async () => {
+  const user = userEvent.setup();
+  const editor = surface(
+    "editor",
+    [
+      { id: "root", component: "Modal", trigger: "open", content: "field" },
+      { id: "open", component: "Text", text: "Edit name" },
+      {
+        id: "field",
+        component: "TextField",
+        label: "Name",
+        value: { "@path": "/name" },
+      },
+    ],
+    { name: "Ada" },
+  );
+  const send = vi.fn<OnAct>();
+  const cards = (pending?: "editor" | "mail", locked = false) => (
+    <>
+      <SurfaceCard
+        item={editor}
+        over
+        agent="analyst"
+        pending={pending === "editor"}
+        onAct={locked ? undefined : send}
+      />
+      <SurfaceCard
+        item={mail}
+        over
+        agent="analyst"
+        pending={pending === "mail"}
+      />
+    </>
+  );
+  const { rerender } = render(cards());
+  const trigger = await screen.findByText("Edit name");
+  await user.click(trigger);
+  const dialog = screen.getByRole("dialog") as HTMLDialogElement;
+  expect(dialog.open).toBe(true);
+  const field = screen.getByDisplayValue("Ada");
+  await user.type(field, " Lovelace");
+
+  rerender(cards("mail"));
+  expect(dialog.open).toBe(true);
+  rerender(cards(undefined, true));
+  expect(field).toHaveProperty("disabled", true);
+  expect(dialog.open).toBe(true);
+  rerender(cards("editor"));
+  expect(dialog.isConnected).toBe(true);
+  expect(dialog.open).toBe(false);
+  rerender(cards());
+  expect(dialog.open).toBe(false);
+  await user.click(trigger);
+  expect(dialog.open).toBe(true);
+  expect(screen.getByDisplayValue("Ada Lovelace")).toBe(field);
+});
 
 function card(request: string, onAct: OnAct) {
   return (

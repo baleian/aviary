@@ -342,6 +342,50 @@ func (q *Queries) CancelTurn(ctx context.Context, arg CancelTurnParams) (Turn, e
 	return i, err
 }
 
+const cardRequests = `-- name: CardRequests :many
+select request_id, surface_id, item_seq
+from (
+    select r.request_id, r.surface_id, r.item_seq, row_number() over (order by r.request_seq) as position
+    from turn_requests r
+    where r.turn_id = $1 and r.resolved_seq is null and r.answered_at is null
+) as open
+where position = 1 or item_seq between $2::int and $3::int
+order by position
+`
+
+type CardRequestsParams struct {
+	TurnID    uuid.UUID
+	FirstItem int32
+	LastItem  int32
+}
+
+type CardRequestsRow struct {
+	RequestID string
+	SurfaceID *string
+	ItemSeq   int32
+}
+
+// Return the first pending question even if its item falls outside this page.
+func (q *Queries) CardRequests(ctx context.Context, arg CardRequestsParams) ([]CardRequestsRow, error) {
+	rows, err := q.db.Query(ctx, cardRequests, arg.TurnID, arg.FirstItem, arg.LastItem)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []CardRequestsRow
+	for rows.Next() {
+		var i CardRequestsRow
+		if err := rows.Scan(&i.RequestID, &i.SurfaceID, &i.ItemSeq); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const chargeTurn = `-- name: ChargeTurn :one
 insert into turn_storage (turn_id, issuer, subject, bytes)
 values ($1, $2, $3, $4::bigint +
@@ -607,15 +651,15 @@ with paths as (
 )
 insert into turn_messages (turn_id, message)
 select copied.id, case
-    when paths.urls is not null and jsonb_typeof(m.message -> 'parts') = 'array'
-         and jsonb_path_exists(m.message, '$.parts[*].url') then (
-        select jsonb_set(m.message, '{parts}', jsonb_agg(
+    when paths.urls is not null and jsonb_typeof(m.message::jsonb -> 'parts') = 'array'
+         and jsonb_path_exists(m.message::jsonb, '$.parts[*].url') then (
+        select jsonb_set(m.message::jsonb, '{parts}', jsonb_agg(
             coalesce(jsonb_set(p.part, '{url}', paths.urls -> (p.part ->> 'url')), p.part)
             order by p.n))
-        from jsonb_array_elements(m.message -> 'parts') with ordinality as p(part, n)
+        from jsonb_array_elements(m.message::jsonb -> 'parts') with ordinality as p(part, n)
     )
-    else m.message
-end
+    else m.message::jsonb
+end::json
 from unnest($1::uuid[]) with ordinality as source(id, n)
 join unnest($2::uuid[]) with ordinality as copied(id, n) on copied.n = source.n
 join turn_messages as m on m.turn_id = source.id
@@ -1187,7 +1231,7 @@ with queued as (
     returning id, session_id, seq, state, created_at, dispatched_at, started_at, cancel_requested_at, ended_at, waiting_since, waited, stop_reason, failure_reason, failure_message, total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens, sender_issuer, sender_subject, record_incomplete, forgotten_at, forgotten_after, cancelled_by_issuer, cancelled_by_subject, failure_data, recorded_seq, last_output_seq, writer_id, record_revision, execution_id, copied_after_grant, outcome_unknown, control_deadline, stop_control_seq, record_digest, replay_through, replay_finished, dispatched_awake, status_changed_at
 ), sent as (
     insert into turn_messages (turn_id, message, submission_key)
-    select id, $5::jsonb, $6::bytea
+    select id, $5::jsonb::json, $6::bytea
     from queued where $5::jsonb is not null
 )
 select id, session_id, seq, state, created_at, dispatched_at, started_at, cancel_requested_at, ended_at, waiting_since, waited, stop_reason, failure_reason, failure_message, total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens, sender_issuer, sender_subject, record_incomplete, forgotten_at, forgotten_after, cancelled_by_issuer, cancelled_by_subject, failure_data, recorded_seq, last_output_seq, writer_id, record_revision, execution_id, copied_after_grant, outcome_unknown, control_deadline, stop_control_seq, record_digest, replay_through, replay_finished, dispatched_awake, status_changed_at from queued
@@ -1762,7 +1806,7 @@ update turns set ended_at = statement_timestamp(), state = ending.state, control
        failure_message = case when ending.keep_failure then turns.failure_message
                               when ending.state = 'failed' or $4::bool then nullif($14::text, '') end,
        failure_data = case when ending.keep_failure then turns.failure_data
-                           when ending.state = 'failed' or $4::bool then $15::jsonb end,
+                           when ending.state = 'failed' or $4::bool then $15::jsonb::json end,
        waited = turns.waited + coalesce(extract(epoch from statement_timestamp() - turns.waiting_since), 0)::float8,
        waiting_since = null
 from ending
@@ -3620,90 +3664,6 @@ func (q *Queries) ListHistoryTurns(ctx context.Context, arg ListHistoryTurnsPara
 	return items, nil
 }
 
-const listLastTurns = `-- name: ListLastTurns :many
-select turns.id, turns.session_id, turns.seq, turns.state, turns.created_at, turns.dispatched_at, turns.started_at, turns.cancel_requested_at, turns.ended_at, turns.waiting_since, turns.waited, turns.stop_reason, turns.failure_reason, turns.failure_message, turns.total_tokens, turns.input_tokens, turns.output_tokens, turns.thought_tokens, turns.cached_read_tokens, turns.cached_write_tokens, turns.sender_issuer, turns.sender_subject, turns.record_incomplete, turns.forgotten_at, turns.forgotten_after, turns.cancelled_by_issuer, turns.cancelled_by_subject, turns.failure_data, turns.recorded_seq, turns.last_output_seq, turns.writer_id, turns.record_revision, turns.execution_id, turns.copied_after_grant, turns.outcome_unknown, turns.control_deadline, turns.stop_control_seq, turns.record_digest, turns.replay_through, turns.replay_finished, turns.dispatched_awake, turns.status_changed_at, waiting.id as waiting_turn_id, now()::timestamptz as observed_at
-from unnest($1::uuid[]) as listed(session_id)
-cross join lateral (select id, session_id, seq, state, created_at, dispatched_at, started_at, cancel_requested_at, ended_at, waiting_since, waited, stop_reason, failure_reason, failure_message, total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens, sender_issuer, sender_subject, record_incomplete, forgotten_at, forgotten_after, cancelled_by_issuer, cancelled_by_subject, failure_data, recorded_seq, last_output_seq, writer_id, record_revision, execution_id, copied_after_grant, outcome_unknown, control_deadline, stop_control_seq, record_digest, replay_through, replay_finished, dispatched_awake, status_changed_at from turns where turns.session_id = listed.session_id
-                    order by turns.seq desc limit 1) as turns
-left join turns waiting on waiting.session_id = listed.session_id and waiting.ended_at is null
-    and waiting.state <> 'queued' and waiting.waiting_since is not null
-    and waiting.cancel_requested_at is null and waiting.failure_reason is null
-`
-
-type ListLastTurnsRow struct {
-	Turn          Turn
-	WaitingTurnID *uuid.UUID
-	ObservedAt    time.Time
-}
-
-// Lists the newest turn of each session that has one, and the ID of the
-// turn waiting for an answer. The unique key on (session_id, seq) serves
-// the order, and the index on dispatched turns serves the join.
-func (q *Queries) ListLastTurns(ctx context.Context, sessionIds []uuid.UUID) ([]ListLastTurnsRow, error) {
-	rows, err := q.db.Query(ctx, listLastTurns, sessionIds)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []ListLastTurnsRow
-	for rows.Next() {
-		var i ListLastTurnsRow
-		if err := rows.Scan(
-			&i.Turn.ID,
-			&i.Turn.SessionID,
-			&i.Turn.Seq,
-			&i.Turn.State,
-			&i.Turn.CreatedAt,
-			&i.Turn.DispatchedAt,
-			&i.Turn.StartedAt,
-			&i.Turn.CancelRequestedAt,
-			&i.Turn.EndedAt,
-			&i.Turn.WaitingSince,
-			&i.Turn.Waited,
-			&i.Turn.StopReason,
-			&i.Turn.FailureReason,
-			&i.Turn.FailureMessage,
-			&i.Turn.TotalTokens,
-			&i.Turn.InputTokens,
-			&i.Turn.OutputTokens,
-			&i.Turn.ThoughtTokens,
-			&i.Turn.CachedReadTokens,
-			&i.Turn.CachedWriteTokens,
-			&i.Turn.SenderIssuer,
-			&i.Turn.SenderSubject,
-			&i.Turn.RecordIncomplete,
-			&i.Turn.ForgottenAt,
-			&i.Turn.ForgottenAfter,
-			&i.Turn.CancelledByIssuer,
-			&i.Turn.CancelledBySubject,
-			&i.Turn.FailureData,
-			&i.Turn.RecordedSeq,
-			&i.Turn.LastOutputSeq,
-			&i.Turn.WriterID,
-			&i.Turn.RecordRevision,
-			&i.Turn.ExecutionID,
-			&i.Turn.CopiedAfterGrant,
-			&i.Turn.OutcomeUnknown,
-			&i.Turn.ControlDeadline,
-			&i.Turn.StopControlSeq,
-			&i.Turn.RecordDigest,
-			&i.Turn.ReplayThrough,
-			&i.Turn.ReplayFinished,
-			&i.Turn.DispatchedAwake,
-			&i.Turn.StatusChangedAt,
-			&i.WaitingTurnID,
-			&i.ObservedAt,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const listMcpServers = `-- name: ListMcpServers :many
 select id, name, transport, url, headers, command, args, env, created_at, updated_at, space_id, auth from mcp_servers
 where $1::uuid is null or space_id = $1
@@ -4625,6 +4585,167 @@ func (q *Queries) ListTaskStatuses(ctx context.Context, arg ListTaskStatusesPara
 	return items, nil
 }
 
+const listTurnCards = `-- name: ListTurnCards :many
+select t.id, t.session_id, t.seq, t.state, t.created_at, t.status_changed_at, t.dispatched_at,
+       t.started_at, t.cancel_requested_at, t.ended_at, t.waiting_since, t.stop_reason, t.failure_reason,
+       coalesce(case when octet_length(t.failure_message) > 4096 then left(t.failure_message, 512)
+                     else t.failure_message end, '')::text as failure_message,
+       coalesce(octet_length(t.failure_message),0)::int as failure_bytes,
+       case when $1::boolean and octet_length(t.failure_data::text) <= 4096 then t.failure_data end::json as failure_data,
+       coalesce(octet_length(t.failure_data::text),0)::int as data_bytes,
+       t.total_tokens, t.input_tokens, t.output_tokens, t.thought_tokens, t.cached_read_tokens, t.cached_write_tokens,
+       t.sender_issuer, t.sender_subject, t.cancelled_by_issuer, t.cancelled_by_subject, t.record_incomplete,
+       t.forgotten_at, t.forgotten_after, t.control_deadline, t.execution_id, t.copied_after_grant, t.outcome_unknown,
+       t.record_revision, t.last_output_seq, waiting.id as waiting_turn_id, now()::timestamptz as observed_at,
+       case when $1 and t.ended_at is not null then coalesce((
+           select i.seq from turn_items i where i.turn_id=t.id and i.item::text = '{"type":"message"}'
+           order by i.seq desc limit 1
+       ), 0) else 0 end::int as last_message_item,
+       case when octet_length(m.message::text) <= 8192 then m.message end::json as message,
+       coalesce(octet_length(m.message::text),0)::int as message_bytes, coalesce(m.preview,'')::text as preview,
+       coalesce(m.surface_task,'')::text as surface_task,
+       coalesce(sender.name,'')::text as sender_name, coalesce(canceller.name,'')::text as canceller_name
+from unnest($2::uuid[]) as listed(session_id)
+cross join lateral (select id, session_id, seq, state, created_at, dispatched_at, started_at, cancel_requested_at, ended_at, waiting_since, waited, stop_reason, failure_reason, failure_message, total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens, sender_issuer, sender_subject, record_incomplete, forgotten_at, forgotten_after, cancelled_by_issuer, cancelled_by_subject, failure_data, recorded_seq, last_output_seq, writer_id, record_revision, execution_id, copied_after_grant, outcome_unknown, control_deadline, stop_control_seq, record_digest, replay_through, replay_finished, dispatched_awake, status_changed_at from turns where turns.session_id = listed.session_id
+                    and turns.seq < $3::bigint order by turns.seq desc limit $4::int) as t
+left join turns waiting on not $1 and waiting.session_id = listed.session_id and waiting.ended_at is null
+    and waiting.state <> 'queued' and waiting.waiting_since is not null
+    and waiting.cancel_requested_at is null and waiting.failure_reason is null
+left join turn_messages m on $1 and m.turn_id = t.id
+left join people sender on $1 and sender.issuer = t.sender_issuer and sender.subject = t.sender_subject
+left join people canceller on $1 and t.state = 'cancelled'
+    and canceller.issuer = t.cancelled_by_issuer and canceller.subject = t.cancelled_by_subject
+order by t.seq desc
+`
+
+type ListTurnCardsParams struct {
+	History    bool
+	SessionIds []uuid.UUID
+	Before     int64
+	Count      int32
+}
+
+type ListTurnCardsRow struct {
+	ID                 uuid.UUID
+	SessionID          uuid.UUID
+	Seq                int32
+	State              string
+	CreatedAt          time.Time
+	StatusChangedAt    time.Time
+	DispatchedAt       *time.Time
+	StartedAt          *time.Time
+	CancelRequestedAt  *time.Time
+	EndedAt            *time.Time
+	WaitingSince       *time.Time
+	StopReason         *string
+	FailureReason      *string
+	FailureMessage     string
+	FailureBytes       int32
+	FailureData        []byte
+	DataBytes          int32
+	TotalTokens        *int64
+	InputTokens        *int64
+	OutputTokens       *int64
+	ThoughtTokens      *int64
+	CachedReadTokens   *int64
+	CachedWriteTokens  *int64
+	SenderIssuer       *string
+	SenderSubject      *string
+	CancelledByIssuer  *string
+	CancelledBySubject *string
+	RecordIncomplete   bool
+	ForgottenAt        *time.Time
+	ForgottenAfter     *string
+	ControlDeadline    *time.Time
+	ExecutionID        *uuid.UUID
+	CopiedAfterGrant   bool
+	OutcomeUnknown     bool
+	RecordRevision     int64
+	LastOutputSeq      int64
+	WaitingTurnID      *uuid.UUID
+	ObservedAt         time.Time
+	LastMessageItem    int32
+	Message            []byte
+	MessageBytes       int32
+	Preview            string
+	SurfaceTask        string
+	SenderName         string
+	CancellerName      string
+}
+
+// Session lists need only the latest state and the waiting turn ID.
+// History uses the same projection, with the input and display names.
+func (q *Queries) ListTurnCards(ctx context.Context, arg ListTurnCardsParams) ([]ListTurnCardsRow, error) {
+	rows, err := q.db.Query(ctx, listTurnCards,
+		arg.History,
+		arg.SessionIds,
+		arg.Before,
+		arg.Count,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListTurnCardsRow
+	for rows.Next() {
+		var i ListTurnCardsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.SessionID,
+			&i.Seq,
+			&i.State,
+			&i.CreatedAt,
+			&i.StatusChangedAt,
+			&i.DispatchedAt,
+			&i.StartedAt,
+			&i.CancelRequestedAt,
+			&i.EndedAt,
+			&i.WaitingSince,
+			&i.StopReason,
+			&i.FailureReason,
+			&i.FailureMessage,
+			&i.FailureBytes,
+			&i.FailureData,
+			&i.DataBytes,
+			&i.TotalTokens,
+			&i.InputTokens,
+			&i.OutputTokens,
+			&i.ThoughtTokens,
+			&i.CachedReadTokens,
+			&i.CachedWriteTokens,
+			&i.SenderIssuer,
+			&i.SenderSubject,
+			&i.CancelledByIssuer,
+			&i.CancelledBySubject,
+			&i.RecordIncomplete,
+			&i.ForgottenAt,
+			&i.ForgottenAfter,
+			&i.ControlDeadline,
+			&i.ExecutionID,
+			&i.CopiedAfterGrant,
+			&i.OutcomeUnknown,
+			&i.RecordRevision,
+			&i.LastOutputSeq,
+			&i.WaitingTurnID,
+			&i.ObservedAt,
+			&i.LastMessageItem,
+			&i.Message,
+			&i.MessageBytes,
+			&i.Preview,
+			&i.SurfaceTask,
+			&i.SenderName,
+			&i.CancellerName,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listTurnIDs = `-- name: ListTurnIDs :many
 select id from turns where session_id = $1 and seq <= $2::integer order by seq
 `
@@ -5519,7 +5640,7 @@ func (q *Queries) ReplaceProvider(ctx context.Context, arg ReplaceProviderParams
 }
 
 const requestStop = `-- name: RequestStop :one
-update turns set failure_reason = $1::text, failure_message = $2::text, failure_data = $3::jsonb,
+update turns set failure_reason = $1::text, failure_message = $2::text, failure_data = $3::jsonb::json,
        status_changed_at = greatest(status_changed_at, date_trunc('milliseconds', statement_timestamp())),
        control_deadline = $4::timestamptz, stop_control_seq = $5::bigint,
        record_revision = record_revision + 1
@@ -5904,7 +6025,7 @@ func (q *Queries) RunningTurn(ctx context.Context, sessionID uuid.UUID) (Turn, e
 }
 
 const sameMessage = `-- name: SameMessage :one
-select (message = $1::jsonb)::boolean as same from turn_messages where turn_id = $2
+select (message::jsonb = $1::jsonb)::boolean as same from turn_messages where turn_id = $2
 `
 
 type SameMessageParams struct {

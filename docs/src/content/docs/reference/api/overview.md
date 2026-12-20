@@ -141,13 +141,14 @@ for programs and a `message` for people:
 | 409 | `session_not_ended` | The session has not ended: only the record of one that has is deleted. |
 | 409 | `agent_deleted` | The agent is deleted. |
 | 409 | `provider_in_use` | An agent uses the provider. |
+| 410 | `source_expired` | The requested [turn field](./sessions.md#reading-more-of-a-turn) version is unavailable. Read the turn again. |
 | 412 | `changed` | The resource changed since the caller read it: see [Changes by others](./registry.md#changes-by-others). |
 | 413 | `too_large` | The request's body is too large. |
 | 415 | `unsupported_media_type` | The request's body is not JSON, or does not say so. |
+| 416 | `invalid_range` | Request one byte range within the file or turn field. |
 | 429 | `request_busy` | The request did not start. Reduce concurrency and retry later. |
 | 429 | `storage_rate` | The upload or fork exceeds the sender's [creation rate](../configuration.md#storage-per-sender). Retry later. |
 | 429 | `storage_full` | The upload or fork exceeds the sender's [storage allowance](../configuration.md#storage-per-sender). Free space before retrying. |
-| 429 | `task_response_busy` | The Supervisor cannot serve this page of turns yet. Retry the read later. |
 | 500 | `internal` | The Supervisor failed. Its log says why. |
 
 For HTTP and protocol errors on agent requests, see [A2A errors](./a2a.md#errors).

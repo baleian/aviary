@@ -15,7 +15,9 @@ a context over [A2A](./a2a.md), and its ID is that context's.
 | `GET /v1/spaces/{space}/sessions/stats` | Returns [session statistics](#session-statistics) for the space and each selected agent. |
 | `GET /v1/sessions/{session}` | Returns the session. |
 | `PUT /v1/sessions/{session}` | Gives the session the body's `title`, of at most 200 characters, or takes its title away if it is empty, and returns the session. The body is a session, of which only `title` counts. |
-| `GET /v1/sessions/{session}/turns` | Lists the session's [turns](#turns), newest first, with what was said and done in each: `{"turns": […]}`. |
+| `GET /v1/sessions/{session}/turns` | Lists [turns](#turns) newest first in a `turns` array. |
+| `GET /v1/sessions/{session}/turns/{turn}/items` | [Continues the items](#reading-more-of-a-turn) in a turn. |
+| `GET /v1/sessions/{session}/turns/{turn}/source` | Reads [one field](#reading-more-of-a-turn) in full or by byte range. |
 | `GET /v1/sessions/{session}/events` | Streams the session's [events](#events) as server-sent events: the session as it changes, its turns as they are queued, how full its harness's context is, how its sandbox is readied for a turn, and how much of the sandbox's CPU and memory is in use. |
 | `PUT /v1/sessions/{session}/mcp-servers/{server}` | Turns an [MCP server](#mcp-servers) of the agent's space on, with the body `{"enabled": true}`, or off, with `{"enabled": false}`, for the session's next turns, and returns the session. |
 | `DELETE /v1/sessions/{session}/mcp-servers` | Gives the session's next turns the agent's [MCP servers](#mcp-servers) again, and returns the session. |
@@ -103,7 +105,7 @@ first page.
 | `parent_session`, `root_session` | For a session that an agent opened over A2A: the session from which the agent called, and the first session of the chain, which a client opened. |
 | `forked_from` | For a [fork](#forks): the session that it was forked from, until that session's record is deleted. |
 | `snapshot_until` | For a session that has ended: until when the snapshot of its sandbox is kept, from which the session can be [forked](#forks). |
-| `last_turn` | The session's newest [turn](#turns), without `sender`, `message`, `items` and what the agent forgot. |
+| `last_turn` | The session's newest [turn](#turns), without `sender`, `message`, `items`, failure data or what the agent forgot. Read the turn for the full failure message. |
 | `waiting_turn_id` | The ID of the turn that waits for an answer, if any. This can differ from `last_turn.id` when another message has joined the queue. |
 | `mcp_servers` | The [MCP servers](#mcp-servers) on for the session's next turns, each with its `id` and `name`. None once the session has ended. |
 | `usage` | The [usage](#turns) of the session's turns that have ended, summed, with `thought_tokens`, `cached_read_tokens` and `cached_write_tokens` once a turn reported them. |
@@ -218,12 +220,14 @@ is `404 not_found`, and a session that has ended is `409 session_ended`.
 
 ## Turns
 
-A turn and its [A2A task](./a2a.md#tasks) share an ID. The list includes
-the output so far for running turns.
+A turn and its [A2A task](./a2a.md#tasks) share an ID. To read one turn,
+set `turn` to that ID. For example, use the session's `waiting_turn_id` to
+find a question even when many newer messages are queued.
 
-`limit` accepts 1 to 100 turns and defaults to 20. Large turns can make a
-page shorter than `limit`. Each turn stays on one page. Set `before` to the
-last `seq` on each page until you reach 1 or receive an empty page.
+To page through turns, omit `turn`. Set `limit` to 1 through 100 turns
+(default 20). Pass the last `seq` as `before` until you reach 1 or get an
+empty page. Each turn includes the first items and can have
+[previews](#reading-more-of-a-turn). For live output, subscribe to the task.
 
 ```json
 {
@@ -255,18 +259,60 @@ last `seq` on each page until you reach 1 or receive an empty page.
 | `execution` | [Execution status](#execution) for a turn that is stopping or ended unsuccessfully. |
 | `waiting` | Whether the turn can accept an answer. Only unanswered requests need input. |
 | `surfaces` | Until the turn ends, the [surfaces](./a2a.md#surfaces) on which calls of the turn wait for a person's answer, by `id`. |
-| `surface_requests` | Each pending [surface reply](./a2a.md#surfaces) has the surface `id` and the current `request` ID. |
+| `surface_requests` | Each pending [surface reply](./a2a.md#surfaces) on this page has the surface `id` and the current `request` ID. The first pending request can also appear here. |
 | `created_at`, `started_at`, `ended_at` | When the message came, when the harness was ready for it, and when the turn ended. |
 | `stop_reason` | Why the harness ended the turn, such as `end_turn`. |
 | `failure` | The cause of failure or the decision to stop. A `reason`, as the [activity extension](../extensions/activity/v1.md#the-turn-of-a-task) lists them, a `message`, and the `data` that the harness gave with its error, if it gave any. |
 | `usage` | The token usage that the harness reported: `total_tokens`, `input_tokens`, `output_tokens`, and `thought_tokens`, `cached_read_tokens` and `cached_write_tokens` if it gave them. Harnesses count differently. `total_tokens` is the harness's sum of all kinds, since some harnesses count cached tokens in `input_tokens` and others apart from it. |
 | `sender` | Where callers [sign in](../../operate/sign-in.md#sessions), who sent the turn's message: the `issuer` of its token, its `subject` there, and its `name`, as the claim that `auth.nameClaim` names had it in the sender's latest message, if it had one. |
 | `cancelled_by` | Where callers sign in, who cancelled a `cancelled` turn, as `sender` has it. A turn that stopped because its space was deleted has none. |
-| `message` | The A2A message that began the turn, as its sender sent it, with its parts in order. |
+| `message` | The A2A message that began the turn, or a preview when `excerpts` lists `message`. |
 | `items` | What the agent said and did in the turn, in the order in which each began, as the [activity extension](../extensions/activity/v1.md#the-turn-of-a-task) describes them: what it said and thought, its tool calls, its plan and the approval requests of its harness, with who answered each. |
-| `sources` | Saved text ranges for messages and thoughts. Each entry identifies a `turn_id`, an `item` (counting from 1 in `items`) and a `field` (`text`). Within a `generation`, `end` is the number of saved UTF-8 bytes. Live text may extend beyond it. |
+| `sources` | Saved text ranges for messages and thoughts. Each entry identifies a `turn_id`, an `item` (counting from 1 in the turn) and a `field` (`text`). Within a `generation`, `end` is the number of saved UTF-8 bytes. Live text may extend beyond it. |
+| `next_item`, `revision` | Continue reading this turn after `next_item` at the same `revision`. |
+| `waiting_item` | The item number of the first request that needs an answer. |
+| `last_message_item` | The last agent message’s item number when a finished turn has more than one page and at least one message. |
+| `excerpts` | Fields shown only in part or omitted. Each entry identifies the [full field](#reading-more-of-a-turn). |
 | `incomplete` | `true` when the saved history has a gap. Any available `items` are kept. This field is independent of `execution`. |
 | `forgotten_at`, `forgotten_after` | When Aviary learned that the agent no longer [remembers](#what-the-agent-forgets) the turn, and, if the agent remembers a part of it, the `id` of the approval request up to which it does. |
+
+### Reading more of a turn
+
+Each page holds up to 32 items. If `next_item` is present, request
+`GET …/turns/{turn}/items` with `after` set to `next_item` and `revision`
+set to the turn's revision. The response includes `items`, `revision` and
+any `next_item`, `sources`, `excerpts` and pending surface requests for that
+page. To jump to a question or the last agent message, set `after` to one
+less than `waiting_item` or `last_message_item`, respectively.
+Omit `after` for the first item. On `412 changed`, read the turn again.
+
+Check `excerpts` before displaying an approval or sending a message again.
+When a preview names an earlier task in `referenceTaskIds`, the full
+message carries edits to that task's surfaces. Read the message before
+showing those surfaces again. Apply edits in turn order.
+
+To read a field, use `turn_id` as `{turn}` in `GET …/turns/{turn}/source`.
+Pass `item`, `field`, `generation` and `end` from the entry as query
+parameters. Item numbers start at 1 across the turn. Item 0 identifies the
+initial `message`, `failure.message` or `failure.data`.
+
+| `format` | Response body |
+| --- | --- |
+| `utf8` | Text in UTF-8. |
+| `json` | A complete JSON value. |
+| `blocks` | One content block per line as JSON. A numeric `data` in an image or audio block gives its byte count in `content.data`. |
+| `binary` | The bytes of `content.data` in block order. |
+
+A full read returns `200` and exactly `end` bytes, even if more text has
+arrived. Check the hexadecimal `sha256` when present. To resume, keep all
+four parameters and send a single range such as `Range: bytes=65536-`.
+A `206` response includes `Content-Range`. A range can split a UTF-8
+character. Join the bytes before decoding.
+
+On `410 source_expired`, read the turn again for the current version.
+If a transfer ends early, discard the partial result or resume the same
+version. Access to a field requires access to the session throughout the
+transfer. The [attachment rules](./files.md#in-a-message) still apply.
 
 ### Execution
 

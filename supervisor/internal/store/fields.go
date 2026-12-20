@@ -13,9 +13,13 @@ import (
 	"aviary/supervisor/internal/turnrecord"
 )
 
-const segmentBytes = 64 << 10
+const (
+	segmentBytes = 64 << 10
+	previewBytes = 4 << 10
+)
 
 type fieldVersion struct {
+	Head       []byte `json:"head,omitempty"`
 	Generation int64  `json:"generation"`
 	Format     string `json:"format"`
 	End        int64  `json:"end"`
@@ -31,8 +35,20 @@ type prefix struct {
 }
 
 type fieldHash struct {
-	format, state string
-	end, size     int64
+	format, state, head string
+	end, size           int64
+}
+
+// Keep small values intact. Only plain text has a useful prefix when
+// the value is too large to show inline.
+func previewLength(format string, end int64) int64 {
+	if end <= previewBytes {
+		return end
+	}
+	if format == turnrecord.UTF8 {
+		return 1024
+	}
+	return 0
 }
 
 func (f *fieldHash) extend(field turnrecord.Field, generation int64, resumable bool) (fieldVersion, error) {
@@ -48,11 +64,20 @@ func (f *fieldHash) extend(field turnrecord.Field, generation int64, resumable b
 	h.Write(field.Data)
 	f.format = field.Format
 	f.end += int64(len(field.Data))
+	n := previewLength(f.format, f.end)
+	if n <= int64(len(f.head)) {
+		f.head = f.head[:n]
+	} else {
+		f.head += string(field.Data[:n-int64(len(f.head))])
+	}
 	f.size += encodedSize(field)
 	if resumable {
 		f.state = hashState(h)
 	}
-	return fieldVersion{generation, field.Format, f.end, h.Sum(nil), f.size}, nil
+	return fieldVersion{
+		Generation: generation, Format: field.Format, End: f.end, Digest: h.Sum(nil), Size: f.size,
+		Head: []byte(f.head),
+	}, nil
 }
 
 func hashState(h hash.Hash) string {

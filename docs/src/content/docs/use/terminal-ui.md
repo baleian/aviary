@@ -53,6 +53,10 @@ turn or waiting message, and for an administrator, with no turn of their own,
 another person's running turn. `esc` leaves the conversation, and the turn
 goes on.
 
+When a turn shows a preview, press `ctrl+r` to open its details. Use `tab`
+to choose a field or the next page of items. Press `enter` to read or
+continue, and `esc` to return to the conversation.
+
 Type `@` to mention a file by its path from the folder where `aviary` runs:
 `tab` opens a folder and takes a file. The message carries each file that
 it mentions right where it mentions it. A small picture or PDF is in the

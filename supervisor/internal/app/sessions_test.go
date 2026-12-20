@@ -2,7 +2,10 @@ package app
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
@@ -713,15 +716,33 @@ func TestLargeHistoryPages(t *testing.T) {
 	remote := s.remote(agent, a2a.TransportProtocolHTTPJSON)
 	req := &a2a.ListTasksRequest{ContextID: session.String(), Status: a2a.TaskStateCompleted}
 	path := "/v1/sessions/" + session.String() + "/turns"
+	var page v1.Turns
+	if s.request("GET", path, "", &page) != 200 || len(page.Turns) != 3 {
+		t.Fatalf("got %d turns", len(page.Turns))
+	}
 	for seq := 3; seq > 0; seq-- {
-		var page v1.Turns
-		s.request("GET", path, "", &page)
-		if len(page.Turns) != 1 || page.Turns[0].Seq != seq {
-			t.Fatalf("before %d: got %d turns", seq+1, len(page.Turns))
+		turn := page.Turns[3-seq]
+		if turn.Seq != seq {
+			t.Fatal(turn.Seq)
 		}
-		turn := page.Turns[0]
-		if seq == 2 && (!turn.Incomplete || len(turn.Items) != 2 || len(turn.Items[1]) < large) {
-			t.Fatal("oversized turn lost its output or incomplete flag")
+		if seq == 2 {
+			if !turn.Incomplete || len(turn.Items) != 2 || len(turn.Items[1]) > 8192 || len(turn.Excerpts) != 1 || turn.Excerpts[0].End != large {
+				t.Fatal("large turn lost its preview, source or incomplete flag")
+			}
+			ref := turn.Excerpts[0]
+			target := path + "/" + turn.ID + "/source?item=2&field=thought&generation=1&end=" + strconv.Itoa(large)
+			s.refused(410, "GET", target, "")
+			target = strings.Replace(target, "field=thought", "field="+ref.Field, 1)
+			res, err := httpClient.Get(s.api + target)
+			if err != nil {
+				t.Fatal(err)
+			}
+			h := sha256.New()
+			n, err := io.Copy(h, res.Body)
+			res.Body.Close()
+			if err != nil || res.StatusCode != 200 || n != large || hex.EncodeToString(h.Sum(nil)) != ref.SHA256 {
+				t.Fatalf("source: %d %d %v", res.StatusCode, n, err)
+			}
 		}
 		listed, err := remote.ListTasks(t.Context(), req)
 		if err != nil {
@@ -732,11 +753,62 @@ func TestLargeHistoryPages(t *testing.T) {
 			t.Fatalf("at %d: got %d of %d tasks, token %q", seq, len(listed.Tasks), listed.TotalSize, listed.NextPageToken)
 		}
 		req.PageToken = listed.NextPageToken
-		path = "/v1/sessions/" + session.String() + "/turns?before=" + strconv.Itoa(turn.Seq)
 	}
 	req.HistoryLength = new(int)
 	listed, err := remote.ListTasks(t.Context(), req)
 	if err != nil || len(listed.Tasks) != 3 || listed.NextPageToken != "" {
 		t.Fatalf("status-only page: %+v, %v", listed, err)
+	}
+}
+
+func TestCardLastMessage(t *testing.T) {
+	t.Parallel()
+	s := install(t).supervisor()
+	agent, session, id, writer := s.agent(), uuid.New(), uuid.New(), uuid.New()
+	s.stop()
+	storetest.Exec(t, s.database, "insert into sessions (id,agent_id) values ($1,$2)", session, uuid.MustParse(agent))
+	storetest.Exec(t, s.database, `insert into turns(id,session_id,seq,state,execution_id,writer_id)
+		values($1,$2,1,'running',gen_random_uuid(),$3)`, id, session, writer)
+	turn, record, err := s.store.RestoreTurn(t.Context(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	add := func(kind, data string) {
+		t.Helper()
+		if _, err := record.Add(kind, data); err != nil {
+			t.Fatal(err)
+		}
+	}
+	add("message.delta", `{"text":"Starting"}`)
+	for i := 1; i <= 2048; i++ {
+		add("tool.call", fmt.Sprintf(`{"id":"%d","status":"completed"}`, i))
+	}
+	add("message.delta", `{"message_id":"final","text":"`+strings.Repeat("y", 6000)+`"}`)
+	add("tool.call", `{"id":"cleanup\u0000after"}`)
+	changes, err := record.ChangedItems()
+	if err != nil {
+		t.Fatal(err)
+	}
+	prog := store.TurnProgress{Through: 2052, LastOutput: 2051, Items: changes}
+	if _, err := s.store.FinishTurnRecord(t.Context(), writer, turn.Checkpoint, &prog, store.Outcome{StopReason: "end_turn"}); err != nil {
+		t.Fatal(err)
+	}
+
+	s = s.installation.supervisor()
+	path := "/v1/sessions/" + session.String() + "/turns"
+	var listed v1.Turns
+	if s.request("GET", path, "", &listed) != 200 || len(listed.Turns) != 1 {
+		t.Fatal("missing turn")
+	}
+	card := listed.Turns[0]
+	if card.LastMessageItem != 2050 || card.NextItem != 32 || card.Revision == nil {
+		t.Fatal(card.LastMessageItem, card.NextItem, card.Revision)
+	}
+	var page v1.ItemPage
+	target := fmt.Sprintf("%s/%s/items?revision=%d&after=%d", path, card.ID, *card.Revision, card.LastMessageItem-1)
+	if s.request("GET", target, "", &page) != 200 || len(page.Items) != 2 || page.NextItem != 0 ||
+		len(page.Excerpts) != 1 || page.Excerpts[0].Item != 2050 || page.Excerpts[0].End != 6000 ||
+		!strings.Contains(string(page.Items[1]), "cleanup") {
+		t.Fatal("last message", len(page.Items), page.Excerpts)
 	}
 }

@@ -1,6 +1,7 @@
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, test, vi } from "vitest";
+import { exampleFetch } from "../../../example/fetch.ts";
 import { sessions } from "../../../example/sessions.ts";
 import styles from "../../../shell/workspace/Workspace.module.css";
 import { device, open, sidebar } from "../../../testing.tsx";
@@ -595,3 +596,110 @@ test("resets only panel positions, closed locations and sizes, leaving the shell
   expect(await screen.findByText("Connected")).toBeTruthy();
   expect(sockets).toHaveLength(1);
 });
+
+test.each([false, true])(
+  "review all edits only on demand, including later pages (failure %s)",
+  async (fail) => {
+    const user = userEvent.setup();
+    const diff = (path: string, old_text: string, new_text: string) => ({
+      type: "diff",
+      path,
+      old_text,
+      new_text,
+    });
+    const call = (id: string, ...content: ReturnType<typeof diff>[]) => ({
+      type: "tool_call",
+      status: "completed",
+      id,
+      content,
+    });
+    const middle = "intermediate".repeat(550);
+    const body = JSON.stringify(diff("a.ts", "original", middle)) + "\n";
+    const source = {
+      turn_id: "long",
+      item: 1,
+      field: "content",
+      format: "blocks",
+      generation: 7,
+      end: body.length,
+    };
+    const requests: string[] = [];
+    open(ledger, {
+      send: async (input, init) => {
+        const url = new URL(String(input));
+        if (url.pathname.endsWith("/turns"))
+          return Response.json({
+            turns: [
+              {
+                id: "long",
+                state: "completed",
+                created_at: "2025-01-01T00:00:00Z",
+                seq: 1,
+                message: {
+                  role: "ROLE_USER",
+                  messageId: "m",
+                  parts: [{ text: "Review my edits" }],
+                },
+                revision: 9,
+                next_item: 2,
+                items: [call("1"), call("2", diff("b.ts", "before", "after"))],
+                excerpts: [
+                  source,
+                  { ...source, field: "input", format: "json" },
+                ],
+              },
+            ],
+          });
+        if (url.pathname.endsWith("/long/items")) {
+          requests.push(
+            "items:" +
+              url.searchParams.get("after") +
+              ":" +
+              url.searchParams.get("revision"),
+          );
+          return Response.json({
+            revision: 9,
+            items: [
+              call("3", diff("a.ts", middle, "final")),
+              call("4", diff("later.ts", "", "created")),
+            ],
+          });
+        }
+        if (url.pathname.endsWith("/long/source")) {
+          requests.push(
+            url.searchParams.get("field") +
+              ":" +
+              url.searchParams.get("generation"),
+          );
+          return fail
+            ? new Response(null, { status: 409 })
+            : new Response(body);
+        }
+        return exampleFetch(input, init);
+      },
+    });
+    await screen.findByText("Review my edits");
+    expect(requests).toEqual([]);
+    await user.click(await screen.findByRole("button", { name: "Changes" }));
+    const panel = within(
+      await screen.findByRole("region", { name: "Changes" }),
+    );
+    if (fail) {
+      expect(await panel.findByRole("alert")).toBeTruthy();
+      expect(panel.queryByText("b.ts")).toBeNull();
+    } else {
+      await panel.findByRole("button", { name: /Open a\.ts in workspace/ });
+      expect(
+        panel.getByRole("button", { name: /Open b\.ts in workspace/ }),
+      ).toBeTruthy();
+      expect(
+        panel.getByRole("button", { name: /Open later\.ts in workspace/ }),
+      ).toBeTruthy();
+      expect(panel.getByText(/original/)).toBeTruthy();
+      expect(panel.getByText(/final/)).toBeTruthy();
+      expect(panel.queryByText(/intermediate/)).toBeNull();
+      expect(requests).toEqual(["content:7", "items:2:9"]);
+    }
+    expect(panel.queryByText("No changes")).toBeNull();
+  },
+);

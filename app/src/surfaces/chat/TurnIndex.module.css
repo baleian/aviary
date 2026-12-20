@@ -131,6 +131,11 @@
   color: var(--sky-deep);
   font-weight: 550;
 }
+.scope {
+  margin: 6px 12px;
+  color: var(--ink-3);
+  font-size: 12px;
+}
 .empty {
   margin: 20px 0;
   text-align: center;

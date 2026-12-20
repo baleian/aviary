@@ -636,15 +636,15 @@ with paths as (
 )
 insert into turn_messages (turn_id, message)
 select copied.id, case
-    when paths.urls is not null and jsonb_typeof(m.message -> 'parts') = 'array'
-         and jsonb_path_exists(m.message, '$.parts[*].url') then (
-        select jsonb_set(m.message, '{parts}', jsonb_agg(
+    when paths.urls is not null and jsonb_typeof(m.message::jsonb -> 'parts') = 'array'
+         and jsonb_path_exists(m.message::jsonb, '$.parts[*].url') then (
+        select jsonb_set(m.message::jsonb, '{parts}', jsonb_agg(
             coalesce(jsonb_set(p.part, '{url}', paths.urls -> (p.part ->> 'url')), p.part)
             order by p.n))
-        from jsonb_array_elements(m.message -> 'parts') with ordinality as p(part, n)
+        from jsonb_array_elements(m.message::jsonb -> 'parts') with ordinality as p(part, n)
     )
-    else m.message
-end
+    else m.message::jsonb
+end::json
 from unnest(@from_ids::uuid[]) with ordinality as source(id, n)
 join unnest(@to_ids::uuid[]) with ordinality as copied(id, n) on copied.n = source.n
 join turn_messages as m on m.turn_id = source.id
@@ -705,7 +705,7 @@ with queued as (
     returning *
 ), sent as (
     insert into turn_messages (turn_id, message, submission_key)
-    select id, sqlc.narg(message)::jsonb, sqlc.narg(submission_key)::bytea
+    select id, sqlc.narg(message)::jsonb::json, sqlc.narg(submission_key)::bytea
     from queued where sqlc.narg(message)::jsonb is not null
 )
 select * from queued;
@@ -714,7 +714,7 @@ select * from queued;
 select turn_id from turn_messages where submission_key = @key::bytea;
 
 -- name: SameMessage :one
-select (message = @sent::jsonb)::boolean as same from turn_messages where turn_id = @turn_id;
+select (message::jsonb = @sent::jsonb)::boolean as same from turn_messages where turn_id = @turn_id;
 
 -- name: GetTurn :one
 select sqlc.embed(t), now()::timestamptz as observed_at from turns t where t.id = @id;
@@ -827,7 +827,7 @@ select exists (select 1 from turns where session_id = @session_id and state = 'r
                and ended_at is null and failure_reason is not null);
 
 -- name: RequestStop :one
-update turns set failure_reason = @reason::text, failure_message = @message::text, failure_data = sqlc.narg(data)::jsonb,
+update turns set failure_reason = @reason::text, failure_message = @message::text, failure_data = sqlc.narg(data)::jsonb::json,
        status_changed_at = greatest(status_changed_at, date_trunc('milliseconds', statement_timestamp())),
        control_deadline = @deadline::timestamptz, stop_control_seq = @control_seq::bigint,
        record_revision = record_revision + 1
@@ -1113,17 +1113,50 @@ select * from turns
 where session_id = @session_id and seq < @before
 order by seq desc limit @count;
 
--- name: ListLastTurns :many
--- Lists the newest turn of each session that has one, and the ID of the
--- turn waiting for an answer. The unique key on (session_id, seq) serves
--- the order, and the index on dispatched turns serves the join.
-select sqlc.embed(turns), waiting.id as waiting_turn_id, now()::timestamptz as observed_at
+-- name: ListTurnCards :many
+-- Session lists need only the latest state and the waiting turn ID.
+-- History uses the same projection, with the input and display names.
+select t.id, t.session_id, t.seq, t.state, t.created_at, t.status_changed_at, t.dispatched_at,
+       t.started_at, t.cancel_requested_at, t.ended_at, t.waiting_since, t.stop_reason, t.failure_reason,
+       coalesce(case when octet_length(t.failure_message) > 4096 then left(t.failure_message, 512)
+                     else t.failure_message end, '')::text as failure_message,
+       coalesce(octet_length(t.failure_message),0)::int as failure_bytes,
+       case when @history::boolean and octet_length(t.failure_data::text) <= 4096 then t.failure_data end::json as failure_data,
+       coalesce(octet_length(t.failure_data::text),0)::int as data_bytes,
+       t.total_tokens, t.input_tokens, t.output_tokens, t.thought_tokens, t.cached_read_tokens, t.cached_write_tokens,
+       t.sender_issuer, t.sender_subject, t.cancelled_by_issuer, t.cancelled_by_subject, t.record_incomplete,
+       t.forgotten_at, t.forgotten_after, t.control_deadline, t.execution_id, t.copied_after_grant, t.outcome_unknown,
+       t.record_revision, t.last_output_seq, waiting.id as waiting_turn_id, now()::timestamptz as observed_at,
+       case when @history and t.ended_at is not null then coalesce((
+           select i.seq from turn_items i where i.turn_id=t.id and i.item::text = '{"type":"message"}'
+           order by i.seq desc limit 1
+       ), 0) else 0 end::int as last_message_item,
+       case when octet_length(m.message::text) <= 8192 then m.message end::json as message,
+       coalesce(octet_length(m.message::text),0)::int as message_bytes, coalesce(m.preview,'')::text as preview,
+       coalesce(m.surface_task,'')::text as surface_task,
+       coalesce(sender.name,'')::text as sender_name, coalesce(canceller.name,'')::text as canceller_name
 from unnest(@session_ids::uuid[]) as listed(session_id)
 cross join lateral (select * from turns where turns.session_id = listed.session_id
-                    order by turns.seq desc limit 1) as turns
-left join turns waiting on waiting.session_id = listed.session_id and waiting.ended_at is null
+                    and turns.seq < @before::bigint order by turns.seq desc limit @count::int) as t
+left join turns waiting on not @history and waiting.session_id = listed.session_id and waiting.ended_at is null
     and waiting.state <> 'queued' and waiting.waiting_since is not null
-    and waiting.cancel_requested_at is null and waiting.failure_reason is null;
+    and waiting.cancel_requested_at is null and waiting.failure_reason is null
+left join turn_messages m on @history and m.turn_id = t.id
+left join people sender on @history and sender.issuer = t.sender_issuer and sender.subject = t.sender_subject
+left join people canceller on @history and t.state = 'cancelled'
+    and canceller.issuer = t.cancelled_by_issuer and canceller.subject = t.cancelled_by_subject
+order by t.seq desc;
+
+-- name: CardRequests :many
+-- Return the first pending question even if its item falls outside this page.
+select request_id, surface_id, item_seq
+from (
+    select r.request_id, r.surface_id, r.item_seq, row_number() over (order by r.request_seq) as position
+    from turn_requests r
+    where r.turn_id = @turn_id and r.resolved_seq is null and r.answered_at is null
+) as open
+where position = 1 or item_seq between @first_item::int and @last_item::int
+order by position;
 
 -- name: GetTurnHarness :one
 select agents.harness
@@ -1539,7 +1572,7 @@ update turns set ended_at = statement_timestamp(), state = ending.state, control
        failure_message = case when ending.keep_failure then turns.failure_message
                               when ending.state = 'failed' or @unknown::bool then nullif(@message::text, '') end,
        failure_data = case when ending.keep_failure then turns.failure_data
-                           when ending.state = 'failed' or @unknown::bool then sqlc.narg(data)::jsonb end,
+                           when ending.state = 'failed' or @unknown::bool then sqlc.narg(data)::jsonb::json end,
        waited = turns.waited + coalesce(extract(epoch from statement_timestamp() - turns.waiting_since), 0)::float8,
        waiting_since = null
 from ending

@@ -57,15 +57,9 @@ export class Talk {
     return this.#turns.get(session) ?? none;
   }
 
-  // Read one request directly, even if newer messages fill the latest page.
-  async request(agent: string, id: string, signal: AbortSignal) {
-    const turn = await this.#a2a.turn(agent, id, signal);
-    return turn?.waiting ? turn : null;
-  }
-
-  // Resolves on the first task, then follows the turn. A lost response
+  // Returns the accepted turn and keeps following it. A lost response
   // can leave the message in the session even when send rejects.
-  async send(agent: string, session: string, message: Sent): Promise<void> {
+  async send(agent: string, session: string, message: Sent): Promise<Turn> {
     // Until the server tells the turn, the message stands for it.
     const sent = `sending:${crypto.randomUUID()}`;
     this.#put(session, sent, {
@@ -83,14 +77,15 @@ export class Talk {
       }
       this.#put(session, sent, first.value.turn);
       this.#followed.set(first.value.turn.id, Symbol());
-      return first.value.turn.id;
+      return first.value.turn;
     })();
     const sending = this.#sending.get(session) ?? new Set();
     this.#sending.set(session, sending.add(taken));
     try {
-      const id = await taken;
+      const turn = await taken;
       void this.#read(session).catch(() => {});
-      void this.#watch(agent, session, id, stream);
+      void this.#watch(agent, session, turn.id, stream);
+      return turn;
     } catch (error) {
       this.#put(session, sent, null);
       throw error;

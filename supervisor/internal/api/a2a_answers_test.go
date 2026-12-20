@@ -78,7 +78,7 @@ func recordedTurnIn(t *testing.T, database string) (context.Context, *store.Stor
 func answerHandler(st *store.Store, log events.Log) a2aHandler {
 	ev := events.New(log, time.Hour)
 	d := driver.New(driver.Config{}, nil, st, ev, metrics.New(nil))
-	return a2aHandler{&api{store: st, events: ev, driver: d, watching: newWatching()}}
+	return a2aHandler{&api{store: st, events: ev, driver: d, watching: newWatching(), responses: newTaskResponses(nil)}}
 }
 
 func TestSurfaceAnswerTarget(t *testing.T) {

@@ -13,7 +13,6 @@ import {
   type SessionFilters,
   waitingTurn,
 } from "../../client/api.ts";
-import type { Talk } from "../../client/talk.ts";
 import { owns } from "../../shell/roles.ts";
 
 // A page of a list of sessions, and whether the list has more after it.
@@ -123,12 +122,11 @@ export function listedSessions(
   );
 }
 
-export const requestQuery = (talk: Talk, session: Session) => {
+export const requestQuery = (api: Api, session: Session) => {
   const id = waitingTurn(session);
   return queryOptions({
     queryKey: ["waiting", session.id, id],
-    queryFn: ({ signal }) =>
-      id ? talk.request(session.agent_id, id, signal) : null,
+    queryFn: ({ signal }) => (id ? api.waiting(session.id, id, signal) : null),
     enabled: !!id,
   });
 };

@@ -74,8 +74,11 @@ const fullLines = 12
 // turnBlock is a turn as a transcript shows it: the message that began it,
 // what the agent said and did, and how it ended.
 type turnBlock struct {
-	id  string
-	seq int
+	revision int64
+	nextItem int
+	excerpts []v1.Excerpt
+	id       string
+	seq      int
 	// note, if not empty, makes the block a line that the screen adds
 	// between the turns, not a turn.
 	note string
@@ -116,6 +119,10 @@ type turnBlock struct {
 // blockOf returns the turn as a transcript shows it.
 func blockOf(turn v1.Turn) *turnBlock {
 	b := &turnBlock{id: turn.ID, seq: turn.Seq, state: turn.State, execution: turn.Execution, incomplete: turn.Incomplete, waiting: turn.Waiting, changed: true}
+	b.excerpts = turn.Excerpts
+	if turn.Revision != nil {
+		b.revision, b.nextItem = *turn.Revision, turn.NextItem
+	}
 	if turn.Sender != nil {
 		b.sender, b.issuer, b.subject = turn.Sender.Name, turn.Sender.Issuer, turn.Sender.Subject
 	}
@@ -325,6 +332,9 @@ func (b *turnBlock) render(v view) string {
 			notice += " " + b.why
 		}
 		lines = append(lines, warnStyle.Width(width-2).Render("⚠ "+notice))
+	}
+	if len(b.excerpts) > 0 || b.nextItem != 0 {
+		lines = append(lines, mutedStyle.Render("  Preview · ctrl+r to read more"))
 	}
 	if b.incomplete {
 		lines = append(lines, warnStyle.Render("⚠ The saved history is incomplete."))

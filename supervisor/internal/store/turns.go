@@ -265,28 +265,26 @@ type LastTurn struct {
 
 // LastTurns returns the newest turn of each of the sessions, keyed by session ID.
 func (s *Store) LastTurns(ctx context.Context, sessionIDs []uuid.UUID) (map[uuid.UUID]LastTurn, error) {
-	rows, err := s.queries.ListLastTurns(ctx, sessionIDs)
+	params := db.ListTurnCardsParams{SessionIds: sessionIDs, Before: 1 << 31, Count: 1}
+	rows, err := s.queries.ListTurnCards(ctx, params)
 	if err != nil {
 		return nil, err
 	}
-	var due []uuid.UUID
-	for _, row := range rows {
-		if quarantineDue(row.Turn, row.ObservedAt) {
-			due = append(due, row.Turn.ID)
-		}
-	}
-	if len(due) > 0 {
+	if due := dueCards(rows); len(due) > 0 {
 		if err := s.queries.PublishQuarantines(ctx, due); err != nil {
 			return nil, err
 		}
-		rows, err = s.queries.ListLastTurns(ctx, sessionIDs)
+		rows, err = s.queries.ListTurnCards(ctx, params)
 		if err != nil {
 			return nil, err
 		}
 	}
 	turns := make(map[uuid.UUID]LastTurn, len(rows))
 	for _, row := range rows {
-		turns[row.Turn.SessionID] = LastTurn{Turn: turnFromAt(row.Turn, row.ObservedAt), WaitingTurnID: row.WaitingTurnID}
+		if row.FailureBytes > int32(len(row.FailureMessage)) {
+			row.FailureMessage += "…"
+		}
+		turns[row.SessionID] = LastTurn{Turn: turnFromAt(cardTurn(row), row.ObservedAt), WaitingTurnID: row.WaitingTurnID}
 	}
 	return turns, nil
 }

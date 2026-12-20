@@ -75,13 +75,13 @@ export function Conversation() {
   const agents = useSuspenseQuery(agentsQuery(api, space)).data;
   const agent = agents.find((other) => other.id === session.agent_id);
   const talk = useTalk();
-  const { turns, read, shown } = useTurns(id);
+  const { turns, read, shown, followed } = useTurns(id);
   const waiting = waitingTurn(session);
   // A long queue can push the request off the first page of history.
   // Show it above the gap until the history reaches it.
   const missing = !!waiting && !shown.some((turn) => turn.id === waiting);
   const request = useQuery({
-    ...requestQuery(talk, session),
+    ...requestQuery(api, session),
     enabled: missing,
   });
   const pinned = missing ? request.data : undefined;
@@ -250,11 +250,26 @@ export function Conversation() {
     [talk, agentId, id],
   );
   const again = useCallback(
-    (turn: Turn) => {
+    async (turn: Turn) => {
       atEnd.current = true;
-      return talk.send(agentId, id, sent(turn));
+      await talk.send(agentId, id, sent(turn));
     },
     [talk, agentId, id],
+  );
+  // A stream can outlive the screen that sent its message. Keep inputs
+  // seen here before the server replaces them with previews.
+  const [edits, setEdits] = useState(() => noEdits(id));
+  const known = followed.reduce(
+    keepEdit,
+    edits.session === id ? edits : noEdits(id),
+  );
+  if (known !== edits) setEdits(known);
+  const restore = useCallback(
+    (turn: Turn) =>
+      setEdits((saved) =>
+        saved.session === id ? keepEdit(saved, turn) : saved,
+      ),
+    [id],
   );
   // A button that a person pressed on a surface answers the agent that waits
   // on it, or, once the surface's turn has ended, sends the next message:
@@ -285,13 +300,14 @@ export function Conversation() {
         return true;
       }
       atEnd.current = true;
-      await talk.send(agentId, id, {
+      const accepted = await talk.send(agentId, id, {
         text,
         act: { task: turn.id, surface, action: pressed, data },
       });
+      restore(accepted);
       return false;
     },
-    [talk, agentId, id],
+    [talk, agentId, id, restore],
   );
   const reply = useCallback(
     (
@@ -302,7 +318,7 @@ export function Conversation() {
     ) => talk.reply(agentId, id, turn, { surface, text, data }),
     [talk, agentId, id],
   );
-  const left = useMemo(() => leftOn(shown), [shown]);
+  const { left, missingEdits } = leftOn(shown, known.models);
 
   return (
     <section
@@ -429,6 +445,7 @@ export function Conversation() {
           <div className={styles.column}>
             {pinned && (
               <TurnView
+                session={id}
                 turn={pinned}
                 mine={!pinned.sender || pinned.sender.subject === me.subject}
                 agent={agent?.name ?? "the agent"}
@@ -464,10 +481,14 @@ export function Conversation() {
             {shown.map((turn, index) => (
               <Fragment key={turn.id}>
                 <TurnView
+                  session={id}
                   turn={turn}
                   mine={!turn.sender || turn.sender.subject === me.subject}
                   agent={agent?.name ?? "the agent"}
                   left={left.get(turn.id)}
+                  missingEdit={missingEdits.get(turn.id)}
+                  onShowEdit={missingEdits.has(turn.id) ? jump : undefined}
+                  onMessage={restore}
                   readying={
                     readying?.turn === turn.id ? readying.state : undefined
                   }
@@ -525,9 +546,9 @@ export function Conversation() {
           key={id}
           draft={draft}
           agent={agent?.name ?? "the agent"}
-          onSend={(message) => {
+          onSend={async (message) => {
             atEnd.current = true;
-            return talk.send(session.agent_id, id, message);
+            await talk.send(session.agent_id, id, message);
           }}
           onAttach={(file) => api.upload(session.agent_id, file)}
           onStop={running && (() => stop(running.id))}
@@ -570,27 +591,53 @@ function sent({ message }: Turn): Sent {
   };
 }
 
+function noEdits(session: string) {
+  return { session, models: new Map<string, unknown>() };
+}
+
+// Inputs are immutable once accepted. The provisional turn has no number.
+function keepEdit(saved: ReturnType<typeof noEdits>, turn: Turn) {
+  if (
+    !turn.seq ||
+    !turn.message.referenceTaskIds?.length ||
+    saved.models.has(turn.id)
+  )
+    return saved;
+  const model = turn.message.metadata?.a2uiRendererDataModel;
+  if (!model) return saved;
+  return { ...saved, models: new Map(saved.models).set(turn.id, model) };
+}
+
 // What people left on the surfaces of each turn with the buttons that they
 // pressed after it, by turn and by surface, in the order in which they
 // pressed them: the surface's data that the message of each press carried.
-function leftOn(turns: readonly Turn[]) {
+function leftOn(turns: readonly Turn[], opened: ReadonlyMap<string, unknown>) {
+  const missingEdits = new Map<string, Turn>();
   const left = new Map<string, Map<string, Record<string, unknown>[]>>();
-  for (const { message } of turns) {
-    const on = message.referenceTaskIds?.[0];
-    const model = message.metadata?.a2uiRendererDataModel as
+  for (const turn of turns) {
+    const on = turn.message.referenceTaskIds?.[0];
+    if (!on || turn.seq === 0) continue;
+    if (
+      !opened.has(turn.id) &&
+      turn.excerpts?.some((ref) => ref.item === 0 && ref.field === "message")
+    ) {
+      if (!missingEdits.has(on)) missingEdits.set(on, turn);
+      continue;
+    }
+    const model = (opened.get(turn.id) ??
+      turn.message.metadata?.a2uiRendererDataModel) as
       { surfaces?: Record<string, unknown> } | undefined;
-    if (!on || !model?.surfaces) continue;
+    if (!model?.surfaces) continue;
     for (const [surface, data] of Object.entries(model.surfaces)) {
       if (typeof data !== "object" || data === null) continue;
       const surfaces = left.get(on) ?? new Map();
       left.set(on, surfaces);
-      surfaces.set(surface, [
-        ...(surfaces.get(surface) ?? []),
-        data as Record<string, unknown>,
-      ]);
+      const edits = surfaces.get(surface) ?? [];
+      edits.push(data as Record<string, unknown>);
+      surfaces.set(surface, edits);
     }
   }
-  return left;
+  return { left, missingEdits };
 }
 
 // How many turns in a row, the last of them the one at the index, the

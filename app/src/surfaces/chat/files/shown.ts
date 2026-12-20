@@ -12,6 +12,9 @@ export interface Shown {
   key: string;
   name: string;
   kind: Kind;
+  // A replaceable tool image already held by the stream. Reuse it on
+  // mount without keeping a second cache after the view closes.
+  liveImage?: Blob;
   // How large it is, in bytes, if that is known before it is read.
   size?: number;
   // Reads the file, or with first as many bytes from its beginning.
@@ -42,7 +45,11 @@ function decoded(text: string, type?: string): Blob {
 // picture or a sound with its bytes, or a file with its text or its
 // bytes. A piece that only says where something is is no file here. key
 // tells the file from the others that are shown.
-export function given(block: Block, key: string): Shown | undefined {
+export function given(
+  block: Block,
+  key: string,
+  live = false,
+): Shown | undefined {
   const { resource } = block;
   const bytes =
     block.data !== undefined
@@ -60,7 +67,14 @@ export function given(block: Block, key: string): Shown | undefined {
     block.name ||
     (block.uri ?? resource?.uri)?.split(/[\\/]/).at(-1) ||
     `${block.type === "resource" ? "file" : block.type}${extensionOf(bytes.type)}`;
-  return { key, name, kind: kindOf(name, bytes.type), ...held(bytes) };
+  const kind = kindOf(name, bytes.type);
+  return {
+    key,
+    name,
+    kind,
+    ...held(bytes),
+    ...(live && kind.view === "image" && { liveImage: bytes }),
+  };
 }
 
 // The extension that files of the media type have, with its dot, if the
@@ -100,6 +114,7 @@ const largest = 16 * 1024 * 1024;
 export function useThumbnail(file: Shown, near: boolean): string | undefined {
   const { data } = useQuery({
     queryKey: ["thumbnail", file.key],
+    ...(file.liveImage && { gcTime: 0 }),
     queryFn: async () => {
       const { bytes, size } = await file.read(largest + 1);
       if ((size ?? bytes.size) > largest) return null;
@@ -122,6 +137,7 @@ export function useThumbnail(file: Shown, near: boolean): string | undefined {
 export function useSize(file: Shown, near: boolean): number | undefined {
   const { data } = useQuery({
     queryKey: ["size", file.key],
+    ...(file.liveImage && { gcTime: 0 }),
     queryFn: async () => (await file.read(1)).size ?? null,
     enabled: near && file.size === undefined,
     staleTime: Infinity,

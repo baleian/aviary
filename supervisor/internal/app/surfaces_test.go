@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -484,7 +485,9 @@ func TestButtonsAfterTheirTurn(t *testing.T) {
 		message.ReferenceTasks = []a2a.TaskID{on.ID}
 		return message
 	}
-	pressed := tell(t, remote, pressing(churn, "churn"))
+	large := pressing(churn, "churn")
+	large.Metadata["a2uiRendererDataModel"] = map[string]any{"version": "1.0", "surfaces": map[string]any{"churn": map[string]any{"name": strings.Repeat("x", 9000)}}}
+	pressed := tell(t, remote, large)
 	given := s.service.TurnWith(t, string(pressed.ID))
 	if string(given.Action) != `{"surface":"churn","name":"win_back","context":{"segment":"trial"}}` || given.Text != "Win back the trials" ||
 		len(given.Prompt) != 1 {
@@ -493,6 +496,24 @@ func TestButtonsAfterTheirTurn(t *testing.T) {
 	given.Tell("started", started)
 	given.Tell("finished", finished)
 	eventually(t, "the turn ends", func() bool { return task(t, remote, pressed.ID).Status.State == a2a.TaskStateCompleted })
+
+	path := "/v1/sessions/" + churn.ContextID + "/turns"
+	var history v1.Turns
+	if s.request("GET", path, "", &history) != 200 || len(history.Turns) != 3 {
+		t.Fatal("session history")
+	}
+	card := history.Turns[0]
+	var preview a2a.Message
+	if err := json.Unmarshal(card.Message, &preview); err != nil || !slices.Equal(preview.ReferenceTasks, large.ReferenceTasks) ||
+		preview.Metadata["a2uiRendererDataModel"] != nil || len(card.Excerpts) != 1 || card.Excerpts[0].Field != "message" {
+		t.Fatal("missing edit target or unbounded preview", err, preview.ReferenceTasks, len(card.Message))
+	}
+	var full a2a.Message
+	url := path + "/" + card.ID + "/source?item=0&field=message&generation=1&end=" + strconv.FormatInt(card.Excerpts[0].End, 10)
+	if s.request("GET", url, "", &full) != 200 || !slices.Equal(full.ReferenceTasks, large.ReferenceTasks) ||
+		!reflect.DeepEqual(full.Metadata["a2uiRendererDataModel"], large.Metadata["a2uiRendererDataModel"]) {
+		t.Fatal("lost surface data")
+	}
 
 	twice := pressing(churn, "churn")
 	twice.Parts = append(twice.Parts, acting("churn", "again", nil))

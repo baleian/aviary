@@ -1,6 +1,6 @@
 import { ChevronRight } from "lucide-react";
 import { Fragment, memo, type MouseEvent, useMemo, useState } from "react";
-import type { Approval, Item, ToolCall } from "../../../client/api.ts";
+import type { Approval, Block, Item, ToolCall } from "../../../client/api.ts";
 import { Dot } from "../../../ui/Dot.tsx";
 import { Icon } from "../../../ui/Icon.tsx";
 import { Tick } from "../../../ui/Tick.tsx";
@@ -32,7 +32,7 @@ export function Work({
 }: {
   items: Item[];
   waiting: ReadonlyMap<string, Call>;
-  of: string;
+  of?: (pieces?: Block[]) => string;
   open: boolean;
   live: boolean;
   over: boolean;
@@ -47,9 +47,9 @@ export function Work({
   // by its key.
   const pictures = useMemo(
     () =>
-      items.flatMap((item, index) =>
+      items.flatMap((item) =>
         item.type === "tool_call"
-          ? filesOf(item, `${of}:${index}`).pictures
+          ? filesOf(item, of?.(item.content)).pictures
           : [],
       ),
     [items, of],
@@ -126,13 +126,13 @@ export function Work({
             <Fragment key={index}>
               <Step
                 call={item}
-                of={`${of}:${index}`}
+                of={of?.(item.content)}
                 over={over}
                 waiting={waiting.get(item.id)}
               />
               {shown && (
                 <Pictures
-                  files={filesOf(item, `${of}:${index}`).pictures}
+                  files={filesOf(item, of?.(item.content)).pictures}
                   className={styles.drawn}
                   onOpen={setViewed}
                 />
@@ -181,21 +181,29 @@ function breakdown(calls: ToolCall[]) {
   }).join(" · ");
 }
 
-// What a call shows that is not text, as files, with the pictures apart
-// from the rest. A call is read once: one that is as it was is the same.
-const read = new WeakMap<ToolCall, { pictures: Shown[]; others: Shown[] }>();
+// A status update keeps the content array. A replacement gets a new
+// file key even at the same position in a stream without a revision.
+const read = new WeakMap<
+  Block[],
+  { of?: string; pictures: Shown[]; others: Shown[] }
+>();
+const empty = { pictures: [], others: [] };
+let next = 0;
 
-function filesOf(call: ToolCall, of: string) {
-  let files = read.get(call);
-  if (!files) {
-    const all = (call.content ?? []).flatMap(
-      (piece, index) => given(piece, `${of}:${index}`) ?? [],
+function filesOf({ content }: ToolCall, of?: string) {
+  if (!content?.length) return empty;
+  let files = read.get(content);
+  if (!files || files.of !== of) {
+    const key = of ?? `live:${++next}`;
+    const all = content.flatMap(
+      (piece, index) => given(piece, `${key}:${index}`, of === undefined) ?? [],
     );
     files = {
+      of,
       pictures: all.filter((file) => file.kind.view === "image"),
       others: all.filter((file) => file.kind.view !== "image"),
     };
-    read.set(call, files);
+    read.set(content, files);
   }
   return files;
 }
@@ -288,7 +296,7 @@ export const Step = memo(function Step({
 }: {
   call: ToolCall;
   waiting?: Call;
-  of: string;
+  of?: string;
   over: boolean;
 }) {
   const shown = textOf(call);

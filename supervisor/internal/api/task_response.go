@@ -16,6 +16,7 @@ import (
 )
 
 const (
+	historyBytes     = 10 << 20 // Stored bodies per A2A page before encoding.
 	taskQueueWait    = 5 * time.Second
 	largeTaskTimeout = 30 * time.Second
 	taskWaiters      = 8

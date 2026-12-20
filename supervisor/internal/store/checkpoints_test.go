@@ -644,8 +644,8 @@ func TestTurnCheckpointContinuation(t *testing.T) {
 	if err := store.MigrateTo(ctx, st.database, 24); err == nil {
 		t.Fatal("downgrade discarded saved continuations")
 	}
-	// Earlier down migrations committed before the protected one failed.
-	// Read the saved data with the current schema.
+	// Simulate a pre-preview manifest, including the two continuations.
+	storetest.Exec(t, st.database, `update turn_items set sources=sources #- '{text,head}' where turn_id=$1`, turn.ID)
 	if err := store.Migrate(ctx, st.database); err != nil {
 		t.Fatal(err)
 	}
@@ -677,6 +677,10 @@ func TestTurnCheckpointContinuation(t *testing.T) {
 	}
 	if _, err := st.ReadSource(ctx, original, 0, original.End); !errors.Is(err, store.ErrSourceExpired) {
 		t.Fatal("deleted parent", err)
+	}
+	cards, err := st.Cards(ctx, fork.ID, math.MaxInt32, 10)
+	if err != nil || len(cards) != 1 || len(cards[0].Items) != 1 || !reflect.DeepEqual(cards[0].Items[0].Item, want[0]) || len(cards[0].Sources) != 1 || cards[0].Sources[0] != child {
+		t.Fatal("fork preview", err)
 	}
 	st.readBytes(child, 3, child.End, []byte(prefix[3:]+"bc"))
 	if left := rows(t, st.database, "select count(*) from turn_segments"); !reflect.DeepEqual(left, []string{"3"}) {
@@ -787,7 +791,7 @@ func TestHistoryByteBudget(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	storetest.Exec(t, st.database, `insert into turn_messages (turn_id,message) select id,'{"text":"a"}' from turns where seq>1`)
+	storetest.Exec(t, st.database, `insert into turn_messages (turn_id,message) select id,'{"text":"a"}'::jsonb from turns where seq>1`)
 	size := len(`{"text": "a"}`) + len(`{"type":"message","text":"가4"}`)
 	for _, test := range []struct {
 		before, limit, budget int
@@ -828,7 +832,7 @@ func TestHistoryFailureBudget(t *testing.T) {
 	session := st.sessionOf(agent.ID)
 	storetest.Exec(t, st.database, `insert into turns
 		(id, session_id, seq, state, ended_at, failure_reason, failure_message, failure_data)
-		select gen_random_uuid(), $1, n, 'failed', now(), 'harness_error', '오류', '{"info":"detail"}'
+		select gen_random_uuid(), $1, n, 'failed', now(), 'harness_error', '오류', '{"info":"detail"}'::jsonb
 		from generate_series(2, 4) n`, session)
 
 	for _, details := range []bool{false, true} {

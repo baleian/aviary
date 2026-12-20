@@ -33,5 +33,5 @@ export function useTurns(session: string) {
     ),
     ...followed.filter((turn) => !read.some((other) => other.id === turn.id)),
   ];
-  return { turns, read, shown };
+  return { turns, read, shown, followed };
 }

@@ -1,0 +1,283 @@
+package store
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	_ "embed"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"maps"
+	"slices"
+	"unicode/utf8"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
+	v1 "aviary/api/v1"
+	"aviary/supervisor/internal/store/internal/db"
+	"aviary/supervisor/internal/turnrecord"
+)
+
+// A card contains display values only. Never resume a writer from this view.
+type Card struct {
+	Turn
+	Revision                  int64
+	SenderName, CancellerName string
+	Message                   json.RawMessage
+	Items                     []turnrecord.Item
+	Sources                   []v1.Source
+	Excerpts                  []v1.Excerpt
+	NextItem, LastMessageItem int
+	Waiting                   []turnrecord.Request
+}
+
+func cardTurn(r db.ListTurnCardsRow) db.Turn {
+	return db.Turn{
+		ID: r.ID, SessionID: r.SessionID, Seq: r.Seq, State: r.State, CreatedAt: r.CreatedAt,
+		StatusChangedAt: r.StatusChangedAt, DispatchedAt: r.DispatchedAt, StartedAt: r.StartedAt,
+		EndedAt: r.EndedAt, WaitingSince: r.WaitingSince, CancelRequestedAt: r.CancelRequestedAt,
+		StopReason: r.StopReason, FailureReason: r.FailureReason, FailureMessage: &r.FailureMessage, FailureData: r.FailureData,
+		TotalTokens: r.TotalTokens, InputTokens: r.InputTokens, OutputTokens: r.OutputTokens, ThoughtTokens: r.ThoughtTokens,
+		CachedReadTokens: r.CachedReadTokens, CachedWriteTokens: r.CachedWriteTokens,
+		SenderIssuer: r.SenderIssuer, SenderSubject: r.SenderSubject, CancelledByIssuer: r.CancelledByIssuer, CancelledBySubject: r.CancelledBySubject,
+		RecordIncomplete: r.RecordIncomplete, ForgottenAt: r.ForgottenAt, ForgottenAfter: r.ForgottenAfter, ControlDeadline: r.ControlDeadline,
+		ExecutionID: r.ExecutionID, CopiedAfterGrant: r.CopiedAfterGrant, OutcomeUnknown: r.OutcomeUnknown, LastOutputSeq: r.LastOutputSeq,
+	}
+}
+
+func dueCards(rows []db.ListTurnCardsRow) []uuid.UUID {
+	var due []uuid.UUID
+	for _, row := range rows {
+		if quarantineDue(cardTurn(row), row.ObservedAt) {
+			due = append(due, row.ID)
+		}
+	}
+	return due
+}
+
+// Cards selects the turns, their item prefixes and open questions at one
+// instant. There is at most one running turn in the session.
+func (s *Store) Cards(ctx context.Context, session uuid.UUID, before, limit int) ([]Card, error) {
+	for publish := true; ; publish = false {
+		tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+		if err != nil {
+			return nil, err
+		}
+		defer tx.Rollback(ctx)
+		q := s.queries.WithTx(tx)
+		rows, err := q.ListTurnCards(ctx, db.ListTurnCardsParams{SessionIds: []uuid.UUID{session}, Before: int64(before), Count: int32(limit), History: true})
+		if err != nil {
+			return nil, err
+		}
+		if due := dueCards(rows); publish && len(due) > 0 {
+			if err := tx.Rollback(ctx); err != nil {
+				return nil, err
+			}
+			if err := s.queries.PublishQuarantines(ctx, due); err != nil {
+				return nil, err
+			}
+			continue
+		}
+		cards := make([]Card, len(rows))
+		for i, row := range rows {
+			c := &cards[i]
+			c.Turn = turnFromAt(cardTurn(row), row.ObservedAt)
+			c.SenderName, c.CancellerName = row.SenderName, row.CancellerName
+			c.Revision = row.RecordRevision
+			c.LastMessageItem = int(row.LastMessageItem)
+			c.Message = row.Message
+			if row.MessageBytes > 0 && row.Message == nil {
+				preview := map[string]any{"role": "ROLE_USER", "parts": []map[string]string{{"text": row.Preview}}}
+				if row.SurfaceTask != "" {
+					preview["referenceTaskIds"] = []string{row.SurfaceTask}
+				}
+				c.Message, _ = json.Marshal(preview)
+				c.detail("message", turnrecord.JSON, row.MessageBytes, 1)
+			}
+			if row.FailureBytes > int32(len(row.FailureMessage)) {
+				c.detail("failure.message", turnrecord.UTF8, row.FailureBytes, failureGeneration(c.EndedAt != nil))
+			}
+			if row.DataBytes > 0 && row.FailureData == nil {
+				c.detail("failure.data", turnrecord.JSON, row.DataBytes, failureGeneration(c.EndedAt != nil))
+			}
+		}
+		if err := readCards(ctx, tx, cards, 0); err != nil {
+			return nil, err
+		}
+		for i := range cards {
+			c := &cards[i]
+			if c.WaitingSince != nil && c.CancelRequestedAt == nil && c.Failure == nil {
+				if err := c.questions(ctx, q, 0); err != nil {
+					return nil, err
+				}
+			}
+		}
+		return cards, tx.Commit(ctx)
+	}
+}
+
+func (c *Card) questions(ctx context.Context, q *db.Queries, after int) error {
+	rows, err := q.CardRequests(ctx, db.CardRequestsParams{TurnID: c.ID, FirstItem: int32(after + 1), LastItem: int32(after + len(c.Items))})
+	if err != nil {
+		return err
+	}
+	for _, r := range rows {
+		waiting := turnrecord.Request{ID: r.RequestID, ItemSeq: int(r.ItemSeq)}
+		if r.SurfaceID != nil {
+			waiting.Surface = *r.SurfaceID
+		}
+		c.Waiting = append(c.Waiting, waiting)
+	}
+	return nil
+}
+
+// Answers change the revision even when the runner has no new output.
+func (s *Store) CardCurrent(ctx context.Context, id uuid.UUID, revision int64) (bool, error) {
+	var current bool
+	err := s.pool.QueryRow(ctx, "select exists(select from turns where id=$1 and record_revision=$2)", id, revision).Scan(&current)
+	return current, err
+}
+
+func failureGeneration(ended bool) int64 {
+	if ended {
+		return 2
+	}
+	return 1
+}
+
+func (c *Card) detail(name, format string, n int32, gen int64) {
+	c.Excerpts = append(c.Excerpts, v1.Excerpt{Source: v1.Source{TurnID: c.ID.String(), Field: name, Generation: gen, End: int64(n)}, Format: format})
+}
+
+// CardItems continues a page only if no checkpoint or answer changed it.
+func (s *Store) CardItems(ctx context.Context, session, id uuid.UUID, revision int64, after int) (Card, error) {
+	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return Card{}, err
+	}
+	defer tx.Rollback(ctx)
+	var current int64
+	var waiting bool
+	err = tx.QueryRow(ctx, `select record_revision, waiting_since is not null and cancel_requested_at is null and failure_reason is null from turns where session_id=$1 and id=$2`, session, id).Scan(&current, &waiting)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Card{}, ErrNotFound
+	}
+	if err != nil {
+		return Card{}, err
+	}
+	if current != revision {
+		return Card{}, ErrChanged
+	}
+	cards := []Card{{Turn: Turn{ID: id}, Revision: revision}}
+	if err := readCards(ctx, tx, cards, after); err != nil {
+		return Card{}, err
+	}
+	if waiting && len(cards[0].Items) > 0 {
+		if err := cards[0].questions(ctx, s.queries.WithTx(tx), after); err != nil {
+			return Card{}, err
+		}
+	}
+	return cards[0], tx.Commit(ctx)
+}
+
+const (
+	CardItemLimit = 32
+	CardBytes     = 64 << 10
+)
+
+//go:embed cards.sql
+var listCards string
+
+func readCards(ctx context.Context, tx pgx.Tx, cards []Card, after int) error {
+	if len(cards) == 0 {
+		return nil
+	}
+	ids := make([]uuid.UUID, len(cards))
+	for i := range cards {
+		ids[i] = cards[i].ID
+	}
+	// Limit the index walk for each turn independently, including the
+	// lookahead that tells the client to ask for another page.
+	rows, err := tx.Query(ctx, listCards, ids, after, CardItemLimit+1, CardBytes)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var n, seq int
+		var header, manifest []byte
+		var message string
+		if err := rows.Scan(&n, &seq, &header, &message, &manifest); err != nil {
+			return err
+		}
+		c := &cards[n-1]
+		if c.NextItem != 0 {
+			continue
+		}
+		if seq != after+len(c.Items)+1 {
+			return turnrecord.ErrConflict
+		}
+		if header == nil || len(c.Items) == CardItemLimit {
+			if len(c.Items) == 0 {
+				return turnrecord.ErrConflict
+			}
+			c.NextItem = seq - 1
+			continue
+		}
+		if err := c.append(seq, message, header, manifest); err != nil {
+			return err
+		}
+	}
+	return rows.Err()
+}
+
+func (c *Card) append(seq int, message string, header, manifest []byte) error {
+	var versions map[string]fieldVersion
+	var meta struct{ Type string }
+	if json.Unmarshal(manifest, &versions) != nil || json.Unmarshal(header, &meta) != nil {
+		return turnrecord.ErrConflict
+	}
+	fields := make(map[string]turnrecord.Field, len(versions))
+	blocks := versions["content"].Format == turnrecord.Blocks && (versions["content"].End > previewBytes || versions["content.data"].End > previewBytes)
+	for _, name := range slices.Sorted(maps.Keys(versions)) {
+		v := versions[name]
+		if v.Generation <= 0 || v.End < 0 || int64(len(v.Head)) != previewLength(v.Format, v.End) || len(v.Digest) != sha256.Size {
+			return turnrecord.ErrConflict
+		}
+		ref := v1.Source{TurnID: c.ID.String(), Item: seq, Field: name, Generation: v.Generation, End: v.End}
+		if name == "text" && (meta.Type == "message" || meta.Type == "thought") {
+			c.Sources = append(c.Sources, ref)
+		}
+		if v.End > previewBytes || blocks && (name == "content" || name == "content.data") {
+			c.Excerpts = append(c.Excerpts, v1.Excerpt{Source: ref, Format: v.Format, SHA256: hex.EncodeToString(v.Digest)})
+			if v.Format == turnrecord.UTF8 {
+				head := v.Head
+				for i := 0; i < utf8.UTFMax-1 && !utf8.Valid(head); i++ {
+					head = head[:len(head)-1]
+				}
+				if !utf8.Valid(head) {
+					return turnrecord.ErrConflict
+				}
+				fields[name] = turnrecord.Field{Format: v.Format, Data: head}
+			}
+			continue
+		}
+		sum := sha256.Sum256(v.Head)
+		if !bytes.Equal(sum[:], v.Digest) {
+			return turnrecord.ErrConflict
+		}
+		fields[name] = turnrecord.Field{Format: v.Format, Data: v.Head}
+	}
+	if blocks && (meta.Type == "message" || meta.Type == "thought") || meta.Type == "surface" && fields["messages"].Data == nil {
+		c.Items = append(c.Items, turnrecord.Item{Seq: seq, MessageID: message, Item: header})
+		return nil
+	}
+	item, err := turnrecord.Assemble(seq, message, header, fields)
+	if err != nil {
+		return err
+	}
+	c.Items = append(c.Items, item)
+	return nil
+}

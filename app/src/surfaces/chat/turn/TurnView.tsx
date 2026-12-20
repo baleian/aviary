@@ -25,6 +25,7 @@ import { Tooltip } from "../../../ui/Tooltip.tsx";
 import { amount, dayAndTime, lasted } from "../../../ui/when.ts";
 import { Carried } from "../files/Carried.tsx";
 import { carried, given } from "../files/shown.ts";
+import { Details } from "./Details.tsx";
 import { Ask } from "./Ask.tsx";
 import { Plan } from "./Plan.tsx";
 import { Work } from "./Steps.tsx";
@@ -49,10 +50,14 @@ import styles from "./TurnView.module.css";
 // before is not drawn again: a conversation is drawn anew for every piece
 // that one of its turns is told.
 export const TurnView = memo(function TurnView({
-  turn,
+  turn: original,
+  session,
   mine,
   agent,
   left,
+  missingEdit,
+  onShowEdit,
+  onMessage,
   readying,
   stoppedBy,
   onCancel,
@@ -63,9 +68,13 @@ export const TurnView = memo(function TurnView({
   onFork,
 }: {
   turn: Turn;
+  session: string;
   mine: boolean;
   agent: string;
   left?: ReadonlyMap<string, Record<string, unknown>[]>;
+  missingEdit?: Turn;
+  onShowEdit?: (id: string) => void;
+  onMessage?: (turn: Turn) => void;
   readying?: "starting" | "waking";
   stoppedBy?: string;
   onCancel?: (turn: string) => void;
@@ -85,6 +94,13 @@ export const TurnView = memo(function TurnView({
   onAgain?: (turn: Turn) => Promise<void>;
   onFork?: () => void;
 }) {
+  const [opened, setOpened] = useState<{
+    original: Turn;
+    turn: Turn;
+    after: number;
+  }>();
+  const { turn, after } =
+    opened?.original === original ? opened : { turn: original, after: 0 };
   const { parts } = turn.message;
   const text = parts.flatMap((part) => part.text ?? []).join("\n");
   const api = useApi();
@@ -99,10 +115,36 @@ export const TurnView = memo(function TurnView({
   );
   const ended = turn.state !== "queued" && turn.state !== "running";
   const accepts = !!turn.waiting && !ended && !blocked(turn);
-  const said = blocks(turn.items ?? [], accepts);
+  const pending =
+    ended &&
+    missingEdit &&
+    turn.items?.some((item) => item.type === "surface" && !item.asked);
+  const items = (turn.items ?? []).filter(
+    (item, index) =>
+      (item.type !== "approval" && item.type !== "surface") ||
+      !turn.excerpts?.some((ref) => ref.item === after + index + 1),
+  );
+  // Use the item position before filtering or folding, including the
+  // offset of the current page. Each file adds its own block number.
+  const fileKey = useMemo(() => {
+    const positions = new Map<Block[], string>();
+    turn.items?.forEach((item, index) => {
+      if (
+        (item.type === "message" ||
+          (item.type === "tool_call" && turn.revision !== undefined)) &&
+        item.content?.length
+      )
+        positions.set(
+          item.content,
+          `${turn.id}:${turn.revision ?? "live"}:${after + index + 1}`,
+        );
+    });
+    return (pieces?: Block[]) => (pieces ? (positions.get(pieces) ?? "") : "");
+  }, [turn.id, turn.revision, turn.items, after]);
+  const said = blocks(items, accepts);
   const waiting = new Map<string, NonNullable<Approval["tool_call"]>>();
   if (accepts) {
-    for (const item of turn.items ?? []) {
+    for (const item of items) {
       if (unanswered(item) && item.tool_call)
         waiting.set(item.tool_call.id, item.tool_call);
     }
@@ -115,7 +157,7 @@ export const TurnView = memo(function TurnView({
     ) : Array.isArray(block) ? (
       <Work
         key={index}
-        of={`${turn.id}:${index}`}
+        of={turn.revision === undefined ? undefined : fileKey}
         items={block}
         waiting={waiting}
         // What a turn is doing now shows as it is done, and the
@@ -125,7 +167,7 @@ export const TurnView = memo(function TurnView({
         over={ended}
       />
     ) : block.type === "message" ? (
-      <Given key={index} of={`${turn.id}:${index}`} pieces={block.content} />
+      <Given key={index} of={fileKey(block.content)} pieces={block.content} />
     ) : block.type === "mcp_unsupported" ? (
       // The turn runs without them.
       (block.servers ?? []).map((server) => (
@@ -146,6 +188,7 @@ export const TurnView = memo(function TurnView({
       <SurfaceCard
         key={`surface:${block.item.id}`}
         item={block.item}
+        pending={!!pending && !block.item.asked}
         target={
           accepts
             ? turn.surface_requests?.find((q) => q.id === block.item.id)
@@ -244,13 +287,45 @@ export const TurnView = memo(function TurnView({
         </div>
       </div>
       <div className={styles.answer}>
+        {pending && (
+          <div className={styles.state}>
+            <button type="button" onClick={() => onShowEdit?.(missingEdit.id)}>
+              Go to turn #{missingEdit.seq}
+            </button>
+            Load its full message to restore surface data.
+          </div>
+        )}
         {said.map(draw)}
+        {turn.excerpts?.length || turn.next_item || after > 0 ? (
+          <Details
+            key={turn.id + ":" + turn.revision}
+            session={session}
+            turn={turn}
+            after={after}
+            show={(next, offset) => {
+              setOpened({ original, turn: next, after: offset });
+              if (next.message !== turn.message) onMessage?.(next);
+            }}
+          />
+        ) : null}
         <Outcome
           turn={turn}
           stoppedBy={stoppedBy}
           answers={onAnswer !== undefined}
-          answer={lastSaid(said)}
-          onAgain={onAgain}
+          answer={
+            turn.next_item ||
+            after ||
+            turn.excerpts?.some((ref) => ref.field === "text")
+              ? undefined
+              : lastSaid(said)
+          }
+          onAgain={
+            turn.excerpts?.some(
+              (ref) => ref.item === 0 && ref.field === "message",
+            )
+              ? undefined
+              : onAgain
+          }
           onFork={onFork}
         />
       </div>
@@ -499,13 +574,17 @@ function trailsOf(items: Item[]) {
   const answered = new Set(
     items.flatMap((item) => (item.type === "answer" ? [item.surface] : [])),
   );
+  const visible = new Set<string>();
   const shown: Item[] = [];
   const trails = new Map<string, Item[]>();
   let into: string | undefined;
   for (const item of items) {
-    if (item.type === "answer" && item.surface !== into) {
-      into = item.surface;
+    if (item.type === "answer") {
+      // A preview or an earlier page may own this answer. Only fold
+      // into a surface that can actually display the trail here.
+      into = visible.has(item.surface) ? item.surface : undefined;
     } else if (item.type === "surface") {
+      visible.add(item.id);
       shown.push(item);
       into = item.asked && answered.has(item.id) ? item.id : undefined;
       continue;

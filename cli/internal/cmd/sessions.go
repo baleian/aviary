@@ -104,7 +104,7 @@ func sessionsCommand(o *options) *cobra.Command {
 		},
 	}
 	update.Flags().StringVar(&title, "title", "", "the session's title, at most 200 characters")
-	command.AddCommand(list, update, &cobra.Command{
+	command.AddCommand(list, update, readTurnCommand(o), &cobra.Command{
 		Use:   "get SESSION",
 		Short: "Show a session by its ID",
 		Args:  cobra.ExactArgs(1),

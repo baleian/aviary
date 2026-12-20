@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -122,6 +123,11 @@ func checkTurnRead(t *testing.T, backend events.Log) {
 	add(2, 5, "B")
 	add(5, 7, "C")
 	add(7, 11, "D")
+	cards, err := st.Cards(ctx, turn.SessionID, 10, 1)
+	if err != nil || len(cards) != 1 || !h.liveCard(ctx, &cards[0]) || len(cards[0].Items) != 1 || !strings.Contains(string(cards[0].Items[0].Item), prefix+"BCD") || cards[0].Sources[0].End != int64(len(prefix)) {
+		t.Fatal("session preview lost live output or moved the saved end", err)
+	}
+	log.reads = 0
 	log.tail = func() { add(11, 13, "E") }
 	check := func(want string, position uint64, confirmed int) {
 		t.Helper()
@@ -331,6 +337,14 @@ func TestTurnReadOutcome(t *testing.T) {
 }
 
 func TestListTasksAnswerDuringRead(t *testing.T) {
+	testAnswerDuringRead(t, false)
+}
+
+func TestTurnPageAnswerDuringRead(t *testing.T) {
+	testAnswerDuringRead(t, true)
+}
+
+func testAnswerDuringRead(t *testing.T, session bool) {
 	ctx, st, turn, cp := newRecordedTurn(t)
 	r := turnrecord.New()
 	delta, err := r.Add("approval.requested", `{"id":"1","options":[{"id":"once"}]}`)
@@ -360,6 +374,17 @@ func TestListTasksAnswerDuringRead(t *testing.T) {
 		if _, again, err := h.answer(ctx, msg); err != nil || again != nil {
 			t.Fatal(again, err)
 		}
+	}
+	if session {
+		result := httptest.NewRecorder()
+		if err := h.turnPage(result, httptest.NewRequestWithContext(ctx, "GET", "/", nil), turn.SessionID, 10, 1); err != nil {
+			t.Fatal(err)
+		}
+		var shown v1.Turns
+		if err := json.Unmarshal(result.Body.Bytes(), &shown); err != nil || len(shown.Turns) != 1 || shown.Turns[0].Waiting || shown.Turns[0].WaitingItem != 0 || !strings.Contains(result.Body.String(), `"answer"`) {
+			t.Fatal(err, result.Body.String())
+		}
+		return
 	}
 	req.HistoryLength = nil
 	if got, err := h.ListTasks(ctx, req); err != nil || got.TotalSize != 0 || len(got.Tasks) != 0 || got.NextPageToken != "" {

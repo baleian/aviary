@@ -224,6 +224,9 @@ func (c *Conversation) recall(recalled v1.Turn) {
 	if notice := v1.ExecutionNotice(recalled.Execution); notice != "" {
 		c.note(notice)
 	}
+	if recalled.NextItem != 0 || len(recalled.Excerpts) > 0 {
+		c.note(fmt.Sprintf("Preview only. Read turn %d with aviary sessions read %s %d.", recalled.Seq, c.Session, recalled.Seq))
+	}
 	if recalled.Incomplete {
 		c.note("The saved history is incomplete.")
 	}

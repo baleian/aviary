@@ -1,5 +1,5 @@
 import { Popover } from "@base-ui/react/popover";
-import { useSuspenseQuery } from "@tanstack/react-query";
+import { useQuery, useSuspenseQuery } from "@tanstack/react-query";
 import { useParams } from "@tanstack/react-router";
 import {
   Check,
@@ -34,7 +34,13 @@ import { dayAndTime } from "../../../ui/when.ts";
 import { sessionQuery } from "../queries.ts";
 import { useOpenFile } from "../sandbox/openFiles.ts";
 import { above, nameOf } from "../sandbox/paths.ts";
-import { type Changed, changedIn, changedTurns } from "../turn/change.ts";
+import {
+  type Changed,
+  changedIn,
+  changedTurns,
+  needsReview,
+  reviewChanges,
+} from "../turn/change.ts";
 import { Counts, Diff } from "../turn/Diff.tsx";
 import { useTurns } from "../turns.ts";
 import styles from "./Changes.module.css";
@@ -53,8 +59,33 @@ function Review({ id }: { id: string }) {
   const edits = changedTurns(shown);
   const [pinned, pin] = useState<string>();
   const selected = edits.find((turn) => turn.id === pinned);
-  const turn = selected ?? edits[0];
-  const files = turn ? changedIn(turn) : [];
+  const api = useApi();
+  // Stop at the first confirmed edit. Older turns are read only if chosen.
+  const candidates = selected ? [selected] : edits;
+  const known = candidates.findIndex((turn) => !needsReview(turn));
+  const pending = known < 0 ? candidates : candidates.slice(0, known);
+  const review = useQuery({
+    queryKey: ["changes", id, pending.map((turn) => [turn.id, turn.revision])],
+    enabled: pending.length > 0,
+    gcTime: 0,
+    staleTime: Infinity,
+    retry: false,
+    queryFn: async ({ signal }) => {
+      for (const candidate of pending) {
+        const files = await reviewChanges(api, id, candidate, signal);
+        if (files.length) return { id: candidate.id, files };
+      }
+      return null;
+    },
+  });
+  const checking = pending.length > 0 && review.data === undefined;
+  const found = review.data;
+  const turn = checking
+    ? undefined
+    : found
+      ? pending.find((t) => t.id === found.id)
+      : candidates[known];
+  const files = found?.files ?? (turn ? changedIn(turn) : []);
   const [settings, change] = useSettings();
   const listed = !settings.folded.includes(away);
   const [wrap, setWrap] = useState(true);
@@ -71,6 +102,17 @@ function Review({ id }: { id: string }) {
           ? "Couldn’t load earlier turns · Retry"
           : "Load earlier turns"}
     </button>
+  );
+
+  const current = turn ?? selected ?? edits[0];
+  const history = current && (
+    <History
+      turns={edits}
+      current={current}
+      pinned={selected?.id}
+      choose={pin}
+      earlier={earlier}
+    />
   );
 
   return (
@@ -101,13 +143,32 @@ function Review({ id }: { id: string }) {
         {!turn ? (
           <div className={styles.none}>
             <Icon glyph={FileDiff} size={24} />
-            <strong>No changes</strong>
-            <p>
-              {turns.hasNextPage
-                ? "No file edits in the loaded turns."
-                : "File edits reported by the agent’s tools will appear here."}
-            </p>
-            {earlier}
+            {checking && review.isError ? (
+              <>
+                <strong role="alert">Couldn’t load all changes</strong>
+                <button
+                  type="button"
+                  className={styles.earlier}
+                  onClick={() => void review.refetch()}
+                >
+                  Retry
+                </button>
+              </>
+            ) : checking ? (
+              "Checking for changes…"
+            ) : selected ? (
+              <strong>No changes in turn #{selected.seq}</strong>
+            ) : (
+              <>
+                <strong>No changes</strong>
+                <p>
+                  {turns.hasNextPage
+                    ? "No file edits in the loaded turns."
+                    : "File edits reported by the agent’s tools will appear here."}
+                </p>
+              </>
+            )}
+            {selected || checking ? history : earlier}
           </div>
         ) : (
           <Files
@@ -117,15 +178,7 @@ function Review({ id }: { id: string }) {
             listed={listed}
             wrap={wrap}
             toggleWrap={() => setWrap(!wrap)}
-            history={
-              <History
-                turns={edits}
-                current={turn}
-                pinned={selected?.id}
-                choose={pin}
-                earlier={earlier}
-              />
-            }
+            history={history}
           />
         )}
       </div>

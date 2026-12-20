@@ -41,6 +41,7 @@ class Feed {
   // How many messages were processed, and the data that they left.
   private seen = 0;
   private left = "";
+  private readonly submitted = new WeakSet<object>();
   private version = 0;
   private readonly listeners = new Set<() => void>();
 
@@ -59,9 +60,30 @@ class Feed {
 
   // take passes the processor the messages that it has not processed, one at
   // a time. A message that fails leaves the surface as the others made it.
-  take(id: string, messages: A2uiMessage[]) {
-    if (messages.length <= this.seen) return;
-    for (const message of messages.slice(this.seen)) {
+  take(id: string, messages: A2uiMessage[], edits: Record<string, unknown>[]) {
+    const count = messages.length + edits.length;
+    if (count <= this.seen) return;
+    const updates = messages.slice(this.seen);
+    // A confirmation can arrive after this surface was reopened and
+    // edited again. Advance the baseline without replacing those edits.
+    const value = edits.at(-1);
+    if (
+      value &&
+      (this.submitted.has(value) ||
+        (this.seen > 0 &&
+          updates.length === 0 &&
+          JSON.stringify(this.data(id) ?? null) !== this.left))
+    ) {
+      this.seen = count;
+      this.left = JSON.stringify(value);
+      return;
+    }
+    if (value)
+      updates.push({
+        version: "1.0",
+        updateDataModel: { surfaceId: id, path: "/", value },
+      });
+    for (const message of updates) {
       try {
         this.processor.processMessages([message as ProcessableMessage]);
       } catch (failure) {
@@ -71,7 +93,7 @@ class Feed {
         }
       }
     }
-    this.seen = messages.length;
+    this.seen = count;
     this.left = JSON.stringify(this.data(id) ?? null);
   }
 
@@ -98,7 +120,13 @@ class Feed {
   // messages set it.
   edited(id: string): Record<string, unknown> | undefined {
     const data = this.data(id);
-    return JSON.stringify(data ?? null) === this.left ? undefined : data;
+    if (!data || typeof data !== "object") return;
+    const current = JSON.stringify(data);
+    if (current === this.left) return;
+    // The renderer mutates its model in place.
+    const snapshot = JSON.parse(current) as Record<string, unknown>;
+    this.submitted.add(snapshot);
+    return snapshot;
   }
 
   private data(id: string) {
@@ -125,6 +153,7 @@ export function Surface({
   id,
   request,
   messages,
+  edits = [],
   locked = false,
   onAction,
   ref,
@@ -132,6 +161,8 @@ export function Surface({
   id: string;
   request?: string;
   messages: A2uiMessage[];
+  // Complete models from accepted button presses after the turn ended.
+  edits?: Record<string, unknown>[];
   locked?: boolean;
   onAction?: OnAction;
   ref?: Ref<SurfaceHandle>;
@@ -140,12 +171,12 @@ export function Surface({
   // what comes later before the next paint.
   const [feed] = useState(() => {
     const feed = new Feed();
-    feed.take(id, messages);
+    feed.take(id, messages, edits);
     return feed;
   });
   useSyncExternalStore(feed.subscribe, feed.snapshot);
   useLayoutEffect(() => {
-    feed.take(id, messages);
+    feed.take(id, messages, edits);
   });
   useImperativeHandle(ref, () => ({ edited: () => feed.edited(id) }), [
     feed,
@@ -178,7 +209,7 @@ export function Surface({
     return () => subscription.unsubscribe();
   }, [feed]);
   // The same drawing can ask again without any new A2UI messages.
-  const shown = `${messages.length}:${locked}:${request ?? ""}`;
+  const shown = `${messages.length + edits.length}:${locked}:${request ?? ""}`;
   const [was, setWas] = useState(shown);
   if (was !== shown) {
     setWas(shown);

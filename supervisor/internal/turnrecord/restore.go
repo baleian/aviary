@@ -55,6 +55,23 @@ func (builder *Restorer) AppendFields(seq int, messageID string, header []byte, 
 	return r.index(it)
 }
 
+// Overlay and Snapshot are for readers of a complete display prefix.
+// Question transitions require a fresh database snapshot.
+func (builder *Restorer) Overlay(kind, data string) error {
+	delta, err := builder.record.Add(kind, data)
+	if err != nil {
+		return err
+	}
+	if delta.Request != nil {
+		return ErrConflict
+	}
+	return nil
+}
+
+func (builder *Restorer) Snapshot() ([]Item, error) {
+	return builder.record.Snapshot()
+}
+
 // Finish validates the requests against their items before allowing edits.
 func (builder *Restorer) Finish(requests []Request) (*Record, error) {
 	r := builder.record

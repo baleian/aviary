@@ -668,6 +668,11 @@ export const attend: Handler = (url, init) => {
   if (method === "GET" && part === "turns") {
     // Newest first, and a page of them before the one that the request
     // names.
+    const id = searchParams.get("turn");
+    if (id) {
+      const turn = turns.get(session.id)?.find((entry) => entry.id === id);
+      return turn ? Response.json({ turns: [turn] }) : notFound("no such turn");
+    }
     const before = Number(searchParams.get("before") ?? Infinity);
     const page = (turns.get(session.id) ?? [])
       .filter((turn) => turn.seq < before)

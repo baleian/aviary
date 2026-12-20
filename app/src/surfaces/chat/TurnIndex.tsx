@@ -57,6 +57,11 @@ export function TurnIndex({
       turns.filter((turn) => !turn.seq).length;
   const needle = query.trim().toLowerCase();
   const byNumber = /^#\d+$/.test(needle);
+  const previews =
+    open &&
+    turns.some((turn) =>
+      turn.excerpts?.some((ref) => ref.item === 0 && ref.field === "message"),
+    );
   const results = open
     ? turns.toReversed().flatMap((turn) => {
         const text = request(turn);
@@ -123,6 +128,11 @@ export function TurnIndex({
                 }}
               />
             </label>
+            {previews && (
+              <p className={styles.scope}>
+                Search covers loaded requests and previews only.
+              </p>
+            )}
             <div
               ref={list}
               className={styles.list}
@@ -158,7 +168,10 @@ export function TurnIndex({
                     <span className={styles.meta}>
                       <span data-state={state}>{states[state]}</span>
                       {steps > 0 && (
-                        <span>{steps === 1 ? "1 step" : steps + " steps"}</span>
+                        <span>
+                          {steps === 1 ? "1 step" : steps + " steps"}
+                          {turn.next_item ? " shown" : ""}
+                        </span>
                       )}
                       {turn.started_at && turn.ended_at && (
                         <span>{lasted(turn.started_at, turn.ended_at)}</span>
@@ -174,7 +187,11 @@ export function TurnIndex({
               })}
               {!results.length && (
                 <p className={styles.empty}>
-                  {more ? "No matches in loaded turns" : "No matching requests"}
+                  {previews && !byNumber
+                    ? "No matches in loaded requests and previews"
+                    : more
+                      ? "No matches in loaded turns"
+                      : "No matching requests"}
                 </p>
               )}
             </div>

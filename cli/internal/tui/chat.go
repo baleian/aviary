@@ -483,6 +483,8 @@ func (s *chatScreen) key(msg tea.KeyPressMsg) tea.Cmd {
 			return nil
 		}
 		return s.cancel()
+	case "ctrl+r":
+		return s.readSources()
 	case "ctrl+o":
 		s.expanded = !s.expanded
 		s.refresh(false)
@@ -562,7 +564,7 @@ func (s *chatScreen) key(msg tea.KeyPressMsg) tea.Cmd {
 func (s *chatScreen) recall(by int) bool {
 	var sent []string
 	for _, b := range s.blocks {
-		if b.said != "" && b.issuer == s.env.me.Issuer && b.subject == s.env.me.Subject {
+		if b.said != "" && !slices.ContainsFunc(b.excerpts, func(r v1.Excerpt) bool { return r.Item == 0 && r.Field == "message" }) && b.issuer == s.env.me.Issuer && b.subject == s.env.me.Subject {
 			sent = append(sent, b.said)
 		}
 	}
@@ -725,6 +727,9 @@ func (s *chatScreen) run(text string) (tea.Cmd, bool) {
 // said something in.
 func (s *chatScreen) lastAnswer() string {
 	for _, b := range slices.Backward(s.blocks) {
+		if b.nextItem != 0 || len(b.excerpts) > 0 {
+			return ""
+		}
 		var said []string
 		for _, it := range b.items {
 			if it.Type == "message" && strings.TrimSpace(it.Text) != "" {

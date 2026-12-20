@@ -2,7 +2,7 @@ import type { ActionPayload } from "@a2ui/web_core";
 import { ArrowUp, ChevronRight } from "lucide-react";
 import { lazy, type ReactNode, Suspense, useRef, useState } from "react";
 import type { SurfaceItem, SurfaceRequest } from "../../../client/api.ts";
-import type { A2uiMessage, SurfaceHandle } from "../../../a2ui/Surface.tsx";
+import type { SurfaceHandle } from "../../../a2ui/Surface.tsx";
 import { Dot } from "../../../ui/Dot.tsx";
 import { Icon } from "../../../ui/Icon.tsx";
 import styles from "./SurfaceCard.module.css";
@@ -31,6 +31,13 @@ export type OnReply = (
   data?: Record<string, unknown>,
 ) => Promise<void>;
 
+// A native modal can keep the rest of the page inert after its card hides.
+function closeDialogs(card: HTMLElement | null) {
+  card
+    ?.querySelectorAll<HTMLDialogElement>("dialog[open]")
+    .forEach((dialog) => dialog.close());
+}
+
 // A surface that the agent drew, on a card in what the agent said. While
 // the agent waits for an answer on it, it says so, and a person who may
 // answer presses one of its buttons or writes in the box at its foot. What
@@ -42,6 +49,7 @@ export type OnReply = (
 // was, and takes nothing.
 export function SurfaceCard({
   item,
+  pending = false,
   target,
   over,
   agent,
@@ -51,6 +59,7 @@ export function SurfaceCard({
   onReply,
 }: {
   item: SurfaceItem;
+  pending?: boolean;
   target?: SurfaceRequest;
   // Whether the surface's turn has ended.
   over: boolean;
@@ -66,20 +75,24 @@ export function SurfaceCard({
   onReply?: OnReply;
 }) {
   const view = useRef<SurfaceHandle>(null);
+  // History may show a preview before the stream supplies the full input.
+  // Keep an existing editor alive, but defer its first draw until ready.
+  const [seen, setSeen] = useState(!pending);
+  if (!seen) {
+    if (pending) return null;
+    setSeen(true);
+  }
   const waiting = !over && !!target;
   const closed = "deleteSurface" in (item.messages.at(-1) ?? {});
-  const locked = closed || !onAct || (over ? !!item.asked : !waiting);
-  const messages: A2uiMessage[] = [
-    ...(closed ? item.messages.slice(0, -1) : item.messages),
-    ...left.map((value) => ({
-      version: "1.0",
-      updateDataModel: { surfaceId: item.id, path: "/", value },
-    })),
-  ];
+  const locked =
+    pending || closed || !onAct || (over ? !!item.asked : !waiting);
   const working = !over && !waiting && !!trail;
   return (
     <section
+      ref={pending ? closeDialogs : undefined}
       className={styles.card}
+      style={pending ? { display: "none" } : undefined}
+      inert={pending}
       data-waiting={waiting || undefined}
       aria-label={waiting ? "Waits for your answer" : undefined}
     >
@@ -88,7 +101,8 @@ export function SurfaceCard({
           ref={view}
           id={item.id}
           request={target?.request}
-          messages={messages}
+          messages={closed ? item.messages.slice(0, -1) : item.messages}
+          edits={left}
           locked={locked}
           onAction={(action, data) =>
             onAct?.(item.id, action, data) ?? Promise.resolve(false)

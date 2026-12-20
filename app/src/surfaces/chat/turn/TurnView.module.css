@@ -234,3 +234,14 @@
   color: var(--red-ink);
   font: var(--text-small);
 }
+
+.source {
+  max-height: 24rem;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  padding: 12px;
+  border-radius: var(--r-chip);
+  background: var(--fill);
+  font-size: 13px;
+}

@@ -185,9 +185,10 @@ func TestLargeTaskBindings(t *testing.T) {
 	history := httptest.NewRecorder()
 	turns := httptest.NewRequestWithContext(ctx, "GET", "/v1/sessions/"+turn.SessionID.String()+"/turns", nil)
 	turns.SetPathValue("session", turn.SessionID.String())
-	q.wrap(handler(h.listTurns)).ServeHTTP(history, turns)
-	if history.Code != http.StatusTooManyRequests || !strings.Contains(history.Body.String(), "task_response_busy") {
-		t.Errorf("session history bypassed the task limit: %d, %d bytes", history.Code, history.Body.Len())
+	h.responses = q
+	handler(h.listTurns).ServeHTTP(history, turns)
+	if history.Code != 200 || !strings.Contains(history.Body.String(), "excerpts") || history.Body.Len() > 8192 {
+		t.Errorf("session preview blocked by a large task: %d, %d bytes", history.Code, history.Body.Len())
 	}
 	status := httptest.NewRecorder()
 	rest.ServeHTTP(status, httptest.NewRequestWithContext(ctx, "GET", path+"&historyLength=0", nil))
@@ -401,14 +402,21 @@ func TestSharedHistoryBudget(t *testing.T) {
 	if !strings.Contains(result.Body.String(), "task_response_busy") || !strings.Contains(result.Body.String(), turn.ID.String()) {
 		t.Fatal(result.Body.String())
 	}
-	for _, who := range []store.Person{bob, alice} {
-		if who == alice {
+	h.responses = q
+	for i, who := range []store.Person{alice, bob, alice} {
+		if i == 2 {
 			free()
 		}
 		req := httptest.NewRequestWithContext(fromPerson(ctx, who), "GET", "/v1/sessions/"+turn.SessionID.String()+"/turns", nil)
 		req.SetPathValue("session", turn.SessionID.String())
 		w := httptest.NewRecorder()
-		q.wrap(handler(h.listTurns)).ServeHTTP(w, req)
+		handler(h.listTurns).ServeHTTP(w, req)
+		if i == 0 {
+			if w.Code != 429 {
+				t.Errorf("preview exceeded shared limit: %d", w.Code)
+			}
+			continue
+		}
 		if w.Code != 200 || !strings.Contains(w.Body.String(), "done") {
 			t.Fatal(w.Code, w.Body.String())
 		}

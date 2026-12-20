@@ -291,20 +291,34 @@ export interface TurnState {
   usage?: Usage;
 }
 
+export interface Source {
+  turn_id: string;
+  item: number;
+  field: string;
+  generation: number;
+  end: number;
+}
+export interface Excerpt extends Source {
+  format: "utf8" | "json" | "blocks" | "binary";
+  sha256?: string;
+}
+export interface ItemPage {
+  surface_requests?: SurfaceRequest[];
+  items?: Item[];
+  sources?: Source[];
+  excerpts?: Excerpt[];
+  revision?: number;
+  next_item?: number;
+}
+
 // A turn, with the message that began it and what the agent said and did.
-export interface Turn extends TurnState {
+export interface Turn extends TurnState, ItemPage {
   sender?: Person;
   // Who stopped a turn that was cancelled, where callers sign in.
   cancelled_by?: Person;
   message: Message;
-  items?: Item[];
-  sources?: {
-    turn_id: string;
-    item: number;
-    field: string;
-    generation: number;
-    end: number;
-  }[];
+  waiting_item?: number;
+  last_message_item?: number;
   // Whether the saved history has a gap.
   incomplete?: boolean;
   // When the server learned that the agent remembers the turn no longer,
@@ -756,6 +770,72 @@ export class Api {
       signal,
     );
     return listed.turns;
+  }
+
+  // A queue of newer messages can put the waiting turn outside the first page.
+  async waiting(session: string, id: string, signal: AbortSignal) {
+    const page = await this.#get<{ turns: Turn[] }>(
+      `/v1/sessions/${encodeURIComponent(session)}/turns?turn=${encodeURIComponent(id)}`,
+      signal,
+    );
+    const turn = page.turns[0];
+    return turn?.id === id && turn.waiting ? turn : null;
+  }
+
+  async items(
+    session: string,
+    turn: Turn,
+    after: number,
+    signal?: AbortSignal,
+  ): Promise<ItemPage> {
+    const query = new URLSearchParams({ revision: String(turn.revision ?? 0) });
+    if (after) query.set("after", String(after));
+    const page = await this.#get<ItemPage>(
+      `/v1/sessions/${encodeURIComponent(session)}/turns/${encodeURIComponent(turn.id)}/items?${query}`,
+      signal,
+    );
+    if (
+      page.revision !== (turn.revision ?? 0) ||
+      (page.next_item !== undefined &&
+        (!page.items?.length || page.next_item !== after + page.items.length))
+    )
+      throw new Error("The turn changed. Reload the conversation.");
+    return page;
+  }
+
+  async source(
+    session: string,
+    ref: Excerpt,
+    start = 0,
+    end = ref.end,
+    signal?: AbortSignal,
+  ): Promise<Blob> {
+    const query = new URLSearchParams({
+      item: String(ref.item),
+      field: ref.field,
+      generation: String(ref.generation),
+      end: String(ref.end),
+    });
+    const partial = start !== 0 || end !== ref.end;
+    const response = await this.#ask(
+      `/v1/sessions/${encodeURIComponent(session)}/turns/${encodeURIComponent(ref.turn_id)}/source?${query}`,
+      {
+        signal,
+        headers: partial ? { Range: `bytes=${start}-${end - 1}` } : undefined,
+      },
+    );
+    if (
+      (!partial && response.status !== 200) ||
+      (partial &&
+        (response.status !== 206 ||
+          response.headers.get("content-range") !==
+            `bytes ${start}-${end - 1}/${ref.end}`))
+    )
+      throw new Error("Unexpected range of turn data.");
+    const body = await response.blob();
+    if (body.size !== end - start)
+      throw new Error("The full field could not be read.");
+    return body;
   }
 
   // Gives the session the title, or takes its title away if that is empty.
