@@ -95,17 +95,7 @@ func (s *supervisor) requestAs(token, method, path, body string, into any) (int,
 // for the extensions, if any.
 func (s *supervisor) remoteAs(agent, token string, extensions ...string) *a2aclient.Client {
 	s.t.Helper()
-	client := &http.Client{Transport: bearing{token, httpClient.Transport}}
-	if len(extensions) > 0 {
-		client.Transport = asking{strings.Join(extensions, ", "), client.Transport}
-	}
-	served := []*a2a.AgentInterface{a2a.NewAgentInterface(s.api+"/a2a/agents/"+agent, a2a.TransportProtocolHTTPJSON)}
-	remote, err := a2aclient.NewFromEndpoints(context.Background(), served, a2aclient.WithRESTTransport(client))
-	if err != nil {
-		s.t.Fatal(err)
-	}
-	s.t.Cleanup(func() { remote.Destroy() })
-	return remote
+	return s.remoteVia(agent, a2a.TransportProtocolHTTPJSON, bearing{token, httpClient.Transport}, extensions...)
 }
 
 // Where callers sign in, a request needs a token of one of the issuers. An

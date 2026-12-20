@@ -19,13 +19,14 @@ import (
 )
 
 var (
-	ErrNotFound     = errors.New("not found")
-	ErrSessionBusy  = errors.New("session has an unfinished turn")
-	ErrSessionEnded = errors.New("session has ended")
-	ErrSessionOpen  = errors.New("session has not ended")
-	ErrQueueFull    = errors.New("turn queue is full")
-	ErrTurnEnded    = errors.New("turn has ended")
-	ErrAgentDeleted = errors.New("agent is deleted")
+	ErrNotFound        = errors.New("not found")
+	ErrSessionBusy     = errors.New("session has an unfinished turn")
+	ErrSessionEnded    = errors.New("session has ended")
+	ErrSessionOpen     = errors.New("session has not ended")
+	ErrQueueFull       = errors.New("turn queue is full")
+	ErrSenderQueueFull = errors.New("sender has too many turns queued")
+	ErrTurnEnded       = errors.New("turn has ended")
+	ErrAgentDeleted    = errors.New("agent is deleted")
 	// ErrInUse means that a provider cannot be deleted because an agent uses
 	// it.
 	ErrInUse = errors.New("in use")

@@ -602,6 +602,29 @@ func (q *Queries) CountQueuedTurns(ctx context.Context) (int64, error) {
 	return count, err
 }
 
+const countQueuedTurnsBySender = `-- name: CountQueuedTurnsBySender :one
+select count(*) as total,
+       count(*) filter (where sender_issuer = $1::text and sender_subject = $2::text) as by_sender
+from turns where state = 'queued'
+`
+
+type CountQueuedTurnsBySenderParams struct {
+	Issuer  string
+	Subject string
+}
+
+type CountQueuedTurnsBySenderRow struct {
+	Total    int64
+	BySender int64
+}
+
+func (q *Queries) CountQueuedTurnsBySender(ctx context.Context, arg CountQueuedTurnsBySenderParams) (CountQueuedTurnsBySenderRow, error) {
+	row := q.db.QueryRow(ctx, countQueuedTurnsBySender, arg.Issuer, arg.Subject)
+	var i CountQueuedTurnsBySenderRow
+	err := row.Scan(&i.Total, &i.BySender)
+	return i, err
+}
+
 const countSandboxes = `-- name: CountSandboxes :many
 select sandbox_state as state, count(*) as sandboxes from sessions
 where sandbox is not null and ended_at is null

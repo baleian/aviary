@@ -257,11 +257,15 @@ error alone does not say why, its `ErrorInfo` has a `code` in its
 | --- | --- | --- |
 | `session_ended` | `UnsupportedOperationError` | The context has ended. |
 | `agent_deleted` | `UnsupportedOperationError` | The agent is deleted. |
-| `queue_full` | Server error | Too many turns are queued: retry later. |
+| `queue_full` | Server error | The shared queue is full. |
+| `sender_queue_full` | Server error | The sender reached the [per-sender limit](../configuration.md#per-sender-limit). |
 | `task_response_busy` | Server error | Retry the read later. A message, answer or cancellation may already have taken effect. Use `GetTask` with the `taskId` in the error metadata before taking further action. |
 | `turn_ended` | `UnsupportedOperationError`, `TaskNotCancelableError` | The task has ended. |
 | `chain_too_deep` | `UnsupportedOperationError` | The agent that sends the message is in a session as deep in a chain of agents as `limits.maxAgentDepth` allows. |
 | `forbidden` | Permission denied | Where callers [sign in](../../operate/sign-in.md#sessions), the caller is not the context's owner or an administrator, and so does not send to it, answer its tasks or cancel them. It reads them. |
+
+If you receive either queue error, Aviary has not created a task.
+You can retry the send later.
 
 A task that does not exist or is not the agent's is not found. Neither is
 such a context: a message to it is refused with `InvalidParamsError`.

@@ -139,6 +139,8 @@ func refused(err error) error {
 		return coded(a2a.ErrUnsupportedOperation, "the agent is deleted", errAgentGone.body.Code)
 	case errors.Is(err, store.ErrQueueFull):
 		return coded(a2a.ErrServerError, "too many tasks are queued; retry later", "queue_full")
+	case errors.Is(err, store.ErrSenderQueueFull):
+		return coded(a2a.ErrServerError, "you have too many tasks queued; retry later", "sender_queue_full")
 	case errors.Is(err, store.ErrFileTaken):
 		return errNoFile
 	}

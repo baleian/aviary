@@ -71,7 +71,7 @@ seconds or bytes is a whole number.
 
 | Value | Default | |
 | --- | --- | --- |
-| `limits.maxQueuedTurns` | `500` | The turns that wait in the queue at most. Beyond it, messages are refused, and the client is told to retry later. `0`: no limit. |
+| `limits.maxQueuedTurns` | `500` | Maximum queued turns across all Supervisors. Set to `0` to disable both the overall and [per-sender limits](#per-sender-limit). |
 | `limits.maxQueueWaitSeconds` | `120` | Seconds a turn may wait in the queue before it expires, from its message or from when the turns before it in its session ended. `0`: no limit. |
 | `limits.maxStartupSeconds` | `120` | Seconds a turn may take, after it leaves the queue, to reach its harness, including waking its sandbox and pulling the harness image. `0`: no limit. |
 | `limits.maxTurnSeconds` | `1800` | Seconds from dispatch, including startup and excluding time waiting for a person. Must be positive. Overlapping waits count once. |
@@ -79,6 +79,16 @@ seconds or bytes is a whole number.
 | `limits.maxFileBytes` | `536870912` | Bytes of a file that a client uploads for a message to name. |
 | `limits.unnamedFileSeconds` | `86400` | Seconds that a file that no message names is kept. |
 | `limits.maxAgentDepth` | `3` | Agents that a chain of agents calling each other over A2A may hold below the session that a client opened. `0`: no agent opens a session. |
+
+### Per-sender limit
+
+For queues of two or more places, each signed-in sender must leave
+one place per 64 for others, rounded up. At the default size, one
+sender can queue 492 turns. Without sign-in, only the overall limit applies.
+
+Aviary counts queued turns by token issuer and subject across sessions,
+agents and spaces. [Calls between agents](../operate/sign-in.md#clients)
+count toward the sender's limit.
 
 ## Database
 

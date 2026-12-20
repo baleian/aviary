@@ -315,7 +315,12 @@ func (a asking) RoundTrip(request *http.Request) (*http.Response, error) {
 // the extensions, if any.
 func (s *supervisor) remote(agent string, binding a2a.TransportProtocol, extensions ...string) *a2aclient.Client {
 	s.t.Helper()
-	client := &http.Client{Transport: httpClient.Transport}
+	return s.remoteVia(agent, binding, httpClient.Transport, extensions...)
+}
+
+func (s *supervisor) remoteVia(agent string, binding a2a.TransportProtocol, transport http.RoundTripper, extensions ...string) *a2aclient.Client {
+	s.t.Helper()
+	client := &http.Client{Transport: transport}
 	if len(extensions) > 0 {
 		client.Transport = asking{strings.Join(extensions, ", "), client.Transport}
 	}

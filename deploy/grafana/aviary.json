@@ -898,7 +898,7 @@
     {
       "type": "timeseries",
       "title": "Refused messages by reason",
-      "description": "Messages per minute that were not accepted as turns: queue_full when the queue was full, session_busy when the session had an unfinished turn.",
+      "description": "Messages refused per minute. queue_full means the shared queue was full. sender_queue_full means a sender reached its limit while the queue still had room for others.",
       "id": 27,
       "gridPos": {"h": 8, "w": 6, "x": 0, "y": 43},
       "interval": "1m",
@@ -920,7 +920,7 @@
         },
         "overrides": [
           {"matcher": {"id": "byName", "options": "queue_full"}, "properties": [{"id": "color", "value": {"mode": "fixed", "fixedColor": "red"}}]},
-          {"matcher": {"id": "byName", "options": "session_busy"}, "properties": [{"id": "color", "value": {"mode": "fixed", "fixedColor": "orange"}}]}
+          {"matcher": {"id": "byName", "options": "sender_queue_full"}, "properties": [{"id": "color", "value": {"mode": "fixed", "fixedColor": "orange"}}]}
         ]
       },
       "options": {

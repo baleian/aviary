@@ -1066,6 +1066,11 @@ where turns.id = @id;
 -- name: CountQueuedTurns :one
 select count(*) from turns where state = 'queued';
 
+-- name: CountQueuedTurnsBySender :one
+select count(*) as total,
+       count(*) filter (where sender_issuer = @issuer::text and sender_subject = @subject::text) as by_sender
+from turns where state = 'queued';
+
 -- name: NextTurns :many
 -- Limit each group separately so a full queue waiting for room cannot
 -- hide turns whose sandboxes already have a worker.

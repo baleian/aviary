@@ -71,14 +71,7 @@ func (s *supervisor) sandboxRequest(status int, token, method, path string) stri
 // with the token.
 func (s *supervisor) sandboxRemote(agent, token string) *a2aclient.Client {
 	s.t.Helper()
-	client := &http.Client{Transport: fromSandbox{token, httpClient.Transport}}
-	served := []*a2a.AgentInterface{a2a.NewAgentInterface(s.api+"/a2a/agents/"+agent, a2a.TransportProtocolHTTPJSON)}
-	remote, err := a2aclient.NewFromEndpoints(context.Background(), served, a2aclient.WithRESTTransport(client))
-	if err != nil {
-		s.t.Fatal(err)
-	}
-	s.t.Cleanup(func() { remote.Destroy() })
-	return remote
+	return s.remoteVia(agent, a2a.TransportProtocolHTTPJSON, fromSandbox{token, httpClient.Transport})
 }
 
 // A sandbox in which a turn runs calls agents over A2A as its session, with

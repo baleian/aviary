@@ -63,9 +63,10 @@ func (s *Store) CreateSession(ctx context.Context, agentID, turnID uuid.UUID, me
 // message is the first to name, which the turn takes. The turn leaves the
 // queue only after the session's turns before it have ended. It returns
 // ErrNotFound if the session does not exist, ErrSessionEnded if it has
-// ended, ErrQueueFull if more than maxQueued turns would be queued, and
-// ErrFileTaken if another message named one of the files first. A maxQueued
-// of 0 means no limit.
+// ended, ErrQueueFull if more than maxQueued turns would be queued,
+// ErrSenderQueueFull if the sender would take room reserved for others,
+// and ErrFileTaken if another message named one of the files first. A
+// maxQueued of 0 means no limit.
 func (s *Store) CreateTurn(ctx context.Context, id, sessionID uuid.UUID, message json.RawMessage, sender Person, name string, maxQueued int, files ...uuid.UUID) (Turn, int, error) {
 	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
@@ -121,14 +122,44 @@ func queue(ctx context.Context, queries *db.Queries, id, sessionID uuid.UUID, me
 			return Turn{}, 0, err
 		}
 	}
-	queued, err := queries.CountQueuedTurns(ctx)
+	queued, err := countQueued(ctx, queries, sender, maxQueued)
 	if err != nil {
 		return Turn{}, 0, err
 	}
-	if maxQueued > 0 && queued > int64(maxQueued) {
-		return Turn{}, 0, ErrQueueFull
+	return turnFrom(db.Turn(row)), queued, nil
+}
+
+// Count the new turn too. Only queued turns occupy a place, so dispatch,
+// cancellation and expiry free it without a separate counter to reconcile.
+func countQueued(ctx context.Context, queries *db.Queries, sender Person, limit int) (int, error) {
+	var total, own int64
+	var reserve int
+	if limit > 1 && !sender.IsZero() {
+		counts, err := queries.CountQueuedTurnsBySender(ctx, db.CountQueuedTurnsBySenderParams{
+			Issuer: sender.Issuer, Subject: sender.Subject,
+		})
+		if err != nil {
+			return 0, err
+		}
+		total, own = counts.Total, counts.BySender
+		// Leave one place per 64, rounded up (8 in the default 500).
+		// A single sender cannot borrow these even when alone: queued
+		// turns cannot be evicted when a different sender arrives.
+		reserve = 1 + (limit-1)/64
+	} else {
+		n, err := queries.CountQueuedTurns(ctx)
+		if err != nil {
+			return 0, err
+		}
+		total = n
 	}
-	return turnFrom(db.Turn(row)), int(queued), nil
+	if limit > 0 && total > int64(limit) {
+		return 0, ErrQueueFull
+	}
+	if reserve > 0 && own > int64(limit-reserve) {
+		return 0, ErrSenderQueueFull
+	}
+	return int(total), nil
 }
 
 func (s *Store) Turn(ctx context.Context, id uuid.UUID) (Turn, error) {

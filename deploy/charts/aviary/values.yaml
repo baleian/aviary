@@ -179,10 +179,10 @@ workers:
     limits: {cpu: "8", memory: 16Gi}
 
 limits:
-  # Turns queued at most. A turn is queued until a worker has room for its
-  # session's sandbox, and turns get that room in arrival order. Beyond the
-  # limit, messages are refused and the client is told to retry later. 0
-  # means no limit.
+  # Maximum queued turns across all Supervisors. For queues of at least
+  # two, each signed-in sender must leave one place per 64 (rounded up)
+  # for others. With 500 places, one sender can use 492. 0 disables both
+  # limits.
   maxQueuedTurns: 500
   # Seconds a turn may stay queued before it expires. 0 means no limit.
   maxQueueWaitSeconds: 120

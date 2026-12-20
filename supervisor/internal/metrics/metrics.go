@@ -32,11 +32,12 @@ type Metrics struct {
 
 // Reasons for Refused.
 const (
-	QueueFull = "queue_full"
+	QueueFull       = "queue_full"
+	SenderQueueFull = "sender_queue_full"
 )
 
 var (
-	refusals = []string{QueueFull}
+	refusals = []string{QueueFull, SenderQueueFull}
 	// The states in which a turn that ran can end.
 	ranStates  = []string{store.TurnCompleted, store.TurnFailed, store.TurnCancelled}
 	tokenKinds = []string{"input", "output", "thought", "cached_read", "cached_write"}

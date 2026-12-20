@@ -104,8 +104,9 @@ type Config struct {
 	// MaxQueueWait limits the time a turn may be queued before it expires.
 	// Zero means no limit.
 	MaxQueueWait time.Duration
-	// MaxQueuedTurns limits the number of queued turns. Further messages are
-	// refused. Zero means no limit.
+	// MaxQueuedTurns limits the number of queued turns. A signed-in sender
+	// can use only part of a queue with room for two or more. Zero means
+	// no limit.
 	MaxQueuedTurns int
 	// MaxMessageBytes limits the size of a request that sends an agent a
 	// message.
@@ -235,8 +236,11 @@ func (d *Driver) Accept(ctx context.Context, agentID, sessionID uuid.UUID, messa
 	} else {
 		turn, queued, err = d.store.CreateTurn(ctx, id, sessionID, message, sender, name, d.config.MaxQueuedTurns, files...)
 	}
-	if errors.Is(err, store.ErrQueueFull) {
+	switch {
+	case errors.Is(err, store.ErrQueueFull):
 		d.metrics.Refused(metrics.QueueFull)
+	case errors.Is(err, store.ErrSenderQueueFull):
+		d.metrics.Refused(metrics.SenderQueueFull)
 	}
 	if err != nil {
 		return store.Turn{}, err

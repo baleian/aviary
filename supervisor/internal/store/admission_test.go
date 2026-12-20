@@ -90,7 +90,7 @@ func TestQueueIsolation(t *testing.T) {
 				free = st.agentOf("opencode")
 				tx = st.hold("select id from agents where id = $1 for update", agent.ID)
 			}
-			const limit = 2
+			const limit = 3
 			message := []byte(`{"role":"user"}`)
 			_, blocked := blockedBy(t, tx, tx.Conn().PgConn().PID(), func() error {
 				if lock == "agent" {
@@ -101,16 +101,20 @@ func TestQueueIsolation(t *testing.T) {
 				return err
 			})
 
-			// The same sender can fill the queue in another session while
-			// the first transaction is still waiting on its own resources.
+			// The same sender can take both of its places in another session
+			// while the first transaction waits on its own resources.
 			live, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 			defer cancel()
 			opened, _, n, err := other.CreateSession(live, free.ID, uuid.New(), message, limit, nil, sender, "Alice")
 			if err != nil || n != 1 {
 				t.Fatalf("independent first turn: queued %d, %v", n, err)
 			}
-			if _, n, err := other.CreateTurn(live, uuid.New(), opened.ID, message, sender, "Alice", limit); err != nil || n != limit {
+			if _, n, err := other.CreateTurn(live, uuid.New(), opened.ID, message, sender, "Alice", limit); err != nil || n != 2 {
 				t.Fatalf("independent next turn: queued %d, %v", n, err)
+			}
+			bob := store.Person{Issuer: sender.Issuer, Subject: "bob"}
+			if _, n, err := other.CreateTurn(live, uuid.New(), opened.ID, message, bob, "Bob", limit); err != nil || n != limit {
+				t.Fatalf("last place: queued %d, %v", n, err)
 			}
 			if err := tx.Rollback(ctx); err != nil {
 				t.Fatal(err)
@@ -329,5 +333,120 @@ func TestQueueAdmissionBeforeSandboxSleep(t *testing.T) {
 	}
 	if err := <-slept; err != nil {
 		t.Fatal(err)
+	}
+}
+
+// A sender can take just one of the last two places, even when several
+// Supervisors admit the sender at once, without a name to serialize on.
+func TestConcurrentSenderLimit(t *testing.T) {
+	t.Parallel()
+	st := open(t)
+	agent := st.agentOf("opencode")
+	sender := store.Person{Issuer: "one", Subject: "alice"}
+	const limit = 2
+	others := st.supervisors(6)
+	admitted := make(chan store.Turn, len(others))
+	atOnce(len(others), func(i int) {
+		_, turn, n, err := others[i].CreateSession(ctx, agent.ID, uuid.New(), nil, limit, nil, sender, "")
+		if err == nil && n == 1 {
+			admitted <- turn
+		} else if !errors.Is(err, store.ErrSenderQueueFull) {
+			t.Errorf("queued %d, %v", n, err)
+		}
+	})
+	if len(admitted) != 1 {
+		t.Fatalf("accepted %d turns, want one", len(admitted))
+	}
+	first := <-admitted
+	sessions, err := st.Sessions(ctx, []uuid.UUID{agent.ID}, store.Listing{Limit: 10})
+	if err != nil || len(sessions) != 1 || sessions[0].ID != first.SessionID {
+		t.Fatalf("sessions after refusals: %+v, %v", sessions, err)
+	}
+	// A matching subject at another issuer is a different sender.
+	second := store.Person{Issuer: "two", Subject: sender.Subject}
+	if _, n, err := st.CreateTurn(ctx, uuid.New(), first.SessionID, nil, second, "", limit); err != nil || n != limit {
+		t.Fatalf("last place: queued %d, %v", n, err)
+	}
+	if _, _, err := st.CreateTurn(ctx, uuid.New(), first.SessionID, nil, sender, "", limit); !errors.Is(err, store.ErrQueueFull) {
+		t.Fatalf("both limits exceeded: %v", err)
+	}
+	if _, _, err := st.CancelTurn(ctx, first.ID, sender, ""); err != nil {
+		t.Fatal(err)
+	}
+	if turn, n, err := st.CreateTurn(ctx, uuid.New(), first.SessionID, nil, sender, "", limit); err != nil || n != limit || turn.Seq != 3 {
+		t.Fatalf("after cancellation: %+v, queued %d, %v", turn, n, err)
+	}
+}
+
+func TestSenderLimitRollback(t *testing.T) {
+	t.Parallel()
+	st := open(t)
+	const limit = 2
+	sender := store.Person{Issuer: "issuer", Subject: "alice"}
+	_, first, _, err := st.CreateSession(ctx, st.agentOf("opencode").ID, uuid.New(), nil, limit, nil, sender, "Alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	agent := st.agentOf("codex")
+	session := st.sessionOf(agent.ID)
+	before, err := st.Session(ctx, session)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, file := uuid.New(), uuid.New()
+	if err := st.CreateFile(ctx, store.File{ID: file, AgentID: agent.ID, Name: "a", MediaType: "text/plain", Size: 1}); err != nil {
+		t.Fatal(err)
+	}
+	add := func() (store.Turn, int, error) {
+		return st.CreateTurn(ctx, id, session, nil, sender, "New name", limit, file)
+	}
+	if _, _, err := add(); !errors.Is(err, store.ErrSenderQueueFull) {
+		t.Fatalf("same sender, different agent: %v", err)
+	}
+	if got, err := st.Session(ctx, session); err != nil || !got.ActiveAt.Equal(before.ActiveAt) {
+		t.Fatalf("session after refusal: %+v, %v", got, err)
+	}
+	if name, err := st.Name(ctx, sender); err != nil || name != "Alice" {
+		t.Fatalf("name after refusal: %q, %v", name, err)
+	}
+	if f, err := st.File(ctx, file); err != nil || f.TurnID != nil {
+		t.Fatalf("file after refusal: %+v, %v", f, err)
+	}
+	storetest.Age(t, st.database, time.Hour, first.ID)
+	if expired, err := st.ExpireTurns(ctx, time.Minute); err != nil || len(expired) != 1 || expired[0].ID != first.ID {
+		t.Fatalf("expire: %+v, %v", expired, err)
+	}
+	if turn, n, err := add(); err != nil || n != 1 || turn.Seq != 2 {
+		t.Fatalf("after expiry: %+v, queued %d, %v", turn, n, err)
+	}
+}
+
+func TestSenderQueueSizes(t *testing.T) {
+	t.Parallel()
+	alice := store.Person{Issuer: "issuer", Subject: "alice"}
+	for _, tc := range []struct {
+		name            string
+		sender          store.Person
+		limit, accepted int
+		refusal         error
+	}{
+		{"unlimited", alice, 0, 3, nil},
+		{"one place", alice, 1, 1, store.ErrQueueFull},
+		{"anonymous", store.Person{}, 3, 3, store.ErrQueueFull},
+		{"one reserved", alice, 64, 63, store.ErrSenderQueueFull},
+		{"two reserved", alice, 65, 63, store.ErrSenderQueueFull},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := open(t)
+			session := st.session()
+			for j := range tc.accepted {
+				if _, n, err := st.CreateTurn(ctx, uuid.New(), session, nil, tc.sender, "", tc.limit); err != nil || n != j+1 {
+					t.Fatalf("turn %d: queued %d, %v", j+1, n, err)
+				}
+			}
+			if _, _, err := st.CreateTurn(ctx, uuid.New(), session, nil, tc.sender, "", tc.limit); !errors.Is(err, tc.refusal) {
+				t.Fatalf("next turn: %v, want %v", err, tc.refusal)
+			}
+		})
 	}
 }
