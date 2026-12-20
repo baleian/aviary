@@ -301,8 +301,7 @@ func (t *turn) stream(ctx context.Context, message *a2a.Message) error {
 			}
 		}
 	}(id)
-	stream := c.Remote.SendStreamingMessage(streaming, &a2a.SendMessageRequest{Message: message})
-	for event, err := range Recover(streaming, c.Remote, id, stream) {
+	for event, err := range Send(streaming, c.Remote, message) {
 		if err != nil {
 			select {
 			case <-dropped:

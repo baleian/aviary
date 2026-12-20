@@ -317,8 +317,7 @@ func (s *chatScreen) followTask(task string) tea.Cmd {
 		return nil
 	}
 	id := a2a.TaskID(task)
-	stream := s.remote.SubscribeToTask(s.ctx, &a2a.SubscribeToTaskRequest{ID: id})
-	st := streamOf(chat.Recover(s.ctx, s.remote, id, stream), s.ctx.Done())
+	st := streamOf(chat.Subscribe(s.ctx, s.remote, id), s.ctx.Done())
 	st.task = task
 	s.followed[task]++
 	return tea.Batch(s.pull(st), s.spinUp())

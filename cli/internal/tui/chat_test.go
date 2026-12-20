@@ -274,6 +274,38 @@ func TestAnApproval(t *testing.T) {
 	}
 }
 
+func TestARefusedAnswer(t *testing.T) {
+	responses := installation()
+	sessions(responses)
+	task := taskOf("t3", "s1", 3, a2a.TaskStateWorking, "Clean up", "ada")
+	asks, err := structuredinput.NewRequestEvent(task, permission, a2a.NewTextPart("Permission required"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	agent := newFakeAgent(map[string][]a2a.Event{
+		"Clean up": {task, asks},
+		"get t3":   {taskOf("t3", "s1", 3, a2a.TaskStateCompleted, "Clean up", "ada")},
+	})
+	agent.refusals["answer t3"] = a2a.NewError(a2a.ErrUnsupportedOperation, "the request is closed")
+	agent.refusals["follow t3"] = a2a.NewError(a2a.ErrUnsupportedOperation, "the task has ended")
+	_, a := atReviewer(t, responses, agent)
+	press(t, a, "enter")
+	typing(t, a, "Clean up")
+	press(t, a, "enter")
+	shows(t, a, "Allow once")
+	press(t, a, "1")
+	shows(t, a, "the request is closed")
+	// The next subscription can still recover the finished task.
+	s := a.top().(*chatScreen)
+	settle(t, a, s.update(followAgain{"t3"}))
+	if b := s.block("t3"); b == nil || b.state != v1.TurnCompleted {
+		t.Fatal("lost the final task after a refused answer")
+	}
+	if sent := agent.messages(); len(sent) != 2 || sent[1].TaskID != "t3" {
+		t.Fatalf("expected one answer to t3, got %+v", sent)
+	}
+}
+
 // sessionSaid returns the events of a session's stream that tell the session.
 func sessionSaid(t *testing.T, session v1.Session) sse {
 	t.Helper()

@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/a2aproject/a2a-go/v2/a2a"
@@ -113,5 +114,84 @@ func TestTaskStreamRefusal(t *testing.T) {
 		if n != 1 {
 			t.Fatal(n)
 		}
+	}
+}
+
+func TestAnswerStream(t *testing.T) {
+	const question = `data: {"task":{"id":"t","contextId":"s","status":{"state":"TASK_STATE_INPUT_REQUIRED","message":{"role":"ROLE_AGENT","messageId":"q","parts":[{"text":"Proceed?"}]}}}}` + "\n\n"
+	const accepted = `data: {"task":{"id":"t","contextId":"s","status":{"state":"TASK_STATE_WORKING"}}}` + "\n\n"
+	const keepalive = ": keep-alive\n\n"
+	refusal := fmt.Sprintf(`{"error":{"message":"closed request","details":[{"@type":%q,"domain":%q,"reason":"UNSUPPORTED_OPERATION"}]}}`,
+		errordetails.ErrorInfoType, a2a.ProtocolDomain)
+	busy := func(task string) string {
+		return fmt.Sprintf(`{"error":{"message":"busy","details":[{"@type":%q,"domain":%q,"reason":"SERVER_ERROR","metadata":{"code":"task_response_busy","taskId":%q}}]}}`,
+			errordetails.ErrorInfoType, a2a.ProtocolDomain, task)
+	}
+	for _, test := range []struct {
+		name   string
+		status int
+		reply  string
+		want   string
+	}{
+		{"HTTP refusal", 400, refusal, "closed request"},
+		{"SSE refusal", 200, keepalive + "data: " + refusal + "\n\n", "closed request"},
+		{"forbidden", 403, "", "403 Forbidden"},
+		{"snapshot busy", 500, busy("t"), ""},
+		{"different task", 500, busy("other"), "busy"},
+		{"lost connection", 0, "", ""},
+		{"empty stream", 200, keepalive, ""},
+		{"lost stream", 200, accepted + "data: " + refusal + "\n\n", ""},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var sends, gets atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/message:stream":
+					if sends.Add(1) == 1 {
+						w.Header().Set("Content-Type", "text/event-stream")
+						io.WriteString(w, question)
+						return
+					}
+					switch test.status {
+					case 0:
+						panic(http.ErrAbortHandler)
+					case http.StatusOK:
+						w.Header().Set("Content-Type", "text/event-stream")
+					default:
+						w.Header().Set("Content-Type", "application/json")
+					}
+					w.WriteHeader(test.status)
+					io.WriteString(w, test.reply)
+				case "/tasks/t":
+					gets.Add(1)
+					w.Header().Set("Content-Type", "application/json")
+					io.WriteString(w, `{"id":"t","contextId":"s","status":{"state":"TASK_STATE_COMPLETED"}}`)
+				default:
+					t.Errorf("unexpected request: %s", r.URL)
+					w.WriteHeader(http.StatusNotFound)
+				}
+			}))
+			defer server.Close()
+			remote, err := NewAgent(t.Context(), server.URL, server.Client().Transport)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer remote.Destroy()
+			c := Conversation{Remote: remote, Out: io.Discard, Notes: io.Discard}
+			c.Listen(strings.NewReader("yes\n"))
+			err = c.Say(t.Context(), "start")
+			if sends.Load() != 2 {
+				t.Fatalf("sent %d messages, want one message and one answer", sends.Load())
+			}
+			if test.want == "" {
+				if err != nil || gets.Load() != 1 {
+					t.Fatalf("recovery: err = %v, reads = %d", err, gets.Load())
+				}
+			} else if err == nil || err.Error() != test.want || gets.Load() != 0 {
+				t.Fatalf("refusal: err = %v, reads = %d", err, gets.Load())
+			} else if test.want == "closed request" && !errors.Is(err, a2a.ErrUnsupportedOperation) {
+				t.Fatalf("lost the refusal reason: %v", err)
+			}
+		})
 	}
 }
