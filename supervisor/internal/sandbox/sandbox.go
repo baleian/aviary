@@ -179,7 +179,7 @@ type Settings struct {
 // Client manages the sandboxes of the sessions.
 type Client struct {
 	placesMu    sync.Mutex
-	places      int
+	pool        workerPool
 	placesErr   error
 	placesUntil time.Time
 	settings    Settings
@@ -794,74 +794,98 @@ type Assignment struct {
 	Name, UID, Worker string
 }
 
-// WorkerPlaces estimates how many sandboxes the selected pool can hold.
-// Count whole places per worker, allowing for the largest configured
-// harness. Allocated places are included: the store counts their users.
-// Share a short snapshot across a burst of placements.
-func (c *Client) WorkerPlaces(ctx context.Context) (int, error) {
+type workerPool struct {
+	places int
+	fits   map[string]bool
+}
+
+// WorkerPlaces counts the whole pool, including occupied places. For a
+// new sandbox it returns zero if no worker can run the requested harness.
+// Pass an empty name for existing sandboxes, whose limits may differ.
+func (c *Client) WorkerPlaces(ctx context.Context, harness string) (int, error) {
 	c.placesMu.Lock()
 	defer c.placesMu.Unlock()
 	if time.Now().After(c.placesUntil) {
 		read, cancel := context.WithTimeout(ctx, time.Second)
 		defer cancel()
-		c.places, c.placesErr = c.countPlaces(read)
+		pool, err := c.countPlaces(read)
+		if ctx.Err() != nil {
+			return 0, ctx.Err()
+		}
+		c.pool, c.placesErr = pool, err
 		c.placesUntil = time.Now().Add(time.Second)
 	}
-	return c.places, c.placesErr
+	if c.templates[harness] != nil && !c.pool.fits[harness] {
+		return 0, c.placesErr
+	}
+	return c.pool.places, c.placesErr
 }
 
-func (c *Client) countPlaces(ctx context.Context) (int, error) {
-	var total int
+func (c *Client) countPlaces(ctx context.Context) (workerPool, error) {
+	pool := workerPool{fits: make(map[string]bool)}
 	var page string
 	for {
 		listed, err := c.control.ListWorkers(ctx, &ateapi.ListWorkersRequest{Options: &ateapi.ListOptions{PageSize: pageSize, PageToken: page}})
 		if err != nil {
-			return 0, err
+			return workerPool{}, err
 		}
 		for _, worker := range listed.GetWorkers() {
-			total += c.workerPlaces(worker)
+			c.countWorker(worker, &pool)
 		}
 		if page = listed.GetNextPageToken(); page == "" {
-			return total, nil
+			return pool, nil
 		}
 	}
 }
 
-func (c *Client) workerPlaces(worker *ateapi.Worker) int {
+func (c *Client) countWorker(worker *ateapi.Worker, pool *workerPool) {
 	status := worker.GetStatus()
 	if status.GetState() != ateapi.WorkerState_WORKER_STATE_ACTIVE {
-		return 0
+		return
 	}
 	for key, value := range c.settings.Pool {
 		if label, ok := worker.GetLabels()[key]; !ok || label != value {
-			return 0
+			return
 		}
 	}
 	classes := status.GetSandboxClasses()
 	if status.GetRegisteredEpoch() == 0 || len(classes) == 0 || classes[0].GetSandboxClass() == "" {
-		return 0
+		return
 	}
 	overhead := classes[0].GetDefaultRuntime().GetActorOverhead()
 	capacity := status.GetCapacity()
-	places := int64(capacity.GetActors())
-	for _, template := range c.templates {
-		limits := template.GetResources().GetLimits()
-		if cpu := capacity.GetCpuMillicores(); cpu > 0 {
-			places = min(places, cpu/limits.GetCpuMillicores())
+	// Use the most restrictive harness that fits on this worker.
+	var places int64
+	for name, template := range c.templates {
+		n := sandboxCount(capacity, overhead, template.GetResources().GetLimits())
+		if n <= 0 {
+			continue
 		}
-		if memory := capacity.GetMemoryBytes(); memory > 0 {
-			// Substrate charges a fixed overhead plus a rate per GiB.
-			// The rate is at most one GiB. Split before multiplying.
-			const gib = 1 << 30
-			size, rate := limits.GetMemoryBytes(), overhead.GetMemoryBytesPerGib()
-			extra := size/gib*rate + (size%gib)*rate/gib
-			if size > memory-overhead.GetMemoryBytes()-extra {
-				return 0
-			}
-			places = min(places, memory/(size+overhead.GetMemoryBytes()+extra))
+		pool.fits[name] = true
+		if places == 0 || n < places {
+			places = n
 		}
 	}
-	return int(places)
+	pool.places += int(places)
+}
+
+func sandboxCount(capacity *ateapi.WorkerResources, overhead *ateapi.RuntimeOverhead, limits *ateapi.Resources) int64 {
+	n := int64(capacity.GetActors())
+	if cpu := capacity.GetCpuMillicores(); cpu > 0 {
+		n = min(n, cpu/limits.GetCpuMillicores())
+	}
+	if memory := capacity.GetMemoryBytes(); memory > 0 {
+		// Substrate charges a fixed overhead plus a rate per GiB.
+		// The rate is at most one GiB. Split before multiplying.
+		const gib = 1 << 30
+		size, rate := limits.GetMemoryBytes(), overhead.GetMemoryBytesPerGib()
+		extra := size/gib*rate + (size%gib)*rate/gib
+		if size > memory-overhead.GetMemoryBytes()-extra {
+			return 0
+		}
+		n = min(n, memory/(size+overhead.GetMemoryBytes()+extra))
+	}
+	return n
 }
 
 // Draining returns the sandboxes that run on workers that are going away, in

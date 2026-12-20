@@ -27,7 +27,7 @@ func (d *Driver) CheckDelegation(ctx context.Context, sender store.Person, calle
 		return nil
 	}
 	if caller != target {
-		total, err := d.sandboxes.WorkerPlaces(ctx)
+		total, err := d.sandboxes.WorkerPlaces(ctx, "")
 		if err != nil {
 			return err
 		}
@@ -55,7 +55,11 @@ type reservation struct {
 func (d *Driver) reserve(ctx context.Context, sender store.Person, session uuid.UUID, turn *store.QueuedTurn, workspaceUID string) (*reservation, error) {
 	var limit int
 	if !sender.IsZero() {
-		total, err := d.sandboxes.WorkerPlaces(ctx)
+		var harness string
+		if turn != nil && turn.Sandbox == "" {
+			harness = turn.Harness
+		}
+		total, err := d.sandboxes.WorkerPlaces(ctx, harness)
 		if err != nil {
 			return nil, err
 		}

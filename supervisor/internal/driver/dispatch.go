@@ -111,7 +111,8 @@ func (d *Driver) placeAndDispatch(ctx context.Context, turn store.QueuedTurn) bo
 func (d *Driver) tryDispatch(ctx context.Context, turn store.QueuedTurn, reclaim bool) bool {
 	p, err := d.reserve(ctx, turn.Sender, turn.SessionID, &turn, "")
 	switch {
-	case errors.Is(err, store.ErrChanged):
+	case errors.Is(err, store.ErrChanged), errors.Is(err, sandbox.ErrNoWorker):
+		// Another session of this sender may use a smaller harness.
 		return true
 	case errors.Is(err, store.ErrWorkerLimit):
 		if reclaim && d.makeRoomFor(ctx, turn.Sender) {

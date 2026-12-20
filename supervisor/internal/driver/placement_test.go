@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -14,6 +15,68 @@ import (
 	"aviary/supervisor/internal/store"
 	"aviary/supervisor/internal/store/storetest"
 )
+
+type mixedPool struct {
+	Sandboxes
+	large atomic.Bool
+}
+
+func (p *mixedPool) WorkerPlaces(ctx context.Context, harness string) (int, error) {
+	if harness == "large" && !p.large.Load() {
+		return 0, nil
+	}
+	return p.Sandboxes.WorkerPlaces(ctx, harness)
+}
+
+func TestWorkerRoomForDifferentHarnesses(t *testing.T) {
+	i := install(t, func(c *Config) { c.Harnesses["large"] = c.Harnesses["opencode"] })
+	i.service.Room(4)
+	small, err := i.store.Agent(ctx, i.session(store.Agent{}).AgentID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	large, err := i.store.CreateAgent(ctx, store.Agent{Name: "large", Harness: "large", Provider: small.Provider, Model: small.Model})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := i.driverWithLog(i.log)
+	pool := &mixedPool{Sandboxes: i.service}
+	d.sandboxes = pool
+	alice := store.Person{Issuer: "test", Subject: "alice"}
+	send := func(agent, session uuid.UUID) store.Turn {
+		t.Helper()
+		turn, err := d.Accept(ctx, agent, session, sent("hello"), nil, alice, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return turn
+	}
+	complete := func(turn store.Turn) {
+		t.Helper()
+		r := i.service.Turn(t)
+		if r.ID != turn.ID.String() {
+			t.Fatalf("started %s, want %s", r.ID, turn.ID)
+		}
+		r.Tell("started", started)
+		r.Tell("finished", finished)
+		if i.ended(turn.ID).State != store.TurnCompleted {
+			t.Fatal("turn did not complete")
+		}
+	}
+	first := send(large.ID, uuid.Nil)
+	second := send(small.ID, uuid.Nil)
+	i.start(d)
+	complete(second)
+	if i.turn(first.ID).State != store.TurnQueued || i.sessionOf(first.SessionID).Sandbox != "" {
+		t.Fatal("created an oversized sandbox before a suitable worker arrived")
+	}
+	pool.large.Store(true)
+	d.Wake()
+	complete(first)
+	// Changing the template does not resize an existing sandbox.
+	pool.large.Store(false)
+	complete(send(large.ID, first.SessionID))
+}
 
 func TestWorkerRoomAcrossSupervisors(t *testing.T) {
 	i := install(t)

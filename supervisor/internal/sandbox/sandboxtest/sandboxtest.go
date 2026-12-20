@@ -235,7 +235,7 @@ func (s *Service) Room(n int) {
 	s.room = n
 }
 
-func (s *Service) WorkerPlaces(context.Context) (int, error) {
+func (s *Service) WorkerPlaces(context.Context, string) (int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.room == 0 {
