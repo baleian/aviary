@@ -1496,11 +1496,9 @@ with parent as (
     from turns t join parent on parent.id = t.session_id
     where t.id = $16 and t.ended_at is null and t.writer_id = $17::uuid
       and t.recorded_seq = $18::bigint
-      -- A stop may save a partial prefix. A new terminal event must match
-      -- a known end or follow every event observed before the end.
+      -- Only a terminal event advances the checkpoint at finish.
       and case
           when $1::bigint = t.recorded_seq then true
-          when $4::bool or $5::bool then not t.replay_finished or $1::bigint <= t.replay_through
           when t.replay_finished then $1::bigint = t.replay_through
           else $1::bigint > t.replay_through
       end

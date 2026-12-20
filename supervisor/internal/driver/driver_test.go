@@ -531,10 +531,17 @@ func TestATurnThatDoesNotStopIsStopped(t *testing.T) {
 	turn := i.send(driver, session, "hello")
 	given := i.service.Turn(t)
 	given.Tell("started", started)
+	given.Tell("plan.update", map[string]any{"entries": []any{}})
+	i.eventually("the plan is streamed", func() bool { return len(i.told(turn.ID)) == 2 })
 	i.cancel(turn.ID, true)
 	given.Stopped(t)
-	if ended := i.ended(turn.ID); ended.State != store.TurnCancelled {
+	if ended := i.ended(turn.ID); ended.State != store.TurnCancelled || !ended.OutcomeUnknown || !ended.RecordIncomplete {
 		t.Errorf("ended turn = %+v", ended)
+	}
+	// The driver flushes the plan before stopping. No terminal event arrived.
+	saved, err := i.store.ReadTurnCheckpoint(ctx, turn.ID)
+	if err != nil || saved.Checkpoint.RecordedSeq != 2 || saved.Checkpoint.LastOutputSeq != 2 || len(saved.Items) != 1 {
+		t.Fatalf("checkpoint after forced stop = %+v, %v", saved, err)
 	}
 	if i.service.State(given.Sandbox) != sandbox.Asleep || i.sandbox(session) != given.Sandbox {
 		t.Errorf("sandbox state = %s, session sandbox = %q", i.service.State(given.Sandbox), i.sandbox(session))

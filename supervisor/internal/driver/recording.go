@@ -122,13 +122,13 @@ type turnRecorder struct {
 	err   error
 }
 
-func (r *turnRecorder) restore(ctx context.Context, stopping bool) error {
+func (r *turnRecorder) restore(ctx context.Context) error {
 	snapshot, record, err := r.db.RestoreTurn(ctx, r.execution.Owner.TurnID)
 	if err != nil {
 		return err
 	}
 	turn, cp := snapshot.Turn, snapshot.Checkpoint
-	if r.writer == uuid.Nil || cp.WriterID != r.writer || turn.State != store.TurnRunning || (turn.Failure != nil && !stopping) ||
+	if r.writer == uuid.Nil || cp.WriterID != r.writer || turn.State != store.TurnRunning || turn.Failure != nil ||
 		turn.ExecutionID != r.execution.ExecutionID || turn.SessionID != r.execution.Owner.SessionID || turn.Seq != int(r.execution.Owner.TurnSeq) {
 		return store.ErrChanged
 	}
@@ -179,12 +179,10 @@ func (c *connection) accept(ctx context.Context, event sandbox.Event, now time.T
 		r.err = err
 		return recordChange{replayed: replayed}, err
 	}
-	var change recordChange
 	if b.outcome != nil {
-		change.ended, err = r.finish(ctx, *b.outcome)
-		change.report = b.report
-		return change, err
+		return r.save(ctx, b)
 	}
+	var change recordChange
 	output := r.current.output == event.Seq
 	if b.flush || r.atLimit(now) {
 		if toolEvent(event) {
@@ -247,19 +245,6 @@ func (r *turnRecorder) flush(ctx context.Context) error {
 	return err
 }
 
-// finish also handles a confirmed stop with no terminal runner event.
-func (r *turnRecorder) finish(ctx context.Context, outcome store.Outcome) (*store.Turn, error) {
-	if r.err != nil {
-		return nil, r.err
-	}
-	if r.prefix != nil {
-		return nil, fmt.Errorf("%w: unverified runner history", turnrecord.ErrConflict)
-	}
-	outcome.Incomplete = outcome.Incomplete || !r.caughtUp()
-	change, err := r.save(ctx, boundary{outcome: &outcome})
-	return change.ended, err
-}
-
 func (r *turnRecorder) save(ctx context.Context, b boundary) (recordChange, error) {
 	write, cancel := context.WithTimeout(ctx, storeTimeout)
 	defer cancel()
@@ -304,16 +289,16 @@ func (r *turnRecorder) mergeNewAnswers(input store.TurnInput) error {
 
 func (r *turnRecorder) rebase(ctx context.Context, b boundary) (boundary, error) {
 	// A resolution already consumed its question and must be reapplied
-	// over the accepted answer. Stopping can hide open requests.
-	if b.request != nil && b.request.Resolved || b.outcome != nil && b.outcome.Unknown || r.owner.cancelled() {
-		return r.reapply(ctx, b)
+	// over the accepted answer. Cancellation can hide open requests.
+	if b.request != nil && b.request.Resolved || r.owner.cancelled() {
+		return r.reapply(ctx)
 	}
 	input, err := r.db.ReadTurnInput(ctx, r.saved, r.execution.ExecutionID)
 	if err != nil {
 		return boundary{}, err
 	}
 	if input.Clock.Cancelled != nil {
-		return r.reapply(ctx, b)
+		return r.reapply(ctx)
 	}
 	if err := r.mergeNewAnswers(input); err != nil {
 		return boundary{}, err
@@ -323,9 +308,9 @@ func (r *turnRecorder) rebase(ctx context.Context, b boundary) (boundary, error)
 	return b, nil
 }
 
-func (r *turnRecorder) reapply(ctx context.Context, b boundary) (boundary, error) {
+func (r *turnRecorder) reapply(ctx context.Context) (boundary, error) {
 	candidate := *r
-	if err := candidate.restore(ctx, b.outcome != nil && b.outcome.Unknown); err != nil {
+	if err := candidate.restore(ctx); err != nil {
 		return boundary{}, err
 	}
 	next := candidate.saved
@@ -333,13 +318,12 @@ func (r *turnRecorder) reapply(ctx context.Context, b boundary) (boundary, error
 		next.LastOutputSeq != r.saved.LastOutputSeq || next.Digest != r.saved.Digest {
 		return boundary{}, store.ErrChanged
 	}
+	var b boundary
 	for _, event := range r.batch {
-		change, err := candidate.current.add(event)
+		var err error
+		b, err = candidate.current.add(event)
 		if err != nil {
 			return boundary{}, fmt.Errorf("%w: reapply event %d: %w", turnrecord.ErrConflict, event.Seq, err)
-		}
-		if b.outcome == nil {
-			b = change
 		}
 	}
 	r.saved, r.current = next, candidate.current
@@ -356,15 +340,11 @@ func (r *turnRecorder) commit(ctx context.Context, b boundary) (recordChange, er
 	var result recordChange
 	switch {
 	case b.outcome != nil:
-		var final *store.TurnProgress
-		if p.Through != r.saved.RecordedSeq {
-			final = &p
-		}
-		turn, err := r.db.FinishTurnRecord(ctx, r.writer, r.saved, final, *b.outcome)
+		turn, err := r.db.FinishTurnRecord(ctx, r.writer, r.saved, &p, *b.outcome)
 		if err != nil {
 			return recordChange{}, err
 		}
-		return recordChange{ended: &turn}, nil
+		return recordChange{ended: &turn, report: b.report}, nil
 	case b.start:
 		next, result.startup, err = r.db.StartTurnRecord(ctx, r.writer, r.saved, p, b.remembered)
 	case b.request != nil:

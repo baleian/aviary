@@ -9,7 +9,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"aviary/supervisor/internal/store/internal/db"
-	"aviary/supervisor/internal/turnrecord"
 )
 
 // StartTurnRecord commits the first started event and its prefix. On a
@@ -50,16 +49,10 @@ func (s *Store) StartTurnRecord(ctx context.Context, writer uuid.UUID, from Turn
 	return next, seconds(turn.Startup), nil
 }
 
-// TurnResolution is a runner confirmation or cancellation in the final batch.
-type TurnResolution struct {
-	Seq     uint64
-	Request turnrecord.Request
-}
-
-// FinishTurnRecord commits the remaining changes and the outcome together.
-// Pass nil progress to end at the last checkpoint, e.g. after losing a
-// runner. Unconfirmed answers remain unconfirmed and cannot be delivered.
-func (s *Store) FinishTurnRecord(ctx context.Context, writer uuid.UUID, from TurnCheckpoint, progress *TurnProgress, outcome Outcome, resolutions ...TurnResolution) (Turn, error) {
+// FinishTurnRecord commits the terminal event and remaining items with the
+// outcome. Without a terminal event, pass nil to end at the last checkpoint.
+// Only SaveTurnRequest can confirm a pending answer.
+func (s *Store) FinishTurnRecord(ctx context.Context, writer uuid.UUID, from TurnCheckpoint, progress *TurnProgress, outcome Outcome) (Turn, error) {
 	next, items, err := from.prepare(writer, progress)
 	if err != nil {
 		return Turn{}, err
@@ -87,16 +80,6 @@ func (s *Store) FinishTurnRecord(ctx context.Context, writer uuid.UUID, from Tur
 		if err := q.UpsertTurnItems(ctx, items); err != nil {
 			return Turn{}, err
 		}
-	}
-	previous := from.RecordedSeq
-	for _, r := range resolutions {
-		if !r.Request.Resolved || r.Seq <= previous || r.Seq > next.LastOutputSeq {
-			return Turn{}, errors.New("invalid final request resolution")
-		}
-		if err := saveRequest(ctx, q, next, r.Seq, r.Request); err != nil {
-			return Turn{}, err
-		}
-		previous = r.Seq
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return Turn{}, err

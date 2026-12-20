@@ -26,7 +26,7 @@ func (c *connection) openRecord(ctx context.Context, d *Driver, r *run, runner *
 	}
 	read, cancel := context.WithTimeout(ctx, storeTimeout)
 	defer cancel()
-	if err := rec.restore(read, false); err != nil {
+	if err := rec.restore(read); err != nil {
 		return err
 	}
 	previous := r.turn.Clock.Replay

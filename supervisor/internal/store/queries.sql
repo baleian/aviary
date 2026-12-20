@@ -1329,11 +1329,9 @@ with parent as (
     from turns t join parent on parent.id = t.session_id
     where t.id = @id and t.ended_at is null and t.writer_id = @writer::uuid
       and t.recorded_seq = @previous_seq::bigint
-      -- A stop may save a partial prefix. A new terminal event must match
-      -- a known end or follow every event observed before the end.
+      -- Only a terminal event advances the checkpoint at finish.
       and case
           when @through::bigint = t.recorded_seq then true
-          when @unknown::bool or @incomplete::bool then not t.replay_finished or @through::bigint <= t.replay_through
           when t.replay_finished then @through::bigint = t.replay_through
           else @through::bigint > t.replay_through
       end

@@ -114,7 +114,7 @@ func (s *Store) SaveTurnRequest(ctx context.Context, writer uuid.UUID, from Turn
 	if err != nil {
 		return TurnCheckpoint{}, 0, err
 	}
-	if err := saveRequest(ctx, q, next, progress.Through, request); err != nil {
+	if err := saveRequest(ctx, q, next, request); err != nil {
 		return TurnCheckpoint{}, 0, err
 	}
 	waited, err := updateWait(ctx, q, from.turnID)
@@ -136,7 +136,7 @@ func updateWait(ctx context.Context, q *db.Queries, id uuid.UUID) (time.Duration
 	return seconds(duration), err
 }
 
-func saveRequest(ctx context.Context, q *db.Queries, next TurnCheckpoint, seq uint64, request turnrecord.Request) error {
+func saveRequest(ctx context.Context, q *db.Queries, next TurnCheckpoint, request turnrecord.Request) error {
 	if request.ID == "" || request.ItemSeq < 1 || request.ItemSeq > next.count {
 		return errors.New("invalid turn request")
 	}
@@ -145,12 +145,12 @@ func saveRequest(ctx context.Context, q *db.Queries, next TurnCheckpoint, seq ui
 	if request.Resolved {
 		changed, err = q.ResolveTurnRequest(ctx, db.ResolveTurnRequestParams{
 			TurnID: next.turnID, RequestID: request.ID, SurfaceID: request.Surface, ItemSeq: int32(request.ItemSeq),
-			ResolvedSeq: int64(seq), Cancelled: request.Cancelled,
+			ResolvedSeq: int64(next.RecordedSeq), Cancelled: request.Cancelled,
 		})
 	} else {
 		changed, err = q.CreateTurnRequest(ctx, db.CreateTurnRequestParams{
 			TurnID: next.turnID, RequestID: request.ID, SurfaceID: request.Surface, ItemSeq: int32(request.ItemSeq),
-			RequestSeq: int64(seq), Request: request.Question,
+			RequestSeq: int64(next.RecordedSeq), Request: request.Question,
 		})
 	}
 	if err != nil {

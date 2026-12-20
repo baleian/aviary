@@ -155,7 +155,7 @@ func TestFinishTurnRecord(t *testing.T) {
 	}
 }
 
-func TestFinishTurnRecordResolutions(t *testing.T) {
+func TestFinishTurnRecordAfterResolutions(t *testing.T) {
 	t.Parallel()
 	st := open(t)
 	turn := st.running(st.session())
@@ -165,52 +165,57 @@ func TestFinishTurnRecordResolutions(t *testing.T) {
 	if _, _, err := st.AnswerTurnRequest(ctx, id, "a", choice("m")); err != nil {
 		t.Fatal(err)
 	}
+	outcome := store.Outcome{StopReason: "end_turn"}
+	stale := progress(3, 2, nil)
+	if _, err := st.FinishTurnRecord(ctx, writer, beforeAnswer, &stale, outcome); !errors.Is(err, store.ErrChanged) {
+		t.Fatalf("stale end after answer: %v", err)
+	}
 	storetest.Age(t, st.database, time.Hour, id)
+	st.request(id, writer, turnrecord.ApprovalResolved, `{"id":"a","outcome":"selected","option_id":"once"}`)
 	before := st.record(id)
+	if len(before.Requests) != 2 || !before.Requests[0].Resolved || !before.Requests[1].Waiting() || before.Turn.WaitingSince == nil {
+		t.Fatal("the first confirmation did not leave the other question waiting")
+	}
 	record, err := turnrecord.Restore(before.Items, before.Requests)
 	if err != nil {
 		t.Fatal(err)
 	}
-	resolve := func(seq uint64, data string) store.TurnResolution {
-		t.Helper()
-		delta, err := record.Add(turnrecord.ApprovalResolved, data)
-		if err != nil || delta.Request == nil {
-			t.Fatalf("resolution: %v, %v", delta, err)
-		}
-		return store.TurnResolution{Seq: seq, Request: *delta.Request}
+	delta, err := record.Add(turnrecord.ApprovalResolved, `{"id":"b","outcome":"cancelled"}`)
+	if err != nil || delta.Request == nil {
+		t.Fatalf("resolution: %v, %v", delta, err)
 	}
-	a := resolve(3, `{"id":"a","outcome":"selected","option_id":"once"}`)
-	b := resolve(4, `{"id":"b","outcome":"cancelled"}`)
 	changes, err := record.ChangedItems()
 	if err != nil {
 		t.Fatal(err)
 	}
-	final := store.TurnProgress{Through: 5, LastOutput: 4, Items: changes}
-	outcome := store.Outcome{StopReason: "end_turn"}
-	if _, err := st.FinishTurnRecord(ctx, writer, beforeAnswer, &final, outcome, a, b); !errors.Is(err, store.ErrChanged) {
-		t.Fatalf("stale end after answer: %v", err)
-	}
-	wrong := b
-	wrong.Request.ID = "missing"
-	if _, err := st.FinishTurnRecord(ctx, writer, before.Checkpoint, &final, outcome, a, wrong); !errors.Is(err, store.ErrChanged) {
+	resolve := progress(4, 4, changes)
+	wrong := *delta.Request
+	wrong.ID = "missing"
+	if _, _, err := st.SaveTurnRequest(ctx, writer, before.Checkpoint, resolve, wrong); !errors.Is(err, store.ErrChanged) {
 		t.Fatalf("missing request: %v", err)
 	}
 	if got := st.record(id); !reflect.DeepEqual(got, before) {
 		t.Fatalf("partial settlement: %+v", got)
 	}
-	ended, err := st.FinishTurnRecord(ctx, writer, before.Checkpoint, &final, outcome, a, b)
+	from, waited, err := st.SaveTurnRequest(ctx, writer, before.Checkpoint, resolve, *delta.Request)
+	if err != nil || waited < time.Hour || waited > 2*time.Hour {
+		t.Fatalf("last resolution: %v, %v", waited, err)
+	}
+	settled := st.record(id)
+	final := progress(5, 4, nil)
+	ended, err := st.FinishTurnRecord(ctx, writer, from, &final, outcome)
 	if err != nil || ended.WaitingSince != nil || len(st.openRequests(id)) != 0 {
 		t.Fatalf("finish: %+v, %v", ended, err)
 	}
 	got := st.record(id)
-	if !reflect.DeepEqual(got.Requests, record.Requests()) || !reflect.DeepEqual(got.Items, changes) {
+	if !reflect.DeepEqual(got.Requests, record.Requests()) || !reflect.DeepEqual(got.Items, settled.Items) {
 		t.Fatalf("final requests: %+v", got)
 	}
 	if _, err := turnrecord.Restore(got.Items, got.Requests); err != nil {
 		t.Fatal(err)
 	}
-	if waited, err := st.Waited(ctx, id); err != nil || waited < time.Hour || waited > 2*time.Hour {
-		t.Fatalf("waited: %v, %v", waited, err)
+	if total, err := st.Waited(ctx, id); err != nil || total != waited {
+		t.Fatalf("wait after finish: %v, %v, want %v", total, err, waited)
 	}
 }
 

@@ -151,6 +151,10 @@ func TestTurnReplayTerminalPosition(t *testing.T) {
 	if _, err := st.FinishTurnRecord(ctx, st.writer, first, &early, outcome); !errors.Is(err, store.ErrChanged) {
 		t.Fatal("overwrote a non-terminal event", err)
 	}
+	incomplete := store.Outcome{StopReason: "end_turn", Incomplete: true}
+	if _, err := st.FinishTurnRecord(ctx, st.writer, first, &early, incomplete); !errors.Is(err, store.ErrChanged) {
+		t.Fatal("an incomplete record bypassed the terminal position", err)
+	}
 	target, err := st.BeginTurnReplay(ctx, first, end, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -169,6 +173,10 @@ func TestTurnReplayTerminalPosition(t *testing.T) {
 	}
 	if _, err := st.SaveTurnCheckpoint(ctx, st.writer, started, progress(3, 2, nil)); !errors.Is(err, store.ErrChanged) {
 		t.Fatal("checkpoint consumed terminal event", err)
+	}
+	unknown := store.Outcome{Unknown: true, Failure: store.Failure{Reason: store.FailureRunner}}
+	if _, err := st.FinishTurnRecord(ctx, st.writer, started, &early, unknown); !errors.Is(err, store.ErrChanged) {
+		t.Fatal("a stop advanced into an unverified suffix", err)
 	}
 	late := progress(4, 2, nil)
 	if _, err := st.FinishTurnRecord(ctx, st.writer, started, &late, outcome); !errors.Is(err, store.ErrChanged) {

@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -278,6 +279,14 @@ func TestRecordReplayRequests(t *testing.T) {
 	if !c.recording.caughtUp() || checkpoint(t, i, r, 6, 6).Checkpoint != s.Checkpoint {
 		t.Fatal("resolution replay changed state")
 	}
+	given.Tell("finished", finished)
+	if end := readRecording(t, c, r).ended; end == nil || end.State != store.TurnCompleted {
+		t.Fatalf("finish after replay: %+v", end)
+	}
+	after := checkpoint(t, i, r, 7, 6)
+	if !reflect.DeepEqual(after.Requests, s.Requests) || !reflect.DeepEqual(after.Items, s.Items) || after.Turn.WaitingSince != nil {
+		t.Fatal("finish changed the replayed approval or surface")
+	}
 }
 
 func TestRecordReplayDeadlineAcrossDisconnects(t *testing.T) {
@@ -380,21 +389,14 @@ func TestRecordReplayFinishBeforeCatchUp(t *testing.T) {
 	c = openRecording(t, d, r, runner, time.Minute)
 	readRecording(t, c, r)
 	readRecording(t, c, r)
-	rec := c.recording
-	if rec.prefix != nil || rec.caughtUp() {
+	if c.recording.prefix != nil || c.recording.caughtUp() {
 		t.Fatal("expected a verified prefix and an unread suffix")
 	}
-	failure := store.Failure{Reason: store.FailureTimedOut, Message: "expired"}
-	if _, err := i.store.RequestStop(ctx, rec.saved, store.StopDecision{Failure: failure, Deadline: time.Now().Add(time.Minute), ControlSeq: r.follower.controlSeq}); err != nil {
-		t.Fatal(err)
-	}
-	ended, err := rec.finish(ctx, store.Outcome{Unknown: true})
-	if err != nil {
-		t.Fatal(err)
-	}
+	c.disconnect()
+	d.giveUp(ctx, r, store.Failure{Reason: store.FailureTimedOut, Message: "expired"})
 	s := checkpoint(t, i, r, 2, 2)
-	if !ended.RecordIncomplete || !s.Turn.RecordIncomplete {
-		t.Fatalf("finished at %d of %d with incomplete=%t", s.Checkpoint.RecordedSeq, rec.target.Through, s.Turn.RecordIncomplete)
+	if !failed(s.Turn, store.FailureTimedOut) || !s.Turn.OutcomeUnknown || !s.Turn.RecordIncomplete {
+		t.Fatalf("stop before catch-up = %+v", s.Turn)
 	}
 }
 
@@ -614,7 +616,10 @@ func TestRecordReplayMissingLastPart(t *testing.T) {
 	if _, err := d.apply(ctx, c); !errors.Is(err, turnrecord.ErrConflict) {
 		t.Fatalf("verified truncated history: %v", err)
 	}
-	if _, err := c.recording.finish(ctx, store.Outcome{StopReason: "end_turn"}); !errors.Is(err, turnrecord.ErrConflict) {
+	if _, err := c.accept(ctx, packet(4, "finished", `{"stop_reason":"end_turn"}`), time.Now()); !errors.Is(err, turnrecord.ErrConflict) {
 		t.Fatalf("finished after failed replay: %v", err)
+	}
+	if saved := checkpoint(t, i, r, 3, 3); saved.Turn.EndedAt != nil {
+		t.Fatal("a replay conflict committed an outcome")
 	}
 }

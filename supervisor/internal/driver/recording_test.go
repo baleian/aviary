@@ -242,21 +242,20 @@ func TestRecordingLostWriter(t *testing.T) {
 	}
 }
 
-func TestRecordingForcedStop(t *testing.T) {
+func TestRecordingFinishRacesCancellation(t *testing.T) {
 	i, d, r, runner := recordingTurn(t)
 	c := openRecording(t, d, r, runner, time.Minute)
 	applyPacket(t, c, packet(1, "started", "{}"))
 	applyPacket(t, c, packet(2, "plan.update", "{}"))
-	failure := store.Failure{Reason: store.FailureTimedOut, Message: "expired"}
-	if _, err := i.store.RequestStop(ctx, c.recording.saved, store.StopDecision{Failure: failure, Deadline: time.Now().Add(time.Minute), ControlSeq: r.follower.controlSeq}); err != nil {
-		t.Fatal(err)
+	checkpoint(t, i, r, 1, 1)
+	i.cancel(r.turn.ID, false)
+	change := applyPacket(t, c, packet(3, "finished", `{"stop_reason":"cancelled","context":{"used":12}}`))
+	if change.ended == nil || change.ended.State != store.TurnCancelled || string(change.report) != `{"used":12}` {
+		t.Fatalf("rebased finish = %+v", change)
 	}
-	end, err := c.recording.finish(ctx, store.Outcome{Unknown: true, Incomplete: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !end.OutcomeUnknown || !end.RecordIncomplete || len(checkpoint(t, i, r, 2, 2).Items) != 1 {
-		t.Fatal("lost final changes or warnings")
+	saved := checkpoint(t, i, r, 3, 2)
+	if saved.Turn.OutcomeUnknown || saved.Turn.RecordIncomplete || len(saved.Items) != 1 {
+		t.Fatalf("confirmed cancellation = %+v", saved)
 	}
 }
 
