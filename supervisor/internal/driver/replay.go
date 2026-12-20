@@ -43,7 +43,7 @@ func (c *connection) openRecord(ctx context.Context, d *Driver, r *run, runner *
 		return fmt.Errorf("%w: terminal status changed at event %d", turnrecord.ErrConflict, previous.Through)
 	}
 	if rec.saved.RecordedSeq != 0 {
-		rec.prefix = &assembly{record: turnrecord.New()}
+		rec.prefix = &assembly{record: rec.current.record.Replay()}
 	}
 	if err := rec.beginReplay(read); err != nil {
 		return err

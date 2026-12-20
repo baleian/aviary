@@ -137,7 +137,7 @@ func (r *Record) draw(eventType string, fields map[string]json.RawMessage) (Delt
 			r.surfaces[id] = surface
 		}
 		surface.messages = append(surface.messages, message)
-		r.edited(surface)
+		r.edited(surface, "messages")
 		return Delta{}, nil
 	}
 	var request string
@@ -197,7 +197,7 @@ func (r *Record) draw(eventType string, fields map[string]json.RawMessage) (Delt
 			return Delta{}, err
 		}
 		surface.messages = append(surface.messages, set)
-		r.edited(surface)
+		r.edited(surface, "messages")
 	}
 	answer := r.begin(itemAnswer)
 	delete(reply, "data")

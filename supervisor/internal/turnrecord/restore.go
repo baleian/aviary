@@ -14,7 +14,7 @@ func Restore(items []Item, requests []Request) (*Record, error) {
 	r := NewRestorer()
 	r.record.items = make([]*item, 0, len(items))
 	for i := range items {
-		if err := r.Append(items[i : i+1]); err != nil {
+		if err := r.Append(items[i]); err != nil {
 			return nil, err
 		}
 	}
@@ -25,36 +25,34 @@ func Restore(items []Item, requests []Request) (*Record, error) {
 // each item. The caller can release its rows after Append.
 type Restorer struct {
 	record *Record
-	split  bool
 }
 
 func NewRestorer() *Restorer { return &Restorer{record: New()} }
 
-// Append consumes the prefix and all continuations of one saved item.
-func (builder *Restorer) Append(parts []Item) error {
+func (builder *Restorer) Append(saved Item) error {
 	r := builder.record
-	if len(parts) == 0 || parts[0].StartAt != 0 || parts[0].Seq != len(r.items)+1 {
+	if saved.Seq != len(r.items)+1 {
 		return fmt.Errorf("missing turn item at position %d", len(r.items)+1)
 	}
-	first := parts[0]
-	if err := r.restoreItem(first); err != nil {
-		return fmt.Errorf("restore turn item %d: %w", first.Seq, err)
-	}
-	builder.split = len(parts) > 1
-	if builder.split {
-		return r.items[len(r.items)-1].extend(first.Seq, parts[1:])
+	if err := r.restoreItem(saved); err != nil {
+		return fmt.Errorf("restore turn item %d: %w", saved.Seq, err)
 	}
 	return nil
 }
 
-// Tail uses the validated body without decoding the last row again.
-func (builder *Restorer) Tail() Tail {
-	items := builder.record.items
-	if len(items) == 0 {
-		return Tail{}
+// AppendFields restores directly from the verified bytes. In particular,
+// a long text never makes a round trip through its JSON representation.
+func (builder *Restorer) AppendFields(seq int, messageID string, header []byte, fields map[string]Field) error {
+	r := builder.record
+	if seq != len(r.items)+1 {
+		return ErrConflict
 	}
-	last := items[len(items)-1]
-	return last.tail(string(last.messageID), builder.split)
+	it, err := decodeItem(seq, messageID, header, fields)
+	if err != nil {
+		return err
+	}
+	r.items = append(r.items, it)
+	return r.index(it)
 }
 
 // Finish validates the requests against their items before allowing edits.
@@ -189,26 +187,44 @@ func (r *Record) restoreItem(saved Item) error {
 	}
 	delete(fields, "type")
 	it := r.begin(kind)
+	if err := it.identify(saved.MessageID); err != nil {
+		return err
+	}
 	if kind == itemMessage || kind == itemThought {
-		it.messageID = json.RawMessage(saved.MessageID)
-		if saved.MessageID != "" && saved.MessageID != "null" {
-			if _, err := jsontext.AppendUnquote(nil, it.messageID); err != nil {
-				return fmt.Errorf("invalid message ID: %w", err)
-			}
-		}
 		return it.restoreContent(fields["text"], fields["content"])
 	}
-	if saved.MessageID != "" {
-		return fmt.Errorf("unexpected message ID on %s", kind)
-	}
 	it.fields = fields
-	switch kind {
-	case itemToolCall:
-		return it.indexByID(r.tools)
-	case itemSurface:
+	if kind == itemSurface {
 		if err := it.restoreSurface(); err != nil {
 			return err
 		}
+	}
+	return r.index(it)
+}
+
+func (it *item) identify(id string) error {
+	if it.kind != itemMessage && it.kind != itemThought {
+		if id != "" {
+			return fmt.Errorf("unexpected message ID on %s", it.kind)
+		}
+		return nil
+	}
+	it.messageID = json.RawMessage(id)
+	if id != "" && id != "null" {
+		if _, err := jsontext.AppendUnquote(nil, it.messageID); err != nil {
+			return fmt.Errorf("invalid message ID: %w", err)
+		}
+	}
+	return nil
+}
+
+func (r *Record) index(it *item) error {
+	switch it.kind {
+	case itemMessage, itemThought:
+		return nil
+	case itemToolCall:
+		return it.indexByID(r.tools)
+	case itemSurface:
 		return it.indexByID(r.surfaces)
 	case itemPlan:
 		if r.plan != nil {
@@ -217,7 +233,7 @@ func (r *Record) restoreItem(saved Item) error {
 		r.plan = it
 	case itemApproval, itemMcpUnsupported, itemAnswer:
 	default:
-		return fmt.Errorf("unknown item type %q", kind)
+		return fmt.Errorf("unknown item type %q", it.kind)
 	}
 	return nil
 }
@@ -242,6 +258,10 @@ func (it *item) restoreContent(text, content json.RawMessage) error {
 		if err := json.Unmarshal(content, &it.blocks); err != nil {
 			return err
 		}
+		for _, block := range it.blocks {
+			line, _ := splitBlock(block)
+			it.blockEnd += int64(len(line) + 1)
+		}
 		if len(it.blocks) == 0 {
 			return errors.New("empty content")
 		}
@@ -251,7 +271,7 @@ func (it *item) restoreContent(text, content json.RawMessage) error {
 	if err != nil {
 		return err
 	}
-	it.text.Write(s)
+	it.text = s
 	return nil
 }
 

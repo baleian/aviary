@@ -280,7 +280,7 @@ func TestTurnItemsPreserveNUL(t *testing.T) {
 	st.dispatch()
 	st.authorize(turn.ID)
 	items := []json.RawMessage{
-		json.RawMessage(`{"type": "tool_call", "output": "<\u0000h\u0000t\u0000m\u0000l\u0000>\u0000", "\u0000": "\\u0000"}`),
+		json.RawMessage(`{"type": "tool_call", "id":"t", "output": "<\u0000h\u0000t\u0000m\u0000l\u0000>\u0000", "\u0000": "\\u0000"}`),
 	}
 	st.finishRecord(turn.ID, st.writer, store.Outcome{StopReason: "end_turn"}, items...)
 	written, err := st.TurnItems(ctx, turn.ID)
@@ -291,7 +291,7 @@ func TestTurnItemsPreserveNUL(t *testing.T) {
 	if err := json.Unmarshal(written[0], &item); err != nil {
 		t.Fatal(err)
 	}
-	want := map[string]string{"type": "tool_call", "output": "<\x00h\x00t\x00m\x00l\x00>\x00", "\x00": `\u0000`}
+	want := map[string]string{"type": "tool_call", "id": "t", "output": "<\x00h\x00t\x00m\x00l\x00>\x00", "\x00": `\u0000`}
 	if !maps.Equal(item, want) {
 		t.Errorf("item = %q, want %q", item, want)
 	}

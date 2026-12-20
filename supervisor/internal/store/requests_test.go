@@ -15,9 +15,9 @@ import (
 	"aviary/supervisor/internal/turnrecord"
 )
 
-func (s supervisor) record(id uuid.UUID) store.TurnRecord {
+func (s supervisor) record(id uuid.UUID) storetest.Record {
 	s.t.Helper()
-	record, err := s.ReadTurnCheckpoint(ctx, id)
+	record, err := storetest.ReadRecord(ctx, s.Store, id)
 	if err != nil {
 		s.t.Fatal(err)
 	}
@@ -347,7 +347,7 @@ func TestTurnRequestRollback(t *testing.T) {
 	item := turnrecord.Item{Seq: 2, Item: original.Items[0].Item}
 	duplicate := original.Requests[0]
 	duplicate.ItemSeq = 2
-	if _, _, err := st.SaveTurnRequest(ctx, writer, before, progress(2, 2, []turnrecord.Item{item}), duplicate); !errors.Is(err, store.ErrChanged) {
+	if _, _, err := st.SaveTurnRequest(ctx, writer, before, progress(2, 2, changesOf(item)), duplicate); !errors.Is(err, store.ErrChanged) {
 		t.Fatalf("duplicate request: %v", err)
 	}
 	if got := st.record(id); !reflect.DeepEqual(got, original) {

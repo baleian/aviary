@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"aviary/supervisor/internal/store"
+	"aviary/supervisor/internal/turnrecord"
 )
 
 func init() {
@@ -118,4 +119,18 @@ func Age(t testing.TB, database string, by time.Duration, turns ...uuid.UUID) {
 		status_changed_at = date_trunc('milliseconds', status_changed_at - $2::interval),
 		started_at = started_at - $2::interval, cancel_requested_at = cancel_requested_at - $2::interval,
 		ended_at = ended_at - $2::interval, waiting_since = waiting_since - $2::interval where id = any($1)`, turns, by)
+}
+
+type Record struct {
+	store.TurnSnapshot
+	Items []turnrecord.Item
+}
+
+func ReadRecord(ctx context.Context, st *store.Store, id uuid.UUID) (Record, error) {
+	snapshot, r, err := st.RestoreTurn(ctx, id)
+	if err != nil {
+		return Record{}, err
+	}
+	items, err := r.Snapshot()
+	return Record{snapshot, items}, err
 }

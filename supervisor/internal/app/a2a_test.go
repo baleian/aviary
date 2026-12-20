@@ -956,7 +956,7 @@ func TestTaskSources(t *testing.T) {
 	if s.request("GET", "/v1/sessions/"+first.ContextID+"/turns", "", &page) != 200 || len(page.Turns) != 1 {
 		t.Fatal(page)
 	}
-	record, err := i.store.ReadTurnCheckpoint(t.Context(), uuid.MustParse(string(first.ID)))
+	record, err := storetest.ReadRecord(t.Context(), i.store, uuid.MustParse(string(first.ID)))
 	if err != nil || len(record.Items) != 3 {
 		t.Fatal(err)
 	}

@@ -7,8 +7,6 @@ import (
 	"encoding/json/jsontext"
 	"errors"
 	"maps"
-	"slices"
-	"strings"
 )
 
 // Runner events that make up the items of a turn.
@@ -42,11 +40,13 @@ const (
 // Record keeps items in the order they began and requests in the order
 // the runner opened them. Later events can edit earlier items in place.
 type Record struct {
-	items []*item
+	items    []*item
+	replayOf *Record
 	// New items are the suffix after saved. Only edits to older items
 	// need tracking, so readers never have to build this index.
 	saved     int
-	savedBody int // Retained prefix of the last saved item, in bytes or blocks.
+	savedBody int // Index in the retained buffer, never a storage offset.
+	savedEnd  int64
 	released  int
 	edits     map[int]bool
 	// Tools and surfaces can be updated after other items have begun.
@@ -64,16 +64,13 @@ func New() *Record {
 	}
 }
 
-// Item is a full item or a continuation at its one-based position in the turn.
+// Item is a verified, complete item at its one-based position in the turn.
 type Item struct {
 	Seq  int
 	Item json.RawMessage
 	// MessageID is the runner's JSON message_id, empty when omitted.
 	// It determines whether a later delta continues this item.
 	MessageID string
-	// A positive StartAt makes Item a continuation, encoded as a JSON
-	// string or array, after this many text bytes or content blocks.
-	StartAt int64
 }
 
 type item struct {
@@ -81,10 +78,13 @@ type item struct {
 	kind string
 	// messageID is set for messages and thoughts, and either text or blocks,
 	// the content blocks that are not text.
-	messageID json.RawMessage
-	text      strings.Builder
-	blocks    []json.RawMessage
-	discarded int64
+	messageID     json.RawMessage
+	text          []byte
+	blocks        []json.RawMessage
+	blockEnd      int64
+	discarded     int64
+	verified      int
+	changedFields map[string]bool
 	// fields is set for all other kinds.
 	fields map[string]json.RawMessage
 	// messages and asked are set for surfaces.
@@ -168,6 +168,15 @@ func (r *Record) Add(eventType, data string) (Delta, error) {
 			call.fields = map[string]json.RawMessage{}
 			r.tools[id] = call
 		}
+		if r.replayOf != nil {
+			if saved := r.replayOf.tools[id]; saved != nil {
+				for key, value := range fields {
+					if sameValue(saved.fields[key], value) {
+						fields[key] = saved.fields[key]
+					}
+				}
+			}
+		}
 		r.merge(call, fields)
 		status := fields["status"]
 		return Delta{ToolBoundary: eventType == toolCall || sameValue(status, json.RawMessage(`"completed"`)) ||
@@ -190,15 +199,6 @@ func (r *Record) Add(eventType, data string) (Delta, error) {
 		return r.say(kind, fields)
 	}
 	return Delta{}, nil
-}
-
-// TextBoundary identifies the only item a later text delta can extend.
-func (r *Record) TextBoundary() (items int, end int64) {
-	if len(r.items) == 0 {
-		return 0, 0
-	}
-	last := r.items[len(r.items)-1]
-	return len(r.items), last.discarded + int64(last.text.Len())
 }
 
 // say adds a message or thought delta, and returns the text or the block
@@ -231,10 +231,16 @@ func (r *Record) say(kind string, fields map[string]json.RawMessage) (Delta, err
 		last.messageID = messageID
 		said.Begins = true
 	}
-	if said.Block != nil {
+	if r.replayOf != nil {
+		if err := r.verifyPiece(last, said); err != nil {
+			return Delta{}, err
+		}
+	} else if said.Block != nil {
 		last.blocks = append(last.blocks, said.Block)
+		line, _ := splitBlock(said.Block)
+		last.blockEnd += int64(len(line) + 1)
 	} else {
-		last.text.WriteString(said.Text)
+		last.text = append(last.text, said.Text...)
 	}
 	r.edited(last)
 	said.Thought = kind == itemThought
@@ -276,14 +282,14 @@ func sameValue(a, b json.RawMessage) bool {
 }
 
 func (r *Record) merge(it *item, fields map[string]json.RawMessage) {
-	if r.changed(it) {
+	if it.seq > r.saved {
 		maps.Copy(it.fields, fields)
 		return
 	}
 	for name, value := range fields {
 		if !sameValue(it.fields[name], value) {
 			it.fields[name] = value
-			r.edited(it)
+			r.edited(it, name)
 		}
 	}
 }
@@ -292,9 +298,16 @@ func (r *Record) changed(it *item) bool {
 	return it.seq > r.saved || r.edits[it.seq]
 }
 
-func (r *Record) edited(it *item) {
-	if it.seq <= r.saved {
-		r.edits[it.seq] = true
+func (r *Record) edited(it *item, fields ...string) {
+	if it.seq > r.saved {
+		return
+	}
+	r.edits[it.seq] = true
+	for _, name := range fields {
+		if it.changedFields == nil {
+			it.changedFields = make(map[string]bool)
+		}
+		it.changedFields[name] = true
 	}
 }
 
@@ -302,46 +315,23 @@ func (it *item) bodyLen() int {
 	if it.blocks != nil {
 		return len(it.blocks)
 	}
-	return it.text.Len()
-}
-
-// ChangedItems returns one change per position since MarkSaved. Only the
-// last saved message or thought can grow, even if a new item has since begun.
-func (r *Record) ChangedItems() ([]Item, error) {
-	changes := make([]Item, 0, len(r.edits)+len(r.items)-r.saved)
-	for _, seq := range slices.Sorted(maps.Keys(r.edits)) {
-		changes = append(changes, Item{Seq: seq})
-	}
-	for _, it := range r.items[r.saved:] {
-		changes = append(changes, Item{Seq: it.seq})
-	}
-	for i, change := range changes {
-		it := r.items[change.Seq-1]
-		var err error
-		if change.Seq == r.saved && (it.discarded != 0 || r.savedBody != 0) {
-			changes[i].StartAt = it.discarded + int64(r.savedBody)
-			if it.blocks != nil {
-				changes[i].Item, err = json.Marshal(it.blocks[r.savedBody:])
-			} else {
-				changes[i].Item, err = json.Marshal(it.text.String()[r.savedBody:])
-			}
-		} else {
-			changes[i].Item, err = it.encode()
-			changes[i].MessageID = string(it.messageID)
-		}
-		if err != nil {
-			return nil, err
-		}
-	}
-	return changes, nil
+	return len(it.text)
 }
 
 // MarkSaved acknowledges the current items after their transaction commits,
 // before adding the next event.
 func (r *Record) MarkSaved() {
+	for seq := range r.edits {
+		r.items[seq-1].changedFields = nil
+	}
 	r.saved = len(r.items)
 	if r.saved > 0 {
-		r.savedBody = r.items[r.saved-1].bodyLen()
+		last := r.items[r.saved-1]
+		r.savedBody = last.bodyLen()
+		r.savedEnd = last.discarded + int64(len(last.text))
+		if last.blocks != nil {
+			r.savedEnd = last.blockEnd
+		}
 	}
 	if r.edits == nil {
 		r.edits = make(map[int]bool)
@@ -363,9 +353,9 @@ func (r *Record) ReleaseSavedText() {
 	}
 	if r.savedBody > 0 && !r.edits[r.saved] {
 		last := r.items[r.saved-1]
-		last.discarded += int64(r.savedBody)
+		last.discarded = r.savedEnd
 		r.savedBody = 0
-		last.text.Reset()
+		last.text = nil
 		if last.blocks != nil {
 			last.blocks = []json.RawMessage{}
 		}
@@ -395,7 +385,7 @@ func (i *item) encode() (json.RawMessage, error) {
 				Content []json.RawMessage `json:"content"`
 			}{i.kind, i.blocks})
 		}
-		return encodeText(i.kind, i.text.String())
+		return encodeText(i.kind, string(i.text))
 	}
 	fields := map[string]json.RawMessage{}
 	maps.Copy(fields, i.fields)
@@ -418,4 +408,17 @@ func encodeText(kind, text string) (json.RawMessage, error) {
 		Type string `json:"type"`
 		Text string `json:"text"`
 	}{kind, text})
+}
+
+// Snapshot includes the message identities needed to resume assembly.
+func (r *Record) Snapshot() ([]Item, error) {
+	bodies, err := r.Items()
+	if err != nil {
+		return nil, err
+	}
+	var items []Item
+	for i, body := range bodies {
+		items = append(items, Item{Seq: i + 1, Item: body, MessageID: string(r.items[i].messageID)})
+	}
+	return items, nil
 }

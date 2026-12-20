@@ -41,6 +41,7 @@ func (s supervisor) checkStorage(turns int) {
 		count(*) * 4096
 		+ coalesce((select sum(octet_length(message::text)) from turn_messages), 0)
 		+ coalesce((select sum(octet_length(item::text)) from turn_items), 0)
+		+ coalesce((select sum(octet_length(body)) from turn_segments), 0)
 		+ coalesce((select sum(aviary_receipt_size(r)) from turn_requests r), 0)
 	) and (select records from storage_accounts) = (select sum(bytes + receipts) from turn_storage)
 	from turns`)
@@ -171,7 +172,7 @@ func TestStorageDeleteAndChildWrite(t *testing.T) {
 					other.dispatch()
 					other.authorize(next)
 					cp := other.record(next).Checkpoint
-					final := progress(1, 1, []turnrecord.Item{{Seq: 1, Item: json.RawMessage(`{"type":"message","text":"done"}`)}})
+					final := progress(1, 1, []turnrecord.Change{textChange(0, "", "done")})
 					write = func(live context.Context) error {
 						_, err := other.FinishTurnRecord(live, other.writer, cp, &final, store.Outcome{StopReason: "end_turn"})
 						return err

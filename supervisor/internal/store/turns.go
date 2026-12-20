@@ -12,7 +12,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"aviary/supervisor/internal/store/internal/db"
-	"aviary/supervisor/internal/turnrecord"
 )
 
 // CreateSession opens a session and queues its first turn as CreateTurn
@@ -439,7 +438,7 @@ type FollowedTurn struct {
 
 // FollowTurn reads a dispatched turn without claiming it or authorizing
 // execution. It returns ErrNotFound for queued or missing turns. To
-// continue saved output, load the history with ReadTurnCheckpoint first.
+// continue saved output, load the history with RestoreTurn first.
 func (s *Store) FollowTurn(ctx context.Context, turnID uuid.UUID) (FollowedTurn, error) {
 	row, err := s.queries.FollowedTurn(ctx, turnID)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -462,7 +461,7 @@ func (s *Store) FollowTurn(ctx context.Context, turnID uuid.UUID) (FollowedTurn,
 		return FollowedTurn{}, ErrTurnEnded
 	}
 	followed := FollowedTurn{Clock: clockOf(row.Turn),
-		Checkpoint: checkpointOf(row.Turn, int(row.ItemCount), turnrecord.Tail{}),
+		Checkpoint: checkpointOf(row.Turn, int(row.ItemCount), prefix{}),
 		Turn:       turn, AgentID: row.AgentID, Harness: row.Harness, Instructions: row.Instructions, Model: row.Model,
 		Atespace: row.Atespace, Dispatched: seconds(row.Dispatched),
 	}
@@ -530,7 +529,7 @@ func (s *Store) TurnItems(ctx context.Context, id uuid.UUID) ([]json.RawMessage,
 
 // ItemsOf returns the saved items grouped by turn.
 func (s *Store) ItemsOf(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID][]json.RawMessage, error) {
-	return itemsOf(ctx, s.pool, ids, nil)
+	return itemsOf(ctx, s.pool, ids, nil, nil)
 }
 
 // Remembered is what the harness of a session remembers, as the runner tells

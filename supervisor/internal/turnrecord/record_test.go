@@ -321,19 +321,35 @@ func checkChanges(t *testing.T, record, resumed *Record, saved []Item) []Item {
 		t.Fatalf("changes = %+v, want positions %v", changes, want)
 	}
 	for i, change := range changes {
-		if change.StartAt != 0 {
-			change, err = Join([]Item{saved[change.Seq-1], change})
+		if change.Seq != want[i] {
+			t.Fatalf("changed position %d, want %d", change.Seq, want[i])
+		}
+		if change.Seq <= len(saved) {
+			old, err := saved[change.Seq-1].Change()
 			if err != nil {
 				t.Fatal(err)
 			}
+			if change.Offset > 0 {
+				for key, f := range old.Fields {
+					f.Data = append(f.Data, change.Fields[key].Data...)
+					change.Fields[key] = f
+				}
+			} else if change.Partial {
+				for key, f := range old.Fields {
+					if _, ok := change.Fields[key]; !ok {
+						change.Fields[key] = f
+					}
+				}
+			}
 		}
-		if change.Seq != want[i] || !bytes.Equal(change.Item, all[want[i]-1]) {
-			t.Fatalf("change = %+v, want item %d: %s", change, want[i], all[want[i]-1])
+		encoded, err := Assemble(change.Seq, change.MessageID, change.Header, change.Fields)
+		if err != nil || !bytes.Equal(encoded.Item, all[change.Seq-1]) {
+			t.Fatalf("change %d: %s, %v, want %s", change.Seq, encoded.Item, err, all[change.Seq-1])
 		}
 		if change.Seq > len(saved) {
-			saved = append(saved, change)
+			saved = append(saved, encoded)
 		} else {
-			saved[change.Seq-1] = change
+			saved[change.Seq-1] = encoded
 		}
 	}
 	record.MarkSaved()
@@ -366,7 +382,7 @@ func TestRecordPendingChanges(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	pending := func() []Item {
+	pending := func() []Change {
 		t.Helper()
 		changes, err := r.ChangedItems()
 		if err != nil {
@@ -382,8 +398,11 @@ func TestRecordPendingChanges(t *testing.T) {
 	if len(saved) != 3 {
 		t.Fatalf("initial writes = %v", saved)
 	}
-	var err error
-	r, err = Restore(saved, nil)
+	snapshot, err := r.Snapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err = Restore(snapshot, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -395,10 +414,10 @@ func TestRecordPendingChanges(t *testing.T) {
 	add(messageDelta, `{"text":"Hel"}`)
 	add(toolUpdate, `{"id":"a","status":"completed"}`)
 	add(messageDelta, `{"text":"lo"}`)
-	want := []Item{
-		{Seq: 1, Item: json.RawMessage(`{"id":"a","status":"completed","title":"ls","type":"tool_call"}`)},
-		{Seq: 3, Item: json.RawMessage(`{"id":"b","status":"completed","title":"pwd","type":"tool_call"}`)},
-		{Seq: 4, Item: json.RawMessage(`{"type":"message","text":"Hello"}`)},
+	want := []Change{
+		{Seq: 1, Header: json.RawMessage(`{"id":"a","status":"completed","type":"tool_call"}`), Fields: map[string]Field{}, Partial: true},
+		{Seq: 3, Header: json.RawMessage(`{"id":"b","status":"completed","type":"tool_call"}`), Fields: map[string]Field{}, Partial: true},
+		{Seq: 4, Header: json.RawMessage(`{"type":"message"}`), Fields: map[string]Field{"text": {UTF8, []byte("Hello")}}},
 	}
 	for range 2 {
 		if got := pending(); !reflect.DeepEqual(got, want) {
@@ -411,7 +430,7 @@ func TestRecordPendingChanges(t *testing.T) {
 	}
 
 	add(messageDelta, `{"text":"!"}`)
-	if got := pending(); len(got) != 1 || got[0].Seq != 4 || got[0].StartAt != 5 || string(got[0].Item) != `"!"` {
+	if got := pending(); len(got) != 1 || got[0].Seq != 4 || got[0].Offset != 5 || string(got[0].Fields["text"].Data) != "!" {
 		t.Fatalf("continued message = %v", got)
 	}
 }
@@ -554,7 +573,7 @@ func TestReleaseSavedText(t *testing.T) {
 	addEvent(t, r, thoughtDelta, `{"text":"next"}`)
 	r.ReleaseSavedText()
 	changes, err := r.ChangedItems()
-	if err != nil || len(changes) != 3 || changes[0].Seq != 1 || changes[1].Seq != 3 || changes[1].StartAt != 1 || string(changes[1].Item) != `"b"` || changes[2].Seq != 4 {
+	if err != nil || len(changes) != 3 || changes[0].Seq != 1 || changes[1].Seq != 3 || changes[1].Offset != 1 || string(changes[1].Fields["text"].Data) != "b" || changes[2].Seq != 4 {
 		t.Fatalf("changes = %+v, %v", changes, err)
 	}
 	r.MarkSaved()

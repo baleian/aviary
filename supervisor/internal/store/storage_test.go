@@ -199,8 +199,11 @@ func TestStorageCheckpoint(t *testing.T) {
 	turn := st.running(st.session())
 	writer := uuid.New()
 	before := st.claim(turn.ID, writer)
-	large := json.RawMessage(`{"type":"message","text":"` + strings.Repeat("a", 8192) + `"}`)
-	saved, err := st.SaveTurnCheckpoint(ctx, writer, before, progress(1, 1, []turnrecord.Item{{Seq: 1, Item: large}}))
+	tool := func(n int) turnrecord.Change {
+		return turnrecord.Change{Seq: 1, Header: json.RawMessage(`{"id":"t","type":"tool_call"}`), Fields: map[string]turnrecord.Field{"output": {Format: turnrecord.UTF8, Data: []byte(strings.Repeat("a", n))}}}
+	}
+	large := tool(8192)
+	saved, err := st.SaveTurnCheckpoint(ctx, writer, before, progress(1, 1, []turnrecord.Change{large}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -209,8 +212,10 @@ func TestStorageCheckpoint(t *testing.T) {
 	}
 	// Replacement reduces retained bytes, but is a new write. A retry with
 	// the old revision must not apply the delta twice.
-	small := json.RawMessage(`{"type":"message","text":"` + strings.Repeat("a", 1024) + `"}`)
-	delta := progress(2, 2, []turnrecord.Item{{Seq: 1, Item: small}})
+	small := tool(1024)
+	start := textChange(0, "", "a")
+	start.Seq = 2
+	delta := progress(2, 2, []turnrecord.Change{small, start})
 	next, err := st.SaveTurnCheckpoint(ctx, writer, saved, delta)
 	if err != nil {
 		t.Fatal(err)
@@ -218,12 +223,13 @@ func TestStorageCheckpoint(t *testing.T) {
 	if _, err := st.SaveTurnCheckpoint(ctx, writer, saved, delta); !errors.Is(err, store.ErrChanged) {
 		t.Fatal(err)
 	}
-	part := json.RawMessage(`"bc"`)
-	if _, err := st.SaveTurnCheckpoint(ctx, writer, next, progress(3, 3, []turnrecord.Item{{Seq: 1, Item: part, StartAt: 1024}})); err != nil {
+	part := textChange(1, "", "bc")
+	part.Seq = 2
+	if _, err := st.SaveTurnCheckpoint(ctx, writer, next, progress(3, 3, []turnrecord.Change{part})); err != nil {
 		t.Fatal(err)
 	}
 	got := rows(t, st.database, "select records from storage_accounts")
-	if len(got) != 1 || got[0] != fmt.Sprint(8192+len(small)+len(part)) {
+	if len(got) != 1 || got[0] != fmt.Sprint(8192+len(small.Header)+1024+len(start.Header)+3) {
 		t.Fatalf("retained after replacing and appending: %v", got)
 	}
 	if _, _, err := st.CreateTurn(ctx, uuid.New(), turn.SessionID, nil, store.Person{}, "", 0); !errors.Is(err, store.ErrStorageRate) {

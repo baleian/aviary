@@ -281,7 +281,7 @@ func TestWriterHandoffIgnoresLateTimeout(t *testing.T) {
 	second := i.driverWithLog(i.log)
 	second.sweep(t.Context())
 	i.eventually("another writer takes over", func() bool {
-		record, err := i.store.ReadTurnCheckpoint(ctx, turn.ID)
+		record, err := storetest.ReadRecord(ctx, i.store, turn.ID)
 		return err == nil && record.Checkpoint.WriterID != f.id
 	})
 	first.giveUp(ctx, &run{turn: old, follower: f}, store.Failure{Reason: store.FailureTimedOut})

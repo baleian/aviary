@@ -119,6 +119,7 @@ func (v *turnView) projectItems(task *a2a.Task, message json.RawMessage, history
 		}
 	}
 	turn := v.turn
+	sources := v.sources
 	for i, encoded := range v.items {
 		var item struct {
 			Type, Text, ID string
@@ -128,7 +129,11 @@ func (v *turnView) projectItems(task *a2a.Task, message json.RawMessage, history
 		}
 		// The items are the Supervisor's own records.
 		_ = json.Unmarshal(encoded, &item)
-		source, committed := v.textSource(i+1, item.Type, len(item.Text))
+		var source v1.Source
+		committed := len(sources) > 0 && sources[0].Item == i+1
+		if committed {
+			source, sources = sources[0], sources[1:]
+		}
 		if committed && activity && artifacts {
 			contents.sources = append(contents.sources, source)
 		}

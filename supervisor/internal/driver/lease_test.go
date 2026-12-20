@@ -15,6 +15,7 @@ import (
 	"aviary/supervisor/internal/sandbox"
 	"aviary/supervisor/internal/sandbox/sandboxtest"
 	"aviary/supervisor/internal/store"
+	"aviary/supervisor/internal/store/storetest"
 )
 
 func TestReadinessNeedsEachLoop(t *testing.T) {
@@ -323,13 +324,13 @@ func TestWriterHandoffRechecksTheLease(t *testing.T) {
 	second := i.driverWithLog(i.log)
 	second.sweep(t.Context())
 	given := i.service.Turn(t)
-	before, err := i.store.ReadTurnCheckpoint(ctx, turn.ID)
+	before, err := storetest.ReadRecord(ctx, i.store, turn.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
 	close(resume)
 	i.left(first, turn.ID)
-	after, err := i.store.ReadTurnCheckpoint(ctx, turn.ID)
+	after, err := storetest.ReadRecord(ctx, i.store, turn.ID)
 	if err != nil || after.Checkpoint != before.Checkpoint || checks.Load() != 2 {
 		t.Fatalf("after late renewal = %+v, %v, checks = %d", after.Checkpoint, err, checks.Load())
 	}

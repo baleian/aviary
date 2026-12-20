@@ -539,7 +539,7 @@ func TestATurnThatDoesNotStopIsStopped(t *testing.T) {
 		t.Errorf("ended turn = %+v", ended)
 	}
 	// The driver flushes the plan before stopping. No terminal event arrived.
-	saved, err := i.store.ReadTurnCheckpoint(ctx, turn.ID)
+	saved, err := storetest.ReadRecord(ctx, i.store, turn.ID)
 	if err != nil || saved.Checkpoint.RecordedSeq != 2 || saved.Checkpoint.LastOutputSeq != 2 || len(saved.Items) != 1 {
 		t.Fatalf("checkpoint after forced stop = %+v, %v", saved, err)
 	}
@@ -628,7 +628,7 @@ func TestAnotherSupervisorRetriesTheEndOfATurn(t *testing.T) {
 			if open := i.turn(turn.ID); open.EndedAt != nil || open.StopReason != nil || open.Usage != nil || open.Failure != nil {
 				t.Errorf("partially recorded outcome = %+v", open)
 			}
-			if saved, err := i.store.ReadTurnCheckpoint(ctx, turn.ID); err != nil || saved.Checkpoint.RecordedSeq != 2 || len(saved.Items) != 1 {
+			if saved, err := storetest.ReadRecord(ctx, i.store, turn.ID); err != nil || saved.Checkpoint.RecordedSeq != 2 || len(saved.Items) != 1 {
 				t.Fatalf("checkpoint before %s: %+v, %v", last, saved, err)
 			}
 

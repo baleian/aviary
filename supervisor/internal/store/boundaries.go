@@ -12,7 +12,7 @@ import (
 )
 
 // StartTurnRecord commits the first started event and its prefix. On a
-// lost reply, ReadTurnCheckpoint returns both readiness and the position.
+// lost reply, RestoreTurn returns both readiness and the position.
 func (s *Store) StartTurnRecord(ctx context.Context, writer uuid.UUID, from TurnCheckpoint, progress TurnProgress, remembered *Remembered) (TurnCheckpoint, time.Duration, error) {
 	next, items, err := from.prepare(writer, &progress)
 	if err != nil {
@@ -34,7 +34,7 @@ func (s *Store) StartTurnRecord(ctx context.Context, writer uuid.UUID, from Turn
 	if err != nil {
 		return TurnCheckpoint{}, 0, err
 	}
-	if len(items.Seqs) != 0 || items.PartSeq != 0 {
+	if len(items.Seqs) != 0 {
 		if err := q.UpsertTurnItems(ctx, items); err != nil {
 			return TurnCheckpoint{}, 0, err
 		}
@@ -76,7 +76,7 @@ func (s *Store) FinishTurnRecord(ctx context.Context, writer uuid.UUID, from Tur
 	if err != nil {
 		return Turn{}, err
 	}
-	if len(items.Seqs) != 0 || items.PartSeq != 0 {
+	if len(items.Seqs) != 0 {
 		if err := q.UpsertTurnItems(ctx, items); err != nil {
 			return Turn{}, err
 		}

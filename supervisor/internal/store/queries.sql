@@ -656,11 +656,11 @@ with copies as (
     from unnest(@from_ids::uuid[]) with ordinality as source(id, n)
     join unnest(@to_ids::uuid[]) with ordinality as copied(id, n) on copied.n = source.n
 ), items as (
-    insert into turn_items (turn_id, seq, item)
-    select copy_id, seq, item from copies join turn_items on turn_id = original
+    insert into turn_items (turn_id, seq, item, message_id, sources)
+    select copy_id, seq, item, message_id, sources from copies join turn_items on turn_id = original
 )
-insert into turn_item_parts (turn_id, seq, start_at, body)
-select copy_id, seq, start_at, body from copies join turn_item_parts on turn_id = original;
+insert into turn_segments (turn_id, seq, field, generation, start_byte, body, digest)
+select copy_id, seq, field, generation, start_byte, body, digest from copies join turn_segments on turn_id = original;
 
 -- name: CopyFiles :exec
 -- Copies files under the IDs that @to_ids pairs with theirs, each named first
@@ -866,28 +866,15 @@ with advanced as (
            (control_deadline is null or control_deadline > clock_timestamp())))
       and (last_output_seq = @last_output::bigint or recorded_seq < @last_output::bigint)
     returning id, record_revision
-), extended as (
-    insert into turn_item_parts (turn_id, seq, start_at, body)
-    select id, @part_seq::integer, @start_at::bigint, sqlc.narg(body)::json
-    from advanced where @part_seq::integer > 0
-), saved as (
-    insert into turn_items (turn_id, seq, item, message_id)
-    select id, unnest(@seqs::integer[]), unnest(@items::json[]), unnest(@message_ids::text[])
-    from advanced
-    on conflict (turn_id, seq) do update set item = excluded.item, message_id = excluded.message_id
 )
-select record_revision from advanced;
+select record_revision from advanced where aviary_save_items(id,
+    @seqs::integer[], @items::json[], @message_ids::text[], @manifests::jsonb[], @patches::integer[],
+    @owners::integer[], @names::text[], @generations::bigint[], @offsets::bigint[], @bodies::bytea[], @digests::bytea[]);
 
 -- name: UpsertTurnItems :exec
--- The start or end update has already claimed this version in the same transaction.
-with extended as (
-    insert into turn_item_parts (turn_id, seq, start_at, body)
-    select @turn_id::uuid, @part_seq::integer, @start_at::bigint, sqlc.narg(body)::json
-    where @part_seq::integer > 0
-)
-insert into turn_items (turn_id, seq, item, message_id)
-select @turn_id::uuid, unnest(@seqs::integer[]), unnest(@items::json[]), unnest(@message_ids::text[])
-on conflict (turn_id, seq) do update set item = excluded.item, message_id = excluded.message_id;
+select aviary_save_items(@turn_id::uuid,
+    @seqs::integer[], @items::json[], @message_ids::text[], @manifests::jsonb[], @patches::integer[],
+    @owners::integer[], @names::text[], @generations::bigint[], @offsets::bigint[], @bodies::bytea[], @digests::bytea[]);
 
 -- name: ListCheckpointRequests :many
 select * from turn_requests where turn_id = @turn_id order by request_seq;
@@ -934,7 +921,7 @@ where turn_id = @turn_id and request_id = @request_id and item_seq = @item_seq
 
 -- name: LockTurnForAnswer :one
 -- Serialize acceptance with checkpoints before reading the latest requests.
-select id from turns
+select record_revision from turns
 where id = @id and state = 'running' and ended_at is null and cancel_requested_at is null and failure_reason is null
 for update;
 
@@ -958,11 +945,7 @@ with accepted as (
     update turns set record_revision = record_revision + 1
     from accepted where turns.id = accepted.turn_id
 )
-select a.item_seq, a.request, i.item from accepted a
-left join turn_items i on a.request is not null and i.turn_id = a.turn_id and i.seq = a.item_seq;
-
--- name: UpdateApprovalItem :exec
-update turn_items set item = @item where turn_id = @turn_id and seq = @seq;
+select item_seq, request from accepted;
 
 -- name: UpdateRequestWait :one
 -- Overlapping requests share one wait. Replacing the oldest unanswered
@@ -1082,8 +1065,9 @@ with recursive selected as (
             select octet_length(t.failure_message) as octets
             union all select octet_length(t.failure_data::text) where @details::boolean
             union all select octet_length(m.message::text) from turn_messages m where m.turn_id = t.id and @messages::boolean
-            union all select octet_length(i.item::text) from turn_items i where i.turn_id = t.id and @items::boolean
-            union all select octet_length(b.body::text) from turn_item_parts b where b.turn_id = t.id and @items::boolean
+            union all select octet_length(i.item::text)
+                + coalesce((select sum((f.value->>'size')::bigint) from jsonb_each(i.sources) f), 0)
+                from turn_items i where i.turn_id = t.id and @items::boolean
             -- Even a status-only task can carry an approval's full arguments.
             union all select octet_length(r.request_id)::bigint
                 + coalesce(octet_length(r.surface_id), 0) + coalesce(octet_length(r.request::text), 0)

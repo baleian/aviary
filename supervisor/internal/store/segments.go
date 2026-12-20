@@ -1,0 +1,212 @@
+package store
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	_ "embed"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"hash"
+	"math"
+	"unicode/utf8"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
+
+	v1 "aviary/api/v1"
+	"aviary/supervisor/internal/store/internal/db"
+	"aviary/supervisor/internal/turnrecord"
+)
+
+//go:embed items.sql
+var listItems string
+
+type storedItem struct {
+	turn      uuid.UUID
+	seq       int
+	header    []byte
+	messageID string
+	versions  map[string]fieldVersion
+	fields    map[string]turnrecord.Field
+	prefix    prefix
+}
+
+func (i *storedItem) change() turnrecord.Change {
+	return turnrecord.Change{Seq: i.seq, MessageID: i.messageID, Header: i.header, Fields: i.fields}
+}
+
+func (i *storedItem) item() (turnrecord.Item, error) {
+	return turnrecord.Assemble(i.seq, i.messageID, i.header, i.fields)
+}
+
+// Read the manifest first, then verify each field in order. A missing
+// final segment is a conflict even if every preceding offset matches.
+func readItems(ctx context.Context, conn db.DBTX, ids []uuid.UUID, only int32, consume func(storedItem) error) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	rows, err := conn.Query(ctx, listItems, ids, only)
+	if err != nil {
+		return err
+	}
+	var turn pgtype.UUID
+	var seq int32
+	var header, manifest []byte
+	var body, digest pgtype.DriverBytes
+	var messageID, name string
+	var generation, at int64
+	var current storedItem
+	var h hash.Hash
+	var field string
+	finish := func() error {
+		if current.seq == 0 {
+			return nil
+		}
+		for key, v := range current.versions {
+			f := current.fields[key]
+			if v.End != int64(len(f.Data)) || f.Format != v.Format || v.Generation < 1 {
+				return turnrecord.ErrConflict
+			}
+			if v.End == 0 && (v.Format != turnrecord.UTF8 || !bytes.Equal(v.Digest, sha256.New().Sum(nil))) {
+				return turnrecord.ErrConflict
+			}
+			if f.Format == turnrecord.UTF8 && !utf8.Valid(f.Data) {
+				return turnrecord.ErrConflict
+			}
+		}
+		return consume(current)
+	}
+	_, err = pgx.ForEachRow(rows, []any{&turn, &seq, &header, &messageID, &manifest, &name, &generation, &at, &body, &digest}, func() error {
+		id := uuid.UUID(turn.Bytes)
+		if name == "" {
+			if err := finish(); err != nil {
+				return err
+			}
+			if only == 0 && (id == current.turn && int(seq) != current.seq+1 || id != current.turn && seq != 1) {
+				return turnrecord.ErrConflict
+			}
+			current = storedItem{turn: id, seq: int(seq), messageID: messageID, header: header}
+			var meta struct{ Type string }
+			if json.Unmarshal(manifest, &current.versions) != nil || json.Unmarshal(header, &meta) != nil {
+				return turnrecord.ErrConflict
+			}
+			current.fields = make(map[string]turnrecord.Field, len(current.versions))
+			for k, v := range current.versions {
+				current.fields[k] = turnrecord.Field{Format: v.Format}
+			}
+			if meta.Type == "message" || meta.Type == "thought" {
+				current.prefix = prefix{kind: meta.Type, messageID: messageID}
+			}
+			field = ""
+			return nil
+		}
+		v, ok := current.versions[name]
+		f := current.fields[name]
+		if id != current.turn || int(seq) != current.seq || !ok || generation != v.Generation || at != int64(len(f.Data)) ||
+			!v.validSegment(int(seq), name, at, body, digest) {
+			return fmt.Errorf("%w: item %d field %q at %d", turnrecord.ErrConflict, seq, name, at)
+		}
+		if name != field {
+			h = sha256.New()
+			field = name
+		}
+		h.Write(body)
+		if at == 0 && v.End > int64(len(body)) {
+			// Never let a damaged length allocate an unbounded buffer.
+			f.Data = make([]byte, 0, min(v.End, 8<<20))
+		}
+		f.Data = append(f.Data, body...)
+		current.fields[name] = f
+		if int64(len(f.Data)) == v.End {
+			if !bytes.Equal(v.Digest, h.Sum(nil)) {
+				return turnrecord.ErrConflict
+			}
+			if current.prefix.kind != "" {
+				sum := fieldHash{v.Format, hashState(h), v.End, v.Size}
+				if name == "content.data" {
+					current.prefix.media = sum
+				} else {
+					current.prefix.body = sum
+				}
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	return finish()
+}
+
+var ErrSourceExpired = errors.New("turn field version unavailable")
+
+// ReadSource reads a pinned byte range in one snapshot. The caller must
+// authorize access to the owning turn before every read.
+func (s *Store) ReadSource(ctx context.Context, source v1.Source, start, end int64) ([]byte, error) {
+	id, err := uuid.Parse(source.TurnID)
+	if err != nil || source.Item > math.MaxInt32 || !source.CanRead(source, start, end) {
+		return nil, ErrSourceExpired
+	}
+	rows, err := s.pool.Query(ctx, `
+        select i.sources -> $3::text, s.start_byte, s.body, s.digest
+        from turn_items i left join turn_segments s
+          on s.turn_id = i.turn_id and s.seq = i.seq and s.field = $3 and s.generation = $4
+         and s.start_byte > $5::bigint - $7::bigint and s.start_byte < $6::bigint
+         and s.start_byte + octet_length(s.body) > $5
+        where i.turn_id = $1 and i.seq = $2 order by s.start_byte`,
+		id, source.Item, source.Field, source.Generation, start, end, segmentBytes)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []byte
+	var v fieldVersion
+	for rows.Next() {
+		var manifest, body, digest pgtype.DriverBytes
+		var offset *int64
+		if err := rows.Scan(&manifest, &offset, &body, &digest); err != nil {
+			return nil, err
+		}
+		if v.Generation == 0 {
+			if manifest == nil {
+				return nil, ErrSourceExpired
+			}
+			if json.Unmarshal(manifest, &v) != nil {
+				return nil, turnrecord.ErrConflict
+			}
+			available := source
+			available.End, available.Generation = v.End, v.Generation
+			if !source.CanRead(available, start, end) {
+				return nil, ErrSourceExpired
+			}
+			out = make([]byte, 0, min(end-start, 8<<20))
+		}
+		if offset == nil {
+			continue
+		}
+		at := *offset
+		if !v.validSegment(source.Item, source.Field, at, body, digest) || max(start, at) != start+int64(len(out)) {
+			return nil, turnrecord.ErrConflict
+		}
+		out = append(out, body[max(0, start-at):min(int64(len(body)), end-at)]...)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if v.Generation == 0 {
+		return nil, ErrSourceExpired
+	}
+	if int64(len(out)) != end-start {
+		return nil, turnrecord.ErrConflict
+	}
+	if start == 0 && end == v.End {
+		sum := sha256.Sum256(out)
+		if !bytes.Equal(sum[:], v.Digest) {
+			return nil, turnrecord.ErrConflict
+		}
+	}
+	return out, nil
+}

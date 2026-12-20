@@ -128,6 +128,9 @@ func (r *turnRecorder) restore(ctx context.Context) error {
 		return err
 	}
 	turn, cp := snapshot.Turn, snapshot.Checkpoint
+	if turn.EndedAt != nil {
+		return store.ErrTurnEnded
+	}
 	if r.writer == uuid.Nil || cp.WriterID != r.writer || turn.State != store.TurnRunning || turn.Failure != nil ||
 		turn.ExecutionID != r.execution.ExecutionID || turn.SessionID != r.execution.Owner.SessionID || turn.Seq != int(r.execution.Owner.TurnSeq) {
 		return store.ErrChanged

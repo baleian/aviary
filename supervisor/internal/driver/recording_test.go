@@ -10,8 +10,10 @@ import (
 
 	"github.com/google/uuid"
 
+	v1 "aviary/api/v1"
 	"aviary/supervisor/internal/sandbox"
 	"aviary/supervisor/internal/store"
+	"aviary/supervisor/internal/store/storetest"
 	"aviary/supervisor/internal/turnrecord"
 )
 
@@ -40,9 +42,9 @@ func openRecording(t *testing.T, d *Driver, r *run, runner *sandbox.Runner, ttl 
 	return c
 }
 
-func checkpoint(t *testing.T, i *installation, r *run, through, output uint64) store.TurnRecord {
+func checkpoint(t *testing.T, i *installation, r *run, through, output uint64) storetest.Record {
 	t.Helper()
-	snapshot, err := i.store.ReadTurnCheckpoint(ctx, r.turn.ID)
+	snapshot, err := storetest.ReadRecord(ctx, i.store, r.turn.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -104,6 +106,33 @@ func TestRecordingBoundaries(t *testing.T) {
 		applyPacket(t, c, packet(10+j, "resources.update", "{}"))
 	}
 	checkpoint(t, i, r, 10+checkpointEvents, 10)
+}
+
+func TestRecordingSurfaceWait(t *testing.T) {
+	i, d, r, runner := recordingTurn(t)
+	c := openRecording(t, d, r, runner, time.Minute)
+	applyPacket(t, c, packet(1, "started", "{}"))
+	message := `{"text":"` + strings.Repeat("a", checkpointBytes) + `"}`
+	applyPacket(t, c, packet(2, "surface.update", `{"id":"form","message":`+message+`}`))
+	first := checkpoint(t, i, r, 2, 2)
+	want := "[" + message + "]"
+	ref := v1.Source{TurnID: r.turn.ID.String(), Item: 1, Field: "messages", Generation: first.Checkpoint.Revision(), End: int64(len(want))}
+	checkSource := func() {
+		t.Helper()
+		data, err := i.store.ReadSource(ctx, ref, 0, ref.End)
+		if err != nil || string(data) != want {
+			t.Fatalf("original surface generation %d: got %d bytes, %v", ref.Generation, len(data), err)
+		}
+	}
+	checkSource()
+	storetest.Exec(t, i.database, `alter table turn_segments add constraint no_rewrite check (field <> 'messages') not valid`)
+	applyPacket(t, c, packet(3, "surface.waiting", `{"id":"form","request":"1"}`))
+	saved := checkpoint(t, i, r, 3, 3)
+	if saved.Turn.WaitingSince == nil || len(saved.Items) != 1 || !strings.Contains(string(saved.Items[0].Item), `"asked":true`) ||
+		len(saved.Requests) != 1 || saved.Requests[0].Surface != "form" || saved.Requests[0].ID != "1" || !saved.Requests[0].Waiting() {
+		t.Fatal("missing surface wait after restore")
+	}
+	checkSource()
 }
 
 func TestRecordingSilence(t *testing.T) {

@@ -93,7 +93,7 @@ func (s *Store) ReadTurnInput(ctx context.Context, from TurnCheckpoint, executio
 		return TurnInput{}, ErrChanged
 	}
 	from.revision = row.RecordRevision
-	if checkpointOf(row, from.count, from.tail) != from {
+	if checkpointOf(row, from.count, from.prefix) != from {
 		return TurnInput{}, ErrChanged
 	}
 	rows, err := q.ListOpenTurnRequests(ctx, from.turnID)
@@ -225,7 +225,8 @@ func (s *Store) AnswerTurnRequest(ctx context.Context, turnID uuid.UUID, request
 	}
 	defer tx.Rollback(ctx)
 	q := s.queries.WithTx(tx)
-	if _, err := q.LockTurnForAnswer(ctx, turnID); errors.Is(err, pgx.ErrNoRows) {
+	revision, err := q.LockTurnForAnswer(ctx, turnID)
+	if errors.Is(err, pgx.ErrNoRows) {
 		return "", 0, ErrChanged
 	} else if err != nil {
 		return "", 0, err
@@ -242,11 +243,21 @@ func (s *Store) AnswerTurnRequest(ctx context.Context, turnID uuid.UUID, request
 		return "", 0, err
 	}
 	if answer.OptionID != "" {
-		item, err := answer.ApplyApproval(requestID, accepted.Request, accepted.Item)
+		var change turnrecord.Change
+		err := readItems(ctx, tx, []uuid.UUID{turnID}, accepted.ItemSeq, func(saved storedItem) error {
+			var err error
+			change, err = answer.ApplyApproval(requestID, accepted.Request, saved.change())
+			return err
+		})
 		if err != nil {
 			return "", 0, err
 		}
-		if err := q.UpdateApprovalItem(ctx, db.UpdateApprovalItemParams{TurnID: turnID, Seq: accepted.ItemSeq, Item: item}); err != nil {
+		params := db.UpsertTurnItemsParams{TurnID: turnID}
+		cp := TurnCheckpoint{revision: revision}
+		if err := cp.addItem(&params, change); err != nil {
+			return "", 0, err
+		}
+		if err := q.UpsertTurnItems(ctx, params); err != nil {
 			return "", 0, err
 		}
 	}

@@ -171,14 +171,14 @@ func TestTurnRequestDivergentApproval(t *testing.T) {
 	st.claim(id, writer)
 	st.request(id, writer, turnrecord.ApprovalRequested, `{"id":"1","options":[{"id":"once"}]}`)
 	storetest.Exec(t, st.database, `update turn_items set item='{"type":"approval","id":"1","options":[]}' where turn_id=$1`, id)
-	before := st.record(id)
-	if _, err := turnrecord.Restore(before.Items, before.Requests); !errors.Is(err, turnrecord.ErrConflict) {
+	before := st.turn(id)
+	if _, _, err := st.RestoreTurn(ctx, id); !errors.Is(err, turnrecord.ErrConflict) {
 		t.Fatalf("restored a different question: %v", err)
 	}
 	if _, _, err := st.AnswerTurnRequest(ctx, id, "1", choice("m")); !errors.Is(err, turnrecord.ErrConflict) {
 		t.Fatalf("accepted a different question: %v", err)
 	}
-	if after := st.record(id); !reflect.DeepEqual(before, after) {
+	if after := st.turn(id); !reflect.DeepEqual(before, after) || len(st.openRequests(id)) != 1 || !st.openRequests(id)[0].Waiting() {
 		t.Fatal("partially accepted a conflicting answer")
 	}
 }

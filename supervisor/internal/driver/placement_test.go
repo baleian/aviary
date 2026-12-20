@@ -205,7 +205,7 @@ func TestSleepingTurnReacquiresWorkerOnHandoff(t *testing.T) {
 	}
 	// A takeover may resend a command before its confirmation arrives.
 	// Check the executions and committed resolution across both Supervisors.
-	saved, err := i.store.ReadTurnCheckpoint(ctx, first.ID)
+	saved, err := storetest.ReadRecord(ctx, i.store, first.ID)
 	if err != nil || execution == uuid.Nil || saved.Turn.ExecutionID != execution || len(i.service.Given()) != 3 ||
 		len(saved.Requests) != 1 || !saved.Requests[0].Resolved || saved.Requests[0].AnswerMessageID == "" {
 		t.Fatalf("handoff from %s: execution %s, given %v, requests %+v, error %v", execution, saved.Turn.ExecutionID, i.service.Given(), saved.Requests, err)

@@ -52,8 +52,7 @@ with accepted as (
     update turns set record_revision = record_revision + 1
     from accepted where turns.id = accepted.turn_id
 )
-select a.item_seq, a.request, i.item from accepted a
-left join turn_items i on a.request is not null and i.turn_id = a.turn_id and i.seq = a.item_seq
+select item_seq, request from accepted
 `
 
 type AcceptTurnAnswerParams struct {
@@ -70,7 +69,6 @@ type AcceptTurnAnswerParams struct {
 type AcceptTurnAnswerRow struct {
 	ItemSeq int32
 	Request []byte
-	Item    []byte
 }
 
 func (q *Queries) AcceptTurnAnswer(ctx context.Context, arg AcceptTurnAnswerParams) (AcceptTurnAnswerRow, error) {
@@ -85,7 +83,7 @@ func (q *Queries) AcceptTurnAnswer(ctx context.Context, arg AcceptTurnAnswerPara
 		arg.RequestID,
 	)
 	var i AcceptTurnAnswerRow
-	err := row.Scan(&i.ItemSeq, &i.Request, &i.Item)
+	err := row.Scan(&i.ItemSeq, &i.Request)
 	return i, err
 }
 
@@ -584,11 +582,11 @@ with copies as (
     from unnest($1::uuid[]) with ordinality as source(id, n)
     join unnest($2::uuid[]) with ordinality as copied(id, n) on copied.n = source.n
 ), items as (
-    insert into turn_items (turn_id, seq, item)
-    select copy_id, seq, item from copies join turn_items on turn_id = original
+    insert into turn_items (turn_id, seq, item, message_id, sources)
+    select copy_id, seq, item, message_id, sources from copies join turn_items on turn_id = original
 )
-insert into turn_item_parts (turn_id, seq, start_at, body)
-select copy_id, seq, start_at, body from copies join turn_item_parts on turn_id = original
+insert into turn_segments (turn_id, seq, field, generation, start_byte, body, digest)
+select copy_id, seq, field, generation, start_byte, body, digest from copies join turn_segments on turn_id = original
 `
 
 type CopyTurnItemsParams struct {
@@ -2928,8 +2926,9 @@ with recursive selected as (
             select octet_length(t.failure_message) as octets
             union all select octet_length(t.failure_data::text) where $5::boolean
             union all select octet_length(m.message::text) from turn_messages m where m.turn_id = t.id and $6::boolean
-            union all select octet_length(i.item::text) from turn_items i where i.turn_id = t.id and $7::boolean
-            union all select octet_length(b.body::text) from turn_item_parts b where b.turn_id = t.id and $7::boolean
+            union all select octet_length(i.item::text)
+                + coalesce((select sum((f.value->>'size')::bigint) from jsonb_each(i.sources) f), 0)
+                from turn_items i where i.turn_id = t.id and $7::boolean
             -- Even a status-only task can carry an approval's full arguments.
             union all select octet_length(r.request_id)::bigint
                 + coalesce(octet_length(r.surface_id), 0) + coalesce(octet_length(r.request::text), 0)
@@ -4914,17 +4913,17 @@ func (q *Queries) LockSession(ctx context.Context, id uuid.UUID) (Session, error
 }
 
 const lockTurnForAnswer = `-- name: LockTurnForAnswer :one
-select id from turns
+select record_revision from turns
 where id = $1 and state = 'running' and ended_at is null and cancel_requested_at is null and failure_reason is null
 for update
 `
 
 // Serialize acceptance with checkpoints before reading the latest requests.
-func (q *Queries) LockTurnForAnswer(ctx context.Context, id uuid.UUID) (uuid.UUID, error) {
+func (q *Queries) LockTurnForAnswer(ctx context.Context, id uuid.UUID) (int64, error) {
 	row := q.db.QueryRow(ctx, lockTurnForAnswer, id)
-	var id_2 uuid.UUID
-	err := row.Scan(&id_2)
-	return id_2, err
+	var record_revision int64
+	err := row.Scan(&record_revision)
+	return record_revision, err
 }
 
 const lockWorkerPlaces = `-- name: LockWorkerPlaces :exec
@@ -5964,48 +5963,52 @@ func (q *Queries) SandboxOrigin(ctx context.Context, sessionID uuid.UUID) (Sandb
 
 const saveTurnCheckpoint = `-- name: SaveTurnCheckpoint :one
 with advanced as (
-    update turns set recorded_seq = $1::bigint, last_output_seq = $2::bigint,
-           record_digest = $3::bytea,
-           replay_through = case when $1::bigint >= replay_through then 0 else replay_through end,
+    update turns set recorded_seq = $12::bigint, last_output_seq = $13::bigint,
+           record_digest = $14::bytea,
+           replay_through = case when $12::bigint >= replay_through then 0 else replay_through end,
            control_deadline = case
                -- A new question can pause MaxTurn before an earlier answer settles.
-               when $4::timestamptz is not null and cancel_requested_at is null
-                    and failure_reason is null and (replay_through > $1::bigint or exists (
+               when $15::timestamptz is not null and cancel_requested_at is null
+                    and failure_reason is null and (replay_through > $12::bigint or exists (
                         select 1 from turn_requests r where r.turn_id = turns.id
                           and r.answered_at is not null and r.resolved_seq is null
-                    )) then coalesce(control_deadline, $4::timestamptz)
+                    )) then coalesce(control_deadline, $15::timestamptz)
                -- The request transition follows this update in the same transaction.
-               when (replay_through = $1::bigint or (replay_through = 0 and $5::text <> ''))
+               when (replay_through = $12::bigint or (replay_through = 0 and $16::text <> ''))
                     and failure_reason is null and control_deadline > clock_timestamp() and not exists (
                    select 1 from turn_requests r where r.turn_id = turns.id
                      and r.answered_at is not null and r.resolved_seq is null
-                     and r.request_id <> $5::text
+                     and r.request_id <> $16::text
                ) then null
                else control_deadline
            end,
            record_revision = record_revision + 1
-    where id = $6 and state = 'running' and ended_at is null
-      and writer_id = $7::uuid and record_revision = $8
-      and recorded_seq = $9::bigint and recorded_seq < $1::bigint
-      and (not replay_finished or $1::bigint < replay_through)
+    where id = $17 and state = 'running' and ended_at is null
+      and writer_id = $18::uuid and record_revision = $19
+      and recorded_seq = $20::bigint and recorded_seq < $12::bigint
+      and (not replay_finished or $12::bigint < replay_through)
       and (replay_through = 0 or (failure_reason is null and
            (control_deadline is null or control_deadline > clock_timestamp())))
-      and (last_output_seq = $2::bigint or recorded_seq < $2::bigint)
+      and (last_output_seq = $13::bigint or recorded_seq < $13::bigint)
     returning id, record_revision
-), extended as (
-    insert into turn_item_parts (turn_id, seq, start_at, body)
-    select id, $10::integer, $11::bigint, $12::json
-    from advanced where $10::integer > 0
-), saved as (
-    insert into turn_items (turn_id, seq, item, message_id)
-    select id, unnest($13::integer[]), unnest($14::json[]), unnest($15::text[])
-    from advanced
-    on conflict (turn_id, seq) do update set item = excluded.item, message_id = excluded.message_id
 )
-select record_revision from advanced
+select record_revision from advanced where aviary_save_items(id,
+    $1::integer[], $2::json[], $3::text[], $4::jsonb[], $5::integer[],
+    $6::integer[], $7::text[], $8::bigint[], $9::bigint[], $10::bytea[], $11::bytea[])
 `
 
 type SaveTurnCheckpointParams struct {
+	Seqs             []int32
+	Items            [][]byte
+	MessageIds       []string
+	Manifests        [][]byte
+	Patches          []int32
+	Owners           []int32
+	Names            []string
+	Generations      []int64
+	Offsets          []int64
+	Bodies           [][]byte
+	Digests          [][]byte
 	Through          int64
 	LastOutput       int64
 	Digest           []byte
@@ -6015,17 +6018,22 @@ type SaveTurnCheckpointParams struct {
 	Writer           uuid.UUID
 	Revision         int64
 	PreviousSeq      int64
-	PartSeq          int32
-	StartAt          int64
-	Body             []byte
-	Seqs             []int32
-	Items            [][]byte
-	MessageIds       []string
 }
 
 // The items can only be written through the row that advanced the cursor.
 func (q *Queries) SaveTurnCheckpoint(ctx context.Context, arg SaveTurnCheckpointParams) (int64, error) {
 	row := q.db.QueryRow(ctx, saveTurnCheckpoint,
+		arg.Seqs,
+		arg.Items,
+		arg.MessageIds,
+		arg.Manifests,
+		arg.Patches,
+		arg.Owners,
+		arg.Names,
+		arg.Generations,
+		arg.Offsets,
+		arg.Bodies,
+		arg.Digests,
 		arg.Through,
 		arg.LastOutput,
 		arg.Digest,
@@ -6035,12 +6043,6 @@ func (q *Queries) SaveTurnCheckpoint(ctx context.Context, arg SaveTurnCheckpoint
 		arg.Writer,
 		arg.Revision,
 		arg.PreviousSeq,
-		arg.PartSeq,
-		arg.StartAt,
-		arg.Body,
-		arg.Seqs,
-		arg.Items,
-		arg.MessageIds,
 	)
 	var record_revision int64
 	err := row.Scan(&record_revision)
@@ -6656,21 +6658,6 @@ func (q *Queries) UnfinishedTurnsOfSpace(ctx context.Context, spaceID uuid.UUID)
 	return items, nil
 }
 
-const updateApprovalItem = `-- name: UpdateApprovalItem :exec
-update turn_items set item = $1 where turn_id = $2 and seq = $3
-`
-
-type UpdateApprovalItemParams struct {
-	Item   []byte
-	TurnID uuid.UUID
-	Seq    int32
-}
-
-func (q *Queries) UpdateApprovalItem(ctx context.Context, arg UpdateApprovalItemParams) error {
-	_, err := q.db.Exec(ctx, updateApprovalItem, arg.Item, arg.TurnID, arg.Seq)
-	return err
-}
-
 const updateRequestWait = `-- name: UpdateRequestWait :one
 with pending as (
     select waiting_since as since,
@@ -6710,36 +6697,40 @@ func (q *Queries) UpdateRequestWait(ctx context.Context, arg UpdateRequestWaitPa
 }
 
 const upsertTurnItems = `-- name: UpsertTurnItems :exec
-with extended as (
-    insert into turn_item_parts (turn_id, seq, start_at, body)
-    select $1::uuid, $5::integer, $6::bigint, $7::json
-    where $5::integer > 0
-)
-insert into turn_items (turn_id, seq, item, message_id)
-select $1::uuid, unnest($2::integer[]), unnest($3::json[]), unnest($4::text[])
-on conflict (turn_id, seq) do update set item = excluded.item, message_id = excluded.message_id
+select aviary_save_items($1::uuid,
+    $2::integer[], $3::json[], $4::text[], $5::jsonb[], $6::integer[],
+    $7::integer[], $8::text[], $9::bigint[], $10::bigint[], $11::bytea[], $12::bytea[])
 `
 
 type UpsertTurnItemsParams struct {
-	TurnID     uuid.UUID
-	Seqs       []int32
-	Items      [][]byte
-	MessageIds []string
-	PartSeq    int32
-	StartAt    int64
-	Body       []byte
+	TurnID      uuid.UUID
+	Seqs        []int32
+	Items       [][]byte
+	MessageIds  []string
+	Manifests   [][]byte
+	Patches     []int32
+	Owners      []int32
+	Names       []string
+	Generations []int64
+	Offsets     []int64
+	Bodies      [][]byte
+	Digests     [][]byte
 }
 
-// The start or end update has already claimed this version in the same transaction.
 func (q *Queries) UpsertTurnItems(ctx context.Context, arg UpsertTurnItemsParams) error {
 	_, err := q.db.Exec(ctx, upsertTurnItems,
 		arg.TurnID,
 		arg.Seqs,
 		arg.Items,
 		arg.MessageIds,
-		arg.PartSeq,
-		arg.StartAt,
-		arg.Body,
+		arg.Manifests,
+		arg.Patches,
+		arg.Owners,
+		arg.Names,
+		arg.Generations,
+		arg.Offsets,
+		arg.Bodies,
+		arg.Digests,
 	)
 	return err
 }

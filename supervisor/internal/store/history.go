@@ -2,7 +2,6 @@ package store
 
 import (
 	"context"
-	_ "embed"
 	"encoding/json"
 	"errors"
 	"slices"
@@ -10,7 +9,8 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgtype"
+
+	v1 "aviary/api/v1"
 
 	"aviary/supervisor/internal/store/internal/db"
 	"aviary/supervisor/internal/turnrecord"
@@ -22,6 +22,7 @@ type History struct {
 	Names    map[Person]string
 	Messages map[uuid.UUID]json.RawMessage
 	Items    map[uuid.UUID][]json.RawMessage
+	Sources  map[uuid.UUID][]v1.Source
 	Active   map[uuid.UUID]*ActiveHistory
 	Total    int
 	More     bool
@@ -158,7 +159,8 @@ func (s *Store) history(ctx context.Context, session uuid.UUID, query HistoryQue
 		return History{}, err
 	}
 	if query.Items {
-		page.Items, err = itemsOf(ctx, tx, ids, page.Active)
+		page.Sources = make(map[uuid.UUID][]v1.Source)
+		page.Items, err = itemsOf(ctx, tx, ids, page.Active, page.Sources)
 		if err != nil {
 			return History{}, err
 		}
@@ -262,54 +264,16 @@ func (page *History) readTurns(ctx context.Context, q *db.Queries, ids []uuid.UU
 	return nil
 }
 
-//go:embed items.sql
-var listItems string
-
-// Consume ordered rows directly. Only the current item's parts have to
-// survive until the next position, even on a multi-turn page.
-func readItems(ctx context.Context, conn db.DBTX, ids []uuid.UUID, consume func(uuid.UUID, []turnrecord.Item) error) error {
-	if len(ids) == 0 {
-		return nil
-	}
-	rows, err := conn.Query(ctx, listItems, ids)
-	if err != nil {
-		return err
-	}
-	var current uuid.UUID
-	var turn pgtype.UUID
-	var seq int32
-	var messageID string
-	var start int64
-	var body []byte
-	var parts []turnrecord.Item
-	_, err = pgx.ForEachRow(rows, []any{&turn, &seq, &body, &messageID, &start}, func() error {
-		id := uuid.UUID(turn.Bytes)
-		if len(parts) > 0 && (id != current || int(seq) != parts[0].Seq) {
-			if err := consume(current, parts); err != nil {
-				return err
-			}
-			clear(parts)
-			parts = parts[:0]
-		}
-		current = id
-		parts = append(parts, turnrecord.Item{Seq: int(seq), Item: body, MessageID: messageID, StartAt: start})
-		return nil
-	})
-	if err != nil {
-		return err
-	}
-	if len(parts) > 0 {
-		return consume(current, parts)
-	}
-	return nil
-}
-
-func itemsOf(ctx context.Context, conn db.DBTX, ids []uuid.UUID, active map[uuid.UUID]*ActiveHistory) (map[uuid.UUID][]json.RawMessage, error) {
+func itemsOf(ctx context.Context, conn db.DBTX, ids []uuid.UUID, active map[uuid.UUID]*ActiveHistory, sources map[uuid.UUID][]v1.Source) (map[uuid.UUID][]json.RawMessage, error) {
 	items := make(map[uuid.UUID][]json.RawMessage, len(ids))
-	err := readItems(ctx, conn, ids, func(id uuid.UUID, parts []turnrecord.Item) error {
-		item, err := turnrecord.Join(parts)
+	err := readItems(ctx, conn, ids, 0, func(saved storedItem) error {
+		id := saved.turn
+		item, err := saved.item()
 		if err != nil {
 			return err
+		}
+		if v := saved.versions["text"]; sources != nil && saved.prefix.kind != "" && v.End > 0 {
+			sources[id] = append(sources[id], v1.Source{TurnID: id.String(), Item: saved.seq, Field: "text", Generation: v.Generation, End: v.End})
 		}
 		if current := active[id]; current != nil {
 			current.Items = append(current.Items, item)

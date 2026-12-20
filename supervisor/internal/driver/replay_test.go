@@ -602,24 +602,17 @@ func TestRecordReplayMissingLastPart(t *testing.T) {
 	checkpoint(t, i, r, 3, 3)
 	c.disconnect()
 
-	// Simulate damage outside the save transaction. The digest still
-	// matches the runner, so only the assembled item exposes this loss.
-	storetest.Exec(t, i.database, "delete from turn_item_parts where turn_id = $1", r.turn.ID)
-	c = openRecording(t, d, r, runner, time.Minute)
-	readRecording(t, c, r)
-	readRecording(t, c, r)
-	timer := time.NewTimer(time.Hour)
-	defer timer.Stop()
-	if err := c.wait(t.Context(), r.follower, timer, time.Now().Add(3*time.Second)); err != nil {
+	// Damage outside the save transaction must fail before accepting a replay.
+	storetest.Exec(t, i.database, "delete from turn_segments where turn_id=$1 and start_byte>0", r.turn.ID)
+	status, err := runner.Inspect(ctx, r.execution())
+	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := d.apply(ctx, c); !errors.Is(err, turnrecord.ErrConflict) {
-		t.Fatalf("verified truncated history: %v", err)
+	c = &connection{}
+	if err := c.openRecord(ctx, d, r, runner, status, time.Minute); !errors.Is(err, turnrecord.ErrConflict) || c.runner != nil {
+		t.Fatalf("opened truncated history: %v", err)
 	}
-	if _, err := c.accept(ctx, packet(4, "finished", `{"stop_reason":"end_turn"}`), time.Now()); !errors.Is(err, turnrecord.ErrConflict) {
-		t.Fatalf("finished after failed replay: %v", err)
-	}
-	if saved := checkpoint(t, i, r, 3, 3); saved.Turn.EndedAt != nil {
-		t.Fatal("a replay conflict committed an outcome")
+	if turn, err := i.store.Turn(ctx, r.turn.ID); err != nil || turn.EndedAt != nil || turn.LastOutputSeq != 3 {
+		t.Fatal("a replay conflict committed an outcome", err)
 	}
 }

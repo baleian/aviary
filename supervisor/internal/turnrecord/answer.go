@@ -119,7 +119,7 @@ func (r *Record) accept(id string, answer Answer, saved bool) error {
 	if q.Surface == "" {
 		shown := r.items[q.ItemSeq-1]
 		if answer.show(shown.fields) && !saved {
-			r.edited(shown)
+			r.edited(shown, "answer", "answered_by")
 		}
 	}
 	q.Answer, q.AnswerMessageID = answer, mid
@@ -141,23 +141,22 @@ func (a Answer) show(fields map[string]json.RawMessage) bool {
 	return a.Message != nil || a.By != nil
 }
 
-// ApplyApproval updates a stored approval without having to load the rest
-// of the turn. The question must still match its original public item.
-func (a Answer) ApplyApproval(id string, question, item json.RawMessage) (json.RawMessage, error) {
-	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(item, &fields); err != nil {
-		return nil, err
+// ApplyApproval verifies the original question and emits only the answer
+// fields. Runner confirmation later changes the header independently.
+func (a Answer) ApplyApproval(id string, question json.RawMessage, saved Change) (Change, error) {
+	it, err := decodeItem(saved.Seq, saved.MessageID, saved.Header, saved.Fields)
+	if err != nil {
+		return Change{}, err
 	}
-	if !sameValue(fields["type"], json.RawMessage(`"approval"`)) || a.OptionID == "" || a.Reply != nil {
-		return nil, errors.New("invalid approval")
+	if it.kind != itemApproval || a.OptionID == "" || a.Reply != nil {
+		return Change{}, ErrConflict
 	}
-	delete(fields, "type")
-	got, err := itemID(fields)
+	got, err := itemID(it.fields)
 	q := Request{ID: id, Question: question}
-	if err != nil || got != id || !q.matchesApproval(fields) {
-		return nil, fmt.Errorf("%w: approval item", ErrConflict)
+	if err != nil || got != id || !q.matchesApproval(it.fields) {
+		return Change{}, fmt.Errorf("%w: approval item", ErrConflict)
 	}
-	fields["type"] = json.RawMessage(`"approval"`)
-	a.show(fields)
-	return json.Marshal(fields)
+	a.show(it.fields)
+	it.changedFields = map[string]bool{"answer": true, "answered_by": true}
+	return it.change(0, 0, true)
 }

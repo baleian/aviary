@@ -20,7 +20,9 @@ import (
 	v1 "aviary/api/v1"
 	"aviary/supervisor/internal/gateway"
 	"aviary/supervisor/internal/sandbox"
+	"aviary/supervisor/internal/store"
 	"aviary/supervisor/internal/store/storetest"
+	"aviary/supervisor/internal/turnrecord"
 )
 
 // A queued message does not hide a request for an answer. Even if the
@@ -682,16 +684,32 @@ func TestLargeHistoryPages(t *testing.T) {
 	t.Parallel()
 	s := install(t).supervisor()
 	agent, session := s.agent(), uuid.New()
+	s.stop()
 	storetest.Exec(t, s.database, "insert into sessions (id, agent_id) values ($1, $2)", session, uuid.MustParse(agent))
-	storetest.Exec(t, s.database, `insert into turns (id, session_id, seq, state, ended_at, record_incomplete)
-		select gen_random_uuid(), $1, n, 'completed', now(), n = 2 from generate_series(1, 3) n`, session)
-	storetest.Exec(t, s.database, `insert into turn_items (turn_id, seq, item)
-		select id, 1, json_build_object('type', 'message', 'text', seq::text) from turns where session_id = $1`, session)
 	const large = 11 << 20
-	storetest.Exec(t, s.database, `insert into turn_items (turn_id, seq, item)
-		select id, 2, json_build_object('type', 'thought', 'text', repeat('x', $2))
-		from turns where session_id = $1 and seq = 2`, session, large)
+	for seq := 1; seq <= 3; seq++ {
+		id, writer := uuid.New(), uuid.New()
+		storetest.Exec(t, s.database, `insert into turns (id,session_id,seq,state,execution_id,writer_id)
+            values ($1,$2,$3,'running',gen_random_uuid(),$4)`, id, session, seq, writer)
+		saved, _, err := s.store.RestoreTurn(t.Context(), id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		fields := func(text string) map[string]turnrecord.Field {
+			return map[string]turnrecord.Field{"text": {Format: turnrecord.UTF8, Data: []byte(text)}}
+		}
+		final := store.TurnProgress{Through: 3, LastOutput: 2, Items: []turnrecord.Change{
+			{Seq: 1, Header: json.RawMessage(`{"type":"message"}`), Fields: fields(strconv.Itoa(seq))},
+		}}
+		if seq == 2 {
+			final.Items = append(final.Items, turnrecord.Change{Seq: 2, Header: json.RawMessage(`{"type":"thought"}`), Fields: fields(strings.Repeat("x", large))})
+		}
+		if _, err := s.store.FinishTurnRecord(t.Context(), writer, saved.Checkpoint, &final, store.Outcome{StopReason: "end_turn", Incomplete: seq == 2}); err != nil {
+			t.Fatal(err)
+		}
+	}
 
+	s = s.installation.supervisor()
 	remote := s.remote(agent, a2a.TransportProtocolHTTPJSON)
 	req := &a2a.ListTasksRequest{ContextID: session.String(), Status: a2a.TaskStateCompleted}
 	path := "/v1/sessions/" + session.String() + "/turns"

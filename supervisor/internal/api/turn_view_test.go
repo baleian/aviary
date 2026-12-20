@@ -80,13 +80,10 @@ func TestTurnReadCheckpointInFlight(t *testing.T) {
 }
 
 func messageProgress(last uint64, startAt int64, text string) store.TurnProgress {
-	body := json.RawMessage(`"` + text + `"`)
-	if startAt == 0 {
-		body = json.RawMessage(`{"type":"message","text":"` + text + `"}`)
-	}
-	return store.TurnProgress{Through: last + 1, LastOutput: last, Digest: [32]byte{byte(last)}, Items: []turnrecord.Item{
-		{Seq: 1, StartAt: startAt, Item: body},
-	}}
+	return store.TurnProgress{Through: last + 1, LastOutput: last, Digest: [32]byte{byte(last)}, Items: []turnrecord.Change{{
+		Seq: 1, Offset: startAt, Header: json.RawMessage(`{"type":"message"}`),
+		Fields: map[string]turnrecord.Field{"text": {Format: turnrecord.UTF8, Data: []byte(text)}},
+	}}}
 }
 
 func TestTurnReadBounded(t *testing.T) {
@@ -530,25 +527,6 @@ func TestSourceVersions(t *testing.T) {
 	if !prefix.CanRead(full, 0, prefix.End) || !full.CanRead(full, prefix.End, full.End) || !prefix.CanRead(full, 1, 2) ||
 		prefix.CanRead(full, 0, full.End) || full.CanRead(prefix, 0, 1) || full.CanRead(full, -1, 0) || full.CanRead(full, 2, 1) {
 		t.Fatal("invalid prefix or range")
-	}
-	// The same text can be stored in a single item or in continuations.
-	for _, pieces := range [][]string{{string(text)}, {"가", "\x00", "\n😀"}} {
-		var rows []turnrecord.Item
-		var offset int64
-		for _, part := range pieces {
-			encoded, _ := json.Marshal(part)
-			if offset == 0 {
-				encoded, _ = json.Marshal(map[string]string{"type": "message", "text": part})
-			}
-			rows = append(rows, turnrecord.Item{Seq: 1, StartAt: offset, Item: encoded})
-			offset += int64(len(part))
-		}
-		joined, err := turnrecord.Join(rows)
-		var body struct{ Text string }
-		if err != nil || json.Unmarshal(joined.Item, &body) != nil || int64(len(body.Text)) != full.End ||
-			body.Text[:prefix.End] != "가" || body.Text[prefix.End:full.End] != string(text[prefix.End:]) {
-			t.Fatal(err, body)
-		}
 	}
 	args := v1.Source{TurnID: "turn", Item: 2, Field: "arguments", Generation: 1, End: 4}
 	result := args

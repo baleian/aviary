@@ -227,7 +227,7 @@ func TestRecordedAnswer(t *testing.T) {
 	if err := send(msg); err != nil {
 		t.Fatal(err)
 	}
-	savedRecord, err := st.ReadTurnCheckpoint(ctx, turn.ID)
+	savedRecord, err := storetest.ReadRecord(ctx, st, turn.ID)
 	if err != nil || savedRecord.Checkpoint.Revision() != cp.Revision()+3 || savedRecord.Clock.Waiting != nil || len(savedRecord.Items) != 3 || savedRecord.Requests[0].AnswerMessageID != msg.ID {
 		t.Fatal(savedRecord, err)
 	}
