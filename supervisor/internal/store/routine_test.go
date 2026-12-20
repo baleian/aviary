@@ -133,8 +133,12 @@ func routine(t *testing.T, st supervisor, session uuid.UUID) {
 	must("TurnItems", err)
 	_, err = st.ItemsOf(ctx, []uuid.UUID{turn.ID, behind.ID})
 	must("ItemsOf", err)
-	_, err = st.MessagesOf(ctx, []uuid.UUID{turn.ID, behind.ID})
-	must("MessagesOf", err)
+	for _, states := range [][]string{nil, {store.TurnCompleted}, {store.Waiting}} {
+		_, err = st.History(ctx, session, store.HistoryQuery{
+			Before: math.MaxInt32, Limit: 2, Budget: 1024, Totals: true, States: states, Messages: true,
+		})
+		must("History", err)
+	}
 	_, err = st.Name(ctx, ada)
 	must("Name", err)
 	_, err = st.TurnHarness(ctx, turn.ID)

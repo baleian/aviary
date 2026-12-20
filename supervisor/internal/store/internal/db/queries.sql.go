@@ -2433,60 +2433,78 @@ func (q *Queries) HasUnfinishedTurn(ctx context.Context, sessionID uuid.UUID) (b
 
 const historyWindow = `-- name: HistoryWindow :one
 with recursive candidates as not materialized (
-    select t.id, t.seq, t.failure_message, t.failure_data
+    select t.seq, t.state, t.ended_at,
+           case when $4::text[] is null then true
+                when w.waiting is not null then 'waiting' = any($4::text[])
+                else t.state = any($4::text[]) end as matches
     from turns t
     cross join lateral (
         select case when t.state = 'running' and t.cancel_requested_at is null
                     and t.failure_reason is null then t.waiting_since end as waiting
     ) w
-    where t.session_id = $4
-      and ($2::text[] is null or
-           (case when w.waiting is not null then 'waiting' else t.state end) = any($2::text[]))
-      and ($3::timestamptz is null or
-           coalesce(t.ended_at, w.waiting, t.started_at, t.created_at) >= $3::timestamptz)
-), page(id, seq, n, used) as (
-    select null::uuid, $5::integer, 0, 0::bigint
+    where t.session_id = $3
+      and (t.ended_at >= coalesce($5::timestamptz, '-infinity'::timestamptz)
+           or (t.ended_at is null and ($5::timestamptz is null or
+               coalesce(w.waiting, t.started_at, t.created_at) >= $5::timestamptz)))
+), counted as not materialized (
+    select seq from candidates where $5::timestamptz is not null and matches
     union all
-    select t.id, t.seq, p.n + 1, p.used + size.bytes
-    from page p
-    cross join lateral (
-        select id, seq, failure_message, failure_data from candidates c where c.seq < p.seq
-        order by c.seq desc limit 1
-    ) t
+    select seq from candidates
+    where $5::timestamptz is null and $4::text[] is not null
+      and (ended_at is null or (ended_at is not null and state <> 'completed'))
+      and matches <> $2::boolean
+), tally as (
+    select count(*) as total, min(seq) as oldest from counted where $1::boolean
+), selected as (
+    select case when $2::boolean or $5::timestamptz is not null then array(
+               select seq from candidates where seq < $6::integer and matches
+                 and seq >= case when $2::boolean or not $1::boolean then 1 else tally.oldest end
+               order by seq desc limit (1 + $7::int)
+           ) else array(
+               select seq from counted where seq < $6::integer
+               order by seq desc limit (1 + $7::int)
+           ) end as seqs
+    from tally
+), page(id, n, used) as (
+    select null::uuid, 0, 0::bigint
+    union all
+    select t.id, p.n + 1, p.used + size.bytes
+    from page p cross join selected s
+    join turns t on t.session_id = $3 and t.seq = s.seqs[p.n + 1]
     cross join lateral (
         select coalesce(sum(octets), 0)::bigint as bytes from (
             select octet_length(t.failure_message) as octets
-            union all select octet_length(t.failure_data::text) where $6::boolean
-            union all select octet_length(m.message::text) from turn_messages m where m.turn_id = t.id and $7::boolean
-            union all select octet_length(i.item::text) from turn_items i where i.turn_id = t.id and $8::boolean
-            union all select octet_length(b.body::text) from turn_item_parts b where b.turn_id = t.id and $8::boolean
+            union all select octet_length(t.failure_data::text) where $8::boolean
+            union all select octet_length(m.message::text) from turn_messages m where m.turn_id = t.id and $9::boolean
+            union all select octet_length(i.item::text) from turn_items i where i.turn_id = t.id and $10::boolean
+            union all select octet_length(b.body::text) from turn_item_parts b where b.turn_id = t.id and $10::boolean
         ) records
     ) size
-    where p.n < $9::int and p.used < $10::bigint
-      and (p.n = 0 or p.used + size.bytes <= $10::bigint)
+    where p.n < $7::int and p.used < $11::bigint
+      and (p.n = 0 or p.used + size.bytes <= $11::bigint)
 )
-select array(select id from page where n > 0 order by seq desc)::uuid[] as ids,
+select array(select id from page where n > 0 order by n)::uuid[] as ids,
        (select max(used) from page)::bigint as bytes,
        case when not $1::boolean then 0
-            when $2::text[] is null and $3::timestamptz is null
-                 then coalesce((select max(latest.seq) from turns latest where latest.session_id = $4), 0)
-            else (select count(*) from candidates) end::bigint as total,
-       ($1::boolean and exists (
-           select 1 from candidates where seq < (select min(seq) from page)
-       ))::boolean as more
+            when $2::boolean then
+                (select coalesce(max(latest.seq), 0) from turns latest where latest.session_id = $3) - tally.total
+            else tally.total end::bigint as total,
+       ($1::boolean and (select max(n) from page) < cardinality(seqs))::boolean as more
+from selected cross join tally
 `
 
 type HistoryWindowParams struct {
-	Totals    bool
-	States    []string
-	Since     *time.Time
-	SessionID uuid.UUID
-	Before    int32
-	Details   bool
-	Messages  bool
-	Items     bool
-	Count     int32
-	Budget    int64
+	Totals               bool
+	IncludesAllCompleted bool
+	SessionID            uuid.UUID
+	States               []string
+	Since                *time.Time
+	Before               int32
+	Count                int32
+	Details              bool
+	Messages             bool
+	Items                bool
+	Budget               int64
 }
 
 type HistoryWindowRow struct {
@@ -2496,19 +2514,20 @@ type HistoryWindowRow struct {
 	More  bool
 }
 
-// Only the page walk inspects body sizes. Counting matches and looking for
-// another page need just the status, time and sequence of each turn.
+// Sequences run from 1 to max(seq). If all completed turns match, count
+// the exclusions instead. Only the bounded list of keys enters the body walk.
 func (q *Queries) HistoryWindow(ctx context.Context, arg HistoryWindowParams) (HistoryWindowRow, error) {
 	row := q.db.QueryRow(ctx, historyWindow,
 		arg.Totals,
+		arg.IncludesAllCompleted,
+		arg.SessionID,
 		arg.States,
 		arg.Since,
-		arg.SessionID,
 		arg.Before,
+		arg.Count,
 		arg.Details,
 		arg.Messages,
 		arg.Items,
-		arg.Count,
 		arg.Budget,
 	)
 	var i HistoryWindowRow
@@ -2963,59 +2982,81 @@ func (q *Queries) ListExpiredSnapshots(ctx context.Context, max int32) ([]ListEx
 }
 
 const listHistoryTurns = `-- name: ListHistoryTurns :many
-select id, session_id, seq, state, created_at, dispatched_at, started_at, cancel_requested_at, ended_at, waiting_since, waited, stop_reason, failure_reason, failure_message, total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens, sender_issuer, sender_subject, record_incomplete, forgotten_at, forgotten_after, cancelled_by_issuer, cancelled_by_subject, failure_data, recorded_seq, last_output_seq, writer_id, record_revision, execution_id, copied_after_grant, outcome_unknown, control_deadline, stop_control_seq, record_digest, replay_through, replay_finished from turns where id = any($1::uuid[]) order by seq desc
+select t.id, t.session_id, t.seq, t.state, t.created_at, t.dispatched_at, t.started_at, t.cancel_requested_at, t.ended_at, t.waiting_since, t.waited, t.stop_reason, t.failure_reason, t.failure_message, t.total_tokens, t.input_tokens, t.output_tokens, t.thought_tokens, t.cached_read_tokens, t.cached_write_tokens, t.sender_issuer, t.sender_subject, t.record_incomplete, t.forgotten_at, t.forgotten_after, t.cancelled_by_issuer, t.cancelled_by_subject, t.failure_data, t.recorded_seq, t.last_output_seq, t.writer_id, t.record_revision, t.execution_id, t.copied_after_grant, t.outcome_unknown, t.control_deadline, t.stop_control_seq, t.record_digest, t.replay_through, t.replay_finished, m.message, coalesce(sender.name, '')::text as sender_name,
+       coalesce(canceller.name, '')::text as canceller_name
+from turns t
+left join turn_messages m on $1::boolean and m.turn_id = t.id
+left join people sender on sender.issuer = t.sender_issuer and sender.subject = t.sender_subject
+left join people canceller on t.state = 'cancelled'
+    and canceller.issuer = t.cancelled_by_issuer and canceller.subject = t.cancelled_by_subject
+where t.id = any($2::uuid[]) order by t.seq desc
 `
 
-func (q *Queries) ListHistoryTurns(ctx context.Context, ids []uuid.UUID) ([]Turn, error) {
-	rows, err := q.db.Query(ctx, listHistoryTurns, ids)
+type ListHistoryTurnsParams struct {
+	Messages bool
+	Ids      []uuid.UUID
+}
+
+type ListHistoryTurnsRow struct {
+	Turn          Turn
+	Message       []byte
+	SenderName    string
+	CancellerName string
+}
+
+func (q *Queries) ListHistoryTurns(ctx context.Context, arg ListHistoryTurnsParams) ([]ListHistoryTurnsRow, error) {
+	rows, err := q.db.Query(ctx, listHistoryTurns, arg.Messages, arg.Ids)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []Turn
+	var items []ListHistoryTurnsRow
 	for rows.Next() {
-		var i Turn
+		var i ListHistoryTurnsRow
 		if err := rows.Scan(
-			&i.ID,
-			&i.SessionID,
-			&i.Seq,
-			&i.State,
-			&i.CreatedAt,
-			&i.DispatchedAt,
-			&i.StartedAt,
-			&i.CancelRequestedAt,
-			&i.EndedAt,
-			&i.WaitingSince,
-			&i.Waited,
-			&i.StopReason,
-			&i.FailureReason,
-			&i.FailureMessage,
-			&i.TotalTokens,
-			&i.InputTokens,
-			&i.OutputTokens,
-			&i.ThoughtTokens,
-			&i.CachedReadTokens,
-			&i.CachedWriteTokens,
-			&i.SenderIssuer,
-			&i.SenderSubject,
-			&i.RecordIncomplete,
-			&i.ForgottenAt,
-			&i.ForgottenAfter,
-			&i.CancelledByIssuer,
-			&i.CancelledBySubject,
-			&i.FailureData,
-			&i.RecordedSeq,
-			&i.LastOutputSeq,
-			&i.WriterID,
-			&i.RecordRevision,
-			&i.ExecutionID,
-			&i.CopiedAfterGrant,
-			&i.OutcomeUnknown,
-			&i.ControlDeadline,
-			&i.StopControlSeq,
-			&i.RecordDigest,
-			&i.ReplayThrough,
-			&i.ReplayFinished,
+			&i.Turn.ID,
+			&i.Turn.SessionID,
+			&i.Turn.Seq,
+			&i.Turn.State,
+			&i.Turn.CreatedAt,
+			&i.Turn.DispatchedAt,
+			&i.Turn.StartedAt,
+			&i.Turn.CancelRequestedAt,
+			&i.Turn.EndedAt,
+			&i.Turn.WaitingSince,
+			&i.Turn.Waited,
+			&i.Turn.StopReason,
+			&i.Turn.FailureReason,
+			&i.Turn.FailureMessage,
+			&i.Turn.TotalTokens,
+			&i.Turn.InputTokens,
+			&i.Turn.OutputTokens,
+			&i.Turn.ThoughtTokens,
+			&i.Turn.CachedReadTokens,
+			&i.Turn.CachedWriteTokens,
+			&i.Turn.SenderIssuer,
+			&i.Turn.SenderSubject,
+			&i.Turn.RecordIncomplete,
+			&i.Turn.ForgottenAt,
+			&i.Turn.ForgottenAfter,
+			&i.Turn.CancelledByIssuer,
+			&i.Turn.CancelledBySubject,
+			&i.Turn.FailureData,
+			&i.Turn.RecordedSeq,
+			&i.Turn.LastOutputSeq,
+			&i.Turn.WriterID,
+			&i.Turn.RecordRevision,
+			&i.Turn.ExecutionID,
+			&i.Turn.CopiedAfterGrant,
+			&i.Turn.OutcomeUnknown,
+			&i.Turn.ControlDeadline,
+			&i.Turn.StopControlSeq,
+			&i.Turn.RecordDigest,
+			&i.Turn.ReplayThrough,
+			&i.Turn.ReplayFinished,
+			&i.Message,
+			&i.SenderName,
+			&i.CancellerName,
 		); err != nil {
 			return nil, err
 		}
@@ -3951,11 +3992,17 @@ func (q *Queries) ListSpaces(ctx context.Context) ([]Space, error) {
 }
 
 const listTaskStatuses = `-- name: ListTaskStatuses :many
-select id, session_id, seq, state, created_at, started_at, ended_at, waiting_since,
-       cancel_requested_at, failure_reason, failure_message, control_deadline,
-       execution_id, copied_after_grant, outcome_unknown, record_incomplete, last_output_seq
-from turns where id = any($1::uuid[]) order by seq desc
+select t.id, t.session_id, t.seq, t.state, t.created_at, t.started_at, t.ended_at, t.waiting_since,
+       t.cancel_requested_at, t.failure_reason, t.failure_message, t.control_deadline,
+       t.execution_id, t.copied_after_grant, t.outcome_unknown, t.record_incomplete, t.last_output_seq, m.message
+from turns t left join turn_messages m on $1::boolean and m.turn_id = t.id
+where t.id = any($2::uuid[]) order by t.seq desc
 `
+
+type ListTaskStatusesParams struct {
+	Messages bool
+	Ids      []uuid.UUID
+}
 
 type ListTaskStatusesRow struct {
 	ID                uuid.UUID
@@ -3975,11 +4022,12 @@ type ListTaskStatusesRow struct {
 	OutcomeUnknown    bool
 	RecordIncomplete  bool
 	LastOutputSeq     int64
+	Message           []byte
 }
 
 // A standard task exposes the failure message, but never the harness data.
-func (q *Queries) ListTaskStatuses(ctx context.Context, ids []uuid.UUID) ([]ListTaskStatusesRow, error) {
-	rows, err := q.db.Query(ctx, listTaskStatuses, ids)
+func (q *Queries) ListTaskStatuses(ctx context.Context, arg ListTaskStatusesParams) ([]ListTaskStatusesRow, error) {
+	rows, err := q.db.Query(ctx, listTaskStatuses, arg.Messages, arg.Ids)
 	if err != nil {
 		return nil, err
 	}
@@ -4005,6 +4053,7 @@ func (q *Queries) ListTaskStatuses(ctx context.Context, ids []uuid.UUID) ([]List
 			&i.OutcomeUnknown,
 			&i.RecordIncomplete,
 			&i.LastOutputSeq,
+			&i.Message,
 		); err != nil {
 			return nil, err
 		}
@@ -4109,30 +4158,6 @@ func (q *Queries) ListTurns(ctx context.Context, arg ListTurnsParams) ([]Turn, e
 			&i.ReplayThrough,
 			&i.ReplayFinished,
 		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const listTurnsMessages = `-- name: ListTurnsMessages :many
-select turn_id, message from turn_messages where turn_id = any($1::uuid[])
-`
-
-func (q *Queries) ListTurnsMessages(ctx context.Context, turnIds []uuid.UUID) ([]TurnMessage, error) {
-	rows, err := q.db.Query(ctx, listTurnsMessages, turnIds)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []TurnMessage
-	for rows.Next() {
-		var i TurnMessage
-		if err := rows.Scan(&i.TurnID, &i.Message); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

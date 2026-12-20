@@ -307,9 +307,16 @@ func TestMessagesAndItemsOfTurns(t *testing.T) {
 	second := st.queue(session)
 	ids := []uuid.UUID{first.ID, second.ID}
 
-	messages, err := st.MessagesOf(ctx, ids)
-	if err != nil || len(messages) != 1 || !sameJSON(messages[first.ID], said) {
-		t.Errorf("MessagesOf = %s, %v, want the first turn's message only", messages, err)
+	for _, details := range []bool{false, true} {
+		q := store.HistoryQuery{Before: second.Seq + 1, Limit: 2, Budget: 1024, Messages: true, Details: details}
+		page, err := st.History(ctx, session, q)
+		if err != nil || len(page.Turns) != 2 || len(page.Messages) != 1 || !sameJSON(page.Messages[first.ID], said) {
+			t.Errorf("history with details %t = %s, %v, want the first turn's message only", details, page.Messages, err)
+		}
+		q.Messages = false
+		if page, err := st.History(ctx, session, q); err != nil || len(page.Turns) != 2 || len(page.Messages) != 0 {
+			t.Errorf("history with details %t = %s, %v, want no messages", details, page.Messages, err)
+		}
 	}
 	read, err := st.ItemsOf(ctx, ids)
 	if err != nil || len(read) != 1 || len(read[first.ID]) != 2 || !sameJSON(read[first.ID][0], items[0]) || !sameJSON(read[first.ID][1], items[1]) {
@@ -725,6 +732,57 @@ func TestListedTurns(t *testing.T) {
 	if err != nil || len(last) != 2 || last[session].ID != second.ID || last[other].State != store.TurnCancelled {
 		t.Errorf("LastTurns = %+v, %v, want the newest turn of each session that has one", last, err)
 	}
+}
+
+func TestHistoryFilteredTotals(t *testing.T) {
+	t.Parallel()
+	st := open(t)
+	session := st.session() // cancelled
+	cutoff := time.Now().UTC().Truncate(time.Second)
+	storetest.Exec(t, st.database, `
+		insert into turns (id, session_id, seq, state, ended_at)
+		select gen_random_uuid(), $1, n, case when n = 3 then 'expired' else 'completed' end,
+		       $2::timestamptz + case when n = 4 then interval '-1 second' else interval '0' end
+		from generate_series(2, 5) n`, session, cutoff)
+	queued := st.queue(session)
+
+	check := func(q store.HistoryQuery, total int, more bool, want ...int) {
+		t.Helper()
+		page, err := st.History(ctx, session, q)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []int
+		for _, turn := range page.Turns {
+			got = append(got, turn.Seq)
+		}
+		if !slices.Equal(got, want) || page.Total != total || page.More != more {
+			t.Fatalf("query %+v: got %v of %d, more %t, want %v of %d, more %t", q, got, page.Total, page.More, want, total, more)
+		}
+	}
+	q := store.HistoryQuery{Before: 100, Limit: 2, Budget: 1024, Totals: true, States: []string{store.TurnCompleted}}
+	check(q, 3, true, 5, 4)
+	q.Before = 4
+	check(q, 3, false, 2)
+	q.Before = 2
+	check(q, 3, false)
+	q.Before = 100
+	q.Since = &cutoff
+	check(q, 2, false, 5, 2)
+	q.Since = nil
+	q.States = []string{store.TurnCompleted, store.TurnExpired}
+	check(q, 4, true, 5, 4)
+	q.States = []string{store.TurnQueued, store.TurnExpired}
+	check(q, 2, false, 6, 3)
+
+	// The cursor stays put, but a turn above it changes state.
+	q.Before = queued.Seq
+	if _, _, err := st.CancelTurn(ctx, queued.ID, store.Person{}, ""); err != nil {
+		t.Fatal(err)
+	}
+	check(q, 1, false, 3)
+	q.States = []string{store.TurnCancelled}
+	check(q, 2, false, 1)
 }
 
 func TestUnfinishedTurns(t *testing.T) {

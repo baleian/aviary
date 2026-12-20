@@ -513,6 +513,41 @@ func TestListingTasksByStatusAcrossPages(t *testing.T) {
 	}
 }
 
+func TestListingTasksActivityNames(t *testing.T) {
+	t.Parallel()
+	s := install(t).supervisor()
+	agent := s.agent()
+	remote := s.remote(agent, a2a.TransportProtocolHTTPJSON, activity)
+	session := uuid.New()
+	storetest.Exec(t, s.database, "insert into sessions (id, agent_id) values ($1, $2)", session, uuid.MustParse(agent))
+	storetest.Exec(t, s.database, `insert into people (issuer, subject, name) values ('a','1','Ann'), ('b','1','Ben')`)
+	storetest.Exec(t, s.database, `
+		insert into turns (id, session_id, seq, state, ended_at, sender_issuer, sender_subject, cancelled_by_issuer, cancelled_by_subject)
+		values (gen_random_uuid(), $1, 1, 'cancelled', now(), 'a', '1', 'b', '1'),
+		       (gen_random_uuid(), $1, 2, 'cancelled', now(), 'b', '1', 'a', '1'),
+		       (gen_random_uuid(), $1, 3, 'completed', now(), 'c', '1', null, null)`, session)
+	request := &a2a.ListTasksRequest{ContextID: session.String(), HistoryLength: new(int)}
+	check := func(name string) {
+		t.Helper()
+		page, err := remote.ListTasks(t.Context(), request)
+		if err != nil || len(page.Tasks) != 3 {
+			t.Fatal(page, err)
+		}
+		for i, want := range []struct{ sender, canceller string }{{"", ""}, {"Ben", name}, {name, "Ben"}} {
+			record, _ := page.Tasks[i].Metadata[activity].(map[string]any)
+			sender, _ := record["sender"].(map[string]any)
+			by, _ := record["cancelled_by"].(map[string]any)
+			if sender["subject"] != "1" || i == 0 && (sender["name"] != nil || by != nil) ||
+				i > 0 && (sender["name"] != want.sender || by["name"] != want.canceller) {
+				t.Fatalf("task %d: sender %v, canceller %v, want %+v", i, sender, by, want)
+			}
+		}
+	}
+	check("Ann")
+	storetest.Exec(t, s.database, "update people set name = 'Anne' where issuer = 'a' and subject = '1'")
+	check("Anne")
+}
+
 func TestListingTasksFailureDetails(t *testing.T) {
 	t.Parallel()
 	s := install(t).supervisor()

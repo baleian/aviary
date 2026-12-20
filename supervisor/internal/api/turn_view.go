@@ -230,10 +230,6 @@ func (h a2aHandler) taskView(ctx context.Context, v *turnView, artifacts bool, h
 	if err != nil {
 		return nil, err
 	}
-	return h.projectTask(ctx, v, message, artifacts, history)
-}
-
-func (h a2aHandler) projectTask(ctx context.Context, v *turnView, message json.RawMessage, artifacts bool, history *int) (*a2a.Task, error) {
 	names, err := h.namesOf(ctx, v.turn)
 	if err != nil {
 		return nil, err

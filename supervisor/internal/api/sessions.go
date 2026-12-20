@@ -539,7 +539,7 @@ func (a *api) listTurns(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	turns := page.Turns
-	names := map[store.Person]string{}
+	names := page.Names
 	shown := make([]v1.Turn, len(turns))
 	for i, turn := range turns {
 		shown[i] = page.view(turn).shown()

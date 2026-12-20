@@ -400,24 +400,6 @@ func (s *Store) TurnItems(ctx context.Context, id uuid.UUID) ([]json.RawMessage,
 	return items[id], err
 }
 
-// MessagesOf returns the messages that began the turns, as their senders
-// sent them, by turn. A turn whose message is not kept has none.
-func (s *Store) MessagesOf(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID]json.RawMessage, error) {
-	return messagesOf(ctx, s.queries, ids)
-}
-
-func messagesOf(ctx context.Context, q *db.Queries, ids []uuid.UUID) (map[uuid.UUID]json.RawMessage, error) {
-	rows, err := q.ListTurnsMessages(ctx, ids)
-	if err != nil {
-		return nil, err
-	}
-	messages := make(map[uuid.UUID]json.RawMessage, len(rows))
-	for _, row := range rows {
-		messages[row.TurnID] = row.Message
-	}
-	return messages, nil
-}
-
 // ItemsOf returns the saved items grouped by turn.
 func (s *Store) ItemsOf(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID][]json.RawMessage, error) {
 	return itemsOf(ctx, s.pool, ids, nil)

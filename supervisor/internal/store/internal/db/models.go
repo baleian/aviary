@@ -159,11 +159,6 @@ type Turn struct {
 	ReplayFinished     bool
 }
 
-type TurnMessage struct {
-	TurnID  uuid.UUID
-	Message []byte
-}
-
 type TurnRequest struct {
 	TurnID          uuid.UUID
 	RequestID       string

@@ -499,7 +499,8 @@ func (h a2aHandler) taskPage(ctx context.Context, session uuid.UUID, query store
 		if err != nil {
 			return nil, err
 		}
-		task, err := h.projectTask(ctx, page.view(turn), message, artifacts, history)
+		names := named{sender: page.Names[turn.Sender], canceller: page.Names[turn.CancelledBy]}
+		task, err := taskOf(ctx, page.view(turn), names, message, artifacts, history)
 		if err != nil {
 			return nil, err
 		}

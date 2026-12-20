@@ -5,6 +5,7 @@ import (
 	_ "embed"
 	"encoding/json"
 	"errors"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -18,6 +19,7 @@ import (
 // A History page and its active turn come from the same database snapshot.
 type History struct {
 	Turns    []Turn
+	Names    map[Person]string
 	Messages map[uuid.UUID]json.RawMessage
 	Items    map[uuid.UUID][]json.RawMessage
 	Active   *ActiveHistory
@@ -70,7 +72,8 @@ func (s *Store) History(ctx context.Context, session uuid.UUID, query HistoryQue
 	window, err := q.HistoryWindow(ctx, db.HistoryWindowParams{
 		SessionID: session, Before: int32(query.Before), Count: int32(query.Limit), Budget: int64(query.Budget),
 		States: query.States, Since: query.Since, Totals: query.Totals,
-		Messages: query.Messages, Items: query.Items, Details: query.Details,
+		IncludesAllCompleted: query.Since == nil && (query.States == nil || slices.Contains(query.States, TurnCompleted)),
+		Messages:             query.Messages, Items: query.Items, Details: query.Details,
 	})
 	if err != nil {
 		return History{}, err
@@ -83,15 +86,8 @@ func (s *Store) History(ctx context.Context, session uuid.UUID, query HistoryQue
 	if len(ids) == 0 {
 		return page, tx.Commit(ctx)
 	}
-	page.Turns, err = historyTurns(ctx, q, ids, query.Details)
-	if err != nil {
+	if err := page.readTurns(ctx, q, ids, query); err != nil {
 		return History{}, err
-	}
-	if query.Messages {
-		page.Messages, err = messagesOf(ctx, q, ids)
-		if err != nil {
-			return History{}, err
-		}
 	}
 	// Only one turn of a session can have a live output suffix.
 	for _, turn := range page.Turns {
@@ -125,24 +121,41 @@ func (s *Store) History(ctx context.Context, session uuid.UUID, query HistoryQue
 	return page, tx.Commit(ctx)
 }
 
-func historyTurns(ctx context.Context, q *db.Queries, ids []uuid.UUID, details bool) ([]Turn, error) {
-	turns := make([]Turn, 0, len(ids))
-	if details {
-		rows, err := q.ListHistoryTurns(ctx, ids)
-		if err != nil {
-			return nil, err
-		}
-		for _, row := range rows {
-			turns = append(turns, turnFrom(row))
-		}
-		return turns, nil
+func (page *History) readTurns(ctx context.Context, q *db.Queries, ids []uuid.UUID, query HistoryQuery) error {
+	page.Turns = make([]Turn, 0, len(ids))
+	if query.Messages {
+		page.Messages = make(map[uuid.UUID]json.RawMessage, len(ids))
 	}
-	rows, err := q.ListTaskStatuses(ctx, ids)
+	if query.Details {
+		rows, err := q.ListHistoryTurns(ctx, db.ListHistoryTurnsParams{Ids: ids, Messages: query.Messages})
+		if err != nil {
+			return err
+		}
+		page.Names = make(map[Person]string)
+		for _, row := range rows {
+			turn := turnFrom(row.Turn)
+			page.Turns = append(page.Turns, turn)
+			if row.Message != nil {
+				page.Messages[turn.ID] = row.Message
+			}
+			if !turn.Sender.IsZero() {
+				page.Names[turn.Sender] = row.SenderName
+			}
+			if turn.State == TurnCancelled && !turn.CancelledBy.IsZero() {
+				page.Names[turn.CancelledBy] = row.CancellerName
+			}
+		}
+		return nil
+	}
+	rows, err := q.ListTaskStatuses(ctx, db.ListTaskStatusesParams{Ids: ids, Messages: query.Messages})
 	if err != nil {
-		return nil, err
+		return err
 	}
 	for _, r := range rows {
-		turns = append(turns, turnFrom(db.Turn{
+		if r.Message != nil {
+			page.Messages[r.ID] = r.Message
+		}
+		page.Turns = append(page.Turns, turnFrom(db.Turn{
 			ID: r.ID, SessionID: r.SessionID, Seq: r.Seq, State: r.State, CreatedAt: r.CreatedAt,
 			StartedAt: r.StartedAt, EndedAt: r.EndedAt, WaitingSince: r.WaitingSince,
 			CancelRequestedAt: r.CancelRequestedAt, FailureReason: r.FailureReason, FailureMessage: r.FailureMessage,
@@ -150,7 +163,7 @@ func historyTurns(ctx context.Context, q *db.Queries, ids []uuid.UUID, details b
 			OutcomeUnknown: r.OutcomeUnknown, RecordIncomplete: r.RecordIncomplete, LastOutputSeq: r.LastOutputSeq,
 		}))
 	}
-	return turns, nil
+	return nil
 }
 
 //go:embed items.sql
