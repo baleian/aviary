@@ -15,7 +15,6 @@ import (
 	"time"
 
 	"github.com/a2aproject/a2a-go/v2/a2a"
-	"github.com/a2aproject/a2a-go/v2/a2aclient"
 	"github.com/a2aproject/a2a-go/v2/a2aext/structuredinput"
 	"github.com/a2aproject/a2a-go/v2/a2asrv"
 	"github.com/google/jsonschema-go/jsonschema"
@@ -140,8 +139,7 @@ func talking(t *testing.T, input string) (*Conversation, *script, *lockedBuffer,
 	agent := &script{cancelled: make(chan struct{})}
 	server := httptest.NewServer(a2asrv.NewRESTHandler(a2asrv.NewHandler(agent)))
 	t.Cleanup(server.Close)
-	served := []*a2a.AgentInterface{a2a.NewAgentInterface(server.URL, a2a.TransportProtocolHTTPJSON)}
-	remote, err := a2aclient.NewFromEndpoints(context.Background(), served, a2aclient.WithRESTTransport(server.Client()))
+	remote, err := NewAgent(t.Context(), server.URL, server.Client().Transport)
 	if err != nil {
 		t.Fatal(err)
 	}

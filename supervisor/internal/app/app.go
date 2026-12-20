@@ -20,6 +20,7 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"runtime/debug"
 	"slices"
 	"strconv"
 	"strings"
@@ -146,6 +147,22 @@ func Main() {
 	}
 }
 
+// A single large A2A response can leave hundreds of MiB of temporary
+// buffers behind. On cgroup v2 leave headroom for the next allocation
+// and for memory outside the Go heap. An explicit Go setting wins.
+func containerMemory() {
+	if _, set := os.LookupEnv("GOMEMLIMIT"); set {
+		return
+	}
+	data, err := os.ReadFile("/sys/fs/cgroup/memory.max")
+	if err != nil {
+		return
+	}
+	if limit, err := strconv.ParseInt(strings.TrimSpace(string(data)), 10, 64); err == nil && limit > 0 {
+		debug.SetMemoryLimit(limit - limit/3)
+	}
+}
+
 // Run serves until ctx is done. With the arguments "migrate [<version>]", it
 // instead migrates the database schema up to the latest version, or to the
 // given version, up or down. Serving does not migrate: an installation runs
@@ -159,6 +176,7 @@ func Run(ctx context.Context, args []string) error {
 	}
 	switch {
 	case len(args) == 0:
+		containerMemory()
 		return runServer(ctx, handover, func(ctx context.Context, stop context.CancelCauseFunc) error {
 			return serve(ctx, stop, database)
 		})

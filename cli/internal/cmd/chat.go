@@ -2,12 +2,9 @@ package cmd
 
 import (
 	"context"
-	"net/http"
 	"os"
 	"os/signal"
 
-	"github.com/a2aproject/a2a-go/v2/a2a"
-	"github.com/a2aproject/a2a-go/v2/a2aclient"
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
 
@@ -15,24 +12,8 @@ import (
 	"aviary/cli/internal/client"
 )
 
-// extending sends requests that ask for A2A extensions.
-type extending struct {
-	extensions string
-	next       http.RoundTripper
-}
-
-func (e extending) RoundTrip(request *http.Request) (*http.Response, error) {
-	request = request.Clone(request.Context())
-	request.Header.Set("A2A-Extensions", e.extensions)
-	return e.next.RoundTrip(request)
-}
-
-// remote returns an A2A client of the agent with the ID, which asks for the
-// activity extension.
-func (o *options) remote(ctx context.Context, api *client.Client, agent string) (*a2aclient.Client, error) {
-	transport := extending{extensions: chat.Activity, next: o.transport()}
-	served := []*a2a.AgentInterface{a2a.NewAgentInterface(api.Address()+"/a2a/agents/"+agent, a2a.TransportProtocolHTTPJSON)}
-	return a2aclient.NewFromEndpoints(ctx, served, a2aclient.WithRESTTransport(&http.Client{Transport: transport}))
+func (o *options) remote(ctx context.Context, api *client.Client, agent string) (*chat.Agent, error) {
+	return chat.NewAgent(ctx, api.Address()+"/a2a/agents/"+agent, o.transport())
 }
 
 func chatCommand(o *options) *cobra.Command {

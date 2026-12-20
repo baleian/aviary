@@ -1,8 +1,10 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"net/http"
+	"sync"
 	"time"
 
 	"github.com/a2aproject/a2a-go/v2/a2a"
@@ -13,8 +15,7 @@ const (
 	largeTaskTimeout = 30 * time.Second
 )
 
-// Only a turn that exceeds a whole history page needs a slot. ListTasks
-// and GetTask share it across both bindings of this Supervisor.
+// Large task snapshots share one slot across operations and bindings.
 type taskResponses struct {
 	active, waiting chan struct{}
 	closing         <-chan struct{}
@@ -27,35 +28,72 @@ func newTaskResponses(closing <-chan struct{}) *taskResponses {
 type taskResponseKey struct{}
 
 type taskResponse struct {
+	http.ResponseWriter
 	queue  *taskResponses
-	writer http.ResponseWriter
-	finish func()
+	cancel context.CancelFunc
+	// The SDK produces SSE events on a separate goroutine. Join the
+	// initial read and encode before releasing its slot, even on disconnect.
+	initial           sync.Mutex
+	closed, streaming bool
+	data              bool
+	finish            func()
 }
 
-// The SDK encodes and writes the result after the task method returns.
-// Cancellation stops work, but only returning from ServeHTTP frees the slot.
 func (q *taskResponses) wrap(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		response := &taskResponse{queue: q, writer: w}
-		defer func() {
-			if response.finish != nil {
-				response.finish()
-			}
-		}()
-		ctx := context.WithValue(r.Context(), taskResponseKey{}, response)
-		next.ServeHTTP(w, r.WithContext(ctx))
+		parent, cancel := context.WithCancel(r.Context())
+		defer cancel()
+		response := &taskResponse{queue: q, ResponseWriter: w, cancel: cancel}
+		defer response.release(true)
+		ctx := context.WithValue(parent, taskResponseKey{}, response)
+		next.ServeHTTP(response, r.WithContext(ctx))
 	})
 }
 
-func (q *taskResponses) acquire(ctx context.Context) error {
-	busy := func() error {
-		return coded(a2a.ErrServerError, "a large task is being served, retry later", "task_response_busy")
+func (r *taskResponse) Write(b []byte) (int, error) {
+	if bytes.HasPrefix(b, []byte("data:")) {
+		r.data = true
 	}
+	n, err := r.ResponseWriter.Write(b)
+	if err != nil {
+		r.cancel()
+	}
+	return n, err
+}
+
+// The SDK flushes each SSE event and each keepalive separately. A
+// keepalive can precede the initial task while it waits for a slot.
+func (r *taskResponse) Flush() {
+	if err := http.NewResponseController(r.ResponseWriter).Flush(); err != nil {
+		r.cancel()
+	}
+	if r.data {
+		r.release(false)
+		r.data = false
+	}
+}
+
+func (r *taskResponse) release(closed bool) {
+	r.initial.Lock()
+	defer r.initial.Unlock()
+	r.closed = closed
+	if r.finish != nil {
+		r.finish()
+		r.finish = nil
+		if !closed {
+			_ = http.NewResponseController(r.ResponseWriter).SetWriteDeadline(time.Time{})
+		}
+	}
+}
+
+var errTaskBusy = coded(a2a.ErrServerError, "a large task is being served, retry later", "task_response_busy")
+
+func (q *taskResponses) acquire(ctx context.Context) error {
 	select {
 	case q.waiting <- struct{}{}:
 		defer func() { <-q.waiting }()
 	default:
-		return busy()
+		return errTaskBusy
 	}
 	timer := time.NewTimer(taskQueueWait)
 	defer timer.Stop()
@@ -65,7 +103,7 @@ func (q *taskResponses) acquire(ctx context.Context) error {
 	case <-q.closing:
 		return context.Canceled
 	case <-timer.C:
-		return busy()
+		return errTaskBusy
 	case q.active <- struct{}{}:
 	}
 	// A cancellation or timeout can race the handoff.
@@ -78,7 +116,7 @@ func (q *taskResponses) acquire(ctx context.Context) error {
 		return context.Canceled
 	case <-timer.C:
 		<-q.active
-		return busy()
+		return errTaskBusy
 	default:
 		return nil
 	}
@@ -89,7 +127,7 @@ func (r *taskResponse) start(ctx context.Context) (context.Context, error) {
 	if err := q.acquire(ctx); err != nil {
 		return nil, err
 	}
-	controller := http.NewResponseController(r.writer)
+	controller := http.NewResponseController(r.ResponseWriter)
 	deadline := time.Now().Add(largeTaskTimeout)
 	if err := controller.SetWriteDeadline(deadline); err != nil {
 		<-q.active

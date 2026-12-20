@@ -20,23 +20,6 @@ import (
 // the agent said in a turn.
 const responseArtifact = "response"
 
-// task returns the turn's task, with its artifact if artifacts, and with no
-// more than history of the latest messages of its history, or with all of
-// them if history is nil.
-func (h a2aHandler) task(ctx context.Context, turn store.Turn, artifacts bool, history *int) (*a2a.Task, error) {
-	view := &turnView{turn: turn}
-	var err error
-	if turn.EndedAt == nil {
-		view, err = h.readTurn(ctx, turn.ID)
-	} else if artifacts || history == nil || *history > 0 {
-		view.items, err = h.store.TurnItems(ctx, turn.ID)
-	}
-	if err != nil {
-		return nil, err
-	}
-	return h.taskView(ctx, view, artifacts, history)
-}
-
 // named are the names of the people whom the record of a turn names: its
 // sender, and who cancelled it.
 type named struct {
@@ -60,19 +43,6 @@ func (h a2aHandler) namesOf(ctx context.Context, turn store.Turn) (named, error)
 		names.canceller, err = h.store.Name(ctx, turn.CancelledBy)
 	}
 	return names, err
-}
-
-// messageOf returns the message that began the turn, as the client sent it,
-// unless no history is asked for.
-func (h a2aHandler) messageOf(ctx context.Context, turn store.Turn, history *int) (json.RawMessage, error) {
-	if history != nil && *history <= 0 {
-		return nil, nil
-	}
-	message, err := h.store.TurnMessage(ctx, turn.ID)
-	if err != nil {
-		return nil, err
-	}
-	return addressedFiles(ctx, message)
 }
 
 // historyLength returns the historyLength of the request's configuration, if

@@ -8,7 +8,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/a2aproject/a2a-go/v2/a2a"
 	"github.com/google/uuid"
 
 	v1 "aviary/api/v1"
@@ -43,16 +42,6 @@ func savedView(turn store.Turn, items []turnrecord.Item, requests []turnrecord.R
 	return view, nil
 }
 
-func (a *api) readTurn(ctx context.Context, id uuid.UUID) (*turnView, error) {
-	return a.readView(ctx, func() (*turnView, error) {
-		saved, err := a.store.ReadTurnCheckpoint(ctx, id)
-		if err != nil {
-			return nil, err
-		}
-		return savedView(saved.Turn, saved.Items, saved.Requests)
-	})
-}
-
 type historyPage struct {
 	store.History
 	active *turnView
@@ -62,7 +51,7 @@ func (page historyPage) view(turn store.Turn) *turnView {
 	if page.active != nil && page.active.turn.ID == turn.ID {
 		return page.active
 	}
-	return &turnView{turn: turn, items: page.Items[turn.ID]}
+	return &turnView{turn: turn, items: page.Items[turn.ID], output: turn.LastOutputSeq}
 }
 
 // A refresh must repeat page selection too. An answer or a terminal event
@@ -231,16 +220,4 @@ func (v *turnView) shown() v1.Turn {
 		shown.Surfaces, shown.SurfaceRequests = surfaceWaits(waitingIn(v.record))
 	}
 	return shown
-}
-
-func (h a2aHandler) taskView(ctx context.Context, v *turnView, artifacts bool, history *int) (*a2a.Task, error) {
-	message, err := h.messageOf(ctx, v.turn, history)
-	if err != nil {
-		return nil, err
-	}
-	names, err := h.namesOf(ctx, v.turn)
-	if err != nil {
-		return nil, err
-	}
-	return taskOf(ctx, v, names, message, artifacts, history)
 }

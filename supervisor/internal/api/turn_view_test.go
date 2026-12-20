@@ -128,15 +128,11 @@ func checkTurnRead(t *testing.T, backend events.Log) {
 	log.tail = func() { add(11, 13, "E") }
 	check := func(want string, position uint64) {
 		t.Helper()
-		view, err := h.readTurn(ctx, turn.ID)
+		task, view, err := h.snapshot(ctx, turn, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
 		shown := view.shown()
-		task, err := h.taskView(ctx, view, true, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
 		if view.output != position || shown.Incomplete || len(shown.Items) != 1 || len(task.Artifacts) != 1 || task.Artifacts[0].Parts[0].Text() != want {
 			t.Fatalf("got %#v, %#v at %d, want %q", shown, task, view.output, want)
 		}
@@ -188,7 +184,7 @@ func TestTurnReadSubscription(t *testing.T) {
 			var got string
 			var last a2a.TaskState
 			var lost error
-			h.stream(ctx, turn, nil, func(event a2a.Event, err error) bool {
+			h.stream(ctx, turn, nil, nil, func(event a2a.Event, err error) bool {
 				if err != nil {
 					lost = err
 					return false
@@ -225,11 +221,7 @@ func TestTurnReadSubscription(t *testing.T) {
 			} else if lost != nil || last != a2a.TaskStateCompleted || got != "AB" {
 				t.Fatal(got, last, lost)
 			}
-			view, err := h.readTurn(ctx, turn.ID)
-			if err != nil {
-				t.Fatal(err)
-			}
-			task, err := h.taskView(ctx, view, true, nil)
+			task, _, err := h.snapshot(ctx, turn, nil)
 			if err != nil || task.Status.State != a2a.TaskStateCompleted || task.Artifacts[0].Parts[0].Text() != "AB" {
 				t.Fatal(task, err)
 			}
@@ -258,15 +250,11 @@ func TestTurnReadStop(t *testing.T) {
 	}
 	check := func(execution string, state a2a.TaskState) {
 		t.Helper()
-		view, err := h.readTurn(ctx, turn.ID)
+		task, view, err := h.snapshot(ctx, turn, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
 		shown := view.shown()
-		task, err := h.taskView(ctx, view, true, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
 		waiting := state == a2a.TaskStateInputRequired
 		if shown.Execution != execution || shown.Waiting != waiting || task.Status.State != state {
 			t.Fatal(shown, task.Status)
@@ -415,11 +403,7 @@ func TestListTasksFinishDuringRead(t *testing.T) {
 func TestTurnReadAnswerWhileStreaming(t *testing.T) {
 	ctx, st, turn, cp := newRecordedTurn(t)
 	h := answerHandler(st, memory.New())
-	view, err := h.readTurn(ctx, turn.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	task, err := h.taskView(ctx, view, true, nil)
+	task, view, err := h.snapshot(ctx, turn, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -485,11 +469,7 @@ func TestTurnReadAnswerWhileStreaming(t *testing.T) {
 func TestTurnReadSilentEnd(t *testing.T) {
 	ctx, st, turn, cp := newRecordedTurn(t)
 	h := a2aHandler{&api{store: st, events: events.New(memory.New(), time.Hour)}}
-	view, err := h.readTurn(ctx, turn.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	task, err := h.taskView(ctx, view, true, nil)
+	task, view, err := h.snapshot(ctx, turn, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -157,7 +157,7 @@ func (h a2aHandler) SendMessage(ctx context.Context, request *a2a.SendMessageReq
 			return nil, err
 		}
 	}
-	task, err := h.task(ctx, turn, true, historyLength(request))
+	task, _, err := h.snapshot(ctx, turn, historyLength(request))
 	if err == nil {
 		retryStatus(task, again)
 	}
@@ -181,15 +181,7 @@ func (h a2aHandler) SendStreamingMessage(ctx context.Context, request *a2a.SendM
 			yield(nil, err)
 			return
 		}
-		if again != nil {
-			task, err := h.task(ctx, turn, true, historyLength(request))
-			if err == nil {
-				retryStatus(task, again)
-			}
-			yield(task, err)
-			return
-		}
-		h.stream(ctx, turn, historyLength(request), yield)
+		h.stream(ctx, turn, historyLength(request), again, yield)
 	}
 }
 
@@ -418,15 +410,8 @@ func (h a2aHandler) GetTask(ctx context.Context, request *a2a.GetTaskRequest) (*
 	if err != nil {
 		return nil, err
 	}
-	query := store.HistoryQuery{Before: seq + 1, Limit: 1}
-	page, err := h.taskPage(ctx, session, query, true, request.HistoryLength)
-	if err != nil {
-		return nil, err
-	}
-	if len(page.Tasks) == 0 || string(page.Tasks[0].ID) != id.String() {
-		return nil, errNoTask
-	}
-	return page.Tasks[0], nil
+	task, _, err := h.snapshot(ctx, store.Turn{ID: id, SessionID: session, Seq: seq}, request.HistoryLength)
+	return task, err
 }
 
 // ListTasks lists the tasks of a context, the turns of its session, newest
@@ -470,37 +455,13 @@ func (h a2aHandler) ListTasks(ctx context.Context, request *a2a.ListTasksRequest
 		since := after.Truncate(time.Millisecond).Add(time.Millisecond)
 		query.Since = &since
 	}
-	return h.taskPage(ctx, session.ID, query, request.IncludeArtifacts, request.HistoryLength)
-}
-
-func (h a2aHandler) taskPage(ctx context.Context, session uuid.UUID, query store.HistoryQuery, artifacts bool, history *int) (*a2a.ListTasksResponse, error) {
-	response, _ := ctx.Value(taskResponseKey{}).(*taskResponse)
-	query.Budget, query.RequireFit = historyBytes, response != nil
-	query.Messages = history == nil || *history > 0
-	query.Items = query.Messages || artifacts
-	query.Details = tellsActivity(ctx)
-	page, err := h.readHistory(ctx, session, query)
-	if errors.Is(err, store.ErrHistoryBudget) {
-		// The first snapshot is closed. Take a new one after waiting so
-		// status filters, counts, and live output all refer to the same page.
-		ctx, err = response.start(ctx)
-		if err != nil {
-			return nil, err
-		}
-		query.RequireFit = false
-		page, err = h.readHistory(ctx, session, query)
-	}
+	page, err := h.taskHistory(ctx, session.ID, query, request.IncludeArtifacts, request.HistoryLength)
 	if err != nil {
 		return nil, err
 	}
-	listed := &a2a.ListTasksResponse{PageSize: query.Limit, TotalSize: page.Total, Tasks: make([]*a2a.Task, 0, len(page.Turns))}
+	listed.TotalSize = page.Total
 	for _, turn := range page.Turns {
-		message, err := addressedFiles(ctx, page.Messages[turn.ID])
-		if err != nil {
-			return nil, err
-		}
-		names := named{sender: page.Names[turn.Sender], canceller: page.Names[turn.CancelledBy]}
-		task, err := taskOf(ctx, page.view(turn), names, message, artifacts, history)
+		task, err := page.task(ctx, page.view(turn), request.IncludeArtifacts, request.HistoryLength)
 		if err != nil {
 			return nil, err
 		}
@@ -510,6 +471,63 @@ func (h a2aHandler) taskPage(ctx context.Context, session uuid.UUID, query store
 		listed.NextPageToken = strconv.Itoa(page.Turns[len(page.Turns)-1].Seq)
 	}
 	return listed, nil
+}
+
+// A single task uses the same budget and snapshot as a one-turn page.
+// Its view also identifies the exact position at which a stream resumes.
+func (h a2aHandler) snapshot(ctx context.Context, turn store.Turn, history *int) (*a2a.Task, *turnView, error) {
+	query := store.HistoryQuery{Before: turn.Seq + 1, Limit: 1}
+	page, err := h.taskHistory(ctx, turn.SessionID, query, true, history)
+	if errors.Is(err, errTaskBusy) {
+		// A send or cancellation may already have taken effect.
+		id := turn.ID.String()
+		return nil, nil, a2a.NewError(a2a.ErrServerError, "response busy, read task "+id+" with GetTask").
+			WithErrorInfoMeta(map[string]string{"code": "task_response_busy", "taskId": id})
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	if len(page.Turns) == 0 || page.Turns[0].ID != turn.ID {
+		return nil, nil, errNoTask
+	}
+	view := page.view(page.Turns[0])
+	task, err := page.task(ctx, view, true, history)
+	return task, view, err
+}
+
+func (h a2aHandler) taskHistory(ctx context.Context, session uuid.UUID, query store.HistoryQuery, artifacts bool, history *int) (historyPage, error) {
+	response, _ := ctx.Value(taskResponseKey{}).(*taskResponse)
+	query.Budget, query.RequireFit = historyBytes, response != nil
+	if response != nil && response.streaming {
+		// An SSE snapshot can repeat the same text in history, artifacts
+		// and activity, and the binding buffers the whole frame.
+		query.Budget /= 3
+	}
+	query.Messages = history == nil || *history > 0
+	query.Items = query.Messages || artifacts
+	query.Details = tellsActivity(ctx)
+	page, err := h.readHistory(ctx, session, query)
+	if errors.Is(err, store.ErrHistoryBudget) {
+		// The first snapshot is closed. Take a new one after waiting so
+		// status filters, counts, and live output all refer to the same page.
+		ctx, err = response.start(ctx)
+		if err != nil {
+			return historyPage{}, err
+		}
+		query.RequireFit = false
+		return h.readHistory(ctx, session, query)
+	}
+	return page, err
+}
+
+func (page historyPage) task(ctx context.Context, view *turnView, artifacts bool, history *int) (*a2a.Task, error) {
+	turn := view.turn
+	message, err := addressedFiles(ctx, page.Messages[turn.ID])
+	if err != nil {
+		return nil, err
+	}
+	names := named{sender: page.Names[turn.Sender], canceller: page.Names[turn.CancelledBy]}
+	return taskOf(ctx, view, names, message, artifacts, history)
 }
 
 // CancelTask may return a working task if the stop could not be confirmed.
@@ -529,7 +547,8 @@ func (h a2aHandler) CancelTask(ctx context.Context, request *a2a.CancelTaskReque
 	case turn.State != store.TurnCancelled:
 		return nil, coded(a2a.ErrTaskNotCancelable, "the task has ended", "turn_ended")
 	}
-	return h.task(ctx, turn, true, nil)
+	task, _, err := h.snapshot(ctx, turn, nil)
+	return task, err
 }
 
 // SubscribeToTask streams the task of a turn that has not ended, and what
@@ -543,7 +562,7 @@ func (h a2aHandler) SubscribeToTask(ctx context.Context, request *a2a.SubscribeT
 		case turn.EndedAt != nil:
 			yield(nil, errTaskEnded)
 		default:
-			h.stream(ctx, turn, nil, yield)
+			h.stream(ctx, turn, nil, nil, yield)
 		}
 	}
 }

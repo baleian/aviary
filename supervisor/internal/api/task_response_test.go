@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -220,5 +221,144 @@ func TestTaskContent(t *testing.T) {
 	if len(parts) != 3 || parts[0].Text() != "first" || parts[1].Text() != "\n\nsecond" || task.History[0].Parts[0].Text() != "second" ||
 		parts[2].Content != a2a.URL("https://example.org/file") || parts[2].Content != task.History[1].Parts[0].Content {
 		t.Fatalf("history or artifact changed: %+v", task)
+	}
+}
+
+type snapshotWriter struct {
+	*httptest.ResponseRecorder
+	released chan struct{}
+}
+
+func (w *snapshotWriter) SetWriteDeadline(at time.Time) error {
+	if at.IsZero() {
+		close(w.released)
+	}
+	return nil
+}
+
+func TestLargeTaskSubscription(t *testing.T) {
+	ctx, st, turn, cp := newRecordedTurn(t)
+	h := answerHandler(st, memory.New())
+	if ok, err := h.events.Follow(ctx, turn.ID, cp.WriterID, time.Minute); err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+	prefix := strings.Repeat("A", 4<<20)
+	cp, err := st.SaveTurnCheckpoint(ctx, cp.WriterID, cp, messageProgress(2, 0, prefix))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	q := newTaskResponses(nil)
+	for _, rpc := range []bool{false, true} {
+		ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		server := q.wrap(a2asrv.NewRESTHandler(h))
+		req := httptest.NewRequestWithContext(ctx, "GET", "/tasks/"+turn.ID.String()+":subscribe", nil)
+		if rpc {
+			server = q.wrap(a2asrv.NewJSONRPCHandler(h))
+			req = httptest.NewRequestWithContext(ctx, "POST", "/", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"SubscribeToTask","params":{"id":"`+turn.ID.String()+`"}}`))
+		}
+		w := &snapshotWriter{httptest.NewRecorder(), make(chan struct{})}
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			server.ServeHTTP(w, req)
+		}()
+		select {
+		case <-w.released:
+			if len(q.active) != 0 || !w.Flushed || !bytes.Contains(w.Body.Bytes(), []byte(prefix)) {
+				t.Error("slot must cover the snapshot through flush only")
+			}
+		case <-done:
+			t.Errorf("stream ended early: %.200s", w.Body.Bytes())
+		case <-ctx.Done():
+			t.Error("snapshot still holds the slot")
+		}
+		cancel()
+		<-done
+	}
+}
+
+func TestLargeTaskKeepalive(t *testing.T) {
+	q := newTaskResponses(nil)
+	w := &snapshotWriter{httptest.NewRecorder(), make(chan struct{})}
+	serve := q.wrap(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		response := req.Context().Value(taskResponseKey{}).(*taskResponse)
+		if _, err := response.start(req.Context()); err != nil {
+			t.Fatal(err)
+		}
+		for _, line := range []string{": keep-alive\n\n", "id: snapshot\n", "data: {}\n\n"} {
+			if _, err := w.Write([]byte(line)); err != nil {
+				t.Fatal(err)
+			}
+			if strings.HasPrefix(line, ":") {
+				w.(http.Flusher).Flush()
+			}
+			if len(q.active) != 1 {
+				t.Fatal("premature release")
+			}
+		}
+		w.(http.Flusher).Flush()
+		if len(q.active) != 0 {
+			t.Fatal("slot held for live events")
+		}
+	}))
+	serve.ServeHTTP(w, httptest.NewRequest("GET", "/", nil))
+}
+
+type stopOnCancel struct {
+	*memory.Log
+	stop func()
+}
+
+func (l stopOnCancel) Announce(ctx context.Context, channel string, id uuid.UUID) error {
+	l.stop()
+	return l.Log.Announce(ctx, channel, id)
+}
+
+func TestLargeTaskCancelWhileBusy(t *testing.T) {
+	ctx, st, turn, cp := newRecordedTurn(t)
+	q := newTaskResponses(nil)
+	q.active <- struct{}{}
+	for range cap(q.waiting) {
+		q.waiting <- struct{}{}
+	}
+	h := answerHandler(st, stopOnCancel{memory.New(), func() {
+		saved, err := st.FollowTurn(ctx, turn.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		progress := messageProgress(2, 0, strings.Repeat("x", historyBytes))
+		end, err := st.FinishTurnRecord(ctx, cp.WriterID, saved.Checkpoint, &progress, store.Outcome{StopReason: "cancelled"})
+		if err != nil || end.State != store.TurnCancelled {
+			t.Fatal(end.State, err)
+		}
+	}})
+	server := q.wrap(a2asrv.NewRESTHandler(h))
+	request := func() *http.Request {
+		return httptest.NewRequestWithContext(ctx, "POST", "/tasks/"+turn.ID.String()+":cancel", nil)
+	}
+	busy := httptest.NewRecorder()
+	server.ServeHTTP(busy, request())
+	if !strings.Contains(busy.Body.String(), "task_response_busy") || !strings.Contains(busy.Body.String(), turn.ID.String()) {
+		t.Fatalf("missing recovery information: %.300s", busy.Body.Bytes())
+	}
+	end, err := st.Turn(ctx, turn.ID)
+	if err != nil || end.State != store.TurnCancelled {
+		t.Fatal("response queue blocked cancellation", err)
+	}
+
+	<-q.active
+	for range cap(q.waiting) {
+		<-q.waiting
+	}
+	w := admittedWriter{httptest.NewRecorder(), func() {
+		if len(q.active) != 1 {
+			t.Error("no admission for cancellation result")
+		}
+	}}
+	server.ServeHTTP(w, request())
+	var task a2a.Task
+	if err := json.Unmarshal(w.Body.Bytes(), &task); err != nil || task.Status.State != a2a.TaskStateCanceled || len(task.Artifacts[0].Parts[0].Text()) != historyBytes || len(q.active) != 0 {
+		t.Fatalf("lost cancellation result: %.200s, %v", w.Body.Bytes(), err)
 	}
 }

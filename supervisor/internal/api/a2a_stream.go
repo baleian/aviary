@@ -45,29 +45,51 @@ type taskStream struct {
 	yield          func(a2a.Event, error) bool
 }
 
-func (h a2aHandler) stream(ctx context.Context, turn store.Turn, history *int, yield func(a2a.Event, error) bool) {
+func (h a2aHandler) stream(ctx context.Context, turn store.Turn, history *int, again *a2a.TaskStatus, yield func(a2a.Event, error) bool) {
 	changed, unwatch := h.watching.watchTurns(turn.SessionID)
 	defer unwatch()
-	view, err := h.readTurn(ctx, turn.ID)
-	if err != nil {
-		yield(nil, err)
+	s := taskStream{a2aHandler: h, activity: tellsActivity(ctx), yield: yield}
+	if !s.begin(ctx, turn, history, again) {
 		return
 	}
-	task, err := h.taskView(ctx, view, true, history)
-	if err != nil {
-		yield(nil, err)
-		return
-	}
-	if !yield(task, nil) || view.turn.EndedAt != nil || task.Status.State == a2a.TaskStateInputRequired {
-		return
-	}
-
 	ctx, cancel := h.untilStopping(ctx)
 	defer cancel()
-	s := taskStream{a2aHandler: h, turnView: view, task: task, said: len(task.Artifacts) > 0, activity: tellsActivity(ctx), yield: yield}
 	if err := s.follow(ctx, changed, keepalive); err != nil && ctx.Err() == nil && !errors.Is(err, errClientGone) {
 		yield(nil, err)
 	}
+}
+
+func (s *taskStream) begin(ctx context.Context, turn store.Turn, history *int, again *a2a.TaskStatus) bool {
+	if response, _ := ctx.Value(taskResponseKey{}).(*taskResponse); response != nil {
+		response.initial.Lock()
+		defer response.initial.Unlock()
+		if response.closed {
+			return false
+		}
+		response.streaming = true
+	}
+	task, view, err := s.snapshot(ctx, turn, history)
+	if err != nil {
+		s.yield(nil, err)
+		return false
+	}
+	retryStatus(task, again)
+	// The live suffix needs the record's indexes and last message
+	// boundary, not the history, artifact or activity just sent.
+	view.items = nil
+	if view.record != nil {
+		view.record.MarkSaved()
+		view.record.ReleaseSavedText()
+	} else if view.turn.State == store.TurnQueued {
+		view.record = turnrecord.New()
+	}
+	if !s.yield(task, nil) || again != nil || view.turn.EndedAt != nil || task.Status.State == a2a.TaskStateInputRequired {
+		return false
+	}
+	s.turnView = view
+	s.task = &a2a.Task{ID: task.ID, ContextID: task.ContextID}
+	s.said = len(task.Artifacts) > 0
+	return true
 }
 
 var errClientGone = errors.New("subscriber stopped reading")
@@ -276,6 +298,10 @@ func (s *taskStream) tell(event events.Event) error {
 	delta, err := s.record.Add(event.Type, event.Data)
 	if err != nil {
 		return err
+	}
+	if delta.Text != "" || delta.Block != nil {
+		s.record.MarkSaved()
+		s.record.ReleaseSavedText()
 	}
 	told := responseChunk(s.task, delta, &s.said)
 	switch event.Type {

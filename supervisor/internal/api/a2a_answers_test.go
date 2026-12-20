@@ -185,7 +185,7 @@ func TestRecordedAnswer(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	view, err := h.readTurn(ctx, turn.ID)
+	_, view, err := h.snapshot(ctx, turn, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

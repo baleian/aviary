@@ -38,5 +38,10 @@ disruption budget of one unavailable Supervisor. Leave room for one
 extra pod during rolling updates. The new pod must pass the
 [readiness check](../reference/api/overview.md) before an old one stops.
 
+Allow memory for the largest task a client reads. A single response can
+include the same text in history, artifacts and activity. On cgroup v2,
+the Supervisor sets Go's soft memory limit to two thirds of the container
+limit at startup unless `GOMEMLIMIT` is set.
+
 [Observability](./observability.md) shows how full the queue and the
 workers are.
