@@ -481,10 +481,10 @@ func TestCancelTurn(t *testing.T) {
 	if name, err := st.Name(ctx, ada); err != nil || name != "Ada" {
 		t.Errorf("the name of who cancelled = %q, %v, want Ada", name, err)
 	}
-	// A second request keeps the time and the person of the first.
+	// A second request leaves the first mark intact and needs no new notification.
 	bob := store.Person{Issuer: "https://idp.example.com", Subject: "bob"}
 	again, changed, err := st.another().CancelTurn(ctx, running.ID, bob, "Bob")
-	if err != nil || !changed || !again.CancelRequestedAt.Equal(*marked.CancelRequestedAt) || again.CancelledBy != ada {
+	if err != nil || changed || !again.CancelRequestedAt.Equal(*marked.CancelRequestedAt) || again.CancelledBy != ada {
 		t.Errorf("second CancelTurn = %+v, %t, %v, want the first request's time and person", again, changed, err)
 	}
 	if _, _, err := st.CancelTurn(ctx, uuid.New(), store.Person{}, ""); !errors.Is(err, store.ErrNotFound) {

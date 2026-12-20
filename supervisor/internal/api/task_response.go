@@ -3,26 +3,37 @@ package api
 import (
 	"bytes"
 	"context"
+	"errors"
 	"net/http"
 	"sync"
 	"time"
 
 	"github.com/a2aproject/a2a-go/v2/a2a"
+	"github.com/google/uuid"
+
+	"aviary/supervisor/internal/capacity"
+	"aviary/supervisor/internal/store"
 )
 
 const (
 	taskQueueWait    = 5 * time.Second
 	largeTaskTimeout = 30 * time.Second
+	taskWaiters      = 8
 )
 
 // Large task snapshots share one slot across operations and bindings.
 type taskResponses struct {
-	active, waiting chan struct{}
-	closing         <-chan struct{}
+	pages, waiting *capacity.Limit[store.Person]
+	active         chan struct{}
+	closing        <-chan struct{}
 }
 
 func newTaskResponses(closing <-chan struct{}) *taskResponses {
-	return &taskResponses{active: make(chan struct{}, 1), waiting: make(chan struct{}, 8), closing: closing}
+	return &taskResponses{
+		pages:   capacity.New[store.Person](2*historyBytes, historyBytes, 8),
+		waiting: capacity.New[store.Person](taskWaiters, taskWaiters/2, 0),
+		active:  make(chan struct{}, 1), closing: closing,
+	}
 }
 
 type taskResponseKey struct{}
@@ -78,23 +89,24 @@ func (r *taskResponse) release(closed bool) {
 	defer r.initial.Unlock()
 	r.closed = closed
 	if r.finish != nil {
-		r.finish()
-		r.finish = nil
+		r.freePage()
 		if !closed {
 			_ = http.NewResponseController(r.ResponseWriter).SetWriteDeadline(time.Time{})
 		}
 	}
 }
 
-var errTaskBusy = coded(a2a.ErrServerError, "a large task is being served, retry later", "task_response_busy")
+var errTaskBusy = coded(a2a.ErrServerError, "task history is busy, retry later", "task_response_busy")
 
 func (q *taskResponses) acquire(ctx context.Context) error {
-	select {
-	case q.waiting <- struct{}{}:
-		defer func() { <-q.waiting }()
-	default:
+	done, err := q.waiting.Acquire(ctx, personOf(ctx), 1, 0)
+	if errors.Is(err, capacity.ErrBusy) {
 		return errTaskBusy
 	}
+	if err != nil {
+		return err
+	}
+	defer done()
 	timer := time.NewTimer(taskQueueWait)
 	defer timer.Stop()
 	select {
@@ -154,4 +166,76 @@ func (r *taskResponse) start(ctx context.Context) (context.Context, error) {
 		<-q.active
 	}
 	return ctx, nil
+}
+
+// A page can change on a refresh. Admit its new cost before reading any
+// bodies, and keep the charge until the binding finishes writing them.
+func (r *taskResponse) freePage() {
+	if r.finish != nil {
+		r.finish()
+		r.finish = nil
+	}
+}
+
+func (a *api) history(ctx context.Context, session uuid.UUID, query store.HistoryQuery) (historyPage, error) {
+	finishLookup(ctx)
+	response, _ := ctx.Value(taskResponseKey{}).(*taskResponse)
+	read := func() (historyPage, error) {
+		done, err := a.store.Request(ctx, personOf(ctx), false)
+		if errors.Is(err, capacity.ErrBusy) {
+			return historyPage{}, errTaskBusy
+		}
+		if err != nil {
+			return historyPage{}, err
+		}
+		defer done()
+		return a.readHistory(ctx, session, query)
+	}
+	if response == nil {
+		return read()
+	}
+	query.RequireFit = true
+	factor := int64(1)
+	if response.streaming {
+		// The binding buffers the whole frame including history, artifact and activity.
+		factor = 3
+		query.Budget /= 3
+	}
+	var reserved int64
+	query.Admit = func(size int64) error {
+		cost := max(256<<10, size*factor)
+		if reserved >= cost {
+			return nil
+		}
+		response.freePage()
+		reserved = cost
+		var err error
+		response.finish, err = response.queue.pages.Acquire(ctx, personOf(ctx), cost, 0)
+		return err
+	}
+	page, err := read()
+	if errors.Is(err, capacity.ErrBusy) {
+		// Wait outside the transaction and reselect the entire page. A larger
+		// replacement must pass admission again.
+		response.finish, err = response.queue.pages.Acquire(ctx, personOf(ctx), reserved, 150*time.Millisecond)
+		if err == nil {
+			page, err = read()
+		}
+		if errors.Is(err, capacity.ErrBusy) {
+			return historyPage{}, errTaskBusy
+		}
+	}
+	if !errors.Is(err, store.ErrHistoryBudget) {
+		if err == nil {
+			_ = http.NewResponseController(response.ResponseWriter).SetWriteDeadline(time.Now().Add(largeTaskTimeout))
+		}
+		return page, err
+	}
+	response.freePage()
+	ctx, err = response.start(ctx)
+	if err != nil {
+		return historyPage{}, err
+	}
+	query.RequireFit, query.Admit = false, nil
+	return read()
 }

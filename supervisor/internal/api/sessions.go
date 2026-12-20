@@ -532,7 +532,7 @@ func (a *api) listTurns(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	ctx := r.Context()
-	page, err := a.readHistory(ctx, session.ID, store.HistoryQuery{
+	page, err := a.history(ctx, session.ID, store.HistoryQuery{
 		Before: before, Limit: limit, Budget: historyBytes, Messages: true, Items: true, Details: true,
 	})
 	if err != nil {
@@ -616,6 +616,7 @@ func (a *api) sessionEvents(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
+	finishLookup(ctx)
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(http.StatusOK)

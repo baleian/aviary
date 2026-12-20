@@ -109,6 +109,22 @@ caller has no role is not found (`404 not_found`). A request that only an
 editor or a session's owner may make is refused to the others in the space
 (`403 forbidden`).
 
+## Concurrent requests
+
+Each Supervisor admits up to 64 concurrent requests, with a limit of 32
+per signed-in caller. An agent calling on someone's behalf shares that
+caller's limit. Open event streams count until they close.
+
+The Supervisor reserves 4 extra places for A2A cancellations and answers
+and 4 for their responses. Each reserve allows 2 requests per signed-in
+caller. If all response places are busy, immediate results can use up
+to half the places for cancellations and answers. If a result cannot
+be delivered, [check the task](./a2a.md#errors) before retrying.
+
+Large request bodies, history pages and downloads can reach a limit
+sooner. Splitting a download into ranges still uses a place for each
+request. Leave time between retries and reduce parallelism after a `429`.
+
 ## Errors
 
 A request that the API refuses gets an error status and a body with a `code`
@@ -133,7 +149,8 @@ for programs and a `message` for people:
 | 412 | `changed` | The resource changed since the caller read it: see [Changes by others](./registry.md#changes-by-others). |
 | 413 | `too_large` | The request's body is too large. |
 | 415 | `unsupported_media_type` | The request's body is not JSON, or does not say so. |
+| 429 | `request_busy` | The Supervisor cannot start this request yet. Retry later. |
+| 429 | `task_response_busy` | The Supervisor cannot serve this page of turns yet. Retry the read later. |
 | 500 | `internal` | The Supervisor failed. Its log says why. |
 
-Over A2A, refusals are the protocol's errors: see
-[A2A errors](./a2a.md#errors).
+For HTTP and protocol errors on agent requests, see [A2A errors](./a2a.md#errors).

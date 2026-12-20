@@ -83,13 +83,17 @@ func (a *api) uploadFile(w http.ResponseWriter, r *http.Request) error {
 	if name == "" {
 		return invalid("name must be the name of the file")
 	}
-	file, err := a.driver.Upload(ctx, agent, name, mediaType(r.Header.Get("Content-Type")), r.ContentLength, r.Body, personOf(ctx))
+	file, err := a.driver.CreateFile(ctx, agent, name, mediaType(r.Header.Get("Content-Type")), r.ContentLength, personOf(ctx))
 	switch {
 	case errors.Is(err, driver.ErrLengthRequired):
 		return errLengthRequired
 	case errors.Is(err, driver.ErrFileTooLarge):
 		return errFileTooLarge
 	case err != nil:
+		return err
+	}
+	finishLookup(ctx)
+	if err := a.driver.WriteFile(ctx, file, r.Body); err != nil {
 		return err
 	}
 	respond(w, http.StatusCreated, fileShown(ctx, file))
@@ -116,6 +120,11 @@ func (a *api) downloadFile(w http.ResponseWriter, r *http.Request) error {
 	if who := personOf(ctx); file.SessionID == nil && !who.IsZero() && who != file.Uploader {
 		return errNotFound
 	}
+	done, err := a.download(ctx, file.Size)
+	if err != nil {
+		return err
+	}
+	defer done()
 	part, err := a.driver.ReadFile(ctx, file, r.Header.Get("Range"))
 	switch {
 	case errors.Is(err, objects.ErrRange):
@@ -141,7 +150,7 @@ func (a *api) downloadFile(w http.ResponseWriter, r *http.Request) error {
 	}
 	w.WriteHeader(status)
 	// The status is sent, so a failed write can only be logged.
-	if _, err := io.Copy(w, part.Body); err != nil {
+	if _, err := io.Copy(transfer{w}, part.Body); err != nil {
 		slog.ErrorContext(ctx, "send a file", "file", id, "error", err)
 	}
 	return nil

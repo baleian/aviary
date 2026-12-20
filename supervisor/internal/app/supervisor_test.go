@@ -192,7 +192,12 @@ func (i *installation) start(on ports, service sandboxes) (*supervisor, context.
 // supervisor starts a Supervisor of the installation.
 func (i *installation) supervisor() *supervisor {
 	i.t.Helper()
-	s, stop, stopped := i.start(i.listen(), i.service)
+	return i.supervisorOn(i.listen())
+}
+
+func (i *installation) supervisorOn(on ports) *supervisor {
+	i.t.Helper()
+	s, stop, stopped := i.start(on, i.service)
 	s.stop = sync.OnceFunc(func() {
 		stop()
 		select {

@@ -45,7 +45,7 @@ func TestLargeTaskQueue(t *testing.T) {
 		}
 
 		start := time.Now()
-		waiters := make([]<-chan error, cap(q.waiting))
+		waiters := make([]<-chan error, taskWaiters)
 		for i := range waiters {
 			waiters[i] = queued(ctx)
 		}
@@ -60,9 +60,14 @@ func TestLargeTaskQueue(t *testing.T) {
 
 		last := queued(ctx)
 		close(closing)
-		if err := <-last; !errors.Is(err, context.Canceled) || len(q.waiting) != 0 {
+		if err := <-last; !errors.Is(err, context.Canceled) {
 			t.Fatal("waiter survived shutdown", err)
 		}
+		free, err := q.waiting.Acquire(ctx, store.Person{}, taskWaiters, 0)
+		if err != nil {
+			t.Fatal("waiter leaked", err)
+		}
+		free()
 	})
 }
 
@@ -160,8 +165,9 @@ func TestLargeTaskBindings(t *testing.T) {
 	// A saturated queue refuses either binding before either reads the
 	// large body. Requests for just the status still go through.
 	q.active <- struct{}{}
-	for range cap(q.waiting) {
-		q.waiting <- struct{}{}
+	free, err := q.waiting.Acquire(ctx, store.Person{}, taskWaiters, 0)
+	if err != nil {
+		t.Fatal(err)
 	}
 	for _, req := range []struct {
 		handler http.Handler
@@ -176,6 +182,13 @@ func TestLargeTaskBindings(t *testing.T) {
 			t.Fatalf("missing retry code: %.500s", w.Body.String())
 		}
 	}
+	history := httptest.NewRecorder()
+	turns := httptest.NewRequestWithContext(ctx, "GET", "/v1/sessions/"+turn.SessionID.String()+"/turns", nil)
+	turns.SetPathValue("session", turn.SessionID.String())
+	q.wrap(handler(h.listTurns)).ServeHTTP(history, turns)
+	if history.Code != http.StatusTooManyRequests || !strings.Contains(history.Body.String(), "task_response_busy") {
+		t.Errorf("session history bypassed the task limit: %d, %d bytes", history.Code, history.Body.Len())
+	}
 	status := httptest.NewRecorder()
 	rest.ServeHTTP(status, httptest.NewRequestWithContext(ctx, "GET", path+"&historyLength=0", nil))
 	var page a2a.ListTasksResponse
@@ -183,9 +196,7 @@ func TestLargeTaskBindings(t *testing.T) {
 		t.Fatalf("status while busy: %.500s, %v", status.Body.String(), err)
 	}
 	<-q.active
-	for range cap(q.waiting) {
-		<-q.waiting
-	}
+	free()
 
 	// A new, small turn becomes the first match between the size check
 	// and admission. The result and its cursor must use the new snapshot.
@@ -319,8 +330,9 @@ func TestLargeTaskCancelWhileBusy(t *testing.T) {
 	ctx, st, turn, cp := newRecordedTurn(t)
 	q := newTaskResponses(nil)
 	q.active <- struct{}{}
-	for range cap(q.waiting) {
-		q.waiting <- struct{}{}
+	free, err := q.waiting.Acquire(ctx, store.Person{}, taskWaiters, 0)
+	if err != nil {
+		t.Fatal(err)
 	}
 	h := answerHandler(st, stopOnCancel{memory.New(), func() {
 		saved, err := st.FollowTurn(ctx, turn.ID)
@@ -348,9 +360,7 @@ func TestLargeTaskCancelWhileBusy(t *testing.T) {
 	}
 
 	<-q.active
-	for range cap(q.waiting) {
-		<-q.waiting
-	}
+	free()
 	w := admittedWriter{httptest.NewRecorder(), func() {
 		if len(q.active) != 1 {
 			t.Error("no admission for cancellation result")
@@ -361,4 +371,45 @@ func TestLargeTaskCancelWhileBusy(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &task); err != nil || task.Status.State != a2a.TaskStateCanceled || len(task.Artifacts[0].Parts[0].Text()) != historyBytes || len(q.active) != 0 {
 		t.Fatalf("lost cancellation result: %.200s, %v", w.Body.Bytes(), err)
 	}
+}
+
+// Small responses also compete for memory. One caller reaching its share
+// must leave a page for someone else, across both protocols.
+func TestSharedHistoryBudget(t *testing.T) {
+	ctx, st, turn, cp := newRecordedTurn(t)
+	progress := messageProgress(1, 0, "done")
+	if _, err := st.FinishTurnRecord(ctx, cp.WriterID, cp, &progress, store.Outcome{StopReason: "end_turn"}); err != nil {
+		t.Fatal(err)
+	}
+	h := answerHandler(st, memory.New())
+	q := newTaskResponses(nil)
+	alice := store.Person{Issuer: "test", Subject: "alice"}
+	bob := store.Person{Issuer: "test", Subject: "bob"}
+	free, err := q.pages.Acquire(ctx, alice, historyBytes, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rpc := q.wrap(a2asrv.NewJSONRPCHandler(h))
+	result := httptest.NewRecorder()
+	rpc.ServeHTTP(result, httptest.NewRequestWithContext(fromPerson(ctx, alice), "POST", "/", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"GetTask","params":{"id":"`+turn.ID.String()+`"}}`)))
+	if !strings.Contains(result.Body.String(), "task_response_busy") || !strings.Contains(result.Body.String(), turn.ID.String()) {
+		t.Fatal(result.Body.String())
+	}
+	for _, who := range []store.Person{bob, alice} {
+		if who == alice {
+			free()
+		}
+		req := httptest.NewRequestWithContext(fromPerson(ctx, who), "GET", "/v1/sessions/"+turn.SessionID.String()+"/turns", nil)
+		req.SetPathValue("session", turn.SessionID.String())
+		w := httptest.NewRecorder()
+		q.wrap(handler(h.listTurns)).ServeHTTP(w, req)
+		if w.Code != 200 || !strings.Contains(w.Body.String(), "done") {
+			t.Fatal(w.Code, w.Body.String())
+		}
+	}
+	release, err := q.pages.Acquire(ctx, store.Person{}, 2*historyBytes, 0)
+	if err != nil {
+		t.Fatal("page budget leaked", err)
+	}
+	release()
 }

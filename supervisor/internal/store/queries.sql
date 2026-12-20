@@ -1004,6 +1004,17 @@ with recursive candidates as not materialized (
             union all select octet_length(m.message::text) from turn_messages m where m.turn_id = t.id and @messages::boolean
             union all select octet_length(i.item::text) from turn_items i where i.turn_id = t.id and @items::boolean
             union all select octet_length(b.body::text) from turn_item_parts b where b.turn_id = t.id and @items::boolean
+            -- Match ListCheckpointRequests and ListWaitingRequests. Even a
+            -- status-only task can carry the full arguments of an approval.
+            union all select octet_length(r.request_id)::bigint
+                + coalesce(octet_length(r.surface_id), 0) + coalesce(octet_length(r.request::text), 0)
+                + coalesce(octet_length(r.answer_message_id), 0) + coalesce(octet_length(r.option_id), 0)
+                + coalesce(octet_length(r.message::text), 0) + coalesce(octet_length(r.reply::text), 0)
+                + coalesce(octet_length(r.answered_by::text), 0)
+            from turn_requests r
+            where r.turn_id = t.id and t.ended_at is null and t.state <> 'queued'
+              and (@items::boolean or (t.waiting_since is not null and t.cancel_requested_at is null
+                   and t.failure_reason is null and r.resolved_seq is null and r.answered_at is null))
         ) records
     ) size
     where p.n < @count::int and p.used < @budget::bigint
@@ -1399,13 +1410,11 @@ from turns where id = @id;
 update turns set
        state = case when state = 'queued' then 'cancelled' else state end,
        ended_at = case when state = 'queued' then now() end,
-       cancelled_by_issuer = case when cancel_requested_at is null then sqlc.narg(by_issuer)::text
-                                  else cancelled_by_issuer end,
-       cancelled_by_subject = case when cancel_requested_at is null then sqlc.narg(by_subject)::text
-                                   else cancelled_by_subject end,
-       record_revision = record_revision + case when cancel_requested_at is null then 1 else 0 end,
-       cancel_requested_at = coalesce(cancel_requested_at, now())
-where id = @id and ended_at is null
+       cancelled_by_issuer = sqlc.narg(by_issuer)::text,
+       cancelled_by_subject = sqlc.narg(by_subject)::text,
+       record_revision = record_revision + 1,
+       cancel_requested_at = now()
+where id = @id and ended_at is null and cancel_requested_at is null
 returning *;
 
 -- name: ExpireTurns :many

@@ -596,8 +596,8 @@ func (s *Store) Waited(ctx context.Context, turnID uuid.UUID) (time.Duration, er
 // once; a dispatched turn is marked, and ends when its harness has stopped.
 // The first request names who cancelled the turn. name is the name of by,
 // which the store keeps as theirs, or empty. CancelTurn returns the updated
-// turn and whether it had not ended yet. It returns ErrNotFound if there is
-// no such turn.
+// turn and whether this call requested cancellation first.
+// It returns ErrNotFound if there is no such turn.
 func (s *Store) CancelTurn(ctx context.Context, id uuid.UUID, by Person, name string) (Turn, bool, error) {
 	params := db.CancelTurnParams{ID: id}
 	params.ByIssuer, params.BySubject = by.nullable()

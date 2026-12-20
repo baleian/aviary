@@ -51,8 +51,10 @@ type HistoryQuery struct {
 	Messages, Items, Details bool
 	Totals                   bool
 	RequireFit               bool
-	States                   []string
-	Since                    *time.Time
+	// Admit runs before any body is loaded. It must not wait inside the snapshot.
+	Admit  func(bytes int64) error
+	States []string
+	Since  *time.Time
 }
 
 // ErrHistoryBudget lets a caller wait outside the snapshot and retry
@@ -80,6 +82,11 @@ func (s *Store) History(ctx context.Context, session uuid.UUID, query HistoryQue
 	}
 	if query.RequireFit && window.Bytes > int64(query.Budget) {
 		return History{}, ErrHistoryBudget
+	}
+	if query.Admit != nil {
+		if err := query.Admit(window.Bytes); err != nil {
+			return History{}, err
+		}
 	}
 	page := History{Total: int(window.Total), More: window.More}
 	ids := window.Ids

@@ -416,6 +416,7 @@ type Usage struct {
 // A lost commit reply leaves the caller uncertain. Read the record again
 // before retrying a write.
 type Store struct {
+	access  access
 	pool    *pgxpool.Pool
 	queries *db.Queries
 }
@@ -432,7 +433,7 @@ func Open(ctx context.Context, address string) (*Store, error) {
 		pool.Close()
 		return nil, err
 	}
-	return &Store{pool: pool, queries: db.New(pool)}, nil
+	return &Store{pool: pool, queries: db.New(pool), access: newAccess(int64(pool.Config().MaxConns))}, nil
 }
 
 func (s *Store) Close() {

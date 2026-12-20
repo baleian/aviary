@@ -137,6 +137,7 @@ func workspaceRefusal(err error) error {
 // workspace, and returns its runner, which the caller closes.
 func (a *api) workspaceOf(r *http.Request, session store.Session) (*driver.Workspace, error) {
 	workspace, err := a.driver.Workspace(r.Context(), session.ID, personOf(r.Context()))
+	finishLookup(r.Context())
 	return workspace, workspaceRefusal(err)
 }
 
@@ -164,7 +165,7 @@ func asDownload(w http.ResponseWriter, name, mediaType string) {
 // already, so a copy that fails cuts the response off, and the client knows
 // that it is not whole.
 func pass(w http.ResponseWriter, r *http.Request, from io.Reader) {
-	if _, err := io.Copy(w, from); err != nil {
+	if _, err := io.Copy(transfer{w}, from); err != nil {
 		// A client that went away is not an error.
 		if r.Context().Err() == nil {
 			slog.ErrorContext(r.Context(), "send a file of a workspace", "path", r.URL.Path, "error", err)
@@ -254,6 +255,11 @@ func (a *api) readWorkspaceFile(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	defer workspace.Close()
+	done, err := a.download(r.Context(), -1)
+	if err != nil {
+		return err
+	}
+	defer done()
 	content, err := workspace.Read(workspace.Context, path, r.Header.Get("Range"))
 	if err != nil {
 		return workspaceRefusal(err)
@@ -464,6 +470,11 @@ func (a *api) archiveWorkspace(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	defer workspace.Close()
+	done, err := a.download(r.Context(), -1)
+	if err != nil {
+		return err
+	}
+	defer done()
 	archive, err := workspace.Archive(workspace.Context, path)
 	if err != nil {
 		return workspaceRefusal(err)

@@ -21,7 +21,12 @@ func (h a2aHandler) until(ctx context.Context, turn store.Turn, asks bool) (stor
 	poll := time.NewTicker(keepalive)
 	defer poll.Stop()
 	for {
+		release, err := h.observe(ctx, turn.ID, true)
+		if err != nil {
+			return turn, err
+		}
 		current, err := h.store.Turn(ctx, turn.ID)
+		release()
 		if err != nil || current.EndedAt != nil || current.Quarantined ||
 			asks && canAnswer(current) && current.WaitingSince != nil {
 			return current, err
@@ -168,7 +173,12 @@ func (s *taskStream) next(ctx context.Context, changed <-chan struct{}, wait tim
 // Re-read after the row: a publication can race the first read. Once a
 // prefix was sent, a gap cannot be repaired by appending a final status.
 func (s *taskStream) reconcile(ctx context.Context) (bool, error) {
+	release, err := s.observe(ctx, s.turn.ID, false)
+	if err != nil {
+		return false, err
+	}
 	current, err := s.store.Turn(ctx, s.turn.ID)
+	release()
 	if err != nil {
 		return false, err
 	}
@@ -243,7 +253,12 @@ func (s *taskStream) reconcile(ctx context.Context) (bool, error) {
 func (s *taskStream) questions(ctx context.Context, current store.Turn, questions []events.Event) (bool, error) {
 	var waiting *turnrecord.Request
 	if canAnswer(current) && current.WaitingSince != nil {
+		release, err := s.observe(ctx, current.ID, false)
+		if err != nil {
+			return false, err
+		}
 		open, err := s.store.OpenTurnRequests(ctx, current.ID)
+		release()
 		if err != nil {
 			return false, err
 		}

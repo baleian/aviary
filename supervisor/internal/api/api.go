@@ -23,6 +23,7 @@ import (
 	"github.com/google/uuid"
 
 	v1 "aviary/api/v1"
+	"aviary/supervisor/internal/capacity"
 	"aviary/supervisor/internal/driver"
 	"aviary/supervisor/internal/events"
 	"aviary/supervisor/internal/secret"
@@ -44,9 +45,11 @@ const (
 )
 
 type api struct {
-	store  *store.Store
-	events *events.Streams
-	driver *driver.Driver
+	admission
+	responses *taskResponses
+	store     *store.Store
+	events    *events.Streams
+	driver    *driver.Driver
 	// address is where clients reach the API, or empty if the installation
 	// does not say.
 	address string
@@ -104,7 +107,9 @@ var (
 // own requests to the model providers and the MCP servers.
 func New(ctx context.Context, st *store.Store, ev *events.Streams, dr *driver.Driver, address string, callers Callers, secrets Secrets,
 	reach *http.Client) (http.Handler, func()) {
-	a := &api{store: st, events: ev, driver: dr, address: address, callers: callers, secrets: secrets, reach: reach, closing: ctx.Done(),
+	a := &api{
+		admission: newAdmission(dr.MaxMessageBytes()), responses: newTaskResponses(ctx.Done()),
+		store: st, events: ev, driver: dr, address: address, callers: callers, secrets: secrets, reach: reach, closing: ctx.Done(),
 		watching: newWatching()}
 	var changes sync.WaitGroup
 	changes.Go(func() { st.WatchChanges(ctx, a.watching.note, a.watching.listening) })
@@ -158,7 +163,7 @@ func New(ctx context.Context, st *store.Store, ev *events.Streams, dr *driver.Dr
 	mux.Handle("GET /v1/spaces/{space}/sessions/stats", handler(a.sessionStats))
 	mux.Handle("GET /v1/sessions/{session}", handler(a.getSession))
 	mux.Handle("PUT /v1/sessions/{session}", handler(a.replaceSession))
-	mux.Handle("GET /v1/sessions/{session}/turns", handler(a.listTurns))
+	mux.Handle("GET /v1/sessions/{session}/turns", a.responses.wrap(handler(a.listTurns)))
 	mux.Handle("GET /v1/sessions/{session}/events", handler(a.sessionEvents))
 	mux.Handle("GET /v1/sessions/{session}/exec", handler(a.exec))
 	mux.Handle("GET /v1/sessions/{session}/workspace", handler(a.listWorkspace))
@@ -175,7 +180,7 @@ func New(ctx context.Context, st *store.Store, ev *events.Streams, dr *driver.Dr
 	mux.Handle("DELETE /v1/sessions/{session}", handler(a.endSession))
 	mux.Handle("DELETE /v1/sessions/{session}/record", handler(a.deleteSession))
 	a.serveAgents(mux)
-	return a.logged(a.identify(a.addressed(mux))), changes.Wait
+	return a.logged(a.identify(a.admit(a.addressed(mux)))), changes.Wait
 }
 
 func (a *api) listHarnesses(w http.ResponseWriter, _ *http.Request) error {
@@ -200,6 +205,10 @@ func (h handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	var large *http.MaxBytesError
 	switch {
 	case errors.As(err, &failure):
+	case errors.Is(err, capacity.ErrBusy):
+		failure = errRequestBusy
+	case errors.Is(err, errTaskBusy):
+		failure = refusal(http.StatusTooManyRequests, "task_response_busy", "task history is busy, retry later")
 	case errors.As(err, &large):
 		failure = refusal(http.StatusRequestEntityTooLarge, "too_large", "the request body is too large")
 	case errors.Is(err, store.ErrNotFound):

@@ -33,7 +33,11 @@ func (h a2aHandler) namesOf(ctx context.Context, turn store.Turn) (named, error)
 	if !tellsActivity(ctx) {
 		return names, nil
 	}
-	var err error
+	release, err := h.observe(ctx, turn.ID, false)
+	if err != nil {
+		return names, err
+	}
+	defer release()
 	if !turn.Sender.IsZero() {
 		if names.sender, err = h.store.Name(ctx, turn.Sender); err != nil {
 			return names, err

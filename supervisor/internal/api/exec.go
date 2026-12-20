@@ -83,6 +83,7 @@ func (a *api) exec(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	defer workspace.Close()
+	finishLookup(ctx)
 	ctx = workspace.Context
 	asked := url.Values{}
 	for _, name := range []string{"command", "tty", "stdin"} {

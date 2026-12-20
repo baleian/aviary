@@ -236,3 +236,26 @@ func TestRecordedAnswer(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// A status-only page still loads unanswered approvals, including the
+// arguments that a caller must inspect before granting permission.
+func TestPendingRequestBudget(t *testing.T) {
+	ctx, st, turn, cp := newRecordedTurn(t)
+	record := turnrecord.New()
+	delta, err := record.Add("approval.requested", `{"id":"1","options":[{"id":"once"}]}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	items, err := record.ChangedItems()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _, err = st.SaveTurnRequest(ctx, cp.WriterID, cp, store.TurnProgress{Through: 1, LastOutput: 1, Digest: [32]byte{1}, Items: items}, *delta.Request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	query := store.HistoryQuery{Before: turn.Seq + 1, Limit: 1, Budget: 1, RequireFit: true}
+	if _, err = st.History(ctx, turn.SessionID, query); !errors.Is(err, store.ErrHistoryBudget) {
+		t.Fatalf("status-only page loaded a request beyond its budget: %v", err)
+	}
+}

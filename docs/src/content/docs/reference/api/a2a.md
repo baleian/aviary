@@ -249,6 +249,10 @@ with the message.
 
 ## Errors
 
+Both bindings can return HTTP `429 request_busy` before processing the
+operation. The Supervisor keeps room for cancellations and answers when
+[concurrent requests](./overview.md#concurrent-requests) reach the limit.
+
 A refused request is answered with one of the protocol's errors. Where the
 error alone does not say why, its `ErrorInfo` has a `code` in its
 `metadata`, as the API's [errors](./overview.md#errors) have:
@@ -257,6 +261,7 @@ error alone does not say why, its `ErrorInfo` has a `code` in its
 | --- | --- | --- |
 | `session_ended` | `UnsupportedOperationError` | The context has ended. |
 | `agent_deleted` | `UnsupportedOperationError` | The agent is deleted. |
+| `request_busy` | Server error | The operation could not start. Retry later. |
 | `queue_full` | Server error | The shared queue is full. |
 | `sender_queue_full` | Server error | The sender reached the [per-sender limit](../configuration.md#per-sender-limit). |
 | `sender_worker_full` | Server error | An agent cannot wait for another task within the sender's [worker limit](../configuration.md#workers). Aviary has not created a task. |

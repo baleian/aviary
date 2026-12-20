@@ -195,13 +195,11 @@ const cancelTurn = `-- name: CancelTurn :one
 update turns set
        state = case when state = 'queued' then 'cancelled' else state end,
        ended_at = case when state = 'queued' then now() end,
-       cancelled_by_issuer = case when cancel_requested_at is null then $1::text
-                                  else cancelled_by_issuer end,
-       cancelled_by_subject = case when cancel_requested_at is null then $2::text
-                                   else cancelled_by_subject end,
-       record_revision = record_revision + case when cancel_requested_at is null then 1 else 0 end,
-       cancel_requested_at = coalesce(cancel_requested_at, now())
-where id = $3 and ended_at is null
+       cancelled_by_issuer = $1::text,
+       cancelled_by_subject = $2::text,
+       record_revision = record_revision + 1,
+       cancel_requested_at = now()
+where id = $3 and ended_at is null and cancel_requested_at is null
 returning id, session_id, seq, state, created_at, dispatched_at, started_at, cancel_requested_at, ended_at, waiting_since, waited, stop_reason, failure_reason, failure_message, total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens, sender_issuer, sender_subject, record_incomplete, forgotten_at, forgotten_after, cancelled_by_issuer, cancelled_by_subject, failure_data, recorded_seq, last_output_seq, writer_id, record_revision, execution_id, copied_after_grant, outcome_unknown, control_deadline, stop_control_seq, record_digest, replay_through, replay_finished, dispatched_awake
 `
 
@@ -2573,6 +2571,17 @@ with recursive candidates as not materialized (
             union all select octet_length(m.message::text) from turn_messages m where m.turn_id = t.id and $9::boolean
             union all select octet_length(i.item::text) from turn_items i where i.turn_id = t.id and $10::boolean
             union all select octet_length(b.body::text) from turn_item_parts b where b.turn_id = t.id and $10::boolean
+            -- Match ListCheckpointRequests and ListWaitingRequests. Even a
+            -- status-only task can carry the full arguments of an approval.
+            union all select octet_length(r.request_id)::bigint
+                + coalesce(octet_length(r.surface_id), 0) + coalesce(octet_length(r.request::text), 0)
+                + coalesce(octet_length(r.answer_message_id), 0) + coalesce(octet_length(r.option_id), 0)
+                + coalesce(octet_length(r.message::text), 0) + coalesce(octet_length(r.reply::text), 0)
+                + coalesce(octet_length(r.answered_by::text), 0)
+            from turn_requests r
+            where r.turn_id = t.id and t.ended_at is null and t.state <> 'queued'
+              and ($10::boolean or (t.waiting_since is not null and t.cancel_requested_at is null
+                   and t.failure_reason is null and r.resolved_seq is null and r.answered_at is null))
         ) records
     ) size
     where p.n < $7::int and p.used < $11::bigint
