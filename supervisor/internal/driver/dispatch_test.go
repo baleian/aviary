@@ -2,10 +2,13 @@ package driver
 
 import (
 	"context"
+	"errors"
 	"net/http/httptest"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/google/uuid"
@@ -95,6 +98,147 @@ func TestDispatchDuringPlacement(t *testing.T) {
 	if n := i.service.Activations(); n != 4 {
 		t.Errorf("activations = %d, want 4", n)
 	}
+}
+
+// Lose one reply after Substrate has done the work.
+type stalledPlacement struct {
+	Sandboxes
+	name, step string
+	stalled    atomic.Bool
+	waiting    chan struct{}
+}
+
+func (s *stalledPlacement) stall(ctx context.Context) error {
+	if s.stalled.CompareAndSwap(false, true) {
+		close(s.waiting)
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	return nil
+}
+
+func (s *stalledPlacement) Create(ctx context.Context, request sandbox.Request) error {
+	err := s.Sandboxes.Create(ctx, request)
+	if err == nil && s.step == "create" && sandbox.ID(request.Atespace, request.Session) == s.name {
+		return s.stall(ctx)
+	}
+	return err
+}
+
+func (s *stalledPlacement) Sandbox(ctx context.Context, name string) (sandbox.Sandbox, error) {
+	seen, err := s.Sandboxes.Sandbox(ctx, name)
+	if err == nil && name == s.name && (s.step == "lookup" || s.step == "poll" && seen.State == sandbox.Running) {
+		err = s.stall(ctx)
+	}
+	return seen, err
+}
+
+func (s *stalledPlacement) Resume(ctx context.Context, name string) (sandbox.Sandbox, error) {
+	seen, err := s.Sandboxes.Resume(ctx, name)
+	if err == nil && name == s.name && s.step == "poll" {
+		select {
+		case <-s.waiting:
+		case <-ctx.Done():
+			return sandbox.Sandbox{}, ctx.Err()
+		}
+	}
+	return seen, err
+}
+
+func TestDispatchAfterStalledPlacement(t *testing.T) {
+	for _, step := range []string{"create", "lookup", "poll"} {
+		t.Run(step, func(t *testing.T) {
+			t.Parallel()
+			i, d, awake := runningSandbox(t)
+			d.config.Sweep = time.Second
+			first := i.send(d, i.session(store.Agent{}), "needs a worker")
+			name := sandbox.ID("", first.SessionID)
+			if step == "lookup" {
+				if _, _, err := d.create(t.Context(), first.SessionID, "", "opencode", sandbox.Egress{}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			s := &stalledPlacement{Sandboxes: i.service, name: name, step: step, waiting: make(chan struct{})}
+			d.sandboxes = s
+			i.start(d)
+			select {
+			case <-s.waiting:
+			case <-time.After(3 * time.Second):
+				t.Fatal("did not reach", step)
+			}
+			uid := i.service.UID(name)
+			later := i.send(d, i.session(store.Agent{}), "also needs a worker")
+			ready := i.send(d, &awake, "already awake")
+			given := i.service.TurnWith(t, ready.ID.String())
+			given.Tell("started", started)
+			given.Tell("finished", finished)
+			i.eventually("the driver is ready", d.Ready)
+			i.eventually("the next placement starts", func() bool {
+				return i.turn(later.ID).State != store.TurnQueued
+			})
+			for _, turn := range []store.Turn{later, first} {
+				given := i.service.TurnWith(t, turn.ID.String())
+				given.Tell("started", started)
+				given.Tell("finished", finished)
+			}
+			for _, turn := range []store.Turn{first, later, ready} {
+				if ended := i.ended(turn.ID); ended.State != store.TurnCompleted {
+					t.Errorf("turn %s ended as %s", turn.ID, ended.State)
+				}
+			}
+			got := i.sessionOf(first.SessionID)
+			if uid == "" || got.Sandbox != name || got.SandboxUID != uid || got.SandboxState != store.SandboxAwake {
+				t.Fatalf("sandbox %s (%s) %s, want %s (%s) awake", got.Sandbox, got.SandboxUID, got.SandboxState, name, uid)
+			}
+			if i.service.Woken(name) != 1 || i.service.Activations() != 3 {
+				t.Fatalf("wakes %d, activations %d", i.service.Woken(name), i.service.Activations())
+			}
+		})
+	}
+}
+
+type stalledPoll struct {
+	Sandboxes
+	polling chan struct{}
+	checked bool
+	full    bool
+}
+
+func (s *stalledPoll) Sandbox(ctx context.Context, _ string) (sandbox.Sandbox, error) {
+	if !s.checked {
+		s.checked = true
+		return sandbox.Sandbox{UID: "original", State: sandbox.Asleep}, nil
+	}
+	close(s.polling)
+	<-ctx.Done()
+	return sandbox.Sandbox{}, ctx.Err()
+}
+
+func (s *stalledPoll) Resume(ctx context.Context, _ string) (sandbox.Sandbox, error) {
+	<-s.polling
+	if s.full {
+		return sandbox.Sandbox{}, sandbox.ErrNoWorker
+	}
+	<-ctx.Done()
+	return sandbox.Sandbox{}, ctx.Err()
+}
+
+func TestWakeUpDuringStalledPoll(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		for _, full := range []bool{true, false} {
+			s := &stalledPoll{polling: make(chan struct{}), full: full}
+			d := New(testConfig(), s, nil, nil, nil)
+			start := time.Now()
+			err := d.wakeUp(t.Context(), uuid.New(), "sandbox", "original")
+			if time.Since(start) != placing || errors.Is(err, sandbox.ErrNoWorker) != full {
+				t.Fatalf("full=%v: placement returned %v after %s", full, err, time.Since(start))
+			}
+			d.inflight.Wait()
+			if !full && time.Since(start) != d.config.MaxStartup {
+				t.Fatalf("restore stopped after %s, want %s", time.Since(start), d.config.MaxStartup)
+			}
+		}
+	})
 }
 
 func TestDispatchWithNoRoom(t *testing.T) {

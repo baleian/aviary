@@ -121,10 +121,14 @@ func (d *Driver) place(ctx context.Context, turn store.QueuedTurn) bool {
 	if id == "" || turn.SandboxState == store.SandboxLost {
 		state = events.SandboxStarting
 	}
-	d.ready(ctx, turn.SessionID, turn.TurnID, state)
+	setup, cancel := context.WithTimeout(ctx, placing)
+	defer cancel()
+	d.ready(setup, turn.SessionID, turn.TurnID, state)
 	if id == "" {
-		created, createdUID, err := d.create(ctx, turn.SessionID, turn.Atespace, turn.Harness, sandbox.Egress{})
+		created, createdUID, err := d.create(setup, turn.SessionID, turn.Atespace, turn.Harness, sandbox.Egress{})
 		if err != nil {
+			// The reply may have been lost. The follower retries with
+			// the same session-derived name and checks the recorded UID.
 			slog.WarnContext(ctx, "create sandbox", "session", turn.SessionID, "error", err)
 			return true
 		}
@@ -185,41 +189,51 @@ func (d *Driver) tellSandbox(ctx context.Context, sessionID, turnID uuid.UUID, s
 	}
 }
 
-// wakeUp wakes the sandbox up, and returns the attempt's error, or nil once a
-// worker has taken the sandbox or placing has passed. The sandbox goes on
-// waking up on the worker.
+// wakeUp waits only for a worker assignment. The follower checks the
+// sandbox again if the assignment is still unknown when the wait ends.
 func (d *Driver) wakeUp(ctx context.Context, sessionID uuid.UUID, id, uid string) error {
-	if _, err := d.lookupActor(ctx, id, uid); err != nil {
+	check, cancel := context.WithTimeout(ctx, placing)
+	defer cancel()
+	if _, err := d.lookupActor(check, id, uid); err != nil {
 		return err
 	}
 	woken := make(chan error, 1)
 	d.inflight.Go(func() {
-		seen, err := d.sandboxes.Resume(ctx, id)
+		// Resume includes the restore, which can outlive the placement
+		// check but must still stop on shutdown or a stalled worker.
+		resume, done := context.WithTimeout(ctx, d.startupLimit())
+		defer done()
+		seen, err := d.sandboxes.Resume(resume, id)
 		if err == nil {
-			err = d.recordSandbox(ctx, sessionID, uid, seen)
+			err = d.recordSandbox(resume, sessionID, uid, seen)
 		}
 		woken <- err
 	})
-	deadline := time.NewTimer(placing)
-	defer deadline.Stop()
 	look := time.NewTicker(booking)
 	defer look.Stop()
 	for {
+		var err error
 		select {
-		case err := <-woken:
+		case err = <-woken:
 			return err
-		case <-ctx.Done():
-			return ctx.Err()
+		case <-check.Done():
+			err = ctx.Err()
 		case <-look.C:
-			seen, err := d.lookupActor(ctx, id, uid)
-			if err != nil {
-				return err
+			var seen sandbox.Sandbox
+			seen, err = d.lookupActor(check, id, uid)
+			if err == nil {
+				if stateOf(seen) == store.SandboxAwake {
+					return d.recordSandbox(check, sessionID, uid, seen)
+				}
+				continue
 			}
-			if stateOf(seen) == store.SandboxAwake {
-				return d.recordSandbox(ctx, sessionID, uid, seen)
-			}
-		case <-deadline.C:
-			return nil
+		}
+		// A worker refusal may have arrived during the last lookup.
+		select {
+		case result := <-woken:
+			return result
+		default:
+			return err
 		}
 	}
 }

@@ -34,10 +34,8 @@ const (
 	// and dropped the number of snapshots that it deletes.
 	lulled  = 1000
 	dropped = 100
-	// placing is how long a dispatch waits to learn whether a worker took a
-	// waking sandbox. Substrate assigns the sandbox to a worker before it
-	// restores it there, and reports at once that no worker has room, so a
-	// sandbox that is still asleep by then is left to its turn's follower.
+	// Dispatch allows one placing interval for sandbox creation and
+	// another to observe worker assignment. The restore can take longer.
 	placing = time.Second
 	// booking is how often a dispatch checks whether a worker took a waking
 	// sandbox.
