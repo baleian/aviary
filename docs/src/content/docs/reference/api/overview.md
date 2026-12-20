@@ -150,6 +150,8 @@ for programs and a `message` for people:
 | 413 | `too_large` | The request's body is too large. |
 | 415 | `unsupported_media_type` | The request's body is not JSON, or does not say so. |
 | 429 | `request_busy` | The Supervisor cannot start this request yet. Retry later. |
+| 429 | `storage_rate` | The upload or fork exceeds the sender's [creation rate](../configuration.md#storage-per-sender). Retry later. |
+| 429 | `storage_full` | The upload or fork exceeds the sender's [storage allowance](../configuration.md#storage-per-sender). Free space before retrying. |
 | 429 | `task_response_busy` | The Supervisor cannot serve this page of turns yet. Retry the read later. |
 | 500 | `internal` | The Supervisor failed. Its log says why. |
 

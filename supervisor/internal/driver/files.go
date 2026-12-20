@@ -68,7 +68,7 @@ func (d *Driver) CreateFile(ctx context.Context, agent store.Agent, name, mediaT
 		ID: id, AgentID: agent.ID, SpaceID: agent.Space, Name: name, MediaType: mediaType, Size: size,
 		Uploader: uploader, CreatedAt: time.Now(),
 	}
-	if err := d.store.CreateFile(ctx, file); err != nil {
+	if err := d.store.CreateUpload(ctx, file, max(storeTimeout, d.lease())); err != nil {
 		return store.File{}, err
 	}
 	return file, nil
@@ -76,8 +76,21 @@ func (d *Driver) CreateFile(ctx context.Context, agent store.Agent, name, mediaT
 
 // WriteFile streams the bytes of a file returned by CreateFile.
 func (d *Driver) WriteFile(ctx context.Context, file store.File, body io.Reader) error {
-	if err := d.config.Objects.Put(ctx, fileKey(file.SpaceID, file.ID), body, file.Size); err != nil {
+	lease := max(storeTimeout, d.lease())
+	p := keepReservation(ctx, file.ID, lease, file.CreatedAt.Add(lease), d.store.RenewUpload)
+	err := d.config.Objects.Put(p.ctx, fileKey(file.SpaceID, file.ID), body, file.Size)
+	p.close()
+	end, cancel := context.WithTimeout(context.WithoutCancel(ctx), storeTimeout)
+	defer cancel()
+	ok, finishErr := d.store.RenewUpload(end, file.ID, 0)
+	if err != nil {
 		return fmt.Errorf("keep the file: %w", err)
+	}
+	if finishErr != nil {
+		return finishErr
+	}
+	if !ok {
+		return store.ErrChanged
 	}
 	return nil
 }

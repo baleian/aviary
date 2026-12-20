@@ -263,10 +263,8 @@ func (s *Store) DeleteSession(ctx context.Context, id uuid.UUID) error {
 		return ErrSessionOpen
 	}
 	for _, remove := range []func(context.Context, uuid.UUID) error{
-		queries.DeleteSessionFiles, queries.DeleteSessionItems, queries.DeleteSessionMessages, queries.DeleteSessionTurns,
-		func(ctx context.Context, id uuid.UUID) error { return queries.OrphanSessions(ctx, &id) },
-		func(ctx context.Context, id uuid.UUID) error { return queries.UprootSessions(ctx, &id) },
-		queries.DeleteSession,
+		queries.DetachSessions, queries.DeleteSessionFiles, queries.DeleteSessionItems,
+		queries.DeleteSessionMessages, queries.DeleteSessionTurns, queries.DeleteSession,
 	} {
 		if err := remove(ctx, id); err != nil {
 			return err
@@ -286,7 +284,6 @@ type ForkCleanup struct {
 	// SourceTag identifies an unconfirmed creation. Unlike Tag, it may
 	// belong to the parent and must never authorize deletion of a tag.
 	SourceTag string
-	Files     []SessionFile
 }
 
 // QueueForkCleanup returns the first attempt at removing the resources.
@@ -307,10 +304,6 @@ func (s *Store) QueueForkCleanup(ctx context.Context, source uuid.UUID, left For
 		if _, err := s.Session(ctx, left.SessionID); errors.Is(err, ErrNotFound) {
 			params.Sandbox, params.Uid = left.Sandbox, left.SandboxUID
 			params.ForkSource = left.SourceTag
-			for _, file := range left.Files {
-				params.Spaces = append(params.Spaces, file.SpaceID)
-				params.Files = append(params.Files, file.ID)
-			}
 		} else if err != nil {
 			return nil, err
 		}
@@ -400,7 +393,8 @@ func (s *Store) SessionFiles(ctx context.Context, id uuid.UUID) ([]SessionFile, 
 
 // Fork is a session that goes on from the last turn of another.
 type Fork struct {
-	ID uuid.UUID
+	reserved bool
+	ID       uuid.UUID
 	// Seq is the other session's last turn, as ForkPoint returned it.
 	Seq int
 	// Sandbox is the fork's sandbox, which is asleep.
@@ -450,19 +444,21 @@ func (s *Store) ForkSession(ctx context.Context, id uuid.UUID, fork Fork) (Sessi
 	queries := s.queries.WithTx(tx)
 	// The lock keeps messages out of the session, and the session's record in
 	// place, until the fork is open.
-	if _, err := queries.LockSession(ctx, id); errors.Is(err, pgx.ErrNoRows) {
-		return Session{}, ErrNotFound
-	} else if err != nil {
+	if err := lockForkPoint(ctx, queries, id, fork.Seq); err != nil {
 		return Session{}, err
 	}
-	seq, err := forkPoint(ctx, queries, id)
-	if err == nil && seq != fork.Seq {
-		err = ErrSessionBusy
+	// Store-only callers can create a fork entirely inside this transaction.
+	if !fork.reserved {
+		if err := s.chargeFork(ctx, queries, id, fork, time.Minute); err != nil {
+			return Session{}, err
+		}
 	}
-	if err != nil {
+	if n, err := queries.AdoptFork(ctx, fork.ID); err != nil {
 		return Session{}, err
+	} else if n == 0 {
+		return Session{}, ErrChanged
 	}
-	turns, err := queries.ListTurnIDs(ctx, db.ListTurnIDsParams{SessionID: id, Seq: int32(seq)})
+	turns, err := queries.ListTurnIDs(ctx, db.ListTurnIDsParams{SessionID: id, Seq: int32(fork.Seq)})
 	if err != nil {
 		return Session{}, err
 	}
@@ -481,10 +477,7 @@ func (s *Store) ForkSession(ctx context.Context, id uuid.UUID, fork Fork) (Sessi
 	if err := queries.CopyTurns(ctx, db.CopyTurnsParams{SessionID: fork.ID, FromIds: turns, ToIds: copies}); err != nil {
 		return Session{}, err
 	}
-	var files, copied []uuid.UUID
-	for file, to := range fork.Files {
-		files, copied = append(files, file), append(copied, to)
-	}
+	files, copied := fork.fileIDs()
 	err = queries.CopyTurnMessages(ctx, db.CopyTurnMessagesParams{
 		FromIds: turns, ToIds: copies, FromFiles: files, ToFiles: copied, FilePath: FilePath,
 	})
@@ -492,6 +485,11 @@ func (s *Store) ForkSession(ctx context.Context, id uuid.UUID, fork Fork) (Sessi
 		return Session{}, err
 	}
 	if err := queries.CopyTurnItems(ctx, db.CopyTurnItemsParams{FromIds: turns, ToIds: copies}); err != nil {
+		return Session{}, err
+	}
+	if err := queries.CopyTurnStorage(ctx, db.CopyTurnStorageParams{
+		Issuer: fork.Owner.Issuer, Subject: fork.Owner.Subject, FromIds: turns, ToIds: copies,
+	}); err != nil {
 		return Session{}, err
 	}
 	err = queries.CopyFiles(ctx, db.CopyFilesParams{FromIds: files, ToIds: copied, FromTurns: turns, ToTurns: copies})

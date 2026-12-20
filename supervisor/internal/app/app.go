@@ -69,6 +69,10 @@ const (
 	runnerImage        = "AVIARY_RUNNER_IMAGE"
 	runnerBatch        = "AVIARY_RUNNER_BATCH_MILLISECONDS"
 	maxQueuedTurns     = "AVIARY_MAX_QUEUED_TURNS"
+	storageActions     = "AVIARY_STORAGE_ACTIONS_PER_MINUTE"
+	storageBytes       = "AVIARY_STORAGE_BYTES_PER_MINUTE"
+	maxSenderRecords   = "AVIARY_MAX_RECORD_BYTES_PER_SENDER"
+	maxSenderFiles     = "AVIARY_MAX_FILE_BYTES_PER_SENDER"
 	maxQueueWait       = "AVIARY_MAX_QUEUE_WAIT_SECONDS"
 	maxStartup         = "AVIARY_MAX_STARTUP_SECONDS"
 	maxTurn            = "AVIARY_MAX_TURN_SECONDS"
@@ -817,6 +821,19 @@ func driverConfig() (driver.Config, error) {
 		return config, err
 	}
 	config.MaxQueuedTurns = int(queued)
+	for _, limit := range []struct {
+		name string
+		into *int64
+	}{
+		{storageActions, &config.Storage.ActionsPerMinute},
+		{storageBytes, &config.Storage.BytesPerMinute},
+		{maxSenderRecords, &config.Storage.RecordBytes},
+		{maxSenderFiles, &config.Storage.FileBytes},
+	} {
+		if *limit.into, err = number(limit.name, 0, "a number, or 0 for no limit"); err != nil {
+			return config, err
+		}
+	}
 	if config.MaxMessageBytes, err = number(maxMessageBytes, 1, "a positive number of bytes"); err != nil {
 		return config, err
 	}

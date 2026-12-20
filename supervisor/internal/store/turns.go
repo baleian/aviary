@@ -20,6 +20,9 @@ import (
 // whose agent opens this one. A missing or deleted agent gives ErrNotFound
 // or ErrAgentDeleted. A refused message leaves no session behind.
 func (s *Store) CreateSession(ctx context.Context, agentID, turnID uuid.UUID, message json.RawMessage, maxQueued int, parent *Session, owner Person, name string, files ...uuid.UUID) (Session, Turn, int, error) {
+	if err := s.previewTurn(ctx, owner, message); err != nil {
+		return Session{}, Turn{}, 0, err
+	}
 	id, err := uuid.NewV7()
 	if err != nil {
 		return Session{}, Turn{}, 0, err
@@ -48,7 +51,7 @@ func (s *Store) CreateSession(ctx context.Context, agentID, turnID uuid.UUID, me
 	if err != nil {
 		return Session{}, Turn{}, 0, err
 	}
-	turn, queued, err := queue(ctx, queries, turnID, id, message, owner, name, maxQueued, files)
+	turn, queued, err := s.queue(ctx, queries, turnID, id, message, owner, name, maxQueued, files)
 	if err != nil {
 		return Session{}, Turn{}, 0, err
 	}
@@ -68,6 +71,9 @@ func (s *Store) CreateSession(ctx context.Context, agentID, turnID uuid.UUID, me
 // and ErrFileTaken if another message named one of the files first. A
 // maxQueued of 0 means no limit.
 func (s *Store) CreateTurn(ctx context.Context, id, sessionID uuid.UUID, message json.RawMessage, sender Person, name string, maxQueued int, files ...uuid.UUID) (Turn, int, error) {
+	if err := s.previewTurn(ctx, sender, message); err != nil {
+		return Turn{}, 0, err
+	}
 	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
 		return Turn{}, 0, err
@@ -81,7 +87,7 @@ func (s *Store) CreateTurn(ctx context.Context, id, sessionID uuid.UUID, message
 	} else if n == 0 {
 		return Turn{}, 0, ErrNotFound
 	}
-	turn, queued, err := queue(ctx, queries, id, sessionID, message, sender, name, maxQueued, files)
+	turn, queued, err := s.queue(ctx, queries, id, sessionID, message, sender, name, maxQueued, files)
 	if err != nil {
 		return Turn{}, 0, err
 	}
@@ -91,7 +97,7 @@ func (s *Store) CreateTurn(ctx context.Context, id, sessionID uuid.UUID, message
 // queue adds the turn with its message to the session in the transaction of
 // queries, gives it the files, and returns it with the number of queued
 // turns.
-func queue(ctx context.Context, queries *db.Queries, id, sessionID uuid.UUID, message json.RawMessage, sender Person, name string, maxQueued int, files []uuid.UUID) (Turn, int, error) {
+func (s *Store) queue(ctx context.Context, queries *db.Queries, id, sessionID uuid.UUID, message json.RawMessage, sender Person, name string, maxQueued int, files []uuid.UUID) (Turn, int, error) {
 	params := db.CreateTurnParams{ID: id, SessionID: sessionID, Message: message}
 	params.SenderIssuer, params.SenderSubject = sender.nullable()
 	row, err := queries.CreateTurn(ctx, params)
@@ -115,13 +121,16 @@ func queue(ctx context.Context, queries *db.Queries, id, sessionID uuid.UUID, me
 			return Turn{}, 0, err
 		}
 	}
-	// Only the count and commit need to run one at a time. Count in a
-	// separate statement so it sees admissions committed while we waited.
-	if maxQueued > 0 {
-		if err := queries.LockQueue(ctx); err != nil {
-			return Turn{}, 0, err
-		}
+	cost, err := queries.ChargeTurn(ctx, db.ChargeTurnParams{TurnID: id, Issuer: sender.Issuer, Subject: sender.Subject, Base: turnOverhead})
+	if err != nil {
+		return Turn{}, 0, err
 	}
+	// Only limited submissions need the queue lock. Acquire it together
+	// with the sender account after the session and files are settled.
+	if err := s.allocate(ctx, queries, sender, cost, 0, nil, maxQueued > 0); err != nil {
+		return Turn{}, 0, err
+	}
+	// Count in a fresh snapshot after both locks are ours.
 	queued, err := countQueued(ctx, queries, sender, maxQueued)
 	if err != nil {
 		return Turn{}, 0, err

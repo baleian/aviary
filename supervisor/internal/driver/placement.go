@@ -43,16 +43,16 @@ func (d *Driver) CheckDelegation(ctx context.Context, sender store.Person, calle
 	return store.ErrWorkerLimit
 }
 
-// The lease covers only preparation or a temporary user of a sandbox.
+// A temporary reservation protects a worker place, a copy or an upload.
 // A dispatched turn holds its own place even if its Supervisor dies.
-type workerPlace struct {
+type reservation struct {
 	ctx   context.Context
 	token uuid.UUID
 	stop  context.CancelFunc
 	done  chan struct{}
 }
 
-func (d *Driver) reserve(ctx context.Context, sender store.Person, session uuid.UUID, turn *store.QueuedTurn, workspaceUID string) (*workerPlace, error) {
+func (d *Driver) reserve(ctx context.Context, sender store.Person, session uuid.UUID, turn *store.QueuedTurn, workspaceUID string) (*reservation, error) {
 	var limit int
 	if !sender.IsZero() {
 		total, err := d.sandboxes.WorkerPlaces(ctx)
@@ -84,44 +84,58 @@ func (d *Driver) reserve(ctx context.Context, sender store.Person, session uuid.
 	if token == uuid.Nil {
 		return nil, store.ErrChanged
 	}
+	return keepReservation(ctx, token, lease, until, d.store.RenewWorkerPlace), nil
+}
+
+// Stop the operation before another Supervisor can reclaim the reservation.
+func keepReservation(ctx context.Context, token uuid.UUID, lease time.Duration, until time.Time, extend func(context.Context, uuid.UUID, time.Duration) (bool, error)) *reservation {
 	renew, stop := context.WithCancel(ctx)
-	p := &workerPlace{ctx: renew, token: token, stop: stop, done: make(chan struct{})}
+	p := &reservation{ctx: renew, token: token, stop: stop, done: make(chan struct{})}
 	go func() {
 		defer close(p.done)
 		defer stop()
 		ticker := time.NewTicker(lease / 3)
 		defer ticker.Stop()
+		expiry := time.NewTimer(time.Until(until))
+		defer expiry.Stop()
 		for {
 			select {
 			case <-renew.Done():
 				return
+			case <-expiry.C:
+				return
 			case <-ticker.C:
 				start := time.Now()
 				write, cancel := context.WithDeadline(renew, until)
-				renewed, err := d.store.RenewWorkerPlace(write, token, lease)
+				renewed, err := extend(write, token, lease)
 				cancel()
 				if renew.Err() != nil || !time.Now().Before(until) {
 					return
 				}
 				if err != nil {
-					slog.ErrorContext(ctx, "renew worker place", "session", session, "error", err)
+					slog.ErrorContext(ctx, "renew reservation", "reservation", token, "error", err)
 				} else if !renewed {
 					return
 				} else {
 					until = start.Add(lease)
+					expiry.Reset(time.Until(until))
 				}
 			}
 		}
 	}()
-	return p, nil
+	return p
 }
 
-func (d *Driver) releasePlace(ctx context.Context, p *workerPlace) {
+func (p *reservation) close() {
+	p.stop()
+	<-p.done
+}
+
+func (d *Driver) releasePlace(ctx context.Context, p *reservation) {
 	if p == nil {
 		return
 	}
-	p.stop()
-	<-p.done
+	p.close()
 	release, done := context.WithTimeout(context.WithoutCancel(ctx), storeTimeout)
 	defer done()
 	if err := d.store.ReleaseWorkerPlace(release, p.token); err != nil {

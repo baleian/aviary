@@ -265,6 +265,8 @@ error alone does not say why, its `ErrorInfo` has a `code` in its
 | `queue_full` | Server error | The shared queue is full. |
 | `sender_queue_full` | Server error | The sender reached the [per-sender limit](../configuration.md#per-sender-limit). |
 | `sender_worker_full` | Server error | An agent cannot wait for another task within the sender's [worker limit](../configuration.md#workers). Aviary has not created a task. |
+| `storage_rate` | Server error | The sender reached a [creation rate limit](../configuration.md#storage-per-sender). Retry the message later. |
+| `storage_full` | Server error | The message exceeds the sender's [storage allowance](../configuration.md#storage-per-sender). Free space before retrying. |
 | `task_response_busy` | Server error | Retry the read later. A message, answer or cancellation may already have taken effect. Use `GetTask` with the `taskId` in the error metadata before taking further action. |
 | `turn_ended` | `UnsupportedOperationError`, `TaskNotCancelableError` | The task has ended. |
 | `chain_too_deep` | `UnsupportedOperationError` | The agent that sends the message is in a session as deep in a chain of agents as `limits.maxAgentDepth` allows. |

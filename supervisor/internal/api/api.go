@@ -87,6 +87,8 @@ func refusal(status int, code, message string) *apiError {
 
 var (
 	errNotFound    = refusal(http.StatusNotFound, "not_found", "no such resource")
+	errStorageFull = refusal(http.StatusTooManyRequests, "storage_full", "storage limit reached, free space before retrying")
+	errStorageRate = refusal(http.StatusTooManyRequests, "storage_rate", "storage creation rate reached, retry later")
 	errSessionBusy = refusal(http.StatusConflict, "session_busy", "the session has an unfinished turn")
 	errSessionOver = refusal(http.StatusConflict, "session_ended", "the session has ended")
 	errSessionOpen = refusal(http.StatusConflict, "session_not_ended", "the session has not ended: end it first")
@@ -213,6 +215,10 @@ func (h handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		failure = refusal(http.StatusRequestEntityTooLarge, "too_large", "the request body is too large")
 	case errors.Is(err, store.ErrNotFound):
 		failure = errNotFound
+	case errors.Is(err, store.ErrStorageFull):
+		failure = errStorageFull
+	case errors.Is(err, store.ErrStorageRate):
+		failure = errStorageRate
 	case errors.Is(err, store.ErrSessionBusy):
 		failure = errSessionBusy
 	case errors.Is(err, store.ErrSessionEnded):

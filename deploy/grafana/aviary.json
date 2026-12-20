@@ -898,7 +898,7 @@
     {
       "type": "timeseries",
       "title": "Refused messages by reason",
-      "description": "Messages refused per minute. queue_full means the shared queue was full. sender_queue_full means a sender reached its queue limit. sender_worker_full means an agent could not wait for another task within the sender's worker limit.",
+      "description": "Messages refused per minute. queue_full means the shared queue was full. sender_queue_full means a sender reached its queue limit. sender_worker_full means an agent could not wait for another task within the sender's worker limit. storage_rate means the sender reached a creation rate limit. storage_full means the sender ran out of storage.",
       "id": 27,
       "gridPos": {"h": 8, "w": 6, "x": 0, "y": 43},
       "interval": "1m",

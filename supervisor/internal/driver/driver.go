@@ -109,6 +109,8 @@ type Config struct {
 	// can use only part of a queue with room for two or more. Zero means
 	// no limit.
 	MaxQueuedTurns int
+	// Storage limits new work by creation rate and retained bytes per sender.
+	Storage store.StorageLimits
 	// MaxMessageBytes limits the size of a request that sends an agent a
 	// message.
 	MaxMessageBytes int64
@@ -167,7 +169,7 @@ func New(config Config, sandboxes Sandboxes, st *store.Store, ev *events.Streams
 		config.SurfaceAwake = SurfaceAwake
 	}
 	return &Driver{
-		config: config, sandboxes: sandboxes, store: st, events: ev, metrics: m,
+		config: config, sandboxes: sandboxes, store: st.WithStorageLimits(config.Storage), events: ev, metrics: m,
 		wake: make(chan struct{}, 1), following: map[uuid.UUID]*follower{}, sandboxTold: map[uuid.UUID]string{},
 	}
 }
@@ -238,6 +240,10 @@ func (d *Driver) Accept(ctx context.Context, agentID, sessionID uuid.UUID, messa
 		turn, queued, err = d.store.CreateTurn(ctx, id, sessionID, message, sender, name, d.config.MaxQueuedTurns, files...)
 	}
 	switch {
+	case errors.Is(err, store.ErrStorageFull):
+		d.metrics.Refused(metrics.StorageFull)
+	case errors.Is(err, store.ErrStorageRate):
+		d.metrics.Refused(metrics.StorageRate)
 	case errors.Is(err, store.ErrQueueFull):
 		d.metrics.Refused(metrics.QueueFull)
 	case errors.Is(err, store.ErrSenderQueueFull):

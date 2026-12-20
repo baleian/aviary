@@ -35,6 +35,7 @@ type File struct {
 	UploaderSubject *string
 	CreatedAt       time.Time
 	TurnID          *uuid.UUID
+	UploadUntil     *time.Time
 }
 
 type McpServer struct {

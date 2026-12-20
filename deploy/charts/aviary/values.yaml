@@ -184,6 +184,15 @@ limits:
   # for others. With 500 places, one sender can use 492. 0 disables both
   # limits.
   maxQueuedTurns: 500
+  # Per sender across Supervisors. Without sign-in, callers share one
+  # allowance. Set any limit to 0 to disable that check.
+  # New turns, uploads and forks, and bytes written. Both refill continuously.
+  storageActionsPerMinute: 1024
+  storageBytesPerMinute: 1073741824
+  # Logical record bytes (including file metadata) and uploaded file bytes.
+  # Existing tasks can finish even if their output crosses a limit.
+  maxRecordBytesPerSender: 1073741824
+  maxFileBytesPerSender: 4294967296
   # Seconds a turn may stay queued before it expires. 0 means no limit.
   maxQueueWaitSeconds: 120
   # Seconds a turn may take after it leaves the queue to reach its harness,

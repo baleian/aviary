@@ -12,6 +12,30 @@ import (
 	"github.com/google/uuid"
 )
 
+const abandonFork = `-- name: AbandonFork :exec
+with abandoned as (
+    delete from fork_storage where fork_storage.id = $1 and (not $2::boolean or expires_at <= now())
+    returning id, issuer, subject, bytes
+), released as (
+    update storage_accounts a set records = a.records - b.bytes from abandoned b
+    where a.issuer = b.issuer and a.subject = b.subject
+)
+insert into session_cleanup (session_id, space_id, file_id)
+select b.id, f.space_id, f.file_id from abandoned b join file_storage f on f.fork_id = b.id
+`
+
+type AbandonForkParams struct {
+	ID          uuid.UUID
+	ExpiredOnly bool
+}
+
+// Both sibling statements see the files before ON DELETE SET NULL.
+// Only the winner of the DELETE may schedule object removal.
+func (q *Queries) AbandonFork(ctx context.Context, arg AbandonForkParams) error {
+	_, err := q.db.Exec(ctx, abandonFork, arg.ID, arg.ExpiredOnly)
+	return err
+}
+
 const acceptTurnAnswer = `-- name: AcceptTurnAnswer :one
 with accepted as (
     update turn_requests r set answered_at = statement_timestamp(),
@@ -77,6 +101,62 @@ type AddAgentMcpServerParams struct {
 func (q *Queries) AddAgentMcpServer(ctx context.Context, arg AddAgentMcpServerParams) error {
 	_, err := q.db.Exec(ctx, addAgentMcpServer, arg.AgentID, arg.McpServerID)
 	return err
+}
+
+const adoptFork = `-- name: AdoptFork :execrows
+delete from fork_storage where id = $1 and expires_at > clock_timestamp()
+`
+
+// This also clears fork_id on the copies. Cleanup cannot claim them
+// after a lost reply to COMMIT.
+func (q *Queries) AdoptFork(ctx context.Context, id uuid.UUID) (int64, error) {
+	result, err := q.db.Exec(ctx, adoptFork, id)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const allocateStorage = `-- name: AllocateStorage :one
+select aviary_allocate($1::text, $2::text,
+    $3::bigint + coalesce(octet_length($4::jsonb::text), 0), $5::bigint,
+    $6::bigint, $7::bigint, $8::bigint, $9::bigint,
+    $10::boolean, $11::boolean)::text as refusal
+`
+
+type AllocateStorageParams struct {
+	Issuer     string
+	Subject    string
+	Records    int64
+	Message    []byte
+	Files      int64
+	MaxRecords int64
+	MaxFiles   int64
+	ActionRate int64
+	ByteRate   int64
+	Preview    bool
+	LockQueue  bool
+}
+
+// A preview avoids generating WAL on every retry after exhaustion.
+// Only the locked check in the creation transaction admits work.
+func (q *Queries) AllocateStorage(ctx context.Context, arg AllocateStorageParams) (string, error) {
+	row := q.db.QueryRow(ctx, allocateStorage,
+		arg.Issuer,
+		arg.Subject,
+		arg.Records,
+		arg.Message,
+		arg.Files,
+		arg.MaxRecords,
+		arg.MaxFiles,
+		arg.ActionRate,
+		arg.ByteRate,
+		arg.Preview,
+		arg.LockQueue,
+	)
+	var refusal string
+	err := row.Scan(&refusal)
+	return refusal, err
 }
 
 const beginSandboxSleep = `-- name: BeginSandboxSleep :one
@@ -258,6 +338,33 @@ func (q *Queries) CancelTurn(ctx context.Context, arg CancelTurnParams) (Turn, e
 		&i.DispatchedAwake,
 	)
 	return i, err
+}
+
+const chargeTurn = `-- name: ChargeTurn :one
+insert into turn_storage (turn_id, issuer, subject, bytes)
+values ($1, $2, $3, $4::bigint +
+    coalesce((select octet_length(message::text) from turn_messages where turn_id = $1), 0))
+returning bytes
+`
+
+type ChargeTurnParams struct {
+	TurnID  uuid.UUID
+	Issuer  string
+	Subject string
+	Base    int64
+}
+
+// Use the bytes actually stored after jsonb normalization.
+func (q *Queries) ChargeTurn(ctx context.Context, arg ChargeTurnParams) (int64, error) {
+	row := q.db.QueryRow(ctx, chargeTurn,
+		arg.TurnID,
+		arg.Issuer,
+		arg.Subject,
+		arg.Base,
+	)
+	var bytes int64
+	err := row.Scan(&bytes)
+	return bytes, err
 }
 
 const claimSessionCleanup = `-- name: ClaimSessionCleanup :many
@@ -533,6 +640,31 @@ func (q *Queries) CopyTurnMessages(ctx context.Context, arg CopyTurnMessagesPara
 	return err
 }
 
+const copyTurnStorage = `-- name: CopyTurnStorage :exec
+insert into turn_storage (turn_id, issuer, subject, bytes)
+select copied.id, $1::text, $2::text, s.bytes
+from unnest($3::uuid[]) with ordinality as source(id, n)
+join unnest($4::uuid[]) with ordinality as copied(id, n) on copied.n = source.n
+join turn_storage s on s.turn_id = source.id
+`
+
+type CopyTurnStorageParams struct {
+	Issuer  string
+	Subject string
+	FromIds []uuid.UUID
+	ToIds   []uuid.UUID
+}
+
+func (q *Queries) CopyTurnStorage(ctx context.Context, arg CopyTurnStorageParams) error {
+	_, err := q.db.Exec(ctx, copyTurnStorage,
+		arg.Issuer,
+		arg.Subject,
+		arg.FromIds,
+		arg.ToIds,
+	)
+	return err
+}
+
 const copyTurns = `-- name: CopyTurns :exec
 insert into turns (id, session_id, seq, state, created_at, dispatched_at, started_at, cancel_requested_at, ended_at,
                    waiting_since, waited, stop_reason, failure_reason, failure_message, failure_data,
@@ -729,32 +861,64 @@ func (q *Queries) CreateAgent(ctx context.Context, arg CreateAgentParams) (Agent
 	return i, err
 }
 
-const createFile = `-- name: CreateFile :exec
-insert into files (id, agent_id, name, media_type, size, uploader_issuer, uploader_subject)
-values ($1, $2, $3, $4, $5, $6, $7)
+const createFile = `-- name: CreateFile :one
+with decision as (
+    select aviary_allocate(coalesce($1::text, ''), coalesce($2::text, ''),
+        $3::bigint, $4::bigint, $5::bigint, $6::bigint,
+        $7::bigint, $8::bigint, false)::text as refusal
+), created as (
+    insert into files (id, agent_id, name, media_type, size, uploader_issuer, uploader_subject, upload_until)
+    select $9::uuid, $10::uuid, $11::text, $12::text, $4,
+           $1, $2,
+           case when $13::float8 > 0 then clock_timestamp() + make_interval(secs => $13) end
+    from decision where refusal = ''
+    returning id, agent_id, name, media_type, size, uploader_issuer, uploader_subject, created_at, turn_id, upload_until
+), charged as (
+    insert into file_storage (file_id, issuer, subject, bytes, metadata, space_id)
+    select id, coalesce(uploader_issuer, ''), coalesce(uploader_subject, ''), size, $3, $14::uuid
+    from created
+)
+select refusal from decision
 `
 
 type CreateFileParams struct {
+	UploaderIssuer  *string
+	UploaderSubject *string
+	Metadata        int64
+	Size            int64
+	MaxRecords      int64
+	MaxFiles        int64
+	ActionRate      int64
+	ByteRate        int64
 	ID              uuid.UUID
 	AgentID         uuid.UUID
 	Name            string
 	MediaType       string
-	Size            int64
-	UploaderIssuer  *string
-	UploaderSubject *string
+	Seconds         float64
+	SpaceID         uuid.UUID
 }
 
-func (q *Queries) CreateFile(ctx context.Context, arg CreateFileParams) error {
-	_, err := q.db.Exec(ctx, createFile,
+// Reserve even an empty upload. Either both records commit or neither does.
+func (q *Queries) CreateFile(ctx context.Context, arg CreateFileParams) (string, error) {
+	row := q.db.QueryRow(ctx, createFile,
+		arg.UploaderIssuer,
+		arg.UploaderSubject,
+		arg.Metadata,
+		arg.Size,
+		arg.MaxRecords,
+		arg.MaxFiles,
+		arg.ActionRate,
+		arg.ByteRate,
 		arg.ID,
 		arg.AgentID,
 		arg.Name,
 		arg.MediaType,
-		arg.Size,
-		arg.UploaderIssuer,
-		arg.UploaderSubject,
+		arg.Seconds,
+		arg.SpaceID,
 	)
-	return err
+	var refusal string
+	err := row.Scan(&refusal)
+	return refusal, err
 }
 
 const createFork = `-- name: CreateFork :one
@@ -1282,6 +1446,7 @@ func (q *Queries) DeleteSpace(ctx context.Context, id uuid.UUID) error {
 
 const deleteUnnamedFile = `-- name: DeleteUnnamedFile :execrows
 delete from files where id = $1 and turn_id is null
+    and (upload_until is null or upload_until <= clock_timestamp())
 `
 
 func (q *Queries) DeleteUnnamedFile(ctx context.Context, id uuid.UUID) (int64, error) {
@@ -1322,6 +1487,24 @@ func (q *Queries) DeletedSpaces(ctx context.Context) ([]Space, error) {
 		return nil, err
 	}
 	return items, nil
+}
+
+const detachSessions = `-- name: DetachSessions :exec
+with related as (
+    select id from sessions
+    where parent_id = $1::uuid or root_id = $1::uuid or forked_from = $1::uuid
+    order by id for no key update
+)
+update sessions s set parent_id = nullif(s.parent_id, $1::uuid),
+    root_id = nullif(s.root_id, $1::uuid), forked_from = nullif(s.forked_from, $1::uuid)
+from related where s.id = related.id
+`
+
+// Take the related session rows before releasing storage. This includes
+// forks, which ON DELETE SET NULL would otherwise update after the account.
+func (q *Queries) DetachSessions(ctx context.Context, source uuid.UUID) error {
+	_, err := q.db.Exec(ctx, detachSessions, source)
+	return err
 }
 
 const dispatchTurn = `-- name: DispatchTurn :one
@@ -1784,6 +1967,30 @@ func (q *Queries) ExpireTurns(ctx context.Context, seconds float64) ([]Turn, err
 	return items, nil
 }
 
+const expiredForks = `-- name: ExpiredForks :many
+select id from fork_storage where expires_at <= now() order by expires_at limit 100
+`
+
+func (q *Queries) ExpiredForks(ctx context.Context) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, expiredForks)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []uuid.UUID
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const findSessions = `-- name: FindSessions :many
 with scoped as not materialized (
     select s.id, s.title, s.agent_id, s.owner_issuer, s.owner_subject, s.active_at
@@ -1899,7 +2106,10 @@ func (q *Queries) FindSessions(ctx context.Context, arg FindSessionsParams) ([]S
 }
 
 const finishSessionCleanup = `-- name: FinishSessionCleanup :exec
-delete from session_cleanup where id = any($1::bigint[])
+with done as (
+    delete from session_cleanup where id = any($1::bigint[]) returning file_id
+)
+delete from file_storage using done where file_storage.file_id = done.file_id
 `
 
 func (q *Queries) FinishSessionCleanup(ctx context.Context, ids []int64) error {
@@ -2120,7 +2330,7 @@ func (q *Queries) GetAgentUsage(ctx context.Context, agentID uuid.UUID) (GetAgen
 }
 
 const getFiles = `-- name: GetFiles :many
-select files.id, files.agent_id, files.name, files.media_type, files.size, files.uploader_issuer, files.uploader_subject, files.created_at, files.turn_id, agents.space_id, turns.session_id
+select files.id, files.agent_id, files.name, files.media_type, files.size, files.uploader_issuer, files.uploader_subject, files.created_at, files.turn_id, files.upload_until, agents.space_id, turns.session_id
 from files
 join agents on agents.id = files.agent_id
 left join turns on turns.id = files.turn_id
@@ -2154,6 +2364,7 @@ func (q *Queries) GetFiles(ctx context.Context, ids []uuid.UUID) ([]GetFilesRow,
 			&i.File.UploaderSubject,
 			&i.File.CreatedAt,
 			&i.File.TurnID,
+			&i.File.UploadUntil,
 			&i.SpaceID,
 			&i.SessionID,
 		); err != nil {
@@ -4511,16 +4722,6 @@ func (q *Queries) LockAgentSessions(ctx context.Context, agentID uuid.UUID) ([]u
 	return items, nil
 }
 
-const lockQueue = `-- name: LockQueue :exec
-select pg_advisory_xact_lock(hashtextextended('aviary:queue:' || current_schema(), 0))
-`
-
-// Each schema has its own queue.
-func (q *Queries) LockQueue(ctx context.Context) error {
-	_, err := q.db.Exec(ctx, lockQueue)
-	return err
-}
-
 const lockSession = `-- name: LockSession :one
 select id, agent_id, title, sandbox, sandbox_state, created_at, ended_at, end_reason, parent_id, root_id, depth, owner_issuer, owner_subject, active_at, total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens, sandbox_used_until, forked_from, snapshot, snapshot_until, sandbox_uid, sandbox_version, sandbox_sleep_lease_until from sessions where id = $1 for update
 `
@@ -4609,7 +4810,7 @@ func (q *Queries) LoseSandbox(ctx context.Context, arg LoseSandboxParams) error 
 
 const nameFiles = `-- name: NameFiles :execrows
 with available as (
-    select id from files where id = any($2::uuid[]) and turn_id is null
+    select id from files where id = any($2::uuid[]) and turn_id is null and upload_until is null
     order by id for update
 )
 update files set turn_id = $1 from available where files.id = available.id
@@ -4729,17 +4930,6 @@ func (q *Queries) NextTurns(ctx context.Context, max int32) ([]NextTurnsRow, err
 	return items, nil
 }
 
-const orphanSessions = `-- name: OrphanSessions :exec
-update sessions set parent_id = null where parent_id = $1
-`
-
-// Leaves the sessions that the session's agent opened without it as their
-// parent.
-func (q *Queries) OrphanSessions(ctx context.Context, id *uuid.UUID) error {
-	_, err := q.db.Exec(ctx, orphanSessions, id)
-	return err
-}
-
 const quarantineTurn = `-- name: QuarantineTurn :execrows
 update turns set control_deadline = clock_timestamp(), record_revision = record_revision + 1
 where id = $1 and writer_id = $2::uuid and record_revision = $3 and state = 'running'
@@ -4764,9 +4954,6 @@ const queueForkCleanup = `-- name: QueueForkCleanup :many
 insert into session_cleanup (session_id, space_id, sandbox, sandbox_uid, snapshot, fork_source, file_id, retry_at)
 select $1::uuid, $2::uuid, nullif($3::text, ''), nullif($4::text, ''),
        nullif($5::text, ''), nullif($6::text, ''), null::uuid, now() + make_interval(secs => $7::float8)
-union all
-select $1::uuid, unnest($8::uuid[]), null, null, null, null, unnest($9::uuid[]),
-       now() + make_interval(secs => $7::float8)
 returning id, session_id, space_id, file_id, sandbox, snapshot, retry_at, sandbox_uid, fork_source
 `
 
@@ -4778,8 +4965,6 @@ type QueueForkCleanupParams struct {
 	Tag        string
 	ForkSource string
 	Seconds    float64
-	Spaces     []uuid.UUID
-	Files      []uuid.UUID
 }
 
 // Reserve the first attempt for the caller. Only a temporary tag remains
@@ -4793,8 +4978,6 @@ func (q *Queries) QueueForkCleanup(ctx context.Context, arg QueueForkCleanupPara
 		arg.Tag,
 		arg.ForkSource,
 		arg.Seconds,
-		arg.Spaces,
-		arg.Files,
 	)
 	if err != nil {
 		return nil, err
@@ -4919,6 +5102,15 @@ func (q *Queries) RecentSessions(ctx context.Context, arg RecentSessionsParams) 
 	return items, nil
 }
 
+const releaseFile = `-- name: ReleaseFile :exec
+delete from file_storage where file_id = $1
+`
+
+func (q *Queries) ReleaseFile(ctx context.Context, fileID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, releaseFile, fileID)
+	return err
+}
+
 const releaseWorkerPlace = `-- name: ReleaseWorkerPlace :exec
 with released as (
     delete from worker_places
@@ -4938,6 +5130,42 @@ from ends where sessions.id = ends.session_id and sessions.sandbox_uid = ends.wo
 func (q *Queries) ReleaseWorkerPlace(ctx context.Context, token *uuid.UUID) error {
 	_, err := q.db.Exec(ctx, releaseWorkerPlace, token)
 	return err
+}
+
+const renewFork = `-- name: RenewFork :execrows
+update fork_storage set expires_at = clock_timestamp() + make_interval(secs => $1::float8)
+where id = $2 and expires_at > clock_timestamp()
+`
+
+type RenewForkParams struct {
+	Seconds float64
+	ID      uuid.UUID
+}
+
+func (q *Queries) RenewFork(ctx context.Context, arg RenewForkParams) (int64, error) {
+	result, err := q.db.Exec(ctx, renewFork, arg.Seconds, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const renewUpload = `-- name: RenewUpload :execrows
+update files set upload_until = case when $1::float8 > 0 then clock_timestamp() + make_interval(secs => $1) end
+where id = $2 and upload_until > clock_timestamp()
+`
+
+type RenewUploadParams struct {
+	Seconds float64
+	ID      uuid.UUID
+}
+
+func (q *Queries) RenewUpload(ctx context.Context, arg RenewUploadParams) (int64, error) {
+	result, err := q.db.Exec(ctx, renewUpload, arg.Seconds, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const renewWorkerPlace = `-- name: RenewWorkerPlace :execrows
@@ -5154,6 +5382,65 @@ func (q *Queries) RequestStop(ctx context.Context, arg RequestStopParams) (int64
 	var record_revision int64
 	err := row.Scan(&record_revision)
 	return record_revision, err
+}
+
+const reserveCopies = `-- name: ReserveCopies :execrows
+insert into file_storage (file_id, issuer, subject, bytes, metadata, space_id, fork_id)
+select copied.id, $1::text, $2::text, f.bytes, f.metadata, a.space_id, $3::uuid
+from unnest($4::uuid[]) with ordinality as source(id, n)
+join unnest($5::uuid[]) with ordinality as copied(id, n) on source.n = copied.n
+join file_storage f on f.file_id = source.id
+join files on files.id = source.id
+join agents a on a.id = files.agent_id
+join turns t on t.id = files.turn_id where t.session_id = $6
+`
+
+type ReserveCopiesParams struct {
+	Issuer    string
+	Subject   string
+	ForkID    uuid.UUID
+	FromFiles []uuid.UUID
+	ToFiles   []uuid.UUID
+	SessionID uuid.UUID
+}
+
+func (q *Queries) ReserveCopies(ctx context.Context, arg ReserveCopiesParams) (int64, error) {
+	result, err := q.db.Exec(ctx, reserveCopies,
+		arg.Issuer,
+		arg.Subject,
+		arg.ForkID,
+		arg.FromFiles,
+		arg.ToFiles,
+		arg.SessionID,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const reserveFork = `-- name: ReserveFork :exec
+insert into fork_storage (id, issuer, subject, bytes, expires_at)
+values ($1, $2, $3, $4, clock_timestamp() + make_interval(secs => $5::float8))
+`
+
+type ReserveForkParams struct {
+	ID      uuid.UUID
+	Issuer  string
+	Subject string
+	Bytes   int64
+	Seconds float64
+}
+
+func (q *Queries) ReserveFork(ctx context.Context, arg ReserveForkParams) error {
+	_, err := q.db.Exec(ctx, reserveFork,
+		arg.ID,
+		arg.Issuer,
+		arg.Subject,
+		arg.Bytes,
+		arg.Seconds,
+	)
+	return err
 }
 
 const reserveWorkerPlace = `-- name: ReserveWorkerPlace :execrows
@@ -5922,6 +6209,31 @@ func (q *Queries) SetSessionTitle(ctx context.Context, arg SetSessionTitleParams
 	return err
 }
 
+const sizeFork = `-- name: SizeFork :one
+select (select coalesce(sum(s.bytes), 0) from turn_storage s
+        join turns t on t.id = s.turn_id where t.session_id = $1)::bigint as records,
+       coalesce(sum(f.metadata), 0)::bigint as metadata, coalesce(sum(f.bytes), 0)::bigint as objects
+from file_storage f where f.file_id = any($2::uuid[])
+`
+
+type SizeForkParams struct {
+	SessionID uuid.UUID
+	Files     []uuid.UUID
+}
+
+type SizeForkRow struct {
+	Records  int64
+	Metadata int64
+	Objects  int64
+}
+
+func (q *Queries) SizeFork(ctx context.Context, arg SizeForkParams) (SizeForkRow, error) {
+	row := q.db.QueryRow(ctx, sizeFork, arg.SessionID, arg.Files)
+	var i SizeForkRow
+	err := row.Scan(&i.Records, &i.Metadata, &i.Objects)
+	return i, err
+}
+
 const spaceAtespaces = `-- name: SpaceAtespaces :many
 select atespace::text from spaces where atespace is not null and emptied_at is null order by atespace
 `
@@ -6086,16 +6398,6 @@ func (q *Queries) UpdateRequestWait(ctx context.Context, turnID uuid.UUID) (floa
 	var duration float64
 	err := row.Scan(&duration)
 	return duration, err
-}
-
-const uprootSessions = `-- name: UprootSessions :exec
-update sessions set root_id = null where root_id = $1
-`
-
-// Leaves the sessions of the session's chain without it as their first.
-func (q *Queries) UprootSessions(ctx context.Context, id *uuid.UUID) error {
-	_, err := q.db.Exec(ctx, uprootSessions, id)
-	return err
 }
 
 const upsertTurnItems = `-- name: UpsertTurnItems :exec

@@ -146,6 +146,14 @@ spec:
               value: {{ .Values.egress.localhost | quote }}
             - name: AVIARY_MAX_QUEUED_TURNS
               value: {{ .Values.limits.maxQueuedTurns | int64 | quote }}
+            - name: AVIARY_STORAGE_ACTIONS_PER_MINUTE
+              value: {{ .Values.limits.storageActionsPerMinute | int64 | quote }}
+            - name: AVIARY_STORAGE_BYTES_PER_MINUTE
+              value: {{ .Values.limits.storageBytesPerMinute | int64 | quote }}
+            - name: AVIARY_MAX_RECORD_BYTES_PER_SENDER
+              value: {{ .Values.limits.maxRecordBytesPerSender | int64 | quote }}
+            - name: AVIARY_MAX_FILE_BYTES_PER_SENDER
+              value: {{ .Values.limits.maxFileBytesPerSender | int64 | quote }}
             - name: AVIARY_MAX_QUEUE_WAIT_SECONDS
               value: {{ .Values.limits.maxQueueWaitSeconds | int64 | quote }}
             - name: AVIARY_MAX_STARTUP_SECONDS

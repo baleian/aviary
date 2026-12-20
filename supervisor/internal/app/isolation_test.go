@@ -298,6 +298,14 @@ func TestReadDuringUpload(t *testing.T) {
 	if err != nil || len(files) != 1 || len(i.objects.Keys("aviary", "spaces/")) != 1 {
 		t.Fatalf("before PUT returns: %+v, %v", files, err)
 	}
+	// A second Supervisor can select the upload if it takes longer than
+	// the unnamed-file retention period. It must not delete a live PUT.
+	other := storetest.Open(t, i.database)
+	if gone, err := other.DeleteUnnamedFile(t.Context(), files[0].ID, func() error {
+		return errors.New("sweep reached an upload still in flight")
+	}); gone || err != nil {
+		t.Errorf("prune during PUT = %v, %v", gone, err)
+	}
 	for user, token := range map[string]string{"alice": alice, "bob": bob} {
 		if status, _ := s.requestAs(token, "GET", "/v1/providers", "", nil); status != http.StatusOK {
 			t.Errorf("providers for %s during PUT: %d", user, status)

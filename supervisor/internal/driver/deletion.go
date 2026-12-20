@@ -26,6 +26,9 @@ func (d *Driver) DeleteSession(ctx context.Context, id uuid.UUID) error {
 }
 
 func (d *Driver) retrySessionCleanup(ctx context.Context) {
+	if err := d.store.ExpireForks(ctx); err != nil {
+		slog.ErrorContext(ctx, "reclaim expired forks", "error", err)
+	}
 	d.cleanSessions(ctx, nil)
 }
 

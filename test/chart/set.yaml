@@ -63,6 +63,10 @@ workers:
     limits: {cpu: "16", memory: 64Gi}
 limits:
   maxQueuedTurns: 11
+  storageActionsPerMinute: 0
+  storageBytesPerMinute: 211
+  maxRecordBytesPerSender: 223
+  maxFileBytesPerSender: 227
   maxQueueWaitSeconds: 13
   maxStartupSeconds: 17
   maxTurnSeconds: 7200

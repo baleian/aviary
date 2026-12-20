@@ -587,7 +587,6 @@ func TestForkCleanupAfterLostCommitReply(t *testing.T) {
 	left := store.ForkCleanup{
 		SessionID: uuid.New(), SpaceID: uuid.New(), Tag: "fork-temp",
 		Sandbox: "child", SandboxUID: uuid.NewString(),
-		Files: []store.SessionFile{{ID: uuid.New(), SpaceID: uuid.New()}},
 	}
 	// The client lost the connection. PostgreSQL still holds the source
 	// lock and has yet to make the new session visible.

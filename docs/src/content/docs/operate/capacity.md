@@ -31,6 +31,13 @@ queue time, startup time and run time.
 A shorter [idle timeout](../reference/configuration.md#harnesses-and-sandboxes)
 frees room sooner. A longer one avoids waking the sandbox between messages.
 
+## Storage
+
+Set [storage limits per sender](../reference/configuration.md#storage-per-sender)
+for the number of active senders and the history you keep. Monitor free
+space in the database and object store separately. Allow for tasks already
+running, database indexes, backups and sandbox snapshots.
+
 ## The Supervisors
 
 Run [multiple Supervisors](../reference/configuration.md#supervisor) so

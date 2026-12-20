@@ -160,6 +160,10 @@
       "additionalProperties": false,
       "properties": {
         "maxQueuedTurns": {"type": "integer", "minimum": 0},
+        "storageActionsPerMinute": {"type": "integer", "minimum": 0},
+        "storageBytesPerMinute": {"type": "integer", "minimum": 0},
+        "maxRecordBytesPerSender": {"type": "integer", "minimum": 0},
+        "maxFileBytesPerSender": {"type": "integer", "minimum": 0},
         "maxQueueWaitSeconds": {"type": "integer", "minimum": 0},
         "maxStartupSeconds": {"type": "integer", "minimum": 0},
         "maxTurnSeconds": {"type": "integer", "minimum": 1},

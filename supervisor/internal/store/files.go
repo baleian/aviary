@@ -38,11 +38,25 @@ type File struct {
 
 // CreateFile records a file that no message names yet.
 func (s *Store) CreateFile(ctx context.Context, file File) error {
+	return s.CreateUpload(ctx, file, 0)
+}
+
+// CreateUpload protects a pending PUT from the unused-file sweep.
+func (s *Store) CreateUpload(ctx context.Context, file File, lease time.Duration) error {
 	params := db.CreateFileParams{
-		ID: file.ID, AgentID: file.AgentID, Name: file.Name, MediaType: file.MediaType, Size: file.Size,
+		ID: file.ID, AgentID: file.AgentID, SpaceID: file.SpaceID, Name: file.Name, MediaType: file.MediaType, Size: file.Size,
+		Metadata: int64(fileOverhead + len(file.Name) + len(file.MediaType)), Seconds: lease.Seconds(),
+		MaxRecords: s.storage.RecordBytes, MaxFiles: s.storage.FileBytes,
+		ActionRate: s.storage.ActionsPerMinute, ByteRate: s.storage.BytesPerMinute,
 	}
 	params.UploaderIssuer, params.UploaderSubject = file.Uploader.nullable()
-	return s.queries.CreateFile(ctx, params)
+	return storageResult(s.queries.CreateFile(ctx, params))
+}
+
+// RenewUpload ends the lease when the transfer finishes (lease zero).
+func (s *Store) RenewUpload(ctx context.Context, id uuid.UUID, lease time.Duration) (bool, error) {
+	n, err := s.queries.RenewUpload(ctx, db.RenewUploadParams{ID: id, Seconds: lease.Seconds()})
+	return n == 1, err
 }
 
 // Files returns the files with the IDs, by ID. An ID without a file has
@@ -114,6 +128,9 @@ func (s *Store) DeleteUnnamedFile(ctx context.Context, id uuid.UUID, deleteBytes
 		return false, err
 	}
 	if err := deleteBytes(); err != nil {
+		return false, err
+	}
+	if err := s.queries.WithTx(tx).ReleaseFile(ctx, id); err != nil {
 		return false, err
 	}
 	return true, tx.Commit(ctx)

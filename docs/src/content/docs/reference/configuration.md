@@ -99,6 +99,31 @@ Aviary counts queued turns by token issuer and subject across sessions,
 agents and spaces. [Calls between agents](../operate/sign-in.md#clients)
 count toward the sender's limit.
 
+### Storage per sender
+
+These limits apply across Supervisors, agents and spaces. Calls between
+agents count toward the original sender. Without sign-in, all callers
+share one allowance. Set any value to `0` to disable that check.
+
+| Value | Default | What counts |
+| --- | --- | --- |
+| `limits.storageActionsPerMinute` | `1024` | One action per new turn, file upload or session fork. |
+| `limits.storageBytesPerMinute` | `1073741824` | Record and file bytes written, including replacements and copies. |
+| `limits.maxRecordBytesPerSender` | `1073741824` | Retained messages, output, requests, failures and file metadata. Includes 4 KiB per turn and 1 KiB per file for overhead. |
+| `limits.maxFileBytesPerSender` | `4294967296` | File bytes, including pending uploads and copies. |
+
+Both rates refill continuously up to one minute's allowance. Deletion
+does not restore it. A single operation larger than the byte allowance
+can start when that allowance is full. Aviary refuses new work until
+the excess clears and enough bytes become available.
+
+A fork charges the caller for the copy. Ending a session keeps its
+record. Delete the session to free space. Files count until object
+deletion succeeds, including unused uploads awaiting cleanup.
+
+These are logical sizes. An accepted task can finish, answer requests
+and recover even if its output takes the sender over a limit.
+
 ## Database
 
 | Value | Default | |

@@ -142,6 +142,10 @@ func refused(err error) error {
 		return coded(a2a.ErrUnsupportedOperation, "the context has ended", errSessionOver.body.Code)
 	case errors.Is(err, store.ErrAgentDeleted):
 		return coded(a2a.ErrUnsupportedOperation, "the agent is deleted", errAgentGone.body.Code)
+	case errors.Is(err, store.ErrStorageFull):
+		return coded(a2a.ErrServerError, errStorageFull.body.Message, errStorageFull.body.Code)
+	case errors.Is(err, store.ErrStorageRate):
+		return coded(a2a.ErrServerError, errStorageRate.body.Message, errStorageRate.body.Code)
 	case errors.Is(err, store.ErrQueueFull):
 		return coded(a2a.ErrServerError, "too many tasks are queued; retry later", "queue_full")
 	case errors.Is(err, store.ErrSenderQueueFull):

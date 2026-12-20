@@ -416,6 +416,7 @@ type Usage struct {
 // A lost commit reply leaves the caller uncertain. Read the record again
 // before retrying a write.
 type Store struct {
+	storage StorageLimits
 	access  access
 	pool    *pgxpool.Pool
 	queries *db.Queries
