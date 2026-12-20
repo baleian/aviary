@@ -8,6 +8,7 @@ import type {
   Part,
   Person,
   Session,
+  SurfaceRequest,
   Turn,
 } from "../client/api.ts";
 import { after, ended, type TurnEvent } from "../client/turn.ts";
@@ -89,8 +90,21 @@ export function converse(url: URL, init?: RequestInit): Response | null {
     // which the agent waits, or else one of the options of a request.
     if (message.taskId) {
       const turn = found(message.taskId);
-      if (turn?.surfaces?.length) {
-        return reply(turn, turn.surfaces[0]!, text.trim(), message);
+      const target = message.parts
+        .map(
+          (part) =>
+            (part.data as { surface?: SurfaceRequest } | undefined)?.surface,
+        )
+        .find(Boolean);
+      if (target) {
+        if (
+          !turn?.surface_requests?.some(
+            (q) => q.id === target.id && q.request === target.request,
+          )
+        ) {
+          return refused(400, "The surface no longer waits for this answer.");
+        }
+        return reply(turn, target, text.trim(), message);
       }
       const chosen = (
         message.parts.find((part) => part.data)?.data as
@@ -378,7 +392,7 @@ function pressed(parts: Part[]): boolean {
 // the surface again, as one that changed it would.
 function reply(
   turn: Turn,
-  surface: string,
+  { id: surface, request }: SurfaceRequest,
   text: string,
   { parts, metadata }: Pick<Message, "parts" | "metadata">,
 ): Response {
@@ -389,13 +403,14 @@ function reply(
   const model = metadata?.a2uiRendererDataModel as
     { surfaces?: Record<string, unknown> } | undefined;
   const left = model?.surfaces?.[surface];
-  const answered = keep({ ...turn, waiting: false, surfaces: [] });
+  const answered = keep({ ...turn, waiting: false, surface_requests: [] });
   void (async () => {
     const steps: [string, TurnEvent["data"]][] = [
       [
         "surface.answered",
         {
           id: surface,
+          request,
           ...(text && { text }),
           ...(action && { action }),
           ...(left !== undefined && { data: left }),
@@ -413,7 +428,10 @@ function reply(
       turn.id,
       ...((action
         ? ["turn.completed", { stop_reason: "end_turn" }]
-        : ["surface.waiting", { id: surface }]) as [string, TurnEvent["data"]]),
+        : [
+            "surface.waiting",
+            { id: surface, request: String(Number(request) + 1) },
+          ]) as [string, TurnEvent["data"]]),
     );
     tell(turn.id, null);
   })();

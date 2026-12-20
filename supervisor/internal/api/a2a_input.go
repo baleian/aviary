@@ -107,7 +107,7 @@ func (a *asked) parts(preface string) []*a2a.Part {
 	if a.surface != "" {
 		return []*a2a.Part{
 			a2a.NewTextPart(preface + "Waiting for an answer on surface " + strconv.Quote(a.surface) + "."),
-			a2a.NewDataPart(map[string]any{"surface": map[string]any{"id": a.surface}}),
+			a2a.NewDataPart(map[string]any{"surface": map[string]any{"id": a.surface, "request": a.ID}}),
 		}
 	}
 	text := preface + "Permission required: " + a.what() + "."

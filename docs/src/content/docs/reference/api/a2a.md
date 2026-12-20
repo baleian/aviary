@@ -172,8 +172,9 @@ While a turn's harness waits for a person's approval, the turn's task is
   approval request.
 
 If several requests wait, the task asks for the oldest. A structured input
-that names a request by its ID answers that one; an answer that names none
-is for the oldest.
+answers the request with its ID. Plain text answers the oldest request.
+If the reply includes A2UI renderer capabilities or surface data, use
+structured input to approve a tool. The text alone cannot approve it.
 
 **The answer** is a message with the task's `taskId`: a structured input
 such as `{"option": "allow"}`, or text that is the ID or the name of an
@@ -222,20 +223,21 @@ surface's messages in order. A caller of the
 
 **An agent may wait on a surface** until a person answers there, such as a
 form to fill in or a draft to agree on. The task is then
-`TASK_STATE_INPUT_REQUIRED`, and its status message names the surface in
-text and as data, `{"surface": {"id": "..."}}`. The answer is a message with
-the task's `taskId`, with any of:
+`TASK_STATE_INPUT_REQUIRED`. The status message names the surface and the
+request in a data part, such as `{"surface": {"id": "mail", "request": "2"}}`.
+Copy that part into the reply with the task's `taskId`. Each wait on the
+same surface has a new request ID. A reply that names a closed request
+cannot answer a later one.
 
-- text: what the person said;
-- a part with the A2UI `action` message of a button of that surface: a
-  `data` part with a list of A2UI messages, whose `mediaType`, or
-  `metadata.mimeType`, is `application/a2ui+json`. An answer without text
-  takes the action's `name` as its text;
-- the extension's `a2uiRendererDataModel` in its `metadata`: the surface's
-  data as the person left it, which the surface then keeps.
+Include text or a button's A2UI `action`, or both. Send the action in a
+list of A2UI messages in a `data` part whose `mediaType` or
+`metadata.mimeType` is `application/a2ui+json`. An answer without text
+takes the action's `name` as its text. To keep the person's edits, include
+`a2uiRendererDataModel` in the message's `metadata`.
 
-The same [answer rules](#approvals) apply to surfaces. A message that
-does not answer the request leaves it open.
+Without the `surface` part, an action identifies the surface by `surfaceId`.
+Text with a data model alone identifies a surface only if the model names
+exactly one. The same [answer rules](#approvals) apply to surfaces.
 
 **A button outlasts its task** if the agent did not wait on its surface. A
 message reports its press with a part that has the button's A2UI `action`

@@ -265,6 +265,12 @@ export function waitingTurn(session: Session): string | undefined {
   );
 }
 
+// Each wait on the same surface has its own request.
+export interface SurfaceRequest {
+  id: string;
+  request: string;
+}
+
 // A turn of a session, without what was said and done in it.
 export interface TurnState {
   id: string;
@@ -276,8 +282,7 @@ export interface TurnState {
     "not_granted" | "granted" | "unknown" | "stopping" | "quarantined";
   // Whether the turn waits for a person's answer.
   waiting?: boolean;
-  // The surfaces on which the agent waits for a person's answer, by ID.
-  surfaces?: string[];
+  surface_requests?: SurfaceRequest[];
   created_at: string;
   started_at?: string;
   ended_at?: string;

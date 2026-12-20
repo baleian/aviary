@@ -9,6 +9,7 @@ import type {
   Item,
   Plan as PlanItem,
   SurfaceItem,
+  SurfaceRequest,
   Turn,
   Unsupported,
 } from "../../../client/api.ts";
@@ -76,7 +77,7 @@ export const TurnView = memo(function TurnView({
   ) => Promise<boolean>;
   onReply?: (
     turn: string,
-    surface: string,
+    surface: SurfaceRequest,
     text: string,
     data?: Record<string, unknown>,
   ) => Promise<void>;
@@ -144,7 +145,11 @@ export const TurnView = memo(function TurnView({
       <SurfaceCard
         key={`surface:${block.item.id}`}
         item={block.item}
-        waits={accepts && !!turn.surfaces?.includes(block.item.id)}
+        target={
+          accepts
+            ? turn.surface_requests?.find((q) => q.id === block.item.id)
+            : undefined
+        }
         over={ended}
         agent={agent}
         left={left?.get(block.item.id)}

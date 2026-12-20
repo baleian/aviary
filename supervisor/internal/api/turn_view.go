@@ -208,6 +208,18 @@ func (a *api) through(ctx context.Context, id uuid.UUID, after, through uint64, 
 	return nil
 }
 
+func surfaceWaits(waiting []turnrecord.Request) ([]string, []v1.SurfaceRequest) {
+	var ids []string
+	var requests []v1.SurfaceRequest
+	for _, q := range waiting {
+		if q.Surface != "" {
+			ids = append(ids, q.Surface)
+			requests = append(requests, v1.SurfaceRequest{ID: q.Surface, Request: q.ID})
+		}
+	}
+	return ids, requests
+}
+
 func (v *turnView) shown() v1.Turn {
 	shown := turnShown(v.turn)
 	shown.Items = v.items
@@ -216,11 +228,7 @@ func (v *turnView) shown() v1.Turn {
 		shown.ForgottenAfter = *v.turn.ForgottenAfter
 	}
 	if canAnswer(v.turn) && v.record != nil {
-		for _, request := range waitingIn(v.record) {
-			if request.Surface != "" {
-				shown.Surfaces = append(shown.Surfaces, request.Surface)
-			}
-		}
+		shown.Surfaces, shown.SurfaceRequests = surfaceWaits(waitingIn(v.record))
 	}
 	return shown
 }

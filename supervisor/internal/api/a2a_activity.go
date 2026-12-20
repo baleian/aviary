@@ -8,6 +8,7 @@ import (
 	"github.com/a2aproject/a2a-go/v2/a2a"
 	"github.com/a2aproject/a2a-go/v2/a2asrv"
 
+	v1 "aviary/api/v1"
 	"aviary/supervisor/internal/events"
 	"aviary/supervisor/internal/store"
 	"aviary/supervisor/internal/turnrecord"
@@ -54,10 +55,11 @@ type turnRecord struct {
 	Usage      *store.Usage   `json:"usage,omitempty"`
 	// CancelledBy is the person or service that cancelled the turn, if it
 	// ended cancelled at someone's request.
-	CancelledBy *sender           `json:"cancelled_by,omitempty"`
-	Incomplete  bool              `json:"incomplete,omitempty"`
-	Approvals   []json.RawMessage `json:"approvals,omitempty"`
-	Surfaces    []string          `json:"surfaces,omitempty"`
+	CancelledBy     *sender             `json:"cancelled_by,omitempty"`
+	Incomplete      bool                `json:"incomplete,omitempty"`
+	Approvals       []json.RawMessage   `json:"approvals,omitempty"`
+	Surfaces        []string            `json:"surfaces,omitempty"`
+	SurfaceRequests []v1.SurfaceRequest `json:"surface_requests,omitempty"`
 }
 
 // sender is a person whom the record of a turn names, as the sender or the
@@ -84,12 +86,11 @@ func recorded(turn store.Turn, names named, items []json.RawMessage, waiting []t
 		shown.CancelledBy = &sender{Issuer: turn.CancelledBy.Issuer, Subject: turn.CancelledBy.Subject, Name: names.canceller}
 	}
 	if canAnswer(turn) {
+		shown.Surfaces, shown.SurfaceRequests = surfaceWaits(waiting)
 		for _, request := range waiting {
-			if request.Surface != "" {
-				shown.Surfaces = append(shown.Surfaces, request.Surface)
-				continue
+			if request.Surface == "" {
+				shown.Approvals = append(shown.Approvals, request.Question)
 			}
-			shown.Approvals = append(shown.Approvals, request.Question)
 		}
 	}
 	encoded, err := json.Marshal(shown)

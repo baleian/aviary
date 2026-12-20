@@ -574,6 +574,12 @@ func ExecutionNotice(execution string) string {
 	return ""
 }
 
+// SurfaceRequest identifies one wait on a surface, which may ask again.
+type SurfaceRequest struct {
+	ID      string `json:"id"`
+	Request string `json:"request"`
+}
+
 // Turn is how a message to a session, and the work that the agent does in
 // reply, runs. It is the task of the A2A protocol with the same ID. Only the
 // list of a session's turns has Sender, Message, Items, Incomplete and what
@@ -591,8 +597,9 @@ type Turn struct {
 	// Surfaces are the surfaces on which calls of the turn wait for a
 	// person's answer, by ID, until the turn ends. Only the list of a
 	// session's turns has them.
-	Surfaces  []string  `json:"surfaces,omitempty"`
-	CreatedAt time.Time `json:"created_at"`
+	Surfaces        []string         `json:"surfaces,omitempty"`
+	SurfaceRequests []SurfaceRequest `json:"surface_requests,omitempty"`
+	CreatedAt       time.Time        `json:"created_at"`
 	// StartedAt is when the harness was ready for the message.
 	StartedAt *time.Time `json:"started_at,omitempty"`
 	EndedAt   *time.Time `json:"ended_at,omitempty"`

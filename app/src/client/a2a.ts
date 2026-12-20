@@ -13,7 +13,7 @@ import {
 } from "@a2a-js/sdk/client";
 import { SHOWN } from "../a2ui/shown.ts";
 import type { Fetch } from "../platform/platform.ts";
-import type { Message, Part, Turn, Uploaded } from "./api.ts";
+import type { Message, Part, SurfaceRequest, Turn, Uploaded } from "./api.ts";
 import type { TurnEvent } from "./turn.ts";
 
 // Talks to the server's agents over the A2A protocol, with the protocol's
@@ -47,6 +47,13 @@ export interface Acted {
   task: string;
   surface: string;
   action: { name: string; sourceComponentId?: string; context?: unknown };
+  data?: Record<string, unknown>;
+}
+
+export interface SurfaceReply {
+  surface: SurfaceRequest;
+  text: string;
+  action?: Acted["action"];
   data?: Record<string, unknown>;
 }
 
@@ -185,21 +192,20 @@ export class A2A {
       text,
       action,
       data,
-    }: {
-      session: string;
-      turn: string;
-      surface: string;
-      text: string;
-      action?: Acted["action"];
-      data?: Record<string, unknown>;
-    },
+    }: SurfaceReply & { session: string; turn: string },
     signal?: AbortSignal,
   ): AsyncGenerator<Told> {
     const client = await this.#client(agent);
     const parts: Part[] = [
       ...(text ? [{ text }] : []),
+      { data: { surface } },
       ...(action
-        ? [{ data: [actionOf({ surface, action })], mediaType: A2UI }]
+        ? [
+            {
+              data: [actionOf({ surface: surface.id, action })],
+              mediaType: A2UI,
+            },
+          ]
         : []),
     ];
     yield* told(
@@ -212,7 +218,7 @@ export class A2A {
             taskId: turn,
             role: Role.ROLE_USER,
             parts: parts.map(sentPart),
-            metadata: metadataOf({ surface, data }),
+            metadata: metadataOf({ surface: surface.id, data }),
             extensions: [],
             referenceTaskIds: [],
           },
@@ -378,7 +384,9 @@ function turnOf(
       ...turn,
       // The record lists the requests that wait for a person.
       ...(!turn.execution &&
-        (approvals?.length || turn.surfaces?.length) && { waiting: true }),
+        (approvals?.length || turn.surface_requests?.length) && {
+          waiting: true,
+        }),
       message: sent ?? {
         messageId: began?.messageId ?? "",
         role: "ROLE_USER",

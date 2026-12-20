@@ -123,12 +123,14 @@ export interface SurfaceHandle {
 // the person says. locked keeps its inputs and buttons as they are.
 export function Surface({
   id,
+  request,
   messages,
   locked = false,
   onAction,
   ref,
 }: {
   id: string;
+  request?: string;
   messages: A2uiMessage[];
   locked?: boolean;
   onAction?: OnAction;
@@ -150,18 +152,24 @@ export function Surface({
     id,
   ]);
 
-  const [busy, setBusy] = useState<string>();
+  const [button, setButton] = useState<{ busy?: string; refused?: string }>({});
   // A button's action goes to whoever the surface tells now. The surface
   // listens once: A2UI tells a listener that is added while it tells an
   // action that action as well.
   const acted = useEffectEvent(async (action: ActionPayload) => {
-    setBusy(action.sourceComponentId);
+    const sending = { busy: action.sourceComponentId };
+    setButton(sending);
     const said = action.userMessage
       ? action
       : { ...action, userMessage: feed.label(id, action.sourceComponentId) };
-    const waits = await (onAction?.(said, feed.edited(id)) ??
-      Promise.resolve(false));
-    if (!waits) setBusy(undefined);
+    let refused: string | undefined;
+    try {
+      if (await onAction?.(said, feed.edited(id))) return;
+    } catch (error) {
+      refused = error instanceof Error ? error.message : String(error);
+    }
+    // A newer request may already have its own pending action.
+    setButton((current) => (current === sending ? { refused } : current));
   });
   useEffect(() => {
     const subscription = feed.processor.model.onAction.subscribe((action) =>
@@ -169,15 +177,15 @@ export function Surface({
     );
     return () => subscription.unsubscribe();
   }, [feed]);
-  // A pending action has taken effect once the surface changes, or is
-  // locked or unlocked.
-  const shown = `${messages.length}:${locked}`;
+  // The same drawing can ask again without any new A2UI messages.
+  const shown = `${messages.length}:${locked}:${request ?? ""}`;
   const [was, setWas] = useState(shown);
   if (was !== shown) {
     setWas(shown);
-    setBusy(undefined);
+    setButton({});
   }
 
+  const { busy, refused } = button;
   const surface = feed.processor.model.surfacesMap.get(id);
   if (!surface) {
     return feed.error === undefined ? null : <Broken reason={feed.error} />;
@@ -186,6 +194,11 @@ export function Surface({
     <StandingContext.Provider value={{ busy, locked }}>
       <div className={styles.surface} data-surface={id}>
         <A2uiSurface surface={surface} />
+        {refused && (
+          <span className={styles.wrong} role="alert">
+            {refused}
+          </span>
+        )}
         {feed.error !== undefined && <Broken reason={feed.error} />}
       </div>
     </StandingContext.Provider>

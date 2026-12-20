@@ -1030,6 +1030,34 @@ test("reads what is said across the whole panel, for every session on the device
   expect(kept()).toBe("column");
 });
 
+test("a rejected surface action shows the error and releases the button", async () => {
+  const user = userEvent.setup();
+  const mail = sessions.find(
+    (session) => session.title === "Renewal email to Northwind",
+  )!;
+  const send: Fetch = async (input, init) =>
+    String(input).endsWith("/message:stream")
+      ? Response.json(
+          {
+            error: {
+              code: 400,
+              status: "FAILED_PRECONDITION",
+              message: "The request has closed.",
+            },
+          },
+          { status: 400 },
+        )
+      : exampleFetch(input, init);
+  open(`/s/research/chat/${mail.id}`, { send });
+  const surface = await screen.findByRole("region", {
+    name: "Waits for your answer",
+  });
+  const button = await within(surface).findByRole("button", { name: "Send" });
+  await user.click(button);
+  expect(await within(surface).findByRole("alert")).toBeTruthy();
+  expect(button).toHaveProperty("disabled", false);
+});
+
 test("answers on a surface on which the agent waits, in words or with its buttons, and folds what came of the answers", async () => {
   const user = userEvent.setup();
   pacing.ms = 2;
@@ -1062,6 +1090,7 @@ test("answers on a surface on which the agent waits, in words or with its button
     "Mention the new SSO{Enter}",
   );
   await waitFor(() => expect(answers()).toHaveLength(1));
+  expect(answers()[0]).toMatchObject({ surface: "mail", request: "1" });
   await waitFor(() => expect(turns.get(mail.id)!.at(-1)!.waiting).toBe(true));
   expect(
     await within(session).findByRole("region", {
@@ -1076,6 +1105,7 @@ test("answers on a surface on which the agent waits, in words or with its button
     "details",
   )!;
   expect(folded.open).toBe(false);
+  expect(answers()[1]).toMatchObject({ surface: "mail", request: "2" });
   expect(
     within(session).queryByRole("region", { name: "Waits for your answer" }),
   ).toBeNull();

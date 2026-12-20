@@ -24,7 +24,11 @@ import {
 import type { ActionPayload } from "@a2ui/web_core";
 import type { Sent } from "../../client/a2a.ts";
 import { ended } from "../../client/turn.ts";
-import { type Turn, waitingTurn } from "../../client/api.ts";
+import {
+  type SurfaceRequest,
+  type Turn,
+  waitingTurn,
+} from "../../client/api.ts";
 import { Notice } from "../../shell/Notice.tsx";
 import { Failure } from "../../shell/notices.tsx";
 import {
@@ -292,9 +296,10 @@ export function Conversation() {
         context: action.context,
       };
       if (!ended(turn)) {
-        if (!turn.surfaces?.includes(surface)) return false;
+        const target = turn.surface_requests?.find((q) => q.id === surface);
+        if (!target) return false;
         await talk.reply(agentId, id, turn.id, {
-          surface,
+          surface: target,
           text,
           action: pressed,
           data,
@@ -313,7 +318,7 @@ export function Conversation() {
   const reply = useCallback(
     (
       turn: string,
-      surface: string,
+      surface: SurfaceRequest,
       text: string,
       data?: Record<string, unknown>,
     ) => talk.reply(agentId, id, turn, { surface, text, data }),

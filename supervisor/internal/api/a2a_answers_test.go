@@ -76,6 +76,51 @@ func answerHandler(st *store.Store, log events.Log) a2aHandler {
 	return a2aHandler{&api{store: st, events: ev, driver: d, watching: newWatching()}}
 }
 
+func TestSurfaceAnswerTarget(t *testing.T) {
+	requests := []turnrecord.Request{{ID: "1"}, {ID: "3", Surface: "mail"}}
+	choice, err := structuredinput.NewResponsePart("1", map[string]string{"option": "once"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := func(surface, id string) *a2a.Part {
+		return a2a.NewDataPart(map[string]any{"surface": map[string]any{"id": surface, "request": id}})
+	}
+	reply := func(parts ...*a2a.Part) *a2a.Message {
+		return a2a.NewMessage(a2a.MessageRoleUser, append(parts, a2a.NewTextPart("once"))...)
+	}
+	action := a2a.NewDataPart([]any{map[string]any{"action": map[string]any{"surfaceId": "other", "name": "send"}}})
+	action.MediaType = a2uiType
+	for name, message := range map[string]*a2a.Message{
+		"missing request":    reply(target("mail", "")),
+		"missing surface":    reply(target("", "1")),
+		"approval ID":        reply(target("mail", "1")),
+		"wrong surface":      reply(target("other", "3")),
+		"two surfaces":       reply(target("mail", "3"), target("other", "4")),
+		"also an approval":   reply(choice, target("mail", "3")),
+		"conflicting action": reply(target("mail", "3"), action),
+	} {
+		if got := addressed(requests, message); got != nil {
+			t.Errorf("%s addressed request %s", name, got.ID)
+		}
+	}
+	// A renderer may send only text and the data it edited. Even an
+	// exact approval option must not approve a tool on its behalf.
+	text := reply()
+	text.Metadata = map[string]any{"a2uiRendererCapabilities": map[string]any{}}
+	if got := addressed(requests, text); got != nil {
+		t.Errorf("renderer text addressed request %s", got.ID)
+	}
+	edits := map[string]any{"mail": map[string]any{}}
+	text.Metadata[a2uiData] = map[string]any{"surfaces": edits}
+	if got := addressed(requests, text); got != &requests[1] {
+		t.Errorf("text with edits addressed %+v", got)
+	}
+	edits["other"] = map[string]any{}
+	if got := addressed(requests, text); got != nil {
+		t.Errorf("ambiguous edits addressed request %s", got.ID)
+	}
+}
+
 func TestRecordedAnswer(t *testing.T) {
 	ctx, st, turn, cp := newRecordedTurn(t)
 	writer := cp.WriterID

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/a2aproject/a2a-go/v2/a2a"
+	"github.com/google/uuid"
 
 	v1 "aviary/api/v1"
 	"aviary/supervisor/internal/driver"
@@ -190,17 +191,22 @@ func TestSurfacesThatWait(t *testing.T) {
 		!strings.Contains(status.Message.Parts[0].Text(), `"mail"`) {
 		t.Fatalf("status of the waiting task = %+v", status)
 	}
-	if data, _ := status.Message.Parts[1].Data().(map[string]any); !reflect.DeepEqual(data, map[string]any{"surface": map[string]any{"id": "mail"}}) {
+	target := map[string]any{"id": "mail", "request": "1"}
+	if data, _ := status.Message.Parts[1].Data().(map[string]any); !reflect.DeepEqual(data, map[string]any{"surface": target}) {
 		t.Errorf("the status names the surface as %v", status.Message.Parts[1].Data())
 	}
 	record, _ := asked.Metadata[activity].(map[string]any)
 	if surfaces, _ := record["surfaces"].([]any); !slices.Equal(surfaces, []any{"mail"}) {
 		t.Errorf("the record's surfaces that wait = %v", record["surfaces"])
 	}
+	if !reflect.DeepEqual(record["surface_requests"], []any{target}) {
+		t.Errorf("the record's surface requests = %v", record["surface_requests"])
+	}
 	// The list of the session's turns says so too.
 	var listed v1.Turns
 	s.request("GET", "/v1/sessions/"+asked.ContextID+"/turns", "", &listed)
-	if len(listed.Turns) != 1 || !listed.Turns[0].Waiting || !slices.Equal(listed.Turns[0].Surfaces, []string{"mail"}) {
+	if len(listed.Turns) != 1 || !listed.Turns[0].Waiting || !slices.Equal(listed.Turns[0].Surfaces, []string{"mail"}) ||
+		!slices.Equal(listed.Turns[0].SurfaceRequests, []v1.SurfaceRequest{{ID: "mail", Request: "1"}}) {
 		t.Errorf("the listed turns = %+v", listed.Turns)
 	}
 	eventually(t, "the sandbox of the waiting turn sleeps", func() bool {
@@ -256,6 +262,151 @@ func TestSurfacesThatWait(t *testing.T) {
 	if !slices.ContainsFunc(read.History, func(message *a2a.Message) bool { return message.ID == answer.ID }) {
 		t.Errorf("the task's history = %+v, want the answer", read.History)
 	}
+}
+
+func TestSurfaceRendererInDataPart(t *testing.T) {
+	t.Parallel()
+	s := install(t).supervisor()
+	remote := s.remote(s.agent(`"a2ui": true`), a2a.TransportProtocolHTTPJSON, activity)
+	first := tell(t, remote, showing("", "draft a mail"))
+	id := uuid.MustParse(string(first.ID))
+	given := s.service.TurnWith(t, string(first.ID))
+	given.Tell("started", started)
+	given.Tell("approval.requested", asks)
+	given.Tell("surface.update", map[string]any{"id": "mail", "message": created})
+	given.Tell("surface.waiting", map[string]string{"id": "mail", "request": "2"})
+	eventually(t, "both questions are open", func() bool {
+		open, err := s.store.OpenTurnRequests(t.Context(), id)
+		return err == nil && len(open) == 2 && open[0].Waiting() && open[1].Waiting()
+	})
+	for _, n := range []int{1, 2} {
+		message := a2a.NewMessageForTask(a2a.MessageRoleUser, first, a2a.NewTextPart("Allow once"))
+		for i := range n {
+			message.Parts = append(message.Parts, a2a.NewDataPart(map[string]any{"note": i}))
+		}
+		message.Parts[n].SetMeta("a2uiRendererCapabilities", shown)
+		_, err := remote.SendMessage(t.Context(), &a2a.SendMessageRequest{
+			Message: message, Config: &a2a.SendMessageConfig{ReturnImmediately: true},
+		})
+		if !errors.Is(err, a2a.ErrUnsupportedOperation) {
+			t.Errorf("%d data parts: got %v, want a refusal", n, err)
+		}
+		open, err := s.store.OpenTurnRequests(t.Context(), id)
+		if err != nil || len(open) != 2 || !open[0].Waiting() || !open[1].Waiting() {
+			t.Fatalf("%d data parts: open requests = %+v, %v", n, open, err)
+		}
+	}
+	answer := answering(t, first, "1", "no")
+	answer.Parts[0].SetMeta("a2uiRendererCapabilities", shown)
+	tell(t, remote, answer)
+	if request, option := given.Answered(t); request != "1" || option != "no" {
+		t.Fatalf("approval %q got %q", request, option)
+	}
+	given.Tell("approval.resolved", map[string]string{"id": "1", "outcome": "selected", "option_id": "no"})
+	given.Tell("surface.cancelled", map[string]string{"id": "mail", "request": "2"})
+	given.Tell("finished", finished)
+}
+
+func TestSurfaceButtonAfterAnotherSurfaceOpens(t *testing.T) {
+	t.Parallel()
+	s := install(t).supervisor()
+	remote := s.remote(s.agent(`"a2ui": true`), a2a.TransportProtocolHTTPJSON, activity)
+	first := tell(t, remote, showing("", "draft a mail"))
+	given := s.service.TurnWith(t, string(first.ID))
+	given.Tell("started", started)
+	given.Tell("surface.update", map[string]any{"id": "mail", "message": created})
+	given.Tell("surface.waiting", map[string]string{"id": "mail", "request": "1"})
+	given.Tell("surface.cancelled", map[string]string{"id": "mail", "request": "1"})
+	given.Tell("surface.update", map[string]any{"id": "review", "message": map[string]any{
+		"version": "1.0", "createSurface": map[string]any{"surfaceId": "review", "catalogId": "urn:aviary:a2ui:v1"},
+	}})
+	given.Tell("surface.waiting", map[string]string{"id": "review", "request": "2"})
+	id := uuid.MustParse(string(first.ID))
+	eventually(t, "only the new surface is waiting", func() bool {
+		open, err := s.store.OpenTurnRequests(t.Context(), id)
+		return err == nil && len(open) == 1 && open[0].ID == "2" && open[0].Waiting()
+	})
+	stale := a2a.NewMessageForTask(a2a.MessageRoleUser, first, a2a.NewTextPart("Send"),
+		a2a.NewDataPart(map[string]any{"surface": map[string]any{"id": "mail", "request": "1"}}),
+		acting("mail", "send", nil))
+	var refused bool
+	for event, err := range remote.SendStreamingMessage(t.Context(), &a2a.SendMessageRequest{Message: stale}) {
+		if event != nil || !errors.Is(err, a2a.ErrUnsupportedOperation) {
+			t.Fatalf("stale button returned %T, %v", event, err)
+		}
+		refused = true
+	}
+	open, err := s.store.OpenTurnRequests(t.Context(), id)
+	if !refused || given.AnswerCount() != 0 || err != nil || len(open) != 1 || open[0].ID != "2" || !open[0].Waiting() {
+		t.Fatalf("refused = %t, answers = %d, open = %+v, %v", refused, given.AnswerCount(), open, err)
+	}
+	given.Tell("surface.cancelled", map[string]string{"id": "review", "request": "2"})
+	given.Tell("finished", finished)
+}
+
+func TestSurfaceReplyWithPendingApproval(t *testing.T) {
+	t.Parallel()
+	s := install(t).supervisor()
+	remote := s.remote(s.agent(`"a2ui": true`), a2a.TransportProtocolHTTPJSON, activity)
+	first := tell(t, remote, showing("", "draft a mail"))
+	id := uuid.MustParse(string(first.ID))
+	given := s.service.TurnWith(t, string(first.ID))
+	given.Tell("started", started)
+	given.Tell("approval.requested", asks)
+	given.Tell("surface.update", map[string]any{"id": "mail", "message": created})
+	wait := func(request string) {
+		t.Helper()
+		given.Tell("surface.waiting", map[string]string{"id": "mail", "request": request})
+		eventually(t, "both questions are open", func() bool {
+			open, err := s.store.OpenTurnRequests(t.Context(), id)
+			return err == nil && len(open) == 2 && open[0].Waiting() && open[1].Waiting() && open[1].ID == request
+		})
+	}
+	reply := func(request string, parts ...*a2a.Part) *a2a.Message {
+		target := a2a.NewDataPart(map[string]any{"surface": map[string]any{"id": "mail", "request": request}})
+		return a2a.NewMessageForTask(a2a.MessageRoleUser, first, append(parts, target)...)
+	}
+	wait("2")
+	// The text is also the name of an option on the older approval.
+	text := reply("2", a2a.NewTextPart("Allow once"))
+	tell(t, remote, text)
+	open, err := s.store.OpenTurnRequests(t.Context(), id)
+	if err != nil || len(open) != 2 || !open[0].Waiting() || open[1].AnswerMessageID != text.ID {
+		t.Fatalf("surface text went to the wrong request: %+v, %v", open, err)
+	}
+	eventually(t, "the runner received the reply", func() bool { return given.AnswerCount() > 0 })
+	given.Tell("surface.answered", map[string]string{"id": "mail", "request": "2", "text": "Allow once"})
+	wait("3")
+	// A sweep can redeliver the reply until the runner confirms it.
+	// At request 3 the previous resolution has been recorded.
+	for range given.AnswerCount() {
+		if request, body := given.Replied(t); request != "2" || string(body) != `{"text":"Allow once"}` {
+			t.Fatalf("request %q got %s", request, body)
+		}
+	}
+	tell(t, remote, text) // An identical retry still belongs to request 2.
+	for _, stale := range []*a2a.Message{
+		reply("2", a2a.NewTextPart("Reject")),
+		reply("2", acting("mail", "send", nil)),
+	} {
+		_, err := remote.SendMessage(t.Context(), &a2a.SendMessageRequest{
+			Message: stale, Config: &a2a.SendMessageConfig{ReturnImmediately: true},
+		})
+		if !errors.Is(err, a2a.ErrUnsupportedOperation) {
+			t.Fatalf("stale answer: %v", err)
+		}
+	}
+	tell(t, remote, reply("3", acting("mail", "send", nil)))
+	if request, body := given.Replied(t); request != "3" || string(body) != `{"text":"send","action":{"name":"send"}}` {
+		t.Fatalf("request %q got %s", request, body)
+	}
+	given.Tell("surface.answered", map[string]any{"id": "mail", "request": "3", "text": "send", "action": map[string]string{"name": "send"}})
+	tell(t, remote, a2a.NewMessageForTask(a2a.MessageRoleUser, first, a2a.NewTextPart("Reject")))
+	if request, option := given.Answered(t); request != "1" || option != "no" {
+		t.Fatalf("approval %q got %q", request, option)
+	}
+	given.Tell("approval.resolved", map[string]string{"id": "1", "outcome": "selected", "option_id": "no"})
+	given.Tell("finished", finished)
 }
 
 // A stream ends where a call waits on a surface, and tells the wait.

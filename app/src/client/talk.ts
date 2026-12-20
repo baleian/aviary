@@ -1,8 +1,8 @@
 import {
   type A2A,
-  type Acted,
   messageOf,
   type Sent,
+  type SurfaceReply,
   type Told,
 } from "./a2a.ts";
 import type { Turn } from "./api.ts";
@@ -154,12 +154,7 @@ export class Talk {
     agent: string,
     session: string,
     turn: string,
-    answer: {
-      surface: string;
-      text: string;
-      action?: Acted["action"];
-      data?: Record<string, unknown>;
-    },
+    answer: SurfaceReply,
   ): Promise<void> {
     const stream = this.#a2a.reply(agent, { session, turn, ...answer });
     const first = await stream.next();

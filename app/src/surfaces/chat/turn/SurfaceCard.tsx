@@ -1,7 +1,7 @@
 import type { ActionPayload } from "@a2ui/web_core";
 import { ArrowUp, ChevronRight } from "lucide-react";
 import { lazy, type ReactNode, Suspense, useRef, useState } from "react";
-import type { SurfaceItem } from "../../../client/api.ts";
+import type { SurfaceItem, SurfaceRequest } from "../../../client/api.ts";
 import type { A2uiMessage, SurfaceHandle } from "../../../a2ui/Surface.tsx";
 import { Dot } from "../../../ui/Dot.tsx";
 import { Icon } from "../../../ui/Icon.tsx";
@@ -26,7 +26,7 @@ export type OnAct = (
 // What a person wrote on a surface on which the agent waits, with the
 // surface's data if they changed it.
 export type OnReply = (
-  surface: string,
+  surface: SurfaceRequest,
   text: string,
   data?: Record<string, unknown>,
 ) => Promise<void>;
@@ -42,7 +42,7 @@ export type OnReply = (
 // was, and takes nothing.
 export function SurfaceCard({
   item,
-  waits,
+  target,
   over,
   agent,
   left = [],
@@ -51,8 +51,7 @@ export function SurfaceCard({
   onReply,
 }: {
   item: SurfaceItem;
-  // Whether the agent waits on the surface for an answer.
-  waits: boolean;
+  target?: SurfaceRequest;
   // Whether the surface's turn has ended.
   over: boolean;
   // The agent's name.
@@ -67,7 +66,7 @@ export function SurfaceCard({
   onReply?: OnReply;
 }) {
   const view = useRef<SurfaceHandle>(null);
-  const waiting = !over && waits;
+  const waiting = !over && !!target;
   const closed = "deleteSurface" in (item.messages.at(-1) ?? {});
   const locked = closed || !onAct || (over ? !!item.asked : !waiting);
   const messages: A2uiMessage[] = [
@@ -88,6 +87,7 @@ export function SurfaceCard({
         <Surface
           ref={view}
           id={item.id}
+          request={target?.request}
           messages={messages}
           locked={locked}
           onAction={(action, data) =>
@@ -97,8 +97,9 @@ export function SurfaceCard({
       </Suspense>
       {waiting && onReply && (
         <Reply
+          key={target.request}
           agent={agent}
-          onReply={(text) => onReply(item.id, text, view.current?.edited())}
+          onReply={(text) => onReply(target, text, view.current?.edited())}
         />
       )}
       {waiting && !onReply && (

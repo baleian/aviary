@@ -255,6 +255,7 @@ last `seq` on each page until you reach 1 or receive an empty page.
 | `execution` | [Execution status](#execution) for a turn that is stopping or ended unsuccessfully. |
 | `waiting` | Whether the turn can accept an answer. Only unanswered requests need input. |
 | `surfaces` | Until the turn ends, the [surfaces](./a2a.md#surfaces) on which calls of the turn wait for a person's answer, by `id`. |
+| `surface_requests` | Each pending [surface reply](./a2a.md#surfaces) has the surface `id` and the current `request` ID. |
 | `created_at`, `started_at`, `ended_at` | When the message came, when the harness was ready for it, and when the turn ended. |
 | `stop_reason` | Why the harness ended the turn, such as `end_turn`. |
 | `failure` | The cause of failure or the decision to stop. A `reason`, as the [activity extension](../extensions/activity/v1.md#the-turn-of-a-task) lists them, a `message`, and the `data` that the harness gave with its error, if it gave any. |

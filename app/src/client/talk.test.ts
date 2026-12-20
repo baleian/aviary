@@ -214,18 +214,22 @@ test("a surface is what the agent drew on it, and what was answered on it", () =
     { type: "surface", id: "mail", messages: [created, drawn] },
     { type: "message", text: "Here it is." },
   ]);
-  tell("surface.waiting", { id: "mail" });
-  expect(turn).toMatchObject({ waiting: true, surfaces: ["mail"] });
+  tell("surface.waiting", { id: "mail", request: "1" });
+  expect(turn).toMatchObject({
+    waiting: true,
+    surface_requests: [{ id: "mail", request: "1" }],
+  });
   expect(turn.items![0]).toMatchObject({ asked: true });
   // The answer is an item, and what the person left on the surface is the
   // surface's last message.
   tell("surface.answered", {
     id: "mail",
+    request: "1",
     text: "Send",
     action: { name: "send" },
     data: { subject: "Renewal" },
   });
-  expect(turn).toMatchObject({ waiting: false, surfaces: [] });
+  expect(turn).toMatchObject({ waiting: false, surface_requests: [] });
   expect(turn.items![0]).toMatchObject({
     messages: [
       created,
@@ -243,13 +247,30 @@ test("a surface is what the agent drew on it, and what was answered on it", () =
   expect(turn.items!.at(-1)).toEqual({
     type: "answer",
     surface: "mail",
+    request: "1",
     text: "Send",
     action: { name: "send" },
   });
+  // A historical wait must not reopen the surface or hide an approval.
+  tell("approval.requested", { id: "2" });
+  turn = after(
+    turn,
+    {
+      type: "surface.waiting",
+      waiting: false,
+      data: { id: "mail", request: "3" },
+    },
+    turn.created_at,
+  );
+  expect(turn).toMatchObject({ waiting: true, surface_requests: [] });
+  tell("surface.waiting", { id: "mail", request: "4" });
+  tell("surface.cancelled", { id: "mail", request: "3" });
+  expect(turn.surface_requests).toEqual([{ id: "mail", request: "4" }]);
+  tell("approval.resolved", { id: "2", outcome: "cancelled" });
+  expect(turn.waiting).toBe(true);
   // A turn that has ended waits on no surface.
-  tell("surface.waiting", { id: "mail" });
   tell("turn.completed", { stop_reason: "end_turn" });
-  expect(turn).toMatchObject({ waiting: false, surfaces: [] });
+  expect(turn).toMatchObject({ waiting: false, surface_requests: [] });
 });
 
 test("tells the title that the harness of a turn gives the conversation", async () => {
@@ -482,14 +503,17 @@ test("answers on the surface on which a turn waits, and follows the turn as it g
   const waits = sessions.find(
     (other) => other.title === "Renewal email to Northwind",
   )!;
+  const client = new A2A(server, send);
   const talk = new Talk(
-    new A2A(server, send),
+    client,
     vi.fn(async () => {}),
   );
-  const turn = turns.get(waits.id)!.at(-1)!;
-  expect(turn).toMatchObject({ waiting: true, surfaces: ["mail"] });
-  await talk.reply(waits.agent_id, waits.id, turn.id, {
-    surface: "mail",
+  const id = turns.get(waits.id)!.at(-1)!.id;
+  const turn = await client.turn(waits.agent_id, id);
+  const surface = { id: "mail", request: "1" };
+  expect(turn).toMatchObject({ waiting: true, surface_requests: [surface] });
+  await talk.reply(waits.agent_id, waits.id, id, {
+    surface: turn!.surface_requests![0]!,
     text: "Send",
     action: { name: "send" },
     data: { subject: "Your plan renews" },
@@ -498,7 +522,7 @@ test("answers on the surface on which a turn waits, and follows the turn as it g
   expect(talk.turns(waits.id)[0]!.waiting).toBeFalsy();
   await vi.waitFor(() => expect(talk.turns(waits.id)).toEqual([]));
   const done = turns.get(waits.id)!.at(-1)!;
-  expect(done).toMatchObject({ state: "completed", surfaces: [] });
+  expect(done).toMatchObject({ state: "completed", surface_requests: [] });
   expect(done.items).toContainEqual(
     expect.objectContaining({
       type: "answer",

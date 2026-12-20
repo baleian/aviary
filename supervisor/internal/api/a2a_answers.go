@@ -17,20 +17,48 @@ import (
 // unaddressed message is for the oldest unanswered request.
 func addressed(requests []turnrecord.Request, message *a2a.Message) *turnrecord.Request {
 	var id, surface string
+	_, renderer := message.Metadata[a2uiCapabilities]
 	for _, part := range message.Parts {
 		input, tagged := structuredinput.GetPartMetadata(part)
-		if tagged && input.Type == structuredinput.PartTypeStructuredInput && input.ID != "" {
+		if tagged && input.Type == structuredinput.PartTypeStructuredInput {
+			if id != "" || input.ID == "" {
+				return nil
+			}
 			id = input.ID
-			break
+		}
+		data, ok := part.Content.(a2a.Data)
+		if !ok {
+			continue
+		}
+		if _, ok := part.Metadata[a2uiCapabilities]; ok {
+			renderer = true
+		}
+		fields, _ := data.Value.(map[string]any)
+		if value, ok := fields["surface"]; ok {
+			if id != "" {
+				return nil
+			}
+			target, _ := value.(map[string]any)
+			surface, _ = target["id"].(string)
+			id, _ = target["request"].(string)
+			if surface == "" || id == "" {
+				return nil
+			}
 		}
 	}
-	actions := actionsIn(message)
-	if len(actions) != 0 {
-		surface, _ = actions[0]["surfaceId"].(string)
-		if surface == "" || id != "" {
+	if actions := actionsIn(message); len(actions) != 0 {
+		// Without a request ID, let the only waiting surface explain
+		// a misaddressed button. An explicit request must match exactly.
+		if id == "" && len(actions) == 1 && len(requests) == 1 && requests[0].Waiting() && requests[0].Surface != "" {
+			return &requests[0]
+		}
+		on, _ := actions[0]["surfaceId"].(string)
+		if on == "" || (id != "" && on != surface) {
 			return nil
 		}
+		surface = on
 	}
+	_, edited := message.Metadata[a2uiData]
 	for i := range requests {
 		q := &requests[i]
 		if !q.Waiting() {
@@ -38,13 +66,21 @@ func addressed(requests []turnrecord.Request, message *a2a.Message) *turnrecord.
 		}
 		switch {
 		case id != "":
-			if q.ID == id && q.Surface == "" {
+			if q.ID == id && q.Surface == surface {
 				return q
 			}
 		case surface != "":
 			if q.Surface == surface {
 				return q
 			}
+		case edited:
+			data := surfaceData(message)
+			if _, ok := data[q.Surface]; ok && len(data) == 1 && q.Surface != "" {
+				return q
+			}
+		case renderer && q.Surface == "":
+			// A renderer's free text may be a reply to a closed surface.
+			return nil
 		default:
 			return q
 		}
@@ -99,13 +135,6 @@ func (h a2aHandler) answer(ctx context.Context, message *a2a.Message) (store.Tur
 	}
 	if prior == "" {
 		target := addressed(requests, message)
-		// With just one surface, explain a misaddressed action without
-		// accepting its accompanying text as an answer.
-		if target == nil && len(requests) == 1 && requests[0].Waiting() && requests[0].Surface != "" {
-			if actions := actionsIn(message); len(actions) == 1 && actions[0]["surfaceId"] != requests[0].Surface {
-				target = &requests[0]
-			}
-		}
 		answer, again, err := answerFor(ctx, turn, target, message)
 		if err != nil || again != nil {
 			return turn, again, err
