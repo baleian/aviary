@@ -11,7 +11,7 @@ import type {
   SurfaceRequest,
   Turn,
 } from "../client/api.ts";
-import { after, ended, type TurnEvent } from "../client/turn.ts";
+import { after, ended, type TurnEvent, unanswered } from "../client/turn.ts";
 import { changed, happened, inUse } from "./events.ts";
 import { agents, id, me } from "./installation.ts";
 import { sessions, turns } from "./sessions.ts";
@@ -322,9 +322,7 @@ function saying(text: string): [string, TurnEvent["data"]][] {
 
 // The requests of the turn that wait for a person.
 function asked(turn: Turn): Approval[] {
-  return (turn.items ?? []).filter(
-    (item): item is Approval => item.type === "approval" && !item.outcome,
-  );
+  return (turn.items ?? []).filter(unanswered);
 }
 
 // Takes the option as the answer to what the turn asks, and answers with

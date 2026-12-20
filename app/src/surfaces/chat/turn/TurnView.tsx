@@ -193,7 +193,7 @@ export const TurnView = memo(function TurnView({
       </p>
     ) : (
       <Ask
-        key={index}
+        key={`approval:${turn.id}:${block.id}`}
         request={block}
         onAnswer={onAnswer && ((option) => onAnswer(turn.id, block.id, option))}
       />
