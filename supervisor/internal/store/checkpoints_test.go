@@ -83,6 +83,9 @@ func TestTurnCheckpoint(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if got := st.turn(turn.ID).StatusChangedAt; !got.Equal(turn.StatusChangedAt) {
+		t.Fatalf("checkpoint changed task status time to %v", got)
+	}
 	other := st.another()
 	from, items := other.checkpoint(turn.ID)
 	if from != saved || from.RecordedSeq != 4 || from.LastOutputSeq != 3 || !reflect.DeepEqual(items, changes) {
@@ -410,8 +413,14 @@ func TestGrantRequiresTheSameActorAndDeadline(t *testing.T) {
 func TestRunnerStartHandoff(t *testing.T) {
 	t.Parallel()
 	st := open(t)
-	st.begin("opencode")
+	_, queued := st.begin("opencode")
+	storetest.Age(t, st.database, time.Second, queued.ID)
+	queued = st.turn(queued.ID)
 	id, first, second := st.dispatch().TurnID, uuid.New(), uuid.New()
+	dispatched := st.turn(id)
+	if !dispatched.StatusChangedAt.After(queued.StatusChangedAt) || !dispatched.StatusChangedAt.Equal(dispatched.DispatchedAt.Truncate(time.Millisecond)) {
+		t.Fatalf("queued at %v, dispatched at %v", queued.StatusChangedAt, dispatched.StatusChangedAt)
+	}
 	claimed := st.claim(id, first)
 	g := st.grant(id)
 	requested, err := st.GrantTurn(ctx, first, claimed, g, time.Minute)
@@ -444,6 +453,9 @@ func TestRunnerStartHandoff(t *testing.T) {
 	}
 	if _, _, err := other.StartTurnRecord(ctx, second, next, progress(1, 1, nil), nil); err != nil {
 		t.Fatal(err)
+	}
+	if got := other.turn(id).StatusChangedAt; !got.Equal(dispatched.StatusChangedAt) {
+		t.Fatalf("handoff or harness readiness moved working status to %v", got)
 	}
 	if cleared, err := st.ClearSandbox(ctx, g.SessionID, g.Sandbox, g.SandboxUID); err != nil || cleared {
 		t.Fatalf("cleared a running actor: %t %v", cleared, err)
@@ -786,7 +798,8 @@ func TestHistoryByteBudget(t *testing.T) {
 func TestHistoryFailureBudget(t *testing.T) {
 	t.Parallel()
 	st := open(t)
-	session := st.session()
+	agent := st.agentOf("opencode")
+	session := st.sessionOf(agent.ID)
 	storetest.Exec(t, st.database, `insert into turns
 		(id, session_id, seq, state, ended_at, failure_reason, failure_message, failure_data)
 		select gen_random_uuid(), $1, n, 'failed', now(), 'harness_error', '오류', '{"info":"detail"}'
@@ -808,8 +821,8 @@ func TestHistoryFailureBudget(t *testing.T) {
 		for _, test := range []struct {
 			budget, count int
 		}{{1, 1}, {2*size - 1, 1}, {2 * size, 2}, {2*size + 1, 2}, {3 * size, 3}} {
-			query := store.HistoryQuery{Before: 5, Limit: 100, Budget: test.budget, Details: details,
-				Totals: true, States: []string{store.TurnFailed}}
+			query := store.HistoryQuery{Limit: 100, Budget: test.budget, Details: details,
+				Tasks: &store.TaskList{AgentID: agent.ID, States: []string{store.TurnFailed}}}
 			page, err := st.History(ctx, session, query)
 			if err != nil || len(page.Turns) != test.count || page.Total != 3 || page.More != (test.count < 3) {
 				t.Fatalf("query %+v: %+v, %v", query, page, err)
@@ -827,7 +840,8 @@ func TestHistoryFailureBudget(t *testing.T) {
 func TestHistoryRejectsPartialRead(t *testing.T) {
 	t.Parallel()
 	st := open(t)
-	session := st.session()
+	agent := st.agentOf("opencode")
+	session := st.sessionOf(agent.ID)
 	id := st.running(session).ID
 	storetest.Exec(t, st.database, `insert into turn_items (turn_id, seq, item)
 		select $1, n, '{"type":"message","text":"a"}' from generate_series(1, 3) n`, id)
@@ -837,12 +851,12 @@ func TestHistoryRejectsPartialRead(t *testing.T) {
 	// The queued turn fits. The invalid continuation on the next turn
 	// must only be joined when that turn is actually selected.
 	queued := st.queue(session)
-	query := store.HistoryQuery{Before: math.MaxInt32, Limit: 100, Budget: 1, Items: true, Totals: true}
+	query := store.HistoryQuery{Limit: 100, Budget: 1, Items: true, Tasks: &store.TaskList{AgentID: agent.ID}}
 	page, err := st.History(ctx, session, query)
 	if err != nil || len(page.Turns) != 1 || page.Turns[0].ID != queued.ID || !page.More || page.Total != 3 {
 		t.Fatalf("page before the gap = %+v, %v", page, err)
 	}
-	query.Before = queued.Seq
+	query.Tasks.Before = &store.TaskCursor{At: queued.CreatedAt.Truncate(time.Millisecond), Session: session, Seq: queued.Seq}
 	query.RequireFit = true
 	if _, err := st.History(ctx, session, query); !errors.Is(err, store.ErrHistoryBudget) {
 		t.Fatalf("oversized turn read before admission: %v", err)

@@ -115,6 +115,7 @@ func Exec(t testing.TB, database, statement string, arguments ...any) {
 func Age(t testing.TB, database string, by time.Duration, turns ...uuid.UUID) {
 	t.Helper()
 	Exec(t, database, `update turns set created_at = created_at - $2::interval, dispatched_at = dispatched_at - $2::interval,
+		status_changed_at = date_trunc('milliseconds', status_changed_at - $2::interval),
 		started_at = started_at - $2::interval, cancel_requested_at = cancel_requested_at - $2::interval,
 		ended_at = ended_at - $2::interval, waiting_since = waiting_since - $2::interval where id = any($1)`, turns, by)
 }

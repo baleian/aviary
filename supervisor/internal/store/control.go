@@ -45,13 +45,14 @@ func clockOf(row db.Turn) TurnClock {
 }
 
 func (s *Store) TurnClock(ctx context.Context, turnID, writer uuid.UUID) (TurnClock, error) {
-	row, err := s.queries.GetTurn(ctx, turnID)
+	current, err := s.queries.GetTurn(ctx, turnID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return TurnClock{}, ErrNotFound
 	}
 	if err != nil {
 		return TurnClock{}, err
 	}
+	row := current.Turn
 	if row.EndedAt != nil || row.WriterID == nil || *row.WriterID != writer {
 		return TurnClock{}, ErrChanged
 	}

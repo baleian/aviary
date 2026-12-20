@@ -129,8 +129,9 @@ func TestStopDeadlineQuarantinesOnlyOneSession(t *testing.T) {
 	next.sweep(t.Context())
 	i.left(next, turn.ID)
 	if current, err := i.store.FollowTurn(ctx, turn.ID); err != nil || current.Checkpoint != blocked.Checkpoint ||
-		current.Clock.Deadline == nil || !current.Clock.Deadline.Equal(*blocked.Clock.Deadline) {
-		t.Fatalf("probe changed writer or deadline: %+v, %v", current, err)
+		current.Clock.Deadline == nil || !current.Clock.Deadline.Equal(*blocked.Clock.Deadline) ||
+		!current.Quarantined || !current.StatusChangedAt.Equal(blocked.StatusChangedAt) {
+		t.Fatalf("probe changed writer, deadline or quarantine status: %+v, %v", current, err)
 	}
 	if probes.Load() != seen+1 || stops.Load() != 1 || commands.Load() != before || i.turn(turn.ID).EndedAt != nil {
 		t.Fatalf("quarantine sent commands: inspect %d stop %d other %d", probes.Load()-seen, stops.Load(), commands.Load()-before)

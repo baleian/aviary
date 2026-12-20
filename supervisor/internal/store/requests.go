@@ -51,6 +51,19 @@ func (s *Store) OpenTurnRequests(ctx context.Context, turnID uuid.UUID) ([]turnr
 	return requestsFrom(rows)
 }
 
+// FirstWaitingRequest reads the visible question and its status time together.
+// An answer can replace the question while a subscriber is catching up.
+func (s *Store) FirstWaitingRequest(ctx context.Context, id uuid.UUID) (*turnrecord.Request, time.Time, error) {
+	r, err := s.queries.FirstWaitingRequest(ctx, id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, time.Time{}, nil
+	}
+	if err != nil {
+		return nil, time.Time{}, err
+	}
+	return &turnrecord.Request{ID: r.RequestID, Surface: r.Surface, Question: r.Request}, r.StatusChangedAt, nil
+}
+
 type TurnInput struct {
 	Clock      TurnClock
 	Checkpoint TurnCheckpoint
@@ -66,13 +79,14 @@ func (s *Store) ReadTurnInput(ctx context.Context, from TurnCheckpoint, executio
 	}
 	defer tx.Rollback(ctx)
 	q := s.queries.WithTx(tx)
-	row, err := q.GetTurn(ctx, from.turnID)
+	current, err := q.GetTurn(ctx, from.turnID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return TurnInput{}, ErrChanged
 	}
 	if err != nil {
 		return TurnInput{}, err
 	}
+	row := current.Turn
 	if row.State != TurnRunning || row.EndedAt != nil || row.FailureReason != nil ||
 		row.ExecutionID == nil || *row.ExecutionID != execution || from.WriterID == uuid.Nil ||
 		row.RecordRevision < from.revision {
@@ -117,7 +131,7 @@ func (s *Store) SaveTurnRequest(ctx context.Context, writer uuid.UUID, from Turn
 	if err := saveRequest(ctx, q, next, request); err != nil {
 		return TurnCheckpoint{}, 0, err
 	}
-	waited, err := updateWait(ctx, q, from.turnID)
+	waited, err := updateWait(ctx, q, from.turnID, request.ID)
 	if err != nil {
 		return TurnCheckpoint{}, 0, err
 	}
@@ -128,8 +142,8 @@ func (s *Store) SaveTurnRequest(ctx context.Context, writer uuid.UUID, from Turn
 }
 
 // Only the transaction closing the last open question reports a wait.
-func updateWait(ctx context.Context, q *db.Queries, id uuid.UUID) (time.Duration, error) {
-	duration, err := q.UpdateRequestWait(ctx, id)
+func updateWait(ctx context.Context, q *db.Queries, id uuid.UUID, requestID string) (time.Duration, error) {
+	duration, err := q.UpdateRequestWait(ctx, db.UpdateRequestWaitParams{TurnID: id, RequestID: requestID})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return 0, nil
 	}
@@ -236,7 +250,7 @@ func (s *Store) AnswerTurnRequest(ctx context.Context, turnID uuid.UUID, request
 			return "", 0, err
 		}
 	}
-	waited, err := updateWait(ctx, q, turnID)
+	waited, err := updateWait(ctx, q, turnID, requestID)
 	if err != nil {
 		return "", 0, err
 	}

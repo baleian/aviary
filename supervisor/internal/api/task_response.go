@@ -181,7 +181,13 @@ func (a *api) history(ctx context.Context, session uuid.UUID, query store.Histor
 	finishLookup(ctx)
 	response, _ := ctx.Value(taskResponseKey{}).(*taskResponse)
 	read := func() (historyPage, error) {
-		done, err := a.store.Request(ctx, personOf(ctx), false)
+		var done func()
+		var err error
+		if query.Tasks != nil {
+			done, err = a.request(ctx, false)
+		} else {
+			done, err = a.store.Request(ctx, personOf(ctx), false)
+		}
 		if errors.Is(err, capacity.ErrBusy) {
 			return historyPage{}, errTaskBusy
 		}

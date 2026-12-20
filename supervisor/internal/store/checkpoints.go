@@ -68,13 +68,14 @@ func (s *Store) readCheckpoint(ctx context.Context, turnID uuid.UUID, builder *t
 	}
 	defer tx.Rollback(ctx)
 	queries := s.queries.WithTx(tx)
-	row, err := queries.GetTurn(ctx, turnID)
+	current, err := queries.GetTurn(ctx, turnID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return TurnRecord{}, ErrNotFound
 	}
 	if err != nil {
 		return TurnRecord{}, err
 	}
+	row := current.Turn
 	if builder != nil && row.EndedAt != nil {
 		return TurnRecord{}, ErrTurnEnded
 	}
@@ -121,7 +122,7 @@ func (s *Store) readCheckpoint(ctx context.Context, turnID uuid.UUID, builder *t
 		return TurnRecord{}, err
 	}
 	cp := checkpointOf(row, count, tail)
-	snapshot := TurnSnapshot{Clock: clockOf(row), Turn: turnFrom(row), Checkpoint: cp, Requests: asked}
+	snapshot := TurnSnapshot{Clock: clockOf(row), Turn: turnFromAt(row, current.ObservedAt), Checkpoint: cp, Requests: asked}
 	return TurnRecord{TurnSnapshot: snapshot, Items: items}, nil
 }
 

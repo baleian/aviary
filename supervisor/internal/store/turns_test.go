@@ -725,13 +725,17 @@ func TestListedTurns(t *testing.T) {
 	if older, err := st.Turns(ctx, session, second.Seq, 10); err != nil || len(older) != 1 || older[0].ID != first.ID {
 		t.Errorf("Turns before the second = %+v, %v, want the first", older, err)
 	}
-	ended := st.turn(first.ID).EndedAt
-	query := store.HistoryQuery{Before: 100, Limit: 10, Budget: 1024, Since: ended, Totals: true}
+	opened, err := st.Session(ctx, session)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ended := st.turn(first.ID).EndedAt.Truncate(time.Millisecond)
+	query := store.HistoryQuery{Limit: 10, Budget: 1024, Tasks: &store.TaskList{AgentID: opened.AgentID, Since: &ended}}
 	if both, err := st.History(ctx, session, query); err != nil || both.Total != 2 || len(both.Turns) != 2 {
 		t.Errorf("History since the first ended = %+v, %v, want both", both, err)
 	}
 	later := second.CreatedAt.Add(time.Hour)
-	query.Since = &later
+	query.Tasks.Since = &later
 	if none, err := st.History(ctx, session, query); err != nil || none.Total != 0 || len(none.Turns) != 0 || none.More {
 		t.Errorf("History after both status times = %+v, %v, want none", none, err)
 	}
@@ -744,13 +748,16 @@ func TestListedTurns(t *testing.T) {
 func TestHistoryFilteredTotals(t *testing.T) {
 	t.Parallel()
 	st := open(t)
-	session := st.session() // cancelled
-	cutoff := time.Now().UTC().Truncate(time.Second)
+	agent := st.agentOf("opencode")
+	session := st.sessionOf(agent.ID) // cancelled
+	cutoff := time.Now().UTC().Truncate(time.Second).Add(-time.Minute)
 	storetest.Exec(t, st.database, `
-		insert into turns (id, session_id, seq, state, ended_at)
+		insert into turns (id, session_id, seq, state, ended_at, status_changed_at)
 		select gen_random_uuid(), $1, n, case when n = 3 then 'expired' else 'completed' end,
-		       $2::timestamptz + case when n = 4 then interval '-1 second' else interval '0' end
-		from generate_series(2, 5) n`, session, cutoff)
+		       stamp, stamp
+		from generate_series(2, 5) n cross join lateral (
+		    select $2::timestamptz + case when n = 4 then interval '-1 second' else interval '0' end as stamp
+		) times`, session, cutoff)
 	queued := st.queue(session)
 
 	check := func(q store.HistoryQuery, total int, more bool, want ...int) {
@@ -767,28 +774,29 @@ func TestHistoryFilteredTotals(t *testing.T) {
 			t.Fatalf("query %+v: got %v of %d, more %t, want %v of %d, more %t", q, got, page.Total, page.More, want, total, more)
 		}
 	}
-	q := store.HistoryQuery{Before: 100, Limit: 2, Budget: 1024, Totals: true, States: []string{store.TurnCompleted}}
-	check(q, 3, true, 5, 4)
-	q.Before = 4
-	check(q, 3, false, 2)
-	q.Before = 2
+	filter := &store.TaskList{AgentID: agent.ID, States: []string{store.TurnCompleted}}
+	q := store.HistoryQuery{Limit: 2, Budget: 1024, Tasks: filter}
+	check(q, 3, true, 5, 2)
+	filter.Before = &store.TaskCursor{At: cutoff, Session: session, Seq: 2}
+	check(q, 3, false, 4)
+	filter.Before = &store.TaskCursor{At: cutoff.Add(-time.Second), Session: session, Seq: 4}
 	check(q, 3, false)
-	q.Before = 100
-	q.Since = &cutoff
+	filter.Before = nil
+	filter.Since = &cutoff
 	check(q, 2, false, 5, 2)
-	q.Since = nil
-	q.States = []string{store.TurnCompleted, store.TurnExpired}
-	check(q, 4, true, 5, 4)
-	q.States = []string{store.TurnQueued, store.TurnExpired}
+	filter.Since = nil
+	filter.States = []string{store.TurnCompleted, store.TurnExpired}
+	check(q, 4, true, 5, 3)
+	filter.States = []string{store.TurnQueued, store.TurnExpired}
 	check(q, 2, false, 6, 3)
 
-	// The cursor stays put, but a turn above it changes state.
-	q.Before = queued.Seq
+	// The cursor keeps its original position when its task changes state.
+	filter.Before = &store.TaskCursor{At: queued.StatusChangedAt, Session: session, Seq: queued.Seq}
 	if _, _, err := st.CancelTurn(ctx, queued.ID, store.Person{}, ""); err != nil {
 		t.Fatal(err)
 	}
 	check(q, 1, false, 3)
-	q.States = []string{store.TurnCancelled}
+	filter.States = []string{store.TurnCancelled}
 	check(q, 2, false, 1)
 }
 

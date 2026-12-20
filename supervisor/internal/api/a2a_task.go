@@ -7,7 +7,6 @@ import (
 	"path"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/a2aproject/a2a-go/v2/a2a"
 	"github.com/google/uuid"
@@ -69,7 +68,7 @@ func taskOf(ctx context.Context, v *turnView, names named, message json.RawMessa
 	var waiting *asked
 	if canAnswer(turn) && len(requests) > 0 {
 		var err error
-		if waiting, err = askingFor(requests[0], waitedSince(turn)); err != nil {
+		if waiting, err = askingFor(requests[0]); err != nil {
 			return nil, err
 		}
 	}
@@ -142,7 +141,7 @@ func projectItems(task *a2a.Task, message json.RawMessage, items []json.RawMessa
 		case !history:
 			continue
 		case item.Type == "approval":
-			if request, err := asking(encoded, time.Time{}); err == nil {
+			if request, err := asking(encoded); err == nil {
 				task.History = append(task.History, request.status(turn, task).Message)
 			}
 			if item.Answer != nil {
@@ -206,14 +205,12 @@ func statusEvent(turn store.Turn, task *a2a.Task, waiting *asked) *a2a.TaskStatu
 	return &a2a.TaskStatusUpdateEvent{TaskID: task.ID, ContextID: task.ContextID, Status: statusOf(turn, task, waiting)}
 }
 
-// statusOf returns the task's status for the state of its turn, since when
-// the turn has been in that state. A turn that did not complete says why,
-// and one that waits for the answer to an approval request asks for it.
+// A new question can change the status without changing its state.
 func statusOf(turn store.Turn, task *a2a.Task, waiting *asked) a2a.TaskStatus {
 	if waiting != nil && canAnswer(turn) {
 		return waiting.status(turn, task)
 	}
-	at := since(turn)
+	at := turn.StatusChangedAt
 	status := a2a.TaskStatus{State: taskStates[turn.State], Timestamp: &at}
 	var why string
 	if turn.Failure != nil {
@@ -247,17 +244,4 @@ var taskStates = map[string]a2a.TaskState{
 	store.TurnCancelled:   a2a.TaskStateCanceled,
 	store.TurnExpired:     a2a.TaskStateRejected,
 	store.TurnFailed:      a2a.TaskStateFailed,
-}
-
-// since returns the time since which the turn has been in its state, by the
-// millisecond, as a status tells it.
-func since(turn store.Turn) time.Time {
-	at := turn.CreatedAt
-	switch {
-	case turn.EndedAt != nil:
-		at = *turn.EndedAt
-	case turn.StartedAt != nil:
-		at = *turn.StartedAt
-	}
-	return at.Truncate(time.Millisecond)
 }

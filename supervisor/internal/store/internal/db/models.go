@@ -160,6 +160,7 @@ type Turn struct {
 	ReplayThrough      int64
 	ReplayFinished     bool
 	DispatchedAwake    *bool
+	StatusChangedAt    time.Time
 }
 
 type TurnRequest struct {

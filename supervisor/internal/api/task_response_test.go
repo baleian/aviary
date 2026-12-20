@@ -210,8 +210,14 @@ func TestLargeTaskBindings(t *testing.T) {
 	}}
 	rest.ServeHTTP(w, httptest.NewRequestWithContext(ctx, "GET", path, nil))
 	page = a2a.ListTasksResponse{}
-	if err := json.Unmarshal(w.Body.Bytes(), &page); err != nil || page.TotalSize != 2 || len(page.Tasks) != 1 || string(page.Tasks[0].ID) != next.ID.String() || page.NextPageToken != "2" || len(q.active) != 0 {
+	if err := json.Unmarshal(w.Body.Bytes(), &page); err != nil || page.TotalSize != 2 || len(page.Tasks) != 1 || string(page.Tasks[0].ID) != next.ID.String() || page.NextPageToken == "" || len(q.active) != 0 {
 		t.Fatalf("refreshed page: %.500s, %v", w.Body.String(), err)
+	}
+	last := httptest.NewRecorder()
+	rest.ServeHTTP(last, httptest.NewRequestWithContext(ctx, "GET", path+"&historyLength=0&pageToken="+page.NextPageToken, nil))
+	page = a2a.ListTasksResponse{}
+	if err := json.Unmarshal(last.Body.Bytes(), &page); err != nil || page.TotalSize != 2 || len(page.Tasks) != 1 || string(page.Tasks[0].ID) != turn.ID.String() || page.NextPageToken != "" {
+		t.Fatalf("page after admission: %.500s, %v", last.Body.String(), err)
 	}
 }
 

@@ -686,6 +686,9 @@ func TestForkSession(t *testing.T) {
 		turns[0].Sender != ada || turns[0].EndedAt == nil || !turns[0].Granted || turns[0].ExecutionID != uuid.Nil || st.turn(first.ID).ExecutionID == uuid.Nil {
 		t.Fatalf("turns of the fork = %+v, %v; want a copy of the turn", turns, err)
 	}
+	if !turns[0].StatusChangedAt.Equal(st.turn(first.ID).StatusChangedAt) {
+		t.Fatal("fork changed the original task status time")
+	}
 	if copiedMessage, err := st.TurnMessage(ctx, turns[0].ID); err != nil ||
 		!strings.Contains(string(copiedMessage), copied.String()) || strings.Contains(string(copiedMessage), file.String()) {
 		t.Errorf("message of the fork's turn = %s, %v; want it to name the copy of the file", copiedMessage, err)

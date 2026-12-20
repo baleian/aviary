@@ -81,8 +81,16 @@ func (s *Store) FinishTurnRecord(ctx context.Context, writer uuid.UUID, from Tur
 			return Turn{}, err
 		}
 	}
+	if row.Stopping && row.Turn.StatusChangedAt.Before(row.ControlDeadline.Truncate(time.Millisecond)) {
+		at, err := q.FinishStopStatus(ctx, db.FinishStopStatusParams{ID: row.Turn.ID, Deadline: *row.ControlDeadline})
+		if err == nil {
+			row.Turn.StatusChangedAt = at
+		} else if !errors.Is(err, pgx.ErrNoRows) {
+			return Turn{}, err
+		}
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return Turn{}, err
 	}
-	return turnFrom(row), nil
+	return turnFrom(row.Turn), nil
 }

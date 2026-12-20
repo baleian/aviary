@@ -190,8 +190,10 @@ func (s *taskStream) reconcile(ctx context.Context) (bool, error) {
 	var questions []events.Event
 	pending := make(map[string]int)
 	if err := s.through(ctx, current.ID, s.output, current.LastOutputSeq, settle, func(event events.Event) error {
-		if event.Type == events.TurnStarted {
-			s.turn.StartedAt = current.StartedAt
+		// The same read can already contain a later question or completion.
+		if event.Type == events.TurnStarted && s.turn.State == store.TurnQueued &&
+			current.DispatchedAt != nil && current.DispatchedAt.After(s.turn.StatusChangedAt) {
+			s.turn.StatusChangedAt = current.DispatchedAt.Truncate(time.Millisecond)
 		}
 		if requesting(event) {
 			pending[requestOf(event)] = len(questions)
@@ -257,16 +259,10 @@ func (s *taskStream) questions(ctx context.Context, current store.Turn, question
 		if err != nil {
 			return false, err
 		}
-		open, err := s.store.OpenTurnRequests(ctx, current.ID)
+		waiting, current.StatusChangedAt, err = s.store.FirstWaitingRequest(ctx, current.ID)
 		release()
 		if err != nil {
 			return false, err
-		}
-		for i := range open {
-			if open[i].Waiting() {
-				waiting = &open[i]
-				break
-			}
 		}
 	}
 	var prompt *events.Event
@@ -283,7 +279,7 @@ func (s *taskStream) questions(ctx context.Context, current store.Turn, question
 	if prompt == nil {
 		return false, nil
 	}
-	asking, err := askingFor(*waiting, waitedSince(current))
+	asking, err := askingFor(*waiting)
 	if err != nil {
 		return false, err
 	}

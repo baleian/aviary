@@ -16,6 +16,7 @@ import (
 	"github.com/a2aproject/a2a-go/v2/a2a"
 	"github.com/a2aproject/a2a-go/v2/a2aclient"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	credprovider "go.ate.dev/substrate/api/credprovider/v1"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -334,6 +335,23 @@ func TestRolesInSpaces(t *testing.T) {
 	answered(mine)
 	theirs := tell(t, s.remoteAs(agent.ID, other.token), saying("", "hi"))
 	answered(theirs)
+	// Listing without a context has the same read scope as GetTask.
+	for _, binding := range bindings {
+		client := s.remoteVia(agent.ID, binding, bearing{member.token, httpClient.Transport})
+		page, err := client.ListTasks(t.Context(), &a2a.ListTasksRequest{PageSize: 1})
+		if err != nil || page.TotalSize != 2 || len(page.Tasks) != 1 || page.NextPageToken == "" {
+			t.Fatalf("%s: list both members' tasks: %+v, %v", binding, page, err)
+		}
+		token := page.NextPageToken
+		next, err := client.ListTasks(t.Context(), &a2a.ListTasksRequest{PageToken: token})
+		if err != nil || next.TotalSize != 2 || len(next.Tasks) != 1 || next.Tasks[0].ID == page.Tasks[0].ID || next.NextPageToken != "" {
+			t.Fatalf("%s: next context: %+v, %v", binding, next, err)
+		}
+		unauthorized := s.remoteVia(agent.ID, binding, bearing{stranger.token, httpClient.Transport})
+		if got, err := unauthorized.ListTasks(t.Context(), &a2a.ListTasksRequest{PageToken: token}); err == nil || got != nil {
+			t.Fatalf("%s: unauthorized listing with a member's page token: %+v, %v", binding, got, err)
+		}
+	}
 	both := []string{theirs.ContextID, mine.ContextID}
 	for _, test := range []struct {
 		caller
@@ -753,5 +771,102 @@ func TestUserTokensNeedSignInAndAKey(t *testing.T) {
 	admin := issuer.TokenWith(t, map[string]any{"sub": "ada", "groups": []string{"aviary-admins"}})
 	if status, code := keyless.supervisor().refusedAs(admin, "POST", "/v1/providers", body); status != http.StatusBadRequest || code != "invalid_request" {
 		t.Errorf("a provider of the user's token without an encryption key: %d %s, want 400 invalid_request", status, code)
+	}
+}
+
+func TestTaskQuarantineScope(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(t.Context(), patience)
+	defer cancel()
+	i, issuer := signingIn(t)
+	i.defaultSpace = auth.Roles{Members: []auth.Rule{{Claim: "groups", Values: []string{"members"}}}}
+	// Keep the driver from probing the overdue stops during the requests.
+	i.config.Sweep = time.Hour
+	private, err := i.store.CreateSpace(ctx, "private", "private")
+	if err != nil {
+		t.Fatal(err)
+	}
+	createAgent := func(space uuid.UUID) string {
+		t.Helper()
+		provider, err := i.store.CreateProvider(ctx, store.Provider{Space: space, Name: "provider", URL: "https://api.example.com/v1"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		agent, err := i.store.CreateAgent(ctx, store.Agent{Space: space, Name: "agent", Harness: "opencode", Provider: provider.ID, Model: "model"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return agent.ID.String()
+	}
+	visible, hidden := createAgent(store.DefaultSpace), createAgent(private.ID)
+	s := i.supervisor()
+	member := issuer.TokenWith(t, map[string]any{"sub": "member", "groups": []string{"members"}})
+	admin := issuer.TokenWith(t, map[string]any{"sub": "admin", "groups": []string{"aviary-admins"}})
+	if status, _ := s.requestAs(member, "GET", "/v1/agents/"+hidden, "", nil); status != http.StatusNotFound {
+		t.Fatalf("private agent: status %d", status)
+	}
+	client := s.remoteAs(visible, member)
+	conn, err := pgx.Connect(ctx, i.database)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close(ctx)
+	// Reading through the Store would itself publish an overdue quarantine.
+	stamp := func(id uuid.UUID) time.Time {
+		t.Helper()
+		var at time.Time
+		if err := conn.QueryRow(ctx, "select status_changed_at from turns where id=$1", id).Scan(&at); err != nil {
+			t.Fatal(err)
+		}
+		return at
+	}
+	methods := []string{"get", "subscribe", "cancel", "answer"}
+	for _, method := range methods {
+		id := uuid.New()
+		_, err := conn.Exec(ctx, `with session as (
+			insert into sessions(id,agent_id) values(gen_random_uuid(),$1) returning id
+		)
+		insert into turns(id, session_id, seq, state, execution_id, failure_reason, stop_control_seq, control_deadline, status_changed_at)
+		select $2,id,1,'running',gen_random_uuid(),'runner_error',1,now()-interval '1 minute',date_trunc('milliseconds', now()-interval '2 minutes') from session`, uuid.MustParse(hidden), id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		task := a2a.TaskID(id.String())
+		before := stamp(id)
+		switch method {
+		case "get":
+			_, err = client.GetTask(ctx, &a2a.GetTaskRequest{ID: task})
+		case "subscribe":
+			for _, e := range client.SubscribeToTask(ctx, &a2a.SubscribeToTaskRequest{ID: task}) {
+				err = e
+				break
+			}
+		case "cancel":
+			_, err = client.CancelTask(ctx, &a2a.CancelTaskRequest{ID: task})
+		case "answer":
+			message := saying("", "once")
+			message.TaskID = task
+			_, err = client.SendMessage(ctx, &a2a.SendMessageRequest{Message: message})
+		}
+		if !errors.Is(err, a2a.ErrTaskNotFound) {
+			t.Fatalf("%s: %v, want TaskNotFound", method, err)
+		}
+		if after := stamp(id); !after.Equal(before) {
+			t.Errorf("%s: TaskNotFound changed another agent's status time from %v to %v", method, before, after)
+		}
+	}
+	// Only the authorized session list should publish these quarantines.
+	var list v1.Sessions
+	if status, _ := s.requestAs(admin, "GET", "/v1/agents/"+hidden+"/sessions", "", &list); status != http.StatusOK || len(list.Sessions) != len(methods) {
+		t.Fatal(status, list)
+	}
+	for _, session := range list.Sessions {
+		if session.LastTurn == nil || session.LastTurn.Execution != v1.ExecutionQuarantined {
+			t.Fatal(session.LastTurn)
+		}
+	}
+	var pending int
+	if err := conn.QueryRow(ctx, "select count(*) from turns where status_changed_at < date_trunc('milliseconds',control_deadline)").Scan(&pending); err != nil || pending != 0 {
+		t.Errorf("unpublished after session list: %d, %v", pending, err)
 	}
 }

@@ -450,6 +450,10 @@ func TestTurnReadAnswerWhileStreaming(t *testing.T) {
 			activity := update.Metadata[activityExtension].(map[string]any)
 			if update.Status.State == a2a.TaskStateInputRequired {
 				prompts = append(prompts, activity["data"].(map[string]any)["id"].(string))
+				current, err := st.Turn(ctx, turn.ID)
+				if err != nil || !update.Status.Timestamp.Equal(current.StatusChangedAt) {
+					t.Fatalf("stream question at %v, current status at %v: %v", update.Status.Timestamp, current.StatusChangedAt, err)
+				}
 			} else if activity["waiting"] != false {
 				t.Fatal(activity)
 			}

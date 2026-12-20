@@ -171,12 +171,31 @@ func countQueued(ctx context.Context, queries *db.Queries, sender Person, limit 
 	return int(total), nil
 }
 
+// AgentTurn checks task membership without publishing a status change.
+func (s *Store) AgentTurn(ctx context.Context, agent, id uuid.UUID) (Turn, Session, error) {
+	row, err := s.queries.GetAgentTurn(ctx, db.GetAgentTurnParams{AgentID: agent, ID: id})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Turn{}, Session{}, ErrNotFound
+	}
+	if err != nil {
+		return Turn{}, Session{}, err
+	}
+	return turnFromAt(row.Turn, row.ObservedAt), sessionFrom(row.Session), nil
+}
+
+// Turn publishes a due quarantine before returning the visible status.
 func (s *Store) Turn(ctx context.Context, id uuid.UUID) (Turn, error) {
 	row, err := s.queries.GetTurn(ctx, id)
+	if err == nil && quarantineDue(row.Turn, row.ObservedAt) {
+		if err := s.queries.PublishQuarantines(ctx, []uuid.UUID{id}); err != nil {
+			return Turn{}, err
+		}
+		row, err = s.queries.GetTurn(ctx, id)
+	}
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Turn{}, ErrNotFound
 	}
-	return turnFrom(row), err
+	return turnFromAt(row.Turn, row.ObservedAt), err
 }
 
 func (s *Store) HasUnfinishedTurn(ctx context.Context, sessionID uuid.UUID) (bool, error) {
@@ -212,9 +231,24 @@ func (s *Store) LastTurns(ctx context.Context, sessionIDs []uuid.UUID) (map[uuid
 	if err != nil {
 		return nil, err
 	}
+	var due []uuid.UUID
+	for _, row := range rows {
+		if quarantineDue(row.Turn, row.ObservedAt) {
+			due = append(due, row.Turn.ID)
+		}
+	}
+	if len(due) > 0 {
+		if err := s.queries.PublishQuarantines(ctx, due); err != nil {
+			return nil, err
+		}
+		rows, err = s.queries.ListLastTurns(ctx, sessionIDs)
+		if err != nil {
+			return nil, err
+		}
+	}
 	turns := make(map[uuid.UUID]LastTurn, len(rows))
 	for _, row := range rows {
-		turns[row.Turn.SessionID] = LastTurn{Turn: turnFrom(row.Turn), WaitingTurnID: row.WaitingTurnID}
+		turns[row.Turn.SessionID] = LastTurn{Turn: turnFromAt(row.Turn, row.ObservedAt), WaitingTurnID: row.WaitingTurnID}
 	}
 	return turns, nil
 }
@@ -375,7 +409,12 @@ func (s *Store) FollowTurn(ctx context.Context, turnID uuid.UUID) (FollowedTurn,
 	if err != nil {
 		return FollowedTurn{}, err
 	}
-	turn := turnFrom(row.Turn)
+	// Control must respect the deadline even before its status is published.
+	at := time.Now()
+	if quarantineDue(row.Turn, at) {
+		row.Turn.StatusChangedAt = row.Turn.ControlDeadline.Truncate(time.Millisecond)
+	}
+	turn := turnFromAt(row.Turn, at)
 	switch turn.State {
 	case TurnDispatching, TurnRunning:
 	case TurnQueued:
@@ -650,9 +689,19 @@ func endParams(turnID, writer uuid.UUID, outcome Outcome) db.EndTurnParams {
 }
 
 func turnFrom(row db.Turn) Turn {
+	return turnFromAt(row, time.Now())
+}
+
+func quarantineDue(row db.Turn, at time.Time) bool {
+	return row.FailureReason != nil && row.ControlDeadline != nil && !at.Before(*row.ControlDeadline) &&
+		row.StatusChangedAt.Before(row.ControlDeadline.Truncate(time.Millisecond))
+}
+
+func turnFromAt(row db.Turn, at time.Time) Turn {
 	turn := Turn{
 		ID: row.ID, SessionID: row.SessionID, Seq: int(row.Seq), State: row.State,
-		CreatedAt: row.CreatedAt, StartedAt: row.StartedAt, CancelRequestedAt: row.CancelRequestedAt,
+		CreatedAt: row.CreatedAt, StatusChangedAt: row.StatusChangedAt, DispatchedAt: row.DispatchedAt,
+		StartedAt: row.StartedAt, CancelRequestedAt: row.CancelRequestedAt,
 		EndedAt: row.EndedAt, WaitingSince: row.WaitingSince, StopReason: row.StopReason,
 		RecordIncomplete: row.RecordIncomplete,
 		ForgottenAt:      row.ForgottenAt, ForgottenAfter: row.ForgottenAfter,
@@ -660,7 +709,8 @@ func turnFrom(row db.Turn) Turn {
 	turn.OutcomeUnknown = row.OutcomeUnknown
 	turn.Granted = row.ExecutionID != nil || row.CopiedAfterGrant
 	turn.LastOutputSeq = uint64(row.LastOutputSeq)
-	turn.Quarantined = row.FailureReason != nil && row.ControlDeadline != nil && !time.Now().Before(*row.ControlDeadline)
+	turn.Quarantined = row.FailureReason != nil && row.ControlDeadline != nil && !at.Before(*row.ControlDeadline) &&
+		!row.StatusChangedAt.Before(row.ControlDeadline.Truncate(time.Millisecond))
 	if row.ExecutionID != nil {
 		turn.ExecutionID = *row.ExecutionID
 	}

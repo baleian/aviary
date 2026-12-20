@@ -41,7 +41,7 @@ deleted agent has no card.
 | [Send a message for a stream](#send-a-message-for-a-stream) | `SendStreamingMessage` | `POST /a2a/agents/{agent}/message:stream` |
 | [Read a task](#read-a-task) | `GetTask` | `GET /a2a/agents/{agent}/tasks/{task}` |
 | [Subscribe to a task](#subscribe-to-a-task) | `SubscribeToTask` | `GET /a2a/agents/{agent}/tasks/{task}:subscribe` |
-| [List the tasks of a context](#list-the-tasks-of-a-context) | `ListTasks` | `GET /a2a/agents/{agent}/tasks?contextId={context}` |
+| [List tasks](#list-tasks) | `ListTasks` | `GET /a2a/agents/{agent}/tasks` |
 | [Cancel a task](#cancel-a-task) | `CancelTask` | `POST /a2a/agents/{agent}/tasks/{task}:cancel` |
 
 The operations of push notifications and of the extended card are refused.
@@ -86,20 +86,24 @@ Returns the [task](#tasks) of a turn of the agent.
 Answers with the [stream](#streams) of a task that has not ended. A task
 that has ended has no stream (`turn_ended`).
 
-### List the tasks of a context
+### List tasks
 
-Returns the [tasks](#tasks) of a context, newest first, a page at a time:
-`tasks`, `totalSize` with the number of tasks on all the pages, `pageSize`,
-and `nextPageToken`, which is empty on the last page.
+Lists the agent's [tasks](#tasks) across contexts, most recent status
+timestamp first. Set `contextId` to list one context. A context belonging
+to another agent returns an empty page.
 
-- **The context.** `contextId` is required: the tasks of every context are
-  not listed. A context that is not the agent's has no tasks.
-- **The page.** `pageSize` is 50 by default and at most 100, and
-  `pageToken` is the `nextPageToken` of the page before. Large tasks can
-  make a page shorter than `pageSize`. Follow `nextPageToken` until it is empty.
-- **The filters.** `status` lists only the tasks in that state, and
-  `statusTimestampAfter` only those whose status is later than that time.
-- **The tasks.** They have their artifacts only with `includeArtifacts`.
+- `status` selects a state. `statusTimestampAfter` includes tasks whose
+  status timestamp is **at or after** the given time. Timestamps have
+  millisecond precision. Answering a question can change the timestamp
+  even if another question keeps the task in `TASK_STATE_INPUT_REQUIRED`.
+- Set `includeArtifacts` to include artifacts.
+- `pageSize` defaults to 50 and accepts 1 to 100. `totalSize` counts all
+  matching tasks before pagination.
+
+Large tasks can shorten a page. Pass `nextPageToken` unchanged as
+`pageToken` with the same filters until the token is empty. A status
+change can move a task to an earlier page. Start again from the first
+page to see updates.
 
 ### Cancel a task
 

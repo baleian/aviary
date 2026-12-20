@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/a2aproject/a2a-go/v2/a2a"
 	"github.com/a2aproject/a2a-go/v2/a2aext/structuredinput"
@@ -32,8 +31,6 @@ type asked struct {
 	// surface is the surface on which a call waits, or empty for an
 	// approval request.
 	surface string
-	// since is when the turn began to wait.
-	since time.Time
 	// input is the request as one for a structured input, and schema the
 	// part that carries it.
 	input  *structuredinput.Request
@@ -55,18 +52,16 @@ func waitingIn(record *turnrecord.Record) []turnrecord.Request {
 	return waiting
 }
 
-// askingFor returns the request of a turn that has waited since the time.
-func askingFor(request turnrecord.Request, since time.Time) (*asked, error) {
+// askingFor prepares the question shown in the task status.
+func askingFor(request turnrecord.Request) (*asked, error) {
 	if request.Surface != "" {
-		return &asked{ID: request.ID, surface: request.Surface, since: since}, nil
+		return &asked{ID: request.ID, surface: request.Surface}, nil
 	}
-	return asking(request.Question, since)
+	return asking(request.Question)
 }
 
-// asking returns the approval request, as its runner reported it, of a turn
-// that has waited since the time.
-func asking(request json.RawMessage, since time.Time) (*asked, error) {
-	a := &asked{since: since}
+func asking(request json.RawMessage) (*asked, error) {
+	a := &asked{}
 	if err := json.Unmarshal(request, a); err != nil {
 		return nil, err
 	}
@@ -138,7 +133,7 @@ func (a *asked) status(turn store.Turn, task *a2a.Task) a2a.TaskStatus {
 	}
 	// The same request has the same message, however often it is read.
 	message.ID = a.messageID(turn)
-	at := a.since
+	at := turn.StatusChangedAt
 	return a2a.TaskStatus{State: a2a.TaskStateInputRequired, Message: message, Timestamp: &at}
 }
 
@@ -196,8 +191,5 @@ func (a *asked) chosen(ctx context.Context, task *a2a.Task, message *a2a.Message
 	if err != nil {
 		return "", nil, err
 	}
-	// A request that is asked again is as old as it was.
-	at := a.since
-	again.Status.Timestamp = &at
 	return "", &again.Status, nil
 }

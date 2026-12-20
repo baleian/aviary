@@ -610,12 +610,12 @@ returning *;
 -- Copies turns into the session, each under the ID that @to_ids pairs with
 -- its ID in @from_ids. Copy the newest first so that older copies do
 -- not each replace the session's status.
-insert into turns (id, session_id, seq, state, created_at, dispatched_at, started_at, cancel_requested_at, ended_at,
+insert into turns (id, session_id, seq, state, status_changed_at, created_at, dispatched_at, started_at, cancel_requested_at, ended_at,
                    waiting_since, waited, stop_reason, failure_reason, failure_message, failure_data,
                    total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens,
                    sender_issuer, sender_subject, cancelled_by_issuer, cancelled_by_subject,
                    record_incomplete, outcome_unknown, copied_after_grant, forgotten_at, forgotten_after)
-select copied.id, @session_id::uuid, turns.seq, turns.state, turns.created_at, turns.dispatched_at, turns.started_at,
+select copied.id, @session_id::uuid, turns.seq, turns.state, turns.status_changed_at, turns.created_at, turns.dispatched_at, turns.started_at,
        turns.cancel_requested_at, turns.ended_at, turns.waiting_since, turns.waited, turns.stop_reason,
        turns.failure_reason, turns.failure_message, turns.failure_data, turns.total_tokens, turns.input_tokens,
        turns.output_tokens, turns.thought_tokens, turns.cached_read_tokens, turns.cached_write_tokens,
@@ -710,7 +710,12 @@ with queued as (
 select * from queued;
 
 -- name: GetTurn :one
-select * from turns where id = @id;
+select sqlc.embed(t), now()::timestamptz as observed_at from turns t where t.id = @id;
+
+-- name: GetAgentTurn :one
+select sqlc.embed(t), sqlc.embed(s), now()::timestamptz as observed_at
+from turns t join sessions s on s.id = t.session_id
+where t.id = @id and s.agent_id = @agent_id;
 
 -- name: NamePerson :exec
 -- Keeps the person's name, writing nothing if it is the one kept.
@@ -803,7 +808,10 @@ where id = @id and writer_id = @writer::uuid and record_revision = @revision
 returning record_revision;
 
 -- name: QuarantineTurn :execrows
-update turns set control_deadline = clock_timestamp(), record_revision = record_revision + 1
+update turns set control_deadline = least(control_deadline, stamp.at),
+       status_changed_at = greatest(status_changed_at, date_trunc('milliseconds', least(control_deadline, stamp.at))),
+       record_revision = record_revision + 1
+from (select clock_timestamp() as at) stamp
 where id = @id and writer_id = @writer::uuid and record_revision = @revision and state = 'running'
   and failure_reason is not null and control_deadline > clock_timestamp();
 
@@ -813,6 +821,7 @@ select exists (select 1 from turns where session_id = @session_id and state = 'r
 
 -- name: RequestStop :one
 update turns set failure_reason = @reason::text, failure_message = @message::text, failure_data = sqlc.narg(data)::jsonb,
+       status_changed_at = greatest(status_changed_at, date_trunc('milliseconds', statement_timestamp())),
        control_deadline = @deadline::timestamptz, stop_control_seq = @control_seq::bigint,
        record_revision = record_revision + 1
 where id = @id and writer_id = @writer::uuid and record_revision = @revision
@@ -876,16 +885,29 @@ on conflict (turn_id, seq) do update set item = excluded.item, message_id = excl
 -- name: ListCheckpointRequests :many
 select * from turn_requests where turn_id = @turn_id order by request_seq;
 
--- name: ListWaitingRequests :many
+-- name: ListHistoryRequests :many
 select * from turn_requests
-where turn_id = @turn_id and resolved_seq is null and answered_at is null
-order by request_seq;
+where turn_id = any(@ids::uuid[]) and (@items::boolean or (resolved_seq is null and answered_at is null))
+order by turn_id, request_seq;
+
+-- name: WaitingRequestIDs :many
+select r.turn_id, r.request_id from turn_requests r join turns t on t.id = r.turn_id
+where r.turn_id = any(@ids::uuid[]) and r.resolved_seq is null and r.answered_at is null
+  and t.state = 'running' and t.ended_at is null and t.cancel_requested_at is null and t.failure_reason is null
+order by r.turn_id, r.request_seq;
 
 -- name: ListOpenTurnRequests :many
 select r.* from turn_requests r join turns t on t.id = r.turn_id
 where r.turn_id = @turn_id and r.resolved_seq is null
   and t.state = 'running' and t.ended_at is null and t.cancel_requested_at is null and t.failure_reason is null
 order by r.request_seq;
+
+-- name: FirstWaitingRequest :one
+select r.request_id, r.request, coalesce(r.surface_id, '')::text as surface, t.status_changed_at
+from turn_requests r join turns t on t.id = r.turn_id
+where r.turn_id = @turn_id and r.resolved_seq is null and r.answered_at is null
+  and t.state = 'running' and t.ended_at is null and t.cancel_requested_at is null and t.failure_reason is null
+order by r.request_seq limit 1;
 
 -- name: CreateTurnRequest :execrows
 insert into turn_requests (turn_id, request_id, request_seq, item_seq, surface_id, request)
@@ -936,66 +958,118 @@ left join turn_items i on a.request is not null and i.turn_id = a.turn_id and i.
 update turn_items set item = @item where turn_id = @turn_id and seq = @seq;
 
 -- name: UpdateRequestWait :one
--- The caller holds the turn lock. Overlapping requests share one wait,
--- which ends at the last person's answer, even before delivery.
+-- Overlapping requests share one wait. Replacing the oldest unanswered
+-- question changes the visible status without restarting the wait clock.
 with pending as (
-    select waiting_since as since, exists (
-        select 1 from turn_requests where turn_id = @turn_id and resolved_seq is null and answered_at is null
-    ) as waiting from turns where id = @turn_id
+    select waiting_since as since,
+           (select request_seq from turn_requests where turn_id = @turn_id
+            and resolved_seq is null and answered_at is null order by request_seq limit 1) as first_seq,
+           -- Runner confirmation of an accepted answer cannot replace a question.
+           (select r.request_seq from turn_requests r where r.turn_id = @turn_id and r.request_id = @request_id::text
+            and (resolved_seq is null or answered_at is null)) as changed_seq
+    from turns where id = @turn_id
 )
-update turns set waiting_since = case when pending.waiting then statement_timestamp() end,
-       waited = waited + coalesce(extract(epoch from statement_timestamp() - waiting_since), 0)::float8
+update turns set waiting_since = case when first_seq is not null then coalesce(since, statement_timestamp()) end,
+       waited = waited + case when first_seq is null then extract(epoch from statement_timestamp() - since) else 0 end,
+       status_changed_at = case when cancel_requested_at is null and failure_reason is null
+                                then greatest(status_changed_at, date_trunc('milliseconds', statement_timestamp()))
+                                else status_changed_at end
 from pending
-where turns.id = @turn_id and (turns.waiting_since is not null) <> pending.waiting
-  and (not pending.waiting or (turns.cancel_requested_at is null and turns.failure_reason is null))
-returning coalesce(extract(epoch from statement_timestamp() - pending.since), 0)::float8 as duration;
+where turns.id = @turn_id and (
+    (first_seq is null and since is not null) or
+    (first_seq is not null and (since is null or changed_seq < first_seq)
+     and cancel_requested_at is null and failure_reason is null)
+)
+returning (case when first_seq is null then extract(epoch from statement_timestamp() - since) else 0 end)::float8 as duration;
 
 -- name: GetTurnPosition :one
 select t.session_id, t.seq from turns t join sessions s on s.id = t.session_id
 where t.id = @id and s.agent_id = @agent_id;
 
--- name: HistoryWindow :one
--- Sequences run from 1 to max(seq). If all completed turns match, count
--- the exclusions instead. Only the bounded list of keys enters the body walk.
-with recursive candidates as not materialized (
-    select t.seq, t.state, t.ended_at,
+-- name: PublishQuarantines :exec
+-- A concurrent finish may already have chosen a time before the deadline.
+-- Leave locked turns at their last committed status until the next read.
+with due as (
+    select id from turns
+    where id = any(@ids::uuid[]) and stop_control_seq is not null and control_deadline <= now()
+        and status_changed_at < date_trunc('milliseconds', control_deadline)
+    for no key update skip locked
+)
+update turns t set status_changed_at = date_trunc('milliseconds', t.control_deadline)
+from due where t.id = due.id;
+
+-- name: TaskWindow :one
+-- A deadline can move a task onto the page even if its stored time
+-- misses the filter. Check pending stops across the whole scope.
+with scope as (
+    select s.id from sessions s where s.agent_id = @agent_id::uuid and @all_contexts::boolean
+    union all
+    select s.id from sessions s where s.agent_id = @agent_id::uuid and not @all_contexts::boolean and s.id = @session_id::uuid
+), tasks as not materialized (
+    select t.id, t.session_id, t.seq, t.state, t.ended_at, t.status_changed_at,
            case when sqlc.narg(states)::text[] is null then true
-                when w.waiting is not null then 'waiting' = any(sqlc.narg(states)::text[])
-                else t.state = any(sqlc.narg(states)::text[]) end as matches
+                when t.state = 'running' and t.waiting_since is not null
+                     and t.cancel_requested_at is null and t.failure_reason is null
+                then 'waiting' = any(sqlc.narg(states)::text[])
+                else t.state = any(sqlc.narg(states)::text[]) end as matches,
+           (t.status_changed_at, t.session_id, t.seq) <
+               (coalesce(sqlc.narg(before_at)::timestamptz, 'infinity'::timestamptz),
+                @before_session::uuid, @before_seq::int) as remaining
     from turns t
-    cross join lateral (
-        select case when t.state = 'running' and t.cancel_requested_at is null
-                    and t.failure_reason is null then t.waiting_since end as waiting
-    ) w
-    where t.session_id = @session_id
-      and (t.ended_at >= coalesce(sqlc.narg(since)::timestamptz, '-infinity'::timestamptz)
-           or (t.ended_at is null and (sqlc.narg(since)::timestamptz is null or
-               coalesce(w.waiting, t.started_at, t.created_at) >= sqlc.narg(since)::timestamptz)))
-), counted as not materialized (
-    select seq from candidates where sqlc.narg(since)::timestamptz is not null and matches
+    where t.status_changed_at >= coalesce(sqlc.narg(since)::timestamptz, '-infinity'::timestamptz)
+), candidates as (
+    -- A session contributes at most one page and the next key.
+    select k.id, s.id as session_id, k.status_changed_at, k.seq
+    from scope s cross join lateral (
+        select t.id, t.status_changed_at, t.seq from tasks t
+        where t.session_id = s.id and matches and remaining
+        order by status_changed_at desc, seq desc limit (1 + @count::int)
+    ) k
+), exceptions as not materialized (
+    select * from tasks t where t.session_id = @session_id::uuid and t.ended_at is null
     union all
-    select seq from candidates
-    where sqlc.narg(since)::timestamptz is null and sqlc.narg(states)::text[] is not null
-      and (ended_at is null or (ended_at is not null and state <> 'completed'))
-      and matches <> @includes_all_completed::boolean
-), tally as (
-    select count(*) as total, min(seq) as oldest from counted where @totals::boolean
-), selected as (
-    select case when @includes_all_completed::boolean or sqlc.narg(since)::timestamptz is not null then array(
-               select seq from candidates where seq < @before::integer and matches
-                 and seq >= case when @includes_all_completed::boolean or not @totals::boolean then 1 else tally.oldest end
-               order by seq desc limit (1 + @count::int)
-           ) else array(
-               select seq from counted where seq < @before::integer
-               order by seq desc limit (1 + @count::int)
-           ) end as seqs
-    from tally
-), page(id, n, used) as (
-    select null::uuid, 0, 0::bigint
+    select * from tasks t where t.session_id = @session_id::uuid and t.ended_at is not null and t.state <> 'completed'
+)
+-- Session sequences are contiguous. Use the partial indexes to count
+-- exceptions and to find less common states without scanning successes.
+select case when @all_contexts::boolean or @includes_completed::boolean then array(
+           select id from candidates
+           order by status_changed_at desc, session_id desc, seq desc limit (1 + @count::int)
+       ) else array(
+           select id from exceptions where matches and remaining
+           order by status_changed_at desc, seq desc limit (1 + @count::int)
+       ) end::uuid[] as ids,
+       case when @all_contexts::boolean and sqlc.narg(states)::text[] is null and sqlc.narg(since)::timestamptz is null then
+           (select coalesce(sum((select max(t.seq) from turns t where t.session_id = s.id)), 0) from scope s)
+       when not @all_contexts::boolean and @includes_completed::boolean and sqlc.narg(since)::timestamptz is null then
+           (select coalesce(max(t.seq), 0) from turns t where t.session_id = @session_id::uuid)
+           - (select count(*) from exceptions where sqlc.narg(states)::text[] is not null and not matches)
+       when not @all_contexts::boolean and not @includes_completed::boolean then
+           (select count(*) from exceptions where matches)
+       else
+           (select count(*) from tasks t join scope s on s.id = t.session_id where matches)
+       end::bigint as total,
+       array(select t.id from turns t join scope s on s.id = t.session_id
+             where t.ended_at is null and t.state = 'running' and t.stop_control_seq is not null
+               and t.control_deadline <= now() and t.status_changed_at < date_trunc('milliseconds', t.control_deadline))::uuid[] as due
+where @all_contexts::boolean or exists (select 1 from scope);
+
+-- name: HistoryWindow :one
+-- Select by session sequence for session history, or use the ordered
+-- task keys. Only walk bodies up to the first turn outside the budget.
+with recursive selected as (
+    select coalesce(sqlc.narg(task_ids)::uuid[], array(
+        select t.id from turns t where t.session_id = @session_id and t.seq < @before::integer
+        order by t.seq desc limit @count::int
+    )) as ids
+), page(id, n, used, due) as (
+    select null::uuid, 0, 0::bigint, false
     union all
-    select t.id, p.n + 1, p.used + size.bytes
+    select t.id, p.n + 1, p.used + size.bytes,
+           t.stop_control_seq is not null and t.control_deadline <= now()
+               and t.status_changed_at < date_trunc('milliseconds', t.control_deadline)
     from page p cross join selected s
-    join turns t on t.session_id = @session_id and t.seq = s.seqs[p.n + 1]
+    join turns t on t.id = s.ids[p.n + 1]
     cross join lateral (
         select coalesce(sum(octets), 0)::bigint as bytes from (
             select octet_length(t.failure_message) as octets
@@ -1003,8 +1077,7 @@ with recursive candidates as not materialized (
             union all select octet_length(m.message::text) from turn_messages m where m.turn_id = t.id and @messages::boolean
             union all select octet_length(i.item::text) from turn_items i where i.turn_id = t.id and @items::boolean
             union all select octet_length(b.body::text) from turn_item_parts b where b.turn_id = t.id and @items::boolean
-            -- Match ListCheckpointRequests and ListWaitingRequests. Even a
-            -- status-only task can carry the full arguments of an approval.
+            -- Even a status-only task can carry an approval's full arguments.
             union all select octet_length(r.request_id)::bigint
                 + coalesce(octet_length(r.surface_id), 0) + coalesce(octet_length(r.request::text), 0)
                 + coalesce(octet_length(r.answer_message_id), 0) + coalesce(octet_length(r.option_id), 0)
@@ -1020,13 +1093,8 @@ with recursive candidates as not materialized (
       and (p.n = 0 or p.used + size.bytes <= @budget::bigint)
 )
 select array(select id from page where n > 0 order by n)::uuid[] as ids,
-       (select max(used) from page)::bigint as bytes,
-       case when not @totals::boolean then 0
-            when @includes_all_completed::boolean then
-                (select coalesce(max(latest.seq), 0) from turns latest where latest.session_id = @session_id) - tally.total
-            else tally.total end::bigint as total,
-       (@totals::boolean and (select max(n) from page) < cardinality(seqs))::boolean as more
-from selected cross join tally;
+       (select max(used) from page)::bigint as bytes, now()::timestamptz as observed_at,
+       array(select id from page where due)::uuid[] as due;
 
 -- name: ListHistoryTurns :many
 select sqlc.embed(t), m.message, coalesce(sender.name, '')::text as sender_name,
@@ -1036,15 +1104,15 @@ left join turn_messages m on @messages::boolean and m.turn_id = t.id
 left join people sender on sender.issuer = t.sender_issuer and sender.subject = t.sender_subject
 left join people canceller on t.state = 'cancelled'
     and canceller.issuer = t.cancelled_by_issuer and canceller.subject = t.cancelled_by_subject
-where t.id = any(@ids::uuid[]) order by t.seq desc;
+where t.id = any(@ids::uuid[]) order by array_position(@ids::uuid[], t.id);
 
 -- name: ListTaskStatuses :many
 -- A standard task exposes the failure message, but never the harness data.
-select t.id, t.session_id, t.seq, t.state, t.created_at, t.started_at, t.ended_at, t.waiting_since,
+select t.id, t.session_id, t.seq, t.state, t.status_changed_at, t.created_at, t.dispatched_at, t.started_at, t.ended_at, t.waiting_since,
        t.cancel_requested_at, t.failure_reason, t.failure_message, t.control_deadline,
        t.execution_id, t.copied_after_grant, t.outcome_unknown, t.record_incomplete, t.last_output_seq, m.message
 from turns t left join turn_messages m on @messages::boolean and m.turn_id = t.id
-where t.id = any(@ids::uuid[]) order by t.seq desc;
+where t.id = any(@ids::uuid[]) order by array_position(@ids::uuid[], t.id);
 
 -- name: HasUnfinishedTurn :one
 select exists (select 1 from turns where session_id = @session_id and ended_at is null);
@@ -1058,7 +1126,7 @@ order by seq desc limit @count;
 -- Lists the newest turn of each session that has one, and the ID of the
 -- turn waiting for an answer. The unique key on (session_id, seq) serves
 -- the order, and the index on dispatched turns serves the join.
-select sqlc.embed(turns), waiting.id as waiting_turn_id
+select sqlc.embed(turns), waiting.id as waiting_turn_id, now()::timestamptz as observed_at
 from unnest(@session_ids::uuid[]) as listed(session_id)
 cross join lateral (select * from turns where turns.session_id = listed.session_id
                     order by turns.seq desc limit 1) as turns
@@ -1261,7 +1329,9 @@ with reserved as (
     delete from worker_places where token = sqlc.narg(token)::uuid and turn_id = @id
       and expires_at > clock_timestamp() returning turn_id
 )
-update turns set state = 'dispatching', dispatched_at = clock_timestamp(), dispatched_awake = @awake::boolean
+update turns set state = 'dispatching', dispatched_at = d.at, dispatched_awake = @awake::boolean,
+       status_changed_at = greatest(status_changed_at, date_trunc('milliseconds', d.at))
+from (select clock_timestamp() as at) d
 where id = @id and state = 'queued'
   and ((sqlc.narg(token)::uuid is null and sender_subject is null) or exists (select 1 from reserved))
 returning dispatched_at::timestamptz as dispatched;
@@ -1408,6 +1478,9 @@ from turns where id = @id;
 -- one. The first request names who made it, if anyone did.
 update turns set
        state = case when state = 'queued' then 'cancelled' else state end,
+       status_changed_at = case when failure_reason is null
+                                then greatest(status_changed_at, date_trunc('milliseconds', statement_timestamp()))
+                                else status_changed_at end,
        ended_at = case when state = 'queued' then now() end,
        cancelled_by_issuer = sqlc.narg(by_issuer)::text,
        cancelled_by_subject = sqlc.narg(by_subject)::text,
@@ -1419,7 +1492,8 @@ returning *;
 -- name: ExpireTurns :many
 -- Expires the queued turns that are next in their sessions and have waited
 -- longer than the seconds, as NextTurns counts the wait.
-update turns set state = 'expired', ended_at = now()
+update turns set state = 'expired', ended_at = now(),
+       status_changed_at = greatest(status_changed_at, date_trunc('milliseconds', now()))
 where state = 'queued'
   and not exists (select 1 from turns ahead
                   where ahead.session_id = turns.session_id and ahead.ended_at is null and ahead.seq < turns.seq)
@@ -1436,6 +1510,7 @@ with parent as (
     where t.id = @id for no key update of s
 ), ending as (
     select t.id, @unknown::bool and t.failure_reason is not null as keep_failure,
+           t.control_deadline, (t.stop_control_seq is not null)::boolean as stopping,
            case
                when t.cancel_requested_at is not null and @stop_reason::text in ('', 'cancelled') then 'cancelled'
                when @stop_reason::text <> '' then 'completed'
@@ -1457,6 +1532,7 @@ with parent as (
     for no key update of t
 )
 update turns set ended_at = statement_timestamp(), state = ending.state, control_deadline = null, stop_control_seq = null,
+       status_changed_at = greatest(status_changed_at, date_trunc('milliseconds', clock_timestamp())),
        writer_id = null, record_revision = turns.record_revision + 1,
        recorded_seq = @through::bigint, last_output_seq = @last_output::bigint,
        record_digest = sqlc.narg(digest)::bytea,
@@ -1477,7 +1553,14 @@ update turns set ended_at = statement_timestamp(), state = ending.state, control
        waiting_since = null
 from ending
 where turns.id = ending.id and turns.ended_at is null
-returning turns.*;
+returning sqlc.embed(turns), ending.stopping, ending.control_deadline;
+
+-- name: FinishStopStatus :one
+-- The session triggers or final items can have waited past the deadline.
+update turns set status_changed_at = date_trunc('milliseconds', statement_timestamp())
+where id = @id and @deadline::timestamptz <= statement_timestamp()
+  and status_changed_at < date_trunc('milliseconds', @deadline::timestamptz)
+returning status_changed_at;
 
 -- name: ListSpaces :many
 select * from spaces where deleted_at is null order by name;

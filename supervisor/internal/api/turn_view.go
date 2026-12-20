@@ -44,85 +44,99 @@ func savedView(turn store.Turn, items []turnrecord.Item, requests []turnrecord.R
 
 type historyPage struct {
 	store.History
-	active *turnView
+	active map[uuid.UUID]*turnView
 }
 
 func (page historyPage) view(turn store.Turn) *turnView {
-	if page.active != nil && page.active.turn.ID == turn.ID {
-		return page.active
+	if current := page.active[turn.ID]; current != nil {
+		return current
 	}
 	return &turnView{turn: turn, items: page.Items[turn.ID], output: turn.LastOutputSeq}
 }
 
-// A refresh must repeat page selection too. An answer or a terminal event
-// can change which turns match, their status times and the next cursor.
-func (a *api) readHistory(ctx context.Context, session uuid.UUID, query store.HistoryQuery) (historyPage, error) {
-	var page historyPage
-	active, err := a.readView(ctx, func() (*turnView, error) {
-		page.History = store.History{}
-		saved, err := a.store.History(ctx, session, query)
-		if err != nil {
-			return nil, err
-		}
-		current := saved.Active
-		saved.Active = nil
-		page.History = saved
-		if current == nil {
-			return nil, nil
-		}
-		if !query.Items {
-			return &turnView{turn: current.Turn, waiting: current.Requests}, nil
-		}
-		return savedView(current.Turn, current.Items, current.Requests)
-	})
+func (a *api) savedPage(ctx context.Context, session uuid.UUID, query store.HistoryQuery) (historyPage, error) {
+	saved, err := a.store.History(ctx, session, query)
 	if err != nil {
 		return historyPage{}, err
 	}
-	page.active = active
+	page := historyPage{History: saved}
+	if len(saved.Active) == 0 {
+		return page, nil
+	}
+	page.Active = nil
+	page.active = make(map[uuid.UUID]*turnView, len(saved.Active))
+	for id, current := range saved.Active {
+		if !query.Items {
+			page.active[id] = &turnView{turn: current.Turn, waiting: current.Requests}
+			continue
+		}
+		view, err := savedView(current.Turn, current.Items, current.Requests)
+		if err != nil {
+			return historyPage{}, err
+		}
+		page.active[id] = view
+	}
 	return page, nil
 }
 
-// readView fixes the upper bound once. A committed boundary, a lost
-// suffix or a bad link invalidates the tentative result, never the
-// database record. A retry uses the same bound only for the same turn.
-func (a *api) readView(ctx context.Context, read func() (*turnView, error)) (*turnView, error) {
-	view, err := read()
-	if err != nil || view == nil || view.record == nil {
-		return view, err
+// Fix each live suffix once. A changed question or a committed event can
+// move a task across the cursor, so refresh the entire page together.
+func (a *api) readHistory(ctx context.Context, session uuid.UUID, query store.HistoryQuery) (historyPage, error) {
+	read := func() (historyPage, error) { return a.savedPage(ctx, session, query) }
+	page, err := read()
+	if err != nil || !query.Items || len(page.active) == 0 {
+		return page, err
 	}
-	id := view.turn.ID
-	tail, err := a.events.Tail(ctx, id)
-	if err != nil {
-		return read()
-	}
-	var through uint64
-	if tail != events.Start {
-		number, kind, _ := strings.Cut(tail, "-")
-		through, err = strconv.ParseUint(number, 10, 63)
-		if err != nil || kind != "0" {
+	bounds := make(map[uuid.UUID]uint64, len(page.active))
+	for id := range page.active {
+		tail, err := a.events.Tail(ctx, id)
+		if err != nil {
 			return read()
 		}
-	}
-	for attempt := 0; ; attempt++ {
-		if err := a.merge(ctx, view, through); err == nil {
-			if canAnswer(view.turn) && view.turn.WaitingSince != nil {
-				// A user answer changes neither stream position. Only prompt
-				// for the same set of unanswered requests as the database.
-				open, err := a.store.OpenTurnRequests(ctx, id)
-				if err != nil {
-					return nil, err
-				}
-				if !slices.Equal(waitingIDs(view.record.Requests()), waitingIDs(open)) {
-					return read()
-				}
+		if tail != events.Start {
+			number, kind, _ := strings.Cut(tail, "-")
+			through, err := strconv.ParseUint(number, 10, 63)
+			if err != nil || kind != "0" {
+				return read()
 			}
-			return view, nil
-		}
-		view, err = read()
-		if err != nil || attempt != 0 || view == nil || view.record == nil || view.turn.ID != id {
-			return view, err
+			bounds[id] = through
 		}
 	}
+	for range 2 {
+		refresh := false
+		var waiting []uuid.UUID
+		for id, view := range page.active {
+			if err := a.merge(ctx, view, bounds[id]); err != nil {
+				refresh = true
+				break
+			}
+			if canAnswer(view.turn) && view.turn.WaitingSince != nil {
+				waiting = append(waiting, id)
+			}
+		}
+		if refresh {
+			page, err = read()
+			if err != nil {
+				return historyPage{}, err
+			}
+			continue
+		}
+		if len(waiting) == 0 {
+			return page, nil
+		}
+		// A user answer changes neither stream position.
+		open, err := a.store.WaitingRequestIDs(ctx, waiting)
+		if err != nil {
+			return historyPage{}, err
+		}
+		for _, id := range waiting {
+			if !slices.Equal(waitingIDs(page.active[id].record.Requests()), open[id]) {
+				return read()
+			}
+		}
+		return page, nil
+	}
+	return page, nil
 }
 
 func waitingIDs(requests []turnrecord.Request) []string {

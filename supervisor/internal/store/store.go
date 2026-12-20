@@ -324,6 +324,9 @@ type Turn struct {
 	Seq            int
 	State          string
 	CreatedAt      time.Time
+	// StatusChangedAt tracks the visible task status, independently of the execution clock.
+	StatusChangedAt time.Time
+	DispatchedAt    *time.Time
 	// StartedAt is when the harness was ready for the message.
 	StartedAt         *time.Time
 	CancelRequestedAt *time.Time

@@ -93,8 +93,7 @@ type pressed struct {
 func (a *asked) heard(task *a2a.Task, message *a2a.Message) (json.RawMessage, *a2a.TaskStatus, error) {
 	again := func(why string) (json.RawMessage, *a2a.TaskStatus, error) {
 		asks := a2a.NewMessageForTask(a2a.MessageRoleAgent, task, a.parts("The answer was not taken: "+why+". ")...)
-		at := a.since
-		return nil, &a2a.TaskStatus{State: a2a.TaskStateInputRequired, Message: asks, Timestamp: &at}, nil
+		return nil, &a2a.TaskStatus{State: a2a.TaskStateInputRequired, Message: asks}, nil
 	}
 	answer := said{Text: textOf(message)}
 	answer.Data, _ = surfaceData(message)[a.surface].(map[string]any)

@@ -30,6 +30,27 @@ func routine(t *testing.T, st supervisor, session uuid.UUID) {
 	must("CancelTurn", err)
 	turn, _, err := st.CreateTurn(ctx, uuid.New(), session, nil, store.Person{}, "", 500)
 	must("CreateTurn", err)
+	// Read the history with a queued turn before dispatch. Older snapshots
+	// can otherwise keep every intermediate version of the running turn
+	// in the index reads counted for each page.
+	opened, err := st.Session(ctx, session)
+	must("Session", err)
+	for _, check := range []struct {
+		states []string
+		total  int
+	}{
+		{nil, turn.Seq},
+		{[]string{store.TurnCompleted}, turn.Seq - 1},
+		{[]string{store.Waiting}, 0},
+	} {
+		page, err := st.History(ctx, session, store.HistoryQuery{
+			Limit: 2, Budget: 1024, Tasks: &store.TaskList{AgentID: opened.AgentID, States: check.states}, Messages: true,
+		})
+		must("History", err)
+		if page.Total != check.total || len(page.Turns) != min(2, check.total) {
+			t.Fatalf("History(%v): got %d of %d, want %d of %d", check.states, len(page.Turns), page.Total, min(2, check.total), check.total)
+		}
+	}
 	_, err = st.ExpireTurns(ctx, time.Hour)
 	must("ExpireTurns", err)
 	st.dispatch()
@@ -85,8 +106,6 @@ func routine(t *testing.T, st supervisor, session uuid.UUID) {
 	_, err = st.SessionsWithSandbox(ctx)
 	must("SessionsWithSandbox", err)
 	// The agent of the session has many sessions that have ended.
-	opened, err := st.Session(ctx, session)
-	must("Session", err)
 	_, err = st.OpenSessions(ctx, []uuid.UUID{opened.AgentID})
 	must("OpenSessions", err)
 	_, err = st.AgentUsage(ctx, opened.AgentID)
@@ -133,12 +152,6 @@ func routine(t *testing.T, st supervisor, session uuid.UUID) {
 	must("TurnItems", err)
 	_, err = st.ItemsOf(ctx, []uuid.UUID{turn.ID, behind.ID})
 	must("ItemsOf", err)
-	for _, states := range [][]string{nil, {store.TurnCompleted}, {store.Waiting}} {
-		_, err = st.History(ctx, session, store.HistoryQuery{
-			Before: math.MaxInt32, Limit: 2, Budget: 1024, Totals: true, States: states, Messages: true,
-		})
-		must("History", err)
-	}
 	_, err = st.Name(ctx, ada)
 	must("Name", err)
 	_, err = st.TurnHarness(ctx, turn.ID)

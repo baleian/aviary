@@ -28,8 +28,13 @@ func (lostAnnouncement) Announce(context.Context, string, uuid.UUID) error {
 
 func newRecordedTurn(t *testing.T) (context.Context, *store.Store, store.Turn, store.TurnCheckpoint) {
 	t.Helper()
+	return recordedTurnIn(t, storetest.New(t))
+}
+
+func recordedTurnIn(t *testing.T, database string) (context.Context, *store.Store, store.Turn, store.TurnCheckpoint) {
+	t.Helper()
 	ctx := t.Context()
-	st := storetest.Open(t, storetest.New(t))
+	st := storetest.Open(t, database)
 	provider, err := st.CreateProvider(ctx, store.Provider{Name: "provider", URL: "https://api.example.com/v1"})
 	if err != nil {
 		t.Fatal(err)

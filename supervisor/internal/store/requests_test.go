@@ -94,11 +94,18 @@ func TestTurnRequests(t *testing.T) {
 	if len(requests) != 2 || requests[0].ID != "9" || requests[1].Surface != "mail" || requests[1].ItemSeq != 3 {
 		t.Fatalf("requests = %+v", requests)
 	}
+	if got := st.turn(id).StatusChangedAt; since == nil || !got.Equal(since.Truncate(time.Millisecond)) {
+		t.Fatalf("a second question displaced the first at %v", got)
+	}
 	if _, duration, err := other.AnswerTurnRequest(ctx, id, "9", choice("m1")); err != nil || duration != 0 {
 		t.Fatalf("overlapping wait = %v, %v", duration, err)
 	}
 	if got := st.turn(id).WaitingSince; got == nil || since == nil || !got.Equal(*since) {
 		t.Fatalf("second wait began at %v, want %v", got, since)
+	}
+	visible, changed, err := other.FirstWaitingRequest(ctx, id)
+	if err != nil || visible == nil || visible.ID != "10" || !changed.After(*since) || !changed.Equal(st.turn(id).StatusChangedAt) {
+		t.Fatalf("next question = %+v at %v, %v", visible, changed, err)
 	}
 	// Acceptance advances the revision without consuming a runner event.
 	if _, err := st.SaveTurnCheckpoint(ctx, writer, seen, progress(5, 5, nil)); !errors.Is(err, store.ErrChanged) {
@@ -113,6 +120,10 @@ func TestTurnRequests(t *testing.T) {
 	}
 	if _, duration, err := other.AnswerTurnRequest(ctx, id, "10", reply); err != nil || duration < 48*time.Hour {
 		t.Fatalf("last wait = %v, %v", duration, err)
+	}
+	resumed := st.turn(id).StatusChangedAt
+	if resumed.Before(changed) {
+		t.Fatalf("resumed at %v before the question at %v", resumed, changed)
 	}
 	if _, duration, err := other.AnswerTurnRequest(ctx, id, "10", reply); err != nil || duration != 0 {
 		t.Fatalf("duplicated wait = %v, %v", duration, err)
@@ -137,6 +148,9 @@ func TestTurnRequests(t *testing.T) {
 	}
 	if got, err := other.Waited(ctx, id); err != nil || got != waited {
 		t.Fatalf("wait after confirmation = %s, %v, want %s", got, err, waited)
+	}
+	if got := st.turn(id).StatusChangedAt; !got.Equal(resumed) {
+		t.Fatalf("retry, handoff or confirmation moved status from %v to %v", resumed, got)
 	}
 	got := st.record(id)
 	if a := got.Requests[1]; !a.Answered() || !a.Resolved || a.Reply != nil || a.Message != nil {
@@ -236,6 +250,34 @@ func TestConcurrentTurnAnswers(t *testing.T) {
 	}
 	if won != 1 || st.turn(id).WaitingSince != nil {
 		t.Fatalf("%d answers accepted for the last request", won)
+	}
+}
+
+func TestTurnRequestStopTime(t *testing.T) {
+	t.Parallel()
+	for _, cancel := range []bool{false, true} {
+		st := open(t)
+		id := st.running(st.session()).ID
+		cp := st.request(id, st.writer, turnrecord.ApprovalRequested, `{"id":"1"}`)
+		storetest.Age(t, st.database, time.Second, id)
+		waiting := st.turn(id)
+		if cancel {
+			if _, _, err := st.CancelTurn(ctx, id, store.Person{}, ""); err != nil {
+				t.Fatal(err)
+			}
+		} else if _, err := st.RequestStop(ctx, cp, store.StopDecision{
+			Failure: store.Failure{Reason: store.FailureRunner}, ControlSeq: 1, Deadline: time.Now().Add(time.Minute),
+		}); err != nil {
+			t.Fatal(err)
+		}
+		stopping := st.turn(id)
+		if !stopping.StatusChangedAt.After(waiting.StatusChangedAt) || stopping.WaitingSince == nil || !stopping.WaitingSince.Equal(*waiting.WaitingSince) {
+			t.Fatalf("cancel %t: stopping at %v, waiting since %v", cancel, stopping.StatusChangedAt, waiting.WaitingSince)
+		}
+		st.request(id, st.writer, turnrecord.ApprovalResolved, `{"id":"1","outcome":"cancelled"}`)
+		if settled := st.turn(id); settled.WaitingSince != nil || !settled.StatusChangedAt.Equal(stopping.StatusChangedAt) {
+			t.Fatalf("settlement changed stopping status: %+v", settled)
+		}
 	}
 }
 

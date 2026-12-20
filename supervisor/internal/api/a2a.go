@@ -2,13 +2,13 @@ package api
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"iter"
 	"math"
 	"mime"
 	"net/http"
-	"strconv"
 	"time"
 
 	"github.com/a2aproject/a2a-go/v2/a2a"
@@ -185,7 +185,7 @@ func (h a2aHandler) SendMessage(ctx context.Context, request *a2a.SendMessageReq
 // Another client may have answered or cancelled before the refresh.
 func retryStatus(task *a2a.Task, again *a2a.TaskStatus) {
 	if again != nil && again.Message != nil && task.Status.State == a2a.TaskStateInputRequired && task.Status.Message != nil && task.Status.Message.ID == again.Message.ID {
-		task.Status = *again
+		task.Status.Message = again.Message
 	}
 }
 
@@ -355,21 +355,11 @@ func (h a2aHandler) turnOf(ctx context.Context, task a2a.TaskID) (store.Turn, st
 	if err != nil {
 		return store.Turn{}, store.Session{}, errNoTask
 	}
-	turn, err := h.store.Turn(ctx, id)
+	turn, session, err := h.store.AgentTurn(ctx, agentOf(ctx).ID, id)
 	if errors.Is(err, store.ErrNotFound) {
 		return store.Turn{}, store.Session{}, errNoTask
 	}
-	if err != nil {
-		return store.Turn{}, store.Session{}, err
-	}
-	session, err := h.sessionIn(ctx, turn.SessionID.String())
-	switch {
-	case err != nil:
-		return store.Turn{}, store.Session{}, err
-	case session == nil:
-		return store.Turn{}, store.Session{}, errNoTask
-	}
-	return turn, *session, nil
+	return turn, session, err
 }
 
 // turnToAct returns the turn of the task, as turnOf does, if the caller may
@@ -461,53 +451,53 @@ func (h a2aHandler) GetTask(ctx context.Context, request *a2a.GetTaskRequest) (*
 	return task, err
 }
 
-// ListTasks lists the tasks of a context, the turns of its session, newest
-// first and a page at a time: all of them, or those in a state or with a
-// status after a time. A context that is not the agent's has none.
+// ListTasks uses the status timestamp shown to clients. Each page is
+// scoped to the authorized agent, even when no context was requested.
 func (h a2aHandler) ListTasks(ctx context.Context, request *a2a.ListTasksRequest) (*a2a.ListTasksResponse, error) {
-	size, cursor := request.PageSize, math.MaxInt32
-	switch {
-	case request.ContextID == "":
-		return nil, a2a.NewError(a2a.ErrUnsupportedOperation, "contextId is required: the agent lists the tasks of one context")
-	case size == 0:
+	size := request.PageSize
+	if size == 0 {
 		size = defaultListedTasks
-	case size < 1 || size > maxListedTasks:
+	} else if size < 1 || size > maxListedTasks {
 		return nil, a2a.NewError(a2a.ErrInvalidParams, "pageSize must be between 1 and 100")
 	}
-	if request.PageToken != "" {
-		var err error
-		if cursor, err = strconv.Atoi(request.PageToken); err != nil || cursor < 1 || cursor > math.MaxInt32 {
-			return nil, a2a.NewError(a2a.ErrInvalidParams, "pageToken is not the token of a page")
-		}
-	}
 	listed := &a2a.ListTasksResponse{Tasks: []*a2a.Task{}, PageSize: size}
-	release, err := h.request(ctx, false)
-	if err != nil {
-		return nil, err
+	var session uuid.UUID
+	if request.ContextID != "" {
+		id, err := uuid.Parse(request.ContextID)
+		if err != nil || id == uuid.Nil {
+			return listed, nil
+		}
+		session = id
 	}
-	session, err := h.sessionIn(ctx, request.ContextID)
-	release()
-	if err != nil || session == nil {
-		return listed, err
+	filter := &store.TaskList{AgentID: agentOf(ctx).ID}
+	if request.PageToken != "" {
+		before, err := taskCursor(request.PageToken, session)
+		if err != nil {
+			return nil, err
+		}
+		filter.Before = before
 	}
-
-	query := store.HistoryQuery{Before: cursor, Limit: size, Totals: true}
 	if request.Status != a2a.TaskStateUnspecified {
 		for state, status := range taskStates {
 			if status == request.Status {
-				query.States = append(query.States, state)
+				filter.States = append(filter.States, state)
 			}
 		}
-		if len(query.States) == 0 {
+		if len(filter.States) == 0 {
 			return listed, nil
 		}
 	}
 	if after := request.StatusTimestampAfter; after != nil {
-		// Task status timestamps are truncated to milliseconds. The filter is exclusive.
-		since := after.Truncate(time.Millisecond).Add(time.Millisecond)
-		query.Since = &since
+		// Round the inclusive lower bound up before PostgreSQL rounds
+		// the request to microseconds.
+		since := after.Truncate(time.Millisecond)
+		if since.Before(*after) {
+			since = since.Add(time.Millisecond)
+		}
+		filter.Since = &since
 	}
-	page, err := h.taskHistory(ctx, session.ID, query, request.IncludeArtifacts, request.HistoryLength)
+	query := store.HistoryQuery{Limit: size, Tasks: filter}
+	page, err := h.taskHistory(ctx, session, query, request.IncludeArtifacts, request.HistoryLength)
 	if err != nil {
 		return nil, err
 	}
@@ -520,9 +510,30 @@ func (h a2aHandler) ListTasks(ctx context.Context, request *a2a.ListTasksRequest
 		listed.Tasks = append(listed.Tasks, task)
 	}
 	if page.More {
-		listed.NextPageToken = strconv.Itoa(page.Turns[len(page.Turns)-1].Seq)
+		last := page.Turns[len(page.Turns)-1]
+		at := listed.Tasks[len(listed.Tasks)-1].Status.Timestamp
+		data, err := json.Marshal(store.TaskCursor{At: at.UTC(), Session: last.SessionID, Seq: last.Seq})
+		if err != nil {
+			return nil, err
+		}
+		listed.NextPageToken = base64.RawURLEncoding.EncodeToString(data)
 	}
 	return listed, nil
+}
+
+func taskCursor(token string, session uuid.UUID) (*store.TaskCursor, error) {
+	invalid := a2a.NewError(a2a.ErrInvalidParams, "pageToken is not the token of a page")
+	if len(token) > 192 {
+		return nil, invalid
+	}
+	var c store.TaskCursor
+	data, err := base64.RawURLEncoding.DecodeString(token)
+	if err != nil || json.Unmarshal(data, &c) != nil || c.Seq < 1 || c.Seq > math.MaxInt32 ||
+		c.At.IsZero() || c.At.Nanosecond()%int(time.Millisecond) != 0 || c.Session == uuid.Nil ||
+		(session != uuid.Nil && session != c.Session) {
+		return nil, invalid
+	}
+	return &c, nil
 }
 
 // The operation may already have taken effect. Never report request_busy
@@ -642,13 +653,4 @@ func (h a2aHandler) DeleteTaskPushConfig(context.Context, *a2a.DeleteTaskPushCon
 
 func (h a2aHandler) GetExtendedAgentCard(context.Context, *a2a.GetExtendedAgentCardRequest) (*a2a.AgentCard, error) {
 	return nil, a2a.ErrExtendedCardNotConfigured
-}
-
-// waitedSince returns since when the turn has waited for a person, by the
-// millisecond, as a status tells it.
-func waitedSince(turn store.Turn) time.Time {
-	if turn.WaitingSince != nil {
-		return turn.WaitingSince.Truncate(time.Millisecond)
-	}
-	return since(turn)
 }

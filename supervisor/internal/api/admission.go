@@ -200,11 +200,11 @@ func (a *api) download(ctx context.Context, size int64) (func(), error) {
 }
 
 // An incoming operation may still be refused before it takes effect.
-func (h a2aHandler) request(ctx context.Context, control bool) (func(), error) {
+func (a *api) request(ctx context.Context, control bool) (func(), error) {
 	if work, ok := ctx.Value(workKey{}).(*requestWork); ok && work.control != nil && !control {
 		return nil, errA2ABusy
 	}
-	release, err := h.store.Request(ctx, personOf(ctx), control)
+	release, err := a.store.Request(ctx, personOf(ctx), control)
 	if errors.Is(err, capacity.ErrBusy) {
 		return nil, errA2ABusy
 	}
