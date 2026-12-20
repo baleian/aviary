@@ -325,13 +325,13 @@ func TestCreate(t *testing.T) {
 	session := uuid.New()
 	name := Name(session)
 	egress := Egress{Hosts: []Host{{TLS: true, Name: "api.example.com", Port: 443}}}
-	if err := c.Create(ctx, Request{Session: session, Harness: "opencode", Egress: egress}); err != nil {
-		t.Fatal(err)
+	if uid, err := c.Create(ctx, Request{Session: session, Harness: "opencode", Egress: egress}); err != nil || uid == "" || uid != api.actors[name].Metadata.Uid {
+		t.Fatal(uid, err)
 	}
 	// Created again without egress, as by a dispatch that finds no sandbox
 	// while the turn's follower has made one.
-	if err := c.Create(ctx, Request{Session: session, Harness: "opencode"}); err != nil {
-		t.Fatalf("create again: %v", err)
+	if uid, err := c.Create(ctx, Request{Session: session, Harness: "opencode"}); err != nil || uid != "" {
+		t.Fatalf("create again: %q, %v", uid, err)
 	}
 	if len(api.templates) != 1 || len(api.actors) != 1 || !api.atespaces["aviary"] || api.updates != 0 {
 		t.Errorf("made %d templates, %d actors, atespaces %v, %d policy updates", len(api.templates), len(api.actors), api.atespaces, api.updates)
@@ -378,7 +378,7 @@ func TestCreate(t *testing.T) {
 	if err := c.SetEgress(ctx, Name(uuid.New()), changed); !errors.Is(err, ErrNotFound) {
 		t.Errorf("SetEgress of no sandbox = %v, want ErrNotFound", err)
 	}
-	if err := c.Create(ctx, Request{Session: uuid.New(), Harness: "codex"}); err == nil {
+	if _, err := c.Create(ctx, Request{Session: uuid.New(), Harness: "codex"}); err == nil {
 		t.Error("Create with a harness that is not configured succeeded")
 	}
 }
@@ -388,7 +388,7 @@ func TestCreate(t *testing.T) {
 func TestCreateInTheAtespaceOfTheInstallation(t *testing.T) {
 	c, api := served(t)
 	api.denied = true
-	if err := c.Create(context.Background(), Request{Session: uuid.New(), Harness: "opencode"}); err != nil {
+	if _, err := c.Create(context.Background(), Request{Session: uuid.New(), Harness: "opencode"}); err != nil {
 		t.Fatal(err)
 	}
 	if len(api.templates) != 1 || len(api.actors) != 1 {
@@ -453,7 +453,7 @@ func TestResume(t *testing.T) {
 	ctx := context.Background()
 	session := uuid.New()
 	name := Name(session)
-	if err := c.Create(ctx, Request{Session: session, Harness: "opencode"}); err != nil {
+	if _, err := c.Create(ctx, Request{Session: session, Harness: "opencode"}); err != nil {
 		t.Fatal(err)
 	}
 	api.resume = status.Error(codes.ResourceExhausted, "no worker has room")
@@ -488,7 +488,7 @@ func TestTagAndCreateFrom(t *testing.T) {
 	c, api := served(t)
 	ctx := context.Background()
 	source := Name(uuid.New())
-	if err := c.Create(ctx, Request{Session: uuid.MustParse(strings.TrimPrefix(source, prefix)), Harness: "opencode"}); err != nil {
+	if _, err := c.Create(ctx, Request{Session: uuid.MustParse(strings.TrimPrefix(source, prefix)), Harness: "opencode"}); err != nil {
 		t.Fatal(err)
 	}
 	taken := api.actors[source].GetActorTemplate().GetName()
@@ -506,8 +506,11 @@ func TestTagAndCreateFrom(t *testing.T) {
 	if _, err := c.CreateFrom(ctx, Request{Session: same, Harness: "opencode", Egress: egress}, tag); err != nil {
 		t.Fatal(err)
 	}
-	if uid, err := c.CreateFrom(ctx, Request{Session: same}, tag); err == nil || uid != "" {
+	if uid, err := c.CreateFrom(ctx, Request{Session: same}, tag); !errors.Is(err, ErrActorExists) || uid != "" {
 		t.Fatal("an existing actor was treated as a new fork")
+	}
+	if seen, err := c.Sandbox(ctx, Name(same)); err != nil || seen.SourceTag != tag {
+		t.Fatalf("source tag %q, want %q: %v", seen.SourceTag, tag, err)
 	}
 	if actor := api.actors[Name(same)]; actor.GetSourceTag().GetName() != "fork-1" || actor.GetActorTemplate().GetName() != taken ||
 		api.policies[Name(same)] == nil {
@@ -557,7 +560,7 @@ func TestSandboxesAndDelete(t *testing.T) {
 	}
 	sessions := []uuid.UUID{uuid.New(), uuid.New(), uuid.New()}
 	for _, session := range sessions {
-		if err := c.Create(ctx, Request{Session: session, Harness: "opencode"}); err != nil {
+		if _, err := c.Create(ctx, Request{Session: session, Harness: "opencode"}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -583,7 +586,7 @@ func TestSandboxesAndDelete(t *testing.T) {
 func TestWalkSandboxesRequiresEveryPage(t *testing.T) {
 	c, api := served(t)
 	for range 2 {
-		if err := c.Create(t.Context(), Request{Session: uuid.New(), Harness: "opencode"}); err != nil {
+		if _, err := c.Create(t.Context(), Request{Session: uuid.New(), Harness: "opencode"}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -606,7 +609,7 @@ func TestDeleteByUIDWhileBusy(t *testing.T) {
 	ctx := t.Context()
 	session := uuid.New()
 	name := Name(session)
-	if err := c.Create(ctx, Request{Session: session, Harness: "opencode"}); err != nil {
+	if _, err := c.Create(ctx, Request{Session: session, Harness: "opencode"}); err != nil {
 		t.Fatal(err)
 	}
 	uid := api.actors[name].GetMetadata().GetUid()
@@ -640,7 +643,7 @@ func TestDeleteWhileBusy(t *testing.T) {
 	ctx := context.Background()
 	session := uuid.New()
 	name := Name(session)
-	if err := c.Create(ctx, Request{Session: session, Harness: "opencode"}); err != nil {
+	if _, err := c.Create(ctx, Request{Session: session, Harness: "opencode"}); err != nil {
 		t.Fatal(err)
 	}
 	api.busy = 1
@@ -678,7 +681,7 @@ func TestRunnerThroughTheRouter(t *testing.T) {
 func TestSandboxSnapshotObservations(t *testing.T) {
 	c, api := served(t)
 	session := uuid.New()
-	if err := c.Create(ctx, Request{Session: session, Harness: "opencode"}); err != nil {
+	if _, err := c.Create(ctx, Request{Session: session, Harness: "opencode"}); err != nil {
 		t.Fatal(err)
 	}
 	name := Name(session)

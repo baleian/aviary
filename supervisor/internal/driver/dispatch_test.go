@@ -23,17 +23,17 @@ type blockedCreation struct {
 	resume chan struct{}
 }
 
-func (s blockedCreation) Create(ctx context.Context, request sandbox.Request) error {
+func (s blockedCreation) Create(ctx context.Context, request sandbox.Request) (string, error) {
 	select {
 	case s.called <- request.Session:
 	case <-ctx.Done():
-		return ctx.Err()
+		return "", ctx.Err()
 	}
 	select {
 	case <-s.resume:
 		return s.Sandboxes.Create(ctx, request)
 	case <-ctx.Done():
-		return ctx.Err()
+		return "", ctx.Err()
 	}
 }
 
@@ -117,12 +117,12 @@ func (s *stalledPlacement) stall(ctx context.Context) error {
 	return nil
 }
 
-func (s *stalledPlacement) Create(ctx context.Context, request sandbox.Request) error {
-	err := s.Sandboxes.Create(ctx, request)
+func (s *stalledPlacement) Create(ctx context.Context, request sandbox.Request) (string, error) {
+	uid, err := s.Sandboxes.Create(ctx, request)
 	if err == nil && s.step == "create" && sandbox.ID(request.Atespace, request.Session) == s.name {
-		return s.stall(ctx)
+		return "", s.stall(ctx)
 	}
-	return err
+	return uid, err
 }
 
 func (s *stalledPlacement) Sandbox(ctx context.Context, name string) (sandbox.Sandbox, error) {

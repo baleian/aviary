@@ -105,6 +105,7 @@ type SessionCleanup struct {
 	Snapshot   *string
 	RetryAt    time.Time
 	SandboxUid *string
+	ForkSource *string
 }
 
 type Space struct {

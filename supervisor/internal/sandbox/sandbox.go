@@ -59,6 +59,8 @@ var (
 	// ErrNotFound is returned for a sandbox, or a runner's turn, that does
 	// not exist.
 	ErrNotFound = errors.New("not found")
+	// ErrActorExists means that a fork's target was already occupied.
+	ErrActorExists = errors.New("sandbox already exists")
 	// ErrNoWorker is returned when no worker in the pool has room for a
 	// sandbox being woken up.
 	ErrNoWorker = errors.New("no worker has room for the sandbox")
@@ -98,7 +100,9 @@ type Sandbox struct {
 	// Version increases with each mutation of this UID, including a revert.
 	Version int64
 	Session string
-	State   State
+	// SourceTag is the immutable tag used to create a fork.
+	SourceTag string
+	State     State
 	// Message says why a Crashed or Lost sandbox is not running.
 	Message string
 	Created time.Time
@@ -432,23 +436,38 @@ func (c *Client) DeleteAtespace(ctx context.Context, atespace string) error {
 
 // Create creates the session's sandbox, asleep, with the request's egress, in
 // the request's atespace from the harness's template in the installation's.
-// It is not an error if the sandbox exists: it then keeps its egress, which
-// may be that of a turn running in it.
-func (c *Client) Create(ctx context.Context, request Request) error {
+// Only a newly created sandbox returns a UID, even if setting egress
+// fails. An existing sandbox keeps its egress and returns an empty UID.
+func (c *Client) Create(ctx context.Context, request Request) (string, error) {
 	template, err := c.prepare(ctx, request.Harness)
 	if err != nil {
-		return err
+		return "", err
 	}
+	return c.createActor(ctx, request, template, nil)
+}
+
+func (c *Client) createActor(ctx context.Context, request Request, template string, source *ateapi.ObjectRef) (string, error) {
 	id := ID(request.Atespace, request.Session)
 	at := c.ref(id)
-	_, err = c.control.CreateActor(ctx, &ateapi.CreateActorRequest{Actor: &ateapi.Actor{
+	actor, err := c.control.CreateActor(ctx, &ateapi.CreateActorRequest{Actor: &ateapi.Actor{
 		Metadata:      &ateapi.ResourceMetadata{Atespace: at.GetAtespace(), Name: at.GetName()},
 		ActorTemplate: &ateapi.ObjectRef{Atespace: c.settings.Atespace, Name: template},
+		SourceTag:     source,
 	}})
-	if err != nil && status.Code(err) != codes.AlreadyExists {
-		return fmt.Errorf("create actor %s: %w", id, err)
+	if status.Code(err) == codes.AlreadyExists {
+		if source != nil {
+			return "", fmt.Errorf("create actor %s: %w", id, ErrActorExists)
+		}
+		return "", c.setEgress(ctx, id, request.Egress, false)
 	}
-	return c.setEgress(ctx, id, request.Egress, false)
+	if err != nil {
+		return "", fmt.Errorf("create actor %s: %w", id, err)
+	}
+	uid := actor.GetMetadata().GetUid()
+	if uid == "" {
+		return "", errors.New("created actor has no UID")
+	}
+	return uid, c.setEgress(ctx, id, request.Egress, false)
 }
 
 // SetEgress sets where the sandbox may connect. The sandbox and the egress
@@ -565,6 +584,9 @@ func (c *Client) summary(actor *ateapi.Actor) Sandbox {
 
 func (c *Client) seen(actor *ateapi.Actor) Sandbox {
 	sandbox := c.summary(actor)
+	if tag := actor.GetSourceTag(); tag != nil {
+		sandbox.SourceTag = c.idOf(tag.GetAtespace(), tag.GetName())
+	}
 	status := actor.GetStatus()
 	if n := len(status.GetSnapshots()); n > 0 {
 		sandbox.Snapshots = make([]Snapshot, n)
@@ -729,21 +751,7 @@ func (c *Client) CreateFrom(ctx context.Context, request Request, tag string) (s
 	if err != nil {
 		return "", err
 	}
-	id := ID(request.Atespace, request.Session)
-	at := c.ref(id)
-	actor, err := c.control.CreateActor(ctx, &ateapi.CreateActorRequest{Actor: &ateapi.Actor{
-		Metadata:      &ateapi.ResourceMetadata{Atespace: at.GetAtespace(), Name: at.GetName()},
-		ActorTemplate: &ateapi.ObjectRef{Atespace: c.settings.Atespace, Name: taken},
-		SourceTag:     c.ref(tag),
-	}})
-	if err != nil {
-		return "", fmt.Errorf("create actor %s: %w", id, err)
-	}
-	uid := actor.GetMetadata().GetUid()
-	if uid == "" {
-		return "", errors.New("fork actor has no UID")
-	}
-	return uid, c.setEgress(ctx, id, request.Egress, false)
+	return c.createActor(ctx, request, taken, c.ref(tag))
 }
 
 // templateOf returns the name of the installation's template with the UID.

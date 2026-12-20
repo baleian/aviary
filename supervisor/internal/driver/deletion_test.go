@@ -64,7 +64,7 @@ func (i *installation) sessionWithFiles(d *Driver) (store.Session, []uuid.UUID) 
 	if _, err := d.Cancel(ctx, turn.ID, store.Person{}, ""); err != nil {
 		i.t.Fatal(err)
 	}
-	if err := i.service.Create(ctx, sandbox.Request{Session: session.ID}); err != nil {
+	if _, err := i.service.Create(ctx, sandbox.Request{Session: session.ID}); err != nil {
 		i.t.Fatal(err)
 	}
 	if ok, err := i.store.SetSandbox(ctx, session.ID, sandbox.Name(session.ID), i.service.UID(sandbox.Name(session.ID))); err != nil || !ok {
@@ -117,7 +117,7 @@ func TestSessionDeletionDuringSnapshotCreation(t *testing.T) {
 	i := install(t)
 	session := i.idle()
 	name := sandbox.Name(session.ID)
-	if err := i.service.Create(ctx, sandbox.Request{Session: session.ID}); err != nil {
+	if _, err := i.service.Create(ctx, sandbox.Request{Session: session.ID}); err != nil {
 		t.Fatal(err)
 	}
 	if ok, err := i.store.SetSandbox(ctx, session.ID, name, i.service.UID(name)); err != nil || !ok {
@@ -196,7 +196,7 @@ func TestSessionDeletionLeavesAReplacementAlone(t *testing.T) {
 	session := i.idle()
 	req := sandbox.Request{Session: session.ID}
 	name := sandbox.Name(session.ID)
-	if err := i.service.Create(ctx, req); err != nil {
+	if _, err := i.service.Create(ctx, req); err != nil {
 		t.Fatal(err)
 	}
 	if ok, err := i.store.SetSandbox(ctx, session.ID, name, i.service.UID(name)); err != nil || !ok {
@@ -209,7 +209,7 @@ func TestSessionDeletionLeavesAReplacementAlone(t *testing.T) {
 		t.Fatal(err)
 	}
 	i.service.Lose(name)
-	if err := i.service.Create(ctx, req); err != nil {
+	if _, err := i.service.Create(ctx, req); err != nil {
 		t.Fatal(err)
 	}
 	next := i.driverWithLog(i.log)
@@ -362,5 +362,169 @@ func TestForkCleanupTimeout(t *testing.T) {
 	i.driverWithLog(i.log).retrySessionCleanup(ctx)
 	if len(backend.Keys("files", "")) != 2 || i.service.Tags()[source.Snapshot] == "" {
 		t.Fatalf("after retry: keys = %v, tags = %v", backend.Keys("files", ""), i.service.Tags())
+	}
+}
+
+func TestSandboxCreatedAfterSessionDeletion(t *testing.T) {
+	t.Parallel()
+	i := install(t)
+	d := i.driverWithLog(i.log)
+	block := blockedCreation{i.service, make(chan uuid.UUID, 1), make(chan struct{})}
+	d.sandboxes = block
+	turn := i.send(d, i.session(store.Agent{}), "first")
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		d.dispatch(t.Context())
+	}()
+	select {
+	case <-block.called:
+	case <-time.After(3 * time.Second):
+		t.Fatal("placement never reached Create")
+	}
+
+	next := New(i.config, i.service, storetest.Open(t, i.database), i.events, metrics.New(nil))
+	if _, err := next.Cancel(ctx, turn.ID, store.Person{}, ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := next.EndSession(ctx, turn.SessionID); err != nil {
+		t.Fatal(err)
+	}
+	if err := next.DeleteSession(ctx, turn.SessionID); err != nil {
+		t.Fatal(err)
+	}
+	close(block.resume)
+	<-done
+	name := sandbox.Name(turn.SessionID)
+	if i.service.UID(name) == "" {
+		t.Fatal("expected a late creation")
+	}
+	i.service.Operate(name, 1)
+	next.retrySessionCleanup(ctx)
+	if i.service.UID(name) == "" {
+		t.Fatal("expected a busy sandbox")
+	}
+	storetest.Exec(t, i.database, "update session_cleanup set retry_at = now()")
+	next.retrySessionCleanup(ctx)
+	if i.service.UID(name) != "" {
+		t.Fatal("late sandbox survived cleanup")
+	}
+}
+
+func TestLateCreationKeepsSnapshot(t *testing.T) {
+	t.Parallel()
+	i, d, source := forkOfOldSession(t)
+	ended, err := d.EndSession(ctx, source.ID)
+	if err != nil || ended.Snapshot == "" {
+		t.Fatal(ended, err)
+	}
+	// Placement held the old queue entry until after retention tagged
+	// the previous actor and removed it.
+	if _, _, err := d.create(ctx, source.ID, "", "opencode", sandbox.Egress{}); !errors.Is(err, store.ErrChanged) {
+		t.Fatal(err)
+	}
+	d.retrySessionCleanup(ctx)
+	if i.service.UID(source.Sandbox) != "" || i.service.Tags()[ended.Snapshot] == "" {
+		t.Fatal("late actor survived or the retained snapshot was lost")
+	}
+
+	// A retry which finds someone else's actor must not queue it.
+	replacement, err := i.service.Create(ctx, sandbox.Request{Session: source.ID})
+	if err != nil || replacement == "" {
+		t.Fatal(err)
+	}
+	if _, _, err := d.create(ctx, source.ID, "", "opencode", sandbox.Egress{}); !errors.Is(err, store.ErrChanged) {
+		t.Fatal(err)
+	}
+	d.retrySessionCleanup(ctx)
+	if i.service.UID(source.Sandbox) != replacement {
+		t.Fatal("deleted an actor found by name")
+	}
+}
+
+type lostForkReply struct {
+	*sandboxtest.Service
+	child sandbox.Request
+	tag   string
+}
+
+func (s *lostForkReply) CreateFrom(ctx context.Context, request sandbox.Request, tag string) (string, error) {
+	if _, err := s.Service.CreateFrom(ctx, request, tag); err != nil {
+		return "", err
+	}
+	s.child, s.tag = request, tag
+	return "", context.DeadlineExceeded
+}
+
+type unavailableForkLookup struct{ Sandboxes }
+
+func (unavailableForkLookup) Sandbox(context.Context, string) (sandbox.Sandbox, error) {
+	return sandbox.Sandbox{}, context.DeadlineExceeded
+}
+
+func TestForkLostCreationReply(t *testing.T) {
+	for _, scenario := range []string{"temporary tag", "parent snapshot", "lookup failure", "different origin", "replacement after conflict"} {
+		t.Run(scenario, func(t *testing.T) {
+			t.Parallel()
+			i, d, source := forkOfOldSession(t)
+			ended := scenario == "parent snapshot"
+			if ended {
+				if _, err := d.EndSession(ctx, source.ID); err != nil {
+					t.Fatal(err)
+				}
+			}
+			lost := &lostForkReply{Service: i.service}
+			d.sandboxes = lost
+			if _, err := d.Fork(ctx, source.ID, store.Person{}, nil); !errors.Is(err, context.DeadlineExceeded) {
+				t.Fatal(err)
+			}
+			name := sandbox.ID(lost.child.Atespace, lost.child.Session)
+			if i.service.UID(name) == "" || i.service.Tags()[lost.tag] == "" {
+				t.Fatal("expected a child and its source")
+			}
+
+			next := New(i.config, i.service, storetest.Open(t, i.database), i.events, metrics.New(nil))
+			retry := func() {
+				storetest.Exec(t, i.database, "update session_cleanup set retry_at = now()")
+				next.retrySessionCleanup(ctx)
+			}
+			var want string
+			switch scenario {
+			case "lookup failure":
+				next.sandboxes = unavailableForkLookup{i.service}
+				retry()
+				if i.service.UID(name) == "" || i.service.Tags()[lost.tag] == "" {
+					t.Fatal("lost the child or its tag during an inconclusive lookup")
+				}
+				next.sandboxes = i.service
+			case "different origin":
+				i.service.Lose(name)
+				uid, err := i.service.Create(ctx, lost.child)
+				if err != nil || uid == "" {
+					t.Fatal(err)
+				}
+				want = uid
+			case "replacement after conflict":
+				i.service.Operate(name, 1)
+				retry()
+				if i.service.UID(name) == "" || i.service.Tags()[lost.tag] == "" {
+					t.Fatal("dropped the busy child or its tag")
+				}
+				// Even the same source tag cannot replace the first observed UID.
+				i.service.Lose(name)
+				uid, err := i.service.CreateFrom(ctx, lost.child, lost.tag)
+				if err != nil || uid == "" {
+					t.Fatal(err)
+				}
+				want = uid
+			}
+			retry()
+			if i.service.UID(name) != want || (i.service.Tags()[lost.tag] != "") != ended {
+				t.Fatalf("child = %q, want %q, tags = %v", i.service.UID(name), want, i.service.Tags())
+			}
+			if !ended && i.service.UID(source.Sandbox) != source.SandboxUID {
+				t.Fatal("disturbed the parent")
+			}
+		})
 	}
 }

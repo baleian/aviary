@@ -511,24 +511,45 @@ update sessions set parent_id = null where parent_id = @id;
 update sessions set root_id = null where root_id = @id;
 
 -- name: DeleteSession :exec
+-- Retention may have tagged the sandbox under its own name before
+-- the session could record its snapshot.
 with removed as (
     delete from sessions where sessions.id = @id returning id, agent_id, sandbox, sandbox_uid, snapshot
 )
 insert into session_cleanup (session_id, space_id, sandbox, sandbox_uid, snapshot)
-select removed.id, agents.space_id, removed.sandbox, removed.sandbox_uid, removed.snapshot
+select removed.id, agents.space_id, removed.sandbox, removed.sandbox_uid, coalesce(removed.snapshot, removed.sandbox)
 from removed join agents on agents.id = removed.agent_id
 where removed.sandbox is not null or removed.snapshot is not null;
 
 -- name: QueueForkCleanup :many
 -- Reserve the first attempt for the caller. Only a temporary tag remains
 -- after a successful fork.
-insert into session_cleanup (session_id, space_id, sandbox, sandbox_uid, snapshot, file_id, retry_at)
+insert into session_cleanup (session_id, space_id, sandbox, sandbox_uid, snapshot, fork_source, file_id, retry_at)
 select @session_id::uuid, @space_id::uuid, nullif(@sandbox::text, ''), nullif(@uid::text, ''),
-       nullif(@tag::text, ''), null::uuid, now() + make_interval(secs => @seconds::float8)
+       nullif(@tag::text, ''), nullif(@fork_source::text, ''), null::uuid, now() + make_interval(secs => @seconds::float8)
 union all
-select @session_id::uuid, unnest(@spaces::uuid[]), null, null, null, unnest(@files::uuid[]),
+select @session_id::uuid, unnest(@spaces::uuid[]), null, null, null, null, unnest(@files::uuid[]),
        now() + make_interval(secs => @seconds::float8)
 returning *;
+
+-- name: IdentifyForkSandbox :one
+-- Give the UID-bound deletion a new ID. A late acknowledgement of
+-- the lookup cannot discard a failed deletion.
+with identified as (
+    delete from session_cleanup where session_cleanup.id = @id and fork_source is not null
+    returning session_id, space_id, snapshot, retry_at
+)
+insert into session_cleanup (session_id, space_id, sandbox, sandbox_uid, snapshot, retry_at)
+select session_id, space_id, @name::text, @uid::text, snapshot, retry_at from identified
+returning *;
+
+-- name: QueueLateSandbox :exec
+-- Only an ended or deleted session can no longer adopt this actor.
+insert into session_cleanup (session_id, space_id, sandbox, sandbox_uid)
+select @session_id::uuid, spaces.id, @name::text, @uid::text
+from spaces
+where spaces.atespace is not distinct from nullif(@atespace::text, '')
+  and not exists (select from sessions where sessions.id = @session_id and (ended_at is null or sessions.sandbox_uid = @uid));
 
 -- name: ClaimSessionCleanup :many
 -- A Supervisor that stops after claiming a batch leaves it due again.

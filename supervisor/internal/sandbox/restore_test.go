@@ -124,7 +124,8 @@ func restoreActor(t *testing.T, c *Client, harness, tag string) *restoreCase {
 	a.runner = c.Runner(a.id)
 	request := Request{Session: id, Harness: harness}
 	if tag == "" {
-		a.check(c.Create(t.Context(), request))
+		_, err := c.Create(t.Context(), request)
+		a.check(err)
 	} else {
 		_, err := c.CreateFrom(t.Context(), request, tag)
 		a.check(err)
@@ -284,12 +285,13 @@ func testReservationRestore(t *testing.T, c *Client) {
 		t.Fatal("reservation not revoked")
 	}
 	a.check(c.Delete(ctx, a.id, after.UID))
-	a.check(c.Create(ctx, Request{Session: a.owner.SessionID, Harness: "memory"}))
+	_, err := c.Create(ctx, Request{Session: a.owner.SessionID, Harness: "memory"})
+	a.check(err)
 	a.last = Sandbox{}
 	if a.resume().UID == initial.UID {
 		t.Fatal("replacement kept the actor uid")
 	}
-	_, err := a.runner.Inspect(ctx, held.Execution)
+	_, err = a.runner.Inspect(ctx, held.Execution)
 	expectRefusal(t, err, ExecutionMissing)
 }
 

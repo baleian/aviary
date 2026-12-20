@@ -218,18 +218,28 @@ func (d *Driver) create(ctx context.Context, sessionID uuid.UUID, atespace, harn
 	if !d.HasHarness(harness) {
 		return "", "", fmt.Errorf("harness %s is not configured", harness)
 	}
-	err := d.sandboxes.Create(ctx, sandbox.Request{Session: sessionID, Atespace: atespace, Harness: harness, Egress: egress})
-	if err != nil {
-		return "", "", err
-	}
-	// The ID derives from the session, so Supervisors that create the
-	// sandbox at the same time create the same one.
 	name := sandbox.ID(atespace, sessionID)
-	seen, err := d.sandboxes.Sandbox(ctx, name)
+	created, err := d.sandboxes.Create(ctx, sandbox.Request{Session: sessionID, Atespace: atespace, Harness: harness, Egress: egress})
 	if err != nil {
+		if created != "" {
+			d.queueLateSandbox(ctx, sessionID, name, created)
+		}
 		return "", "", err
 	}
-	ok, err := d.store.SetSandbox(ctx, sessionID, name, seen.UID)
+	uid := created
+	if uid == "" {
+		// Another creator won. We can adopt its actor, but a failed
+		// adoption does not authorize us to delete it.
+		seen, err := d.sandboxes.Sandbox(ctx, name)
+		if err != nil {
+			return "", "", err
+		}
+		uid = seen.UID
+	}
+	ok, err := d.store.SetSandbox(ctx, sessionID, name, uid)
+	if !ok && created != "" {
+		d.queueLateSandbox(ctx, sessionID, name, created)
+	}
 	if err != nil {
 		return "", "", err
 	}
@@ -238,10 +248,10 @@ func (d *Driver) create(ctx context.Context, sessionID uuid.UUID, atespace, harn
 		if err != nil {
 			return "", "", err
 		}
-		if current.Sandbox != name || current.SandboxUID != seen.UID {
+		if current.Sandbox != name || current.SandboxUID != uid {
 			return "", "", store.ErrChanged
 		}
 	}
 	slog.InfoContext(ctx, "sandbox created", "session", sessionID, "sandbox", name)
-	return name, seen.UID, nil
+	return name, uid, nil
 }

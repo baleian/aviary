@@ -356,7 +356,7 @@ func TestReplacementCannotReceiveGrantedCommands(t *testing.T) {
 		t.Fatal(err)
 	}
 	i.service.Lose(g.Sandbox)
-	if err := i.service.Create(ctx, sandbox.Request{Session: session.ID}); err != nil {
+	if _, err := i.service.Create(ctx, sandbox.Request{Session: session.ID}); err != nil {
 		t.Fatal(err)
 	}
 	i.send(d, session, "queued")
@@ -405,7 +405,8 @@ func (s *replacedFork) CreateFrom(ctx context.Context, child sandbox.Request, ta
 	}
 	s.child = child
 	s.Lose(sandbox.ID(child.Atespace, child.Session))
-	return uid, s.Create(ctx, child)
+	_, err = s.Create(ctx, child)
+	return uid, err
 }
 
 func TestForkNeverBindsAReplacement(t *testing.T) {
@@ -427,7 +428,7 @@ func TestForkNeverBindsAReplacement(t *testing.T) {
 func TestQueuedTurnNeverWakesAReplacement(t *testing.T) {
 	i, d, session := forkOfOldSession(t)
 	i.service.Lose(session.Sandbox)
-	if err := i.service.Create(ctx, sandbox.Request{Session: session.ID}); err != nil {
+	if _, err := i.service.Create(ctx, sandbox.Request{Session: session.ID}); err != nil {
 		t.Fatal(err)
 	}
 	next := i.send(d, &session, "new turn")

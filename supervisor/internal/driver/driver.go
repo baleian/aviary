@@ -52,7 +52,7 @@ const (
 // Sandboxes manages the sandbox of each session. It is implemented by
 // *sandbox.Client.
 type Sandboxes interface {
-	Create(ctx context.Context, request sandbox.Request) error
+	Create(ctx context.Context, request sandbox.Request) (string, error)
 	SetEgress(ctx context.Context, name string, egress sandbox.Egress) error
 	Sandbox(ctx context.Context, name string) (sandbox.Sandbox, error)
 	WalkSandboxes(ctx context.Context, atespaces []string, visit func(sandbox.Sandbox)) error

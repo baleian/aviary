@@ -283,7 +283,10 @@ type SessionCleanup = db.SessionCleanup
 type ForkCleanup struct {
 	SessionID, SpaceID       uuid.UUID
 	Tag, Sandbox, SandboxUID string
-	Files                    []SessionFile
+	// SourceTag identifies an unconfirmed creation. Unlike Tag, it may
+	// belong to the parent and must never authorize deletion of a tag.
+	SourceTag string
+	Files     []SessionFile
 }
 
 // QueueForkCleanup returns the first attempt at removing the resources.
@@ -299,8 +302,11 @@ func (s *Store) QueueForkCleanup(ctx context.Context, source uuid.UUID, left For
 		if _, err := s.queries.LockSession(ctx, source); err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return nil, err
 		}
+	}
+	if left.SandboxUID != "" || left.SourceTag != "" {
 		if _, err := s.Session(ctx, left.SessionID); errors.Is(err, ErrNotFound) {
 			params.Sandbox, params.Uid = left.Sandbox, left.SandboxUID
+			params.ForkSource = left.SourceTag
 			for _, file := range left.Files {
 				params.Spaces = append(params.Spaces, file.SpaceID)
 				params.Files = append(params.Files, file.ID)
@@ -309,10 +315,27 @@ func (s *Store) QueueForkCleanup(ctx context.Context, source uuid.UUID, left For
 			return nil, err
 		}
 	}
-	if params.Uid == "" && params.Tag == "" {
+	if params.Uid == "" && params.Tag == "" && params.ForkSource == "" {
 		return nil, nil
 	}
 	return s.queries.QueueForkCleanup(ctx, params)
+}
+
+// IdentifyForkSandbox binds all future attempts to the actor we observed.
+func (s *Store) IdentifyForkSandbox(ctx context.Context, id int64, name, uid string) (SessionCleanup, error) {
+	item, err := s.queries.IdentifyForkSandbox(ctx, db.IdentifyForkSandboxParams{ID: id, Name: name, Uid: uid})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return SessionCleanup{}, ErrChanged
+	}
+	return item, err
+}
+
+// QueueLateSandbox keeps a newly created actor for cleanup if its session
+// ended or disappeared while the create was in flight.
+func (s *Store) QueueLateSandbox(ctx context.Context, session uuid.UUID, atespace, name, uid string) error {
+	return s.queries.QueueLateSandbox(ctx, db.QueueLateSandboxParams{
+		SessionID: session, Atespace: atespace, Name: name, Uid: uid,
+	})
 }
 
 // ClaimSessionCleanup takes up to limit deletions for one session, or for

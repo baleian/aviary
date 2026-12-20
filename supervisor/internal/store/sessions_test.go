@@ -412,6 +412,61 @@ func TestDeleteSession(t *testing.T) {
 	}
 }
 
+func TestLateSandboxCleanupRespectsAdoption(t *testing.T) {
+	t.Parallel()
+	st := open(t)
+	id := st.session()
+	queue := func(uid string) {
+		t.Helper()
+		if err := st.QueueLateSandbox(ctx, id, "", "actor", uid); err != nil {
+			t.Fatal(err)
+		}
+	}
+	queue("adopted")
+	if ok, err := st.SetSandbox(ctx, id, "actor", "adopted"); err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+	if _, err := st.EndSession(ctx, id, ""); err != nil {
+		t.Fatal(err)
+	}
+	// An ended session can still need its actor to take a snapshot.
+	queue("adopted")
+	queue("late")
+	batch, err := st.ClaimSessionCleanup(ctx, nil, 10, time.Hour)
+	if err != nil || len(batch) != 1 || batch[0].SandboxUid == nil || *batch[0].SandboxUid != "late" || batch[0].Snapshot != nil {
+		t.Fatal(batch, err)
+	}
+}
+
+func TestForkCleanupPinsFirstUID(t *testing.T) {
+	t.Parallel()
+	st := open(t)
+	left := store.ForkCleanup{SessionID: uuid.New(), SpaceID: store.DefaultSpace, SourceTag: "parent"}
+	batch, err := st.QueueForkCleanup(ctx, st.session(), left, time.Hour)
+	if err != nil || len(batch) != 1 || batch[0].Sandbox != nil || batch[0].Snapshot != nil {
+		t.Fatal(batch, err)
+	}
+	lookup := batch[0].ID
+	name := "session-" + left.SessionID.String()
+	identified, err := st.IdentifyForkSandbox(ctx, lookup, name, "first")
+	if err != nil || identified.ID == lookup || identified.ForkSource != nil {
+		t.Fatal(identified, err)
+	}
+	// Another Supervisor still holds the old claim. Neither a different
+	// observation nor its acknowledgement can replace the pinned UID.
+	if _, err := st.IdentifyForkSandbox(ctx, lookup, name, "second"); !errors.Is(err, store.ErrChanged) {
+		t.Fatal(err)
+	}
+	if err := st.FinishSessionCleanup(ctx, []int64{lookup}); err != nil {
+		t.Fatal(err)
+	}
+	storetest.Exec(t, st.database, "update session_cleanup set retry_at = now()")
+	again, err := st.ClaimSessionCleanup(ctx, nil, 10, time.Hour)
+	if err != nil || len(again) != 1 || again[0].SandboxUid == nil || *again[0].SandboxUid != "first" {
+		t.Fatal(again, err)
+	}
+}
+
 func TestSessionCleanupClaims(t *testing.T) {
 	t.Parallel()
 	st := open(t)

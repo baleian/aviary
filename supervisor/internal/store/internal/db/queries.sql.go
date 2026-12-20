@@ -260,7 +260,7 @@ with batch as (
 )
 update session_cleanup as c set retry_at = now() + make_interval(secs => $1::float8)
 from batch where c.id = batch.id
-returning c.id, c.session_id, c.space_id, c.file_id, c.sandbox, c.snapshot, c.retry_at, c.sandbox_uid
+returning c.id, c.session_id, c.space_id, c.file_id, c.sandbox, c.snapshot, c.retry_at, c.sandbox_uid, c.fork_source
 `
 
 type ClaimSessionCleanupParams struct {
@@ -288,6 +288,7 @@ func (q *Queries) ClaimSessionCleanup(ctx context.Context, arg ClaimSessionClean
 			&i.Snapshot,
 			&i.RetryAt,
 			&i.SandboxUid,
+			&i.ForkSource,
 		); err != nil {
 			return nil, err
 		}
@@ -1183,11 +1184,13 @@ with removed as (
     delete from sessions where sessions.id = $1 returning id, agent_id, sandbox, sandbox_uid, snapshot
 )
 insert into session_cleanup (session_id, space_id, sandbox, sandbox_uid, snapshot)
-select removed.id, agents.space_id, removed.sandbox, removed.sandbox_uid, removed.snapshot
+select removed.id, agents.space_id, removed.sandbox, removed.sandbox_uid, coalesce(removed.snapshot, removed.sandbox)
 from removed join agents on agents.id = removed.agent_id
 where removed.sandbox is not null or removed.snapshot is not null
 `
 
+// Retention may have tagged the sandbox under its own name before
+// the session could record its snapshot.
 func (q *Queries) DeleteSession(ctx context.Context, id uuid.UUID) error {
 	_, err := q.db.Exec(ctx, deleteSession, id)
 	return err
@@ -2542,6 +2545,41 @@ func (q *Queries) HistoryWindow(ctx context.Context, arg HistoryWindowParams) (H
 		&i.Bytes,
 		&i.Total,
 		&i.More,
+	)
+	return i, err
+}
+
+const identifyForkSandbox = `-- name: IdentifyForkSandbox :one
+with identified as (
+    delete from session_cleanup where session_cleanup.id = $3 and fork_source is not null
+    returning session_id, space_id, snapshot, retry_at
+)
+insert into session_cleanup (session_id, space_id, sandbox, sandbox_uid, snapshot, retry_at)
+select session_id, space_id, $1::text, $2::text, snapshot, retry_at from identified
+returning id, session_id, space_id, file_id, sandbox, snapshot, retry_at, sandbox_uid, fork_source
+`
+
+type IdentifyForkSandboxParams struct {
+	Name string
+	Uid  string
+	ID   int64
+}
+
+// Give the UID-bound deletion a new ID. A late acknowledgement of
+// the lookup cannot discard a failed deletion.
+func (q *Queries) IdentifyForkSandbox(ctx context.Context, arg IdentifyForkSandboxParams) (SessionCleanup, error) {
+	row := q.db.QueryRow(ctx, identifyForkSandbox, arg.Name, arg.Uid, arg.ID)
+	var i SessionCleanup
+	err := row.Scan(
+		&i.ID,
+		&i.SessionID,
+		&i.SpaceID,
+		&i.FileID,
+		&i.Sandbox,
+		&i.Snapshot,
+		&i.RetryAt,
+		&i.SandboxUid,
+		&i.ForkSource,
 	)
 	return i, err
 }
@@ -4574,24 +4612,25 @@ func (q *Queries) QuarantineTurn(ctx context.Context, arg QuarantineTurnParams) 
 }
 
 const queueForkCleanup = `-- name: QueueForkCleanup :many
-insert into session_cleanup (session_id, space_id, sandbox, sandbox_uid, snapshot, file_id, retry_at)
+insert into session_cleanup (session_id, space_id, sandbox, sandbox_uid, snapshot, fork_source, file_id, retry_at)
 select $1::uuid, $2::uuid, nullif($3::text, ''), nullif($4::text, ''),
-       nullif($5::text, ''), null::uuid, now() + make_interval(secs => $6::float8)
+       nullif($5::text, ''), nullif($6::text, ''), null::uuid, now() + make_interval(secs => $7::float8)
 union all
-select $1::uuid, unnest($7::uuid[]), null, null, null, unnest($8::uuid[]),
-       now() + make_interval(secs => $6::float8)
-returning id, session_id, space_id, file_id, sandbox, snapshot, retry_at, sandbox_uid
+select $1::uuid, unnest($8::uuid[]), null, null, null, null, unnest($9::uuid[]),
+       now() + make_interval(secs => $7::float8)
+returning id, session_id, space_id, file_id, sandbox, snapshot, retry_at, sandbox_uid, fork_source
 `
 
 type QueueForkCleanupParams struct {
-	SessionID uuid.UUID
-	SpaceID   uuid.UUID
-	Sandbox   string
-	Uid       string
-	Tag       string
-	Seconds   float64
-	Spaces    []uuid.UUID
-	Files     []uuid.UUID
+	SessionID  uuid.UUID
+	SpaceID    uuid.UUID
+	Sandbox    string
+	Uid        string
+	Tag        string
+	ForkSource string
+	Seconds    float64
+	Spaces     []uuid.UUID
+	Files      []uuid.UUID
 }
 
 // Reserve the first attempt for the caller. Only a temporary tag remains
@@ -4603,6 +4642,7 @@ func (q *Queries) QueueForkCleanup(ctx context.Context, arg QueueForkCleanupPara
 		arg.Sandbox,
 		arg.Uid,
 		arg.Tag,
+		arg.ForkSource,
 		arg.Seconds,
 		arg.Spaces,
 		arg.Files,
@@ -4623,6 +4663,7 @@ func (q *Queries) QueueForkCleanup(ctx context.Context, arg QueueForkCleanupPara
 			&i.Snapshot,
 			&i.RetryAt,
 			&i.SandboxUid,
+			&i.ForkSource,
 		); err != nil {
 			return nil, err
 		}
@@ -4632,6 +4673,32 @@ func (q *Queries) QueueForkCleanup(ctx context.Context, arg QueueForkCleanupPara
 		return nil, err
 	}
 	return items, nil
+}
+
+const queueLateSandbox = `-- name: QueueLateSandbox :exec
+insert into session_cleanup (session_id, space_id, sandbox, sandbox_uid)
+select $1::uuid, spaces.id, $2::text, $3::text
+from spaces
+where spaces.atespace is not distinct from nullif($4::text, '')
+  and not exists (select from sessions where sessions.id = $1 and (ended_at is null or sessions.sandbox_uid = $3))
+`
+
+type QueueLateSandboxParams struct {
+	SessionID uuid.UUID
+	Name      string
+	Uid       string
+	Atespace  string
+}
+
+// Only an ended or deleted session can no longer adopt this actor.
+func (q *Queries) QueueLateSandbox(ctx context.Context, arg QueueLateSandboxParams) error {
+	_, err := q.db.Exec(ctx, queueLateSandbox,
+		arg.SessionID,
+		arg.Name,
+		arg.Uid,
+		arg.Atespace,
+	)
+	return err
 }
 
 const recentSessions = `-- name: RecentSessions :many

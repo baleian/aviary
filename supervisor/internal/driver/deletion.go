@@ -9,6 +9,7 @@ import (
 	"github.com/google/uuid"
 
 	"aviary/supervisor/internal/objects"
+	"aviary/supervisor/internal/sandbox"
 	"aviary/supervisor/internal/store"
 )
 
@@ -26,6 +27,16 @@ func (d *Driver) DeleteSession(ctx context.Context, id uuid.UUID) error {
 
 func (d *Driver) retrySessionCleanup(ctx context.Context) {
 	d.cleanSessions(ctx, nil)
+}
+
+// Placement can already have timed out. Only queue the work here so
+// the next turn never waits for a Substrate delete.
+func (d *Driver) queueLateSandbox(ctx context.Context, session uuid.UUID, name, uid string) {
+	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), placing)
+	defer cancel()
+	if err := d.store.QueueLateSandbox(cleanup, session, sandbox.AtespaceOf(name), name, uid); err != nil {
+		slog.ErrorContext(ctx, "queue late sandbox cleanup", "session", session, "sandbox", name, "error", err)
+	}
 }
 
 func (d *Driver) cleanSessions(ctx context.Context, session *uuid.UUID) {
@@ -52,7 +63,13 @@ func (d *Driver) removeResources(ctx context.Context, batch []store.SessionClean
 			break
 		}
 		request, cancel := context.WithTimeout(ctx, 30*time.Second)
-		err := d.removeResource(request, item)
+		var err error
+		if item.ForkSource != nil {
+			item, err = d.identifyFork(request, item)
+		}
+		if err == nil {
+			err = d.removeResource(request, item)
+		}
 		cancel()
 		if err != nil {
 			slog.ErrorContext(ctx, "clean up session resource", "session", item.SessionID, "item", item.ID, "error", err)
@@ -69,6 +86,32 @@ func (d *Driver) removeResources(ctx context.Context, batch []store.SessionClean
 	}
 }
 
+// The child ID belongs to one fork attempt. Check its immutable origin
+// and pin the UID before deletion. If the actor is gone or unrelated,
+// only the temporary tag, if any, remains to be removed.
+func (d *Driver) identifyFork(ctx context.Context, item store.SessionCleanup) (store.SessionCleanup, error) {
+	tag := *item.ForkSource
+	name := sandbox.ID(sandbox.AtespaceOf(tag), item.SessionID)
+	seen, err := d.sandboxes.Sandbox(ctx, name)
+	if errors.Is(err, sandbox.ErrNotFound) {
+		return item, nil
+	}
+	if err != nil {
+		return item, err
+	}
+	if seen.Name != name || seen.Session != item.SessionID.String() || seen.SourceTag != tag {
+		return item, nil
+	}
+	if seen.UID == "" {
+		return item, errActorChanged
+	}
+	identified, err := d.store.IdentifyForkSandbox(ctx, item.ID, name, seen.UID)
+	if err != nil {
+		return item, err
+	}
+	return identified, nil
+}
+
 func (d *Driver) removeResource(ctx context.Context, item store.SessionCleanup) error {
 	if item.FileID != nil {
 		err := d.config.Objects.Delete(ctx, fileKey(item.SpaceID, *item.FileID))
@@ -81,11 +124,9 @@ func (d *Driver) removeResource(ctx context.Context, item store.SessionCleanup) 
 		if err := d.sandboxes.Delete(ctx, *item.Sandbox, *item.SandboxUid); err != nil {
 			return err
 		}
-		// keep may have tagged the sandbox just before deletion, without
-		// recording the tag yet. It uses the sandbox's own name.
-		if item.Snapshot == nil {
-			return d.sandboxes.DeleteTag(ctx, *item.Sandbox)
-		}
 	}
-	return d.sandboxes.DeleteTag(ctx, *item.Snapshot)
+	if item.Snapshot != nil {
+		return d.sandboxes.DeleteTag(ctx, *item.Snapshot)
+	}
+	return nil
 }

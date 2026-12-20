@@ -227,7 +227,7 @@ func TestSandboxMaintenanceRequiresCompleteListing(t *testing.T) {
 	}
 	i.service.Lose(name)
 	stray := i.idle()
-	if err := i.service.Create(ctx, sandbox.Request{Session: stray.ID}); err != nil {
+	if _, err := i.service.Create(ctx, sandbox.Request{Session: stray.ID}); err != nil {
 		t.Fatal(err)
 	}
 	i.service.Age(sandbox.Name(stray.ID), time.Hour)

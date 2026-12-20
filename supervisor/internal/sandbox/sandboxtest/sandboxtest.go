@@ -95,22 +95,32 @@ func New(t testing.TB) *Service {
 	return s
 }
 
-func (s *Service) Create(_ context.Context, request sandbox.Request) error {
+func (s *Service) Create(_ context.Context, request sandbox.Request) (string, error) {
+	return s.create(request, "")
+}
+
+func (s *Service) create(request sandbox.Request, tag string) (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if request.Atespace != "" && !s.atespaces[request.Atespace] {
-		return fmt.Errorf("create sandbox in atespace %s, which does not exist", request.Atespace)
+		return "", fmt.Errorf("create sandbox in atespace %s, which does not exist", request.Atespace)
+	}
+	if tag != "" && s.tags[tag] == "" {
+		return "", fmt.Errorf("tag %s does not exist", tag)
 	}
 	name := sandbox.ID(request.Atespace, request.Session)
-	// A sandbox that exists keeps its egress.
 	if s.sandboxes[name] != nil {
-		return nil
+		if tag != "" {
+			return "", sandbox.ErrActorExists
+		}
+		return "", nil
 	}
+	uid := uuid.NewString()
 	s.sandboxes[name] = &made{
-		request: request, uid: uuid.NewString(), version: 1, state: sandbox.Asleep, created: time.Now(),
-		runner: s.Runners.Runner(name),
+		request: request, uid: uid, version: 1, state: sandbox.Asleep, created: time.Now(),
+		runner: s.Runners.Runner(name), from: tag,
 	}
-	return nil
+	return uid, nil
 }
 
 func (s *Service) SetEgress(_ context.Context, name string, egress sandbox.Egress) error {
@@ -180,7 +190,7 @@ func (s *Service) Atespace(atespace string) bool {
 }
 
 func (s *Service) seen(name string, m *made) sandbox.Sandbox {
-	return sandbox.Sandbox{Name: name, UID: m.uid, Version: m.version, LastAssignedGeneration: m.generation, Session: m.request.Session.String(), State: m.state, Message: m.message, Created: m.created}
+	return sandbox.Sandbox{Name: name, UID: m.uid, Version: m.version, LastAssignedGeneration: m.generation, Session: m.request.Session.String(), SourceTag: m.from, State: m.state, Message: m.message, Created: m.created}
 }
 
 // Resume wakes the sandbox up. It runs at once unless slow is set, which
@@ -332,22 +342,8 @@ func (s *Service) Tag(_ context.Context, name, tag string) (string, error) {
 
 // CreateFrom creates the request's session's sandbox from the tag, asleep,
 // with a runner that has no turn.
-func (s *Service) CreateFrom(ctx context.Context, request sandbox.Request, tag string) (string, error) {
-	s.mu.Lock()
-	_, found := s.tags[tag]
-	s.mu.Unlock()
-	if !found {
-		return "", fmt.Errorf("tag %s does not exist", tag)
-	}
-	name := sandbox.ID(request.Atespace, request.Session)
-	if s.UID(name) != "" {
-		return "", fmt.Errorf("sandbox %s exists", name)
-	}
-	if err := s.Create(ctx, request); err != nil {
-		return "", err
-	}
-	err := s.change(name, func(m *made) { m.from = tag })
-	return s.UID(name), err
+func (s *Service) CreateFrom(_ context.Context, request sandbox.Request, tag string) (string, error) {
+	return s.create(request, tag)
 }
 
 // DeleteTag deletes the tag, if it exists.

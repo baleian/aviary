@@ -62,6 +62,9 @@ func (d *Driver) Fork(ctx context.Context, id uuid.UUID, owner store.Person, tit
 	fork.Sandbox = sandbox.ID(request.Atespace, fork.ID)
 	fork.SandboxUID, err = d.sandboxes.CreateFrom(ctx, request, tag)
 	if fork.SandboxUID == "" {
+		if !errors.Is(err, sandbox.ErrActorExists) {
+			left.SourceTag = tag
+		}
 		return store.Session{}, fmt.Errorf("create fork sandbox: %w", err)
 	}
 	left.Sandbox, left.SandboxUID = fork.Sandbox, fork.SandboxUID
@@ -103,7 +106,7 @@ func (d *Driver) Fork(ctx context.Context, id uuid.UUID, owner store.Person, tit
 // Record the whole cleanup before the first external delete. The immediate
 // attempt gets one budget regardless of the number of copied files.
 func (d *Driver) cleanFork(ctx context.Context, source uuid.UUID, left store.ForkCleanup) {
-	if left.SandboxUID == "" && left.Tag == "" {
+	if left.SandboxUID == "" && left.Tag == "" && left.SourceTag == "" {
 		return
 	}
 	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), storeTimeout)
@@ -113,7 +116,11 @@ func (d *Driver) cleanFork(ctx context.Context, source uuid.UUID, left store.For
 		slog.ErrorContext(ctx, "queue fork cleanup", "session", left.SessionID, "sandbox", left.Sandbox, "tag", left.Tag, "error", err)
 		return
 	}
-	d.removeResources(cleanup, batch)
+	// With a lost response the actor can still be appearing. Leave
+	// the lookup to the first scheduled retry.
+	if left.SourceTag == "" {
+		d.removeResources(cleanup, batch)
+	}
 }
 
 // snapshotOf returns the tag of the snapshot from which to fork the session,

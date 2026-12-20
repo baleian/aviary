@@ -948,7 +948,7 @@ func TestASessionRecordsWhetherItsSandboxIsAsleep(t *testing.T) {
 	driver := New(i.config, i.service, i.store, i.events, metrics.New(nil))
 	session := i.idle()
 	name := sandbox.Name(session.ID)
-	if err := i.service.Create(ctx, sandbox.Request{Session: session.ID}); err != nil {
+	if _, err := i.service.Create(ctx, sandbox.Request{Session: session.ID}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := i.store.SetSandbox(ctx, session.ID, name, i.service.UID(name)); err != nil {
@@ -1059,7 +1059,7 @@ func TestASessionRecordsThatItsSandboxIsLost(t *testing.T) {
 	name := sandbox.Name(session.ID)
 	create := func() {
 		t.Helper()
-		if err := i.service.Create(ctx, sandbox.Request{Session: session.ID}); err != nil {
+		if _, err := i.service.Create(ctx, sandbox.Request{Session: session.ID}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -1152,7 +1152,7 @@ func TestTheSandboxOfASessionThatHasEndedIsDeleted(t *testing.T) {
 	housed := func() (*store.Session, string) {
 		t.Helper()
 		session := i.idle()
-		if err := i.service.Create(ctx, sandbox.Request{Session: session.ID}); err != nil {
+		if _, err := i.service.Create(ctx, sandbox.Request{Session: session.ID}); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := i.store.SetSandbox(ctx, session.ID, sandbox.Name(session.ID), i.service.UID(sandbox.Name(session.ID))); err != nil {
@@ -1296,7 +1296,7 @@ func TestASandboxThatItsSessionDoesNotHaveIsDeleted(t *testing.T) {
 	// stray creates a session's sandbox as a Supervisor that stops before
 	// recording it would.
 	stray := func(session uuid.UUID) string {
-		if err := i.service.Create(ctx, sandbox.Request{Session: session}); err != nil {
+		if _, err := i.service.Create(ctx, sandbox.Request{Session: session}); err != nil {
 			t.Fatal(err)
 		}
 		return sandbox.Name(session)
@@ -1639,7 +1639,7 @@ func TestASandboxWhoseWorkerGoesAwayIsPutToSleep(t *testing.T) {
 	driver := New(i.config, i.service, i.store, i.events, metrics.New(nil))
 	session := i.session(store.Agent{})
 	name := sandbox.Name(session.ID)
-	if err := i.service.Create(ctx, sandbox.Request{Session: session.ID}); err != nil {
+	if _, err := i.service.Create(ctx, sandbox.Request{Session: session.ID}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := i.service.Resume(ctx, name); err != nil {
