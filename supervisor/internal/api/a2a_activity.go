@@ -39,9 +39,11 @@ func tellsActivity(ctx context.Context) bool {
 // and Surfaces the surfaces on which calls wait: the task's status asks for
 // the oldest of them.
 type turnRecord struct {
-	ID        string `json:"id"`
-	SessionID string `json:"session_id"`
-	Seq       int    `json:"seq"`
+	InitialMessageID string      `json:"initial_message_id,omitempty"`
+	Sources          []v1.Source `json:"sources,omitempty"`
+	ID               string      `json:"id"`
+	SessionID        string      `json:"session_id"`
+	Seq              int         `json:"seq"`
 	// Sender is the person or service that sent the turn's message, where
 	// callers sign in.
 	Sender     *sender        `json:"sender,omitempty"`
@@ -73,8 +75,9 @@ type sender struct {
 // recorded returns the metadata of a turn's task for a caller of the
 // activity extension: the turn's record, with its items if withItems, and
 // with the names of the people whom it names.
-func recorded(turn store.Turn, names named, items []json.RawMessage, waiting []turnrecord.Request, withItems bool) (map[string]any, error) {
+func recorded(turn store.Turn, names named, items []json.RawMessage, waiting []turnrecord.Request, withItems bool, contents taskContent) (map[string]any, error) {
 	shown := turnRecord{
+		InitialMessageID: contents.initial, Sources: contents.sources,
 		ID: turn.ID.String(), SessionID: turn.SessionID.String(), Seq: turn.Seq, State: turnShown(turn).State, Execution: executionOf(turn),
 		CreatedAt: turn.CreatedAt, StartedAt: turn.StartedAt, EndedAt: turn.EndedAt,
 		StopReason: turn.StopReason, Failure: turn.Failure, Usage: turn.Usage, Incomplete: turn.RecordIncomplete,

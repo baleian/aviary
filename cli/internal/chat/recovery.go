@@ -3,6 +3,7 @@ package chat
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"iter"
 	"net"
@@ -36,18 +37,26 @@ func follow(ctx context.Context, remote Remote, target a2a.TaskID, sent iter.Seq
 			var lost error
 			for event, err := range stream {
 				if err != nil {
-					// An answer already names a task. Reading it cannot
-					// tell the caller why this answer was refused.
-					if pending && (id == "" || !interrupted(err, id)) {
-						yield(nil, err)
-						return
+					if pending {
+						code, accepted := receipt(err)
+						if id == "" {
+							if accepted == "" {
+								yield(nil, sendFailure(err, code))
+								return
+							}
+							id = accepted
+						} else if accepted != id && !disconnected(err) {
+							// A task ID on an answer cannot prove it was accepted.
+							yield(nil, err)
+							return
+						}
 					}
 					lost = err
 					break
 				}
-				pending = false
 				switch event := event.(type) {
 				case *a2a.Task:
+					pending = false
 					id, state = event.ID, event.Status.State
 				case *a2a.TaskStatusUpdateEvent:
 					state = event.Status.State
@@ -56,7 +65,11 @@ func follow(ctx context.Context, remote Remote, target a2a.TaskID, sent iter.Seq
 					return
 				}
 			}
-			if id == "" || ctx.Err() != nil || lost == nil && settled(state) {
+			if id == "" && ctx.Err() == nil {
+				yield(nil, sendFailure(io.ErrUnexpectedEOF, ""))
+				return
+			}
+			if ctx.Err() != nil || lost == nil && settled(state) {
 				if lost != nil {
 					yield(nil, lost)
 				}
@@ -64,6 +77,9 @@ func follow(ctx context.Context, remote Remote, target a2a.TaskID, sent iter.Seq
 			}
 			task, err := remote.GetTask(ctx, &a2a.GetTaskRequest{ID: id})
 			if err != nil {
+				if pending && target == "" {
+					err = fmt.Errorf("check task %s before sending again: %w", id, err)
+				}
 				yield(nil, err)
 				return
 			}
@@ -88,23 +104,41 @@ func follow(ctx context.Context, remote Remote, target a2a.TaskID, sent iter.Seq
 	}
 }
 
-// The server can take an answer and then lose the connection or run out
-// of room for the initial snapshot.
-func interrupted(err error, id a2a.TaskID) bool {
-	if _, ok := errors.AsType[net.Error](err); ok || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, io.EOF) {
-		return true
-	}
+func disconnected(err error) bool {
+	_, network := errors.AsType[net.Error](err)
+	return network || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, io.EOF)
+}
+
+// Only a busy response after submission identifies the task to read.
+func receipt(err error) (string, a2a.TaskID) {
 	reply, ok := errors.AsType[*a2a.Error](err)
 	if !ok || !errors.Is(err, a2a.ErrServerError) {
-		return false
+		return "", ""
 	}
+	var code, id string
 	switch meta := reply.ErrorInfo().Value["metadata"].(type) {
 	case map[string]any:
-		return meta["code"] == "task_response_busy" && meta["taskId"] == string(id)
+		code, _ = meta["code"].(string)
+		id, _ = meta["taskId"].(string)
 	case map[string]string:
-		return meta["code"] == "task_response_busy" && meta["taskId"] == string(id)
+		code, id = meta["code"], meta["taskId"]
 	}
-	return false
+	if code != "task_response_busy" {
+		id = ""
+	}
+	return code, a2a.TaskID(id)
+}
+
+func sendFailure(err error, code string) error {
+	if _, ok := errors.AsType[*a2a.Error](err); ok && !errors.Is(err, a2a.ErrInternalError) {
+		if !errors.Is(err, a2a.ErrServerError) || code != "" && code != "task_response_busy" {
+			return err
+		}
+	}
+	if _, ok := errors.AsType[httpRefusal](err); ok || errors.Is(err, context.Canceled) {
+		return err
+	}
+	return fmt.Errorf("message may have been accepted, check your sessions before sending again: %w", err)
 }
 
 func settled(state a2a.TaskState) bool {

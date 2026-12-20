@@ -1,8 +1,10 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"encoding/json/jsontext"
 	"slices"
 	"strconv"
 	"strings"
@@ -19,11 +21,13 @@ import (
 // A turnView owns the prefix shown by both APIs. output is the last
 // public event included, which can be ahead of the saved checkpoint.
 type turnView struct {
-	turn    store.Turn
-	items   []json.RawMessage
-	record  *turnrecord.Record
-	waiting []turnrecord.Request
-	output  uint64
+	turn       store.Turn
+	items      []json.RawMessage
+	record     *turnrecord.Record
+	waiting    []turnrecord.Request
+	output     uint64
+	savedItems int
+	savedEnd   int64
 }
 
 func savedView(turn store.Turn, items []turnrecord.Item, requests []turnrecord.Request) (*turnView, error) {
@@ -153,6 +157,8 @@ func (a *api) merge(ctx context.Context, view *turnView, through uint64) error {
 	if view.output >= through {
 		return nil
 	}
+	// A live suffix can extend the last item before its next checkpoint.
+	view.savedItems, view.savedEnd = view.record.TextBoundary()
 	if err := a.through(ctx, view.turn.ID, view.output, through, 0, func(event events.Event) error {
 		if committedEvent(event) {
 			return events.ErrGap
@@ -223,9 +229,39 @@ func surfaceWaits(waiting []turnrecord.Request) ([]string, []v1.SurfaceRequest) 
 	return ids, requests
 }
 
+// Count a saved string without copying its entire body just to get its
+// size. Unescaped strings already contain the original UTF-8 bytes.
+type textBytes int
+
+func (n *textBytes) UnmarshalJSON(raw []byte) error {
+	if raw[0] != '"' {
+		return nil
+	}
+	if bytes.IndexByte(raw, '\\') < 0 {
+		*n = textBytes(len(raw) - 2)
+		return nil
+	}
+	decoded, err := jsontext.AppendUnquote(nil, raw)
+	*n = textBytes(len(decoded))
+	return err
+}
+
 func (v *turnView) shown() v1.Turn {
 	shown := turnShown(v.turn)
 	shown.Items = v.items
+	var item struct {
+		Type string
+		Text textBytes
+	}
+	for i, encoded := range v.items {
+		item.Type, item.Text = "", 0
+		if json.Unmarshal(encoded, &item) != nil {
+			continue
+		}
+		if source, ok := v.textSource(i+1, item.Type, int(item.Text)); ok {
+			shown.Sources = append(shown.Sources, source)
+		}
+	}
 	shown.ForgottenAt = v.turn.ForgottenAt
 	if v.turn.ForgottenAfter != nil {
 		shown.ForgottenAfter = *v.turn.ForgottenAfter
@@ -234,4 +270,22 @@ func (v *turnView) shown() v1.Turn {
 		shown.Surfaces, shown.SurfaceRequests = surfaceWaits(waitingIn(v.record))
 	}
 	return shown
+}
+
+// Text is append-only within an item. Its end excludes JSON escapes
+// and the separators in the response artifact.
+func (v *turnView) textSource(seq int, kind string, size int) (v1.Source, bool) {
+	if size == 0 || kind != "message" && kind != "thought" {
+		return v1.Source{}, false
+	}
+	end := int64(size)
+	if v.output > v.turn.LastOutputSeq {
+		if seq > v.savedItems {
+			return v1.Source{}, false
+		}
+		if seq == v.savedItems {
+			end = v.savedEnd
+		}
+	}
+	return v1.Source{TurnID: v.turn.ID.String(), Item: seq, Field: "text", Generation: 1, End: end}, true
 }

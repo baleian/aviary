@@ -1,7 +1,10 @@
 import {
   Role,
   type Part as SentPart,
-  type StreamResponse,
+  A2A_PROTOCOL_VERSION,
+  A2A_VERSION_HEADER,
+  SendMessageRequest,
+  StreamResponse,
   type Task,
 } from "@a2a-js/sdk";
 import {
@@ -14,7 +17,8 @@ import {
 import { SHOWN } from "../a2ui/shown.ts";
 import type { Fetch } from "../platform/platform.ts";
 import type { Message, Part, SurfaceRequest, Turn, Uploaded } from "./api.ts";
-import type { TurnEvent } from "./turn.ts";
+import { events } from "./api.ts";
+import { ended, type TurnEvent } from "./turn.ts";
 
 // Talks to the server's agents over the A2A protocol, with the protocol's
 // own client. A session is a context of the protocol, and a turn a task.
@@ -132,6 +136,44 @@ function sentPart(part: Part): SentPart {
 export type Told =
   { turn: Turn; session: string } | { event: TurnEvent; at?: string };
 
+class SendError extends Error {
+  readonly taskId?: string;
+  readonly refused: boolean;
+  constructor(
+    body: {
+      message?: string;
+      code?: number;
+      details?: {
+        "@type": string;
+        domain: string;
+        reason: string;
+        metadata?: Record<string, string>;
+      }[];
+    },
+    status: number,
+  ) {
+    super(body.message ?? `HTTP ${status}`);
+    const info = body.details?.find(
+      (d) =>
+        d["@type"] === "type.googleapis.com/google.rpc.ErrorInfo" &&
+        d.domain === "a2a-protocol.org",
+    );
+    const code = info?.metadata?.code;
+    if (info?.reason === "SERVER_ERROR" && code === "task_response_busy")
+      this.taskId = info.metadata?.taskId;
+    const http = typeof body.code === "number" ? body.code : status;
+    this.refused =
+      code !== "task_response_busy" && (!!code || (http >= 400 && http < 500));
+  }
+}
+
+// A missing response leaves acceptance unknown. Only a rejection is final.
+export function sendFailure(error: unknown): string {
+  if (error instanceof SendError && error.refused)
+    return `Not sent: ${error.message}`;
+  return error instanceof Error ? error.message : String(error);
+}
+
 export class A2A {
   readonly #server: string;
   readonly #fetch: Fetch;
@@ -153,10 +195,10 @@ export class A2A {
     { session, ...sent }: Sent & { session?: string },
     signal?: AbortSignal,
   ): AsyncGenerator<Told> {
-    const client = await this.#client(agent);
     const messageId = crypto.randomUUID();
     const message = messageOf(sent);
-    const stream = client.sendMessageStream(
+    const stream = this.#post(
+      agent,
       {
         tenant: "",
         message: {
@@ -173,10 +215,41 @@ export class A2A {
         configuration: undefined,
         metadata: undefined,
       },
-      { signal, serviceParameters: asked() },
+      signal,
     );
-    // The turn's message is the one that was sent.
-    yield* told(stream, { messageId, ...message });
+    const sentMessage = { messageId, ...message };
+    let received = false;
+    try {
+      for await (const item of told(stream, sentMessage)) {
+        if (!received && !("turn" in item)) break;
+        received = true;
+        yield item;
+      }
+      if (!received) throw new Error("Missing initial task.");
+    } catch (error) {
+      if (
+        received ||
+        signal?.aborted ||
+        (error instanceof SendError && error.refused)
+      )
+        throw error;
+      const id = error instanceof SendError && error.taskId;
+      if (!id)
+        throw new Error(
+          `The message may have been accepted. Check ${session ? "this session" : "your sessions"} before sending again.`,
+          { cause: error },
+        );
+      const result = await this.#get(agent, id, signal, sentMessage).catch(
+        () => undefined,
+      );
+      if (!result || (session && result.session !== session))
+        throw new Error(`Check task ${id} before sending again.`, {
+          cause: error,
+        });
+      yield result;
+      if (!ended(result.turn) && !result.turn.waiting)
+        yield* this.follow(agent, id, signal);
+    }
   }
 
   // Answers on the surface on which the agent of a turn waits: with what
@@ -195,7 +268,6 @@ export class A2A {
     }: SurfaceReply & { session: string; turn: string },
     signal?: AbortSignal,
   ): AsyncGenerator<Told> {
-    const client = await this.#client(agent);
     const parts: Part[] = [
       ...(text ? [{ text }] : []),
       { data: { surface } },
@@ -209,7 +281,8 @@ export class A2A {
         : []),
     ];
     yield* told(
-      client.sendMessageStream(
+      this.#post(
+        agent,
         {
           tenant: "",
           message: {
@@ -225,7 +298,7 @@ export class A2A {
           configuration: undefined,
           metadata: undefined,
         },
-        { signal, serviceParameters: asked() },
+        signal,
       ),
     );
   }
@@ -242,9 +315,9 @@ export class A2A {
     }: { session: string; turn: string; request: string; option: string },
     signal?: AbortSignal,
   ): AsyncGenerator<Told> {
-    const client = await this.#client(agent);
     yield* told(
-      client.sendMessageStream(
+      this.#post(
+        agent,
         {
           tenant: "",
           message: {
@@ -271,9 +344,46 @@ export class A2A {
           configuration: undefined,
           metadata: undefined,
         },
-        { signal, serviceParameters: asked() },
+        signal,
       ),
     );
+  }
+
+  // The SDK drops SERVER_ERROR metadata and treats a data-only SSE
+  // error as an empty update. Inspect the envelope before decoding it.
+  async *#post(
+    agent: string,
+    request: SendMessageRequest,
+    signal?: AbortSignal,
+  ) {
+    const response = await this.#fetch(
+      `${this.#server}/a2a/agents/${encodeURIComponent(agent)}/message:stream`,
+      {
+        method: "POST",
+        signal,
+        headers: {
+          ...asked(),
+          [A2A_VERSION_HEADER]: A2A_PROTOCOL_VERSION,
+          "Content-Type": "application/json",
+          Accept: "text/event-stream",
+        },
+        body: JSON.stringify(SendMessageRequest.toJSON(request)),
+      },
+    );
+    if (!response.ok) {
+      const body = await response.json().catch(() => ({}));
+      throw new SendError(body.error ?? body, response.status);
+    }
+    if (
+      !response.headers.get("Content-Type")?.startsWith("text/event-stream")
+    ) {
+      throw new Error("Expected an A2A event stream.");
+    }
+    for await (const { data } of events(response)) {
+      const value = JSON.parse(data);
+      if (value.error) throw new SendError(value.error, response.status);
+      yield StreamResponse.fromJSON(value);
+    }
   }
 
   // Tells a turn that goes on, which another stream began: as it is, and
@@ -298,12 +408,17 @@ export class A2A {
     id: string,
     signal?: AbortSignal,
   ): Promise<Turn | undefined> {
+    return (await this.#get(agent, id, signal))?.turn;
+  }
+
+  async #get(agent: string, id: string, signal?: AbortSignal, sent?: Message) {
     const client = await this.#client(agent);
     const task = await client.getTask(
       { tenant: "", id },
       { signal, serviceParameters: asked() },
     );
-    return turnOf(task)?.turn;
+    const result = turnOf(task, sent);
+    return task.id === id && result?.turn.id === id ? result : undefined;
   }
 
   // Cancels the turn. It resolves once the turn has ended.
@@ -368,17 +483,24 @@ async function* told(
 
 // The turn of a task, which the task has in its metadata, with its
 // session. The record has no message: it is the one that was sent, or else
-// the first of the task's history.
+// the initial message if it is still in the task's history.
 function turnOf(
   task: Task,
   sent?: Message,
 ): { turn: Turn; session: string } | undefined {
   const record: unknown = task.metadata?.[ACTIVITY];
   if (typeof record !== "object" || record === null) return undefined;
-  const { approvals, ...turn } = record as Omit<Turn, "message"> & {
+  const { approvals, initial_message_id, ...turn } = record as Omit<
+    Turn,
+    "message"
+  > & {
     approvals?: unknown[];
+    initial_message_id?: string;
   };
-  const began = task.history.find(({ role }) => role === Role.ROLE_USER);
+  const began = task.history.find(
+    ({ role, messageId }) =>
+      role === Role.ROLE_USER && messageId === initial_message_id,
+  );
   return {
     turn: {
       ...turn,

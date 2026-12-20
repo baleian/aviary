@@ -4,6 +4,7 @@ import (
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/google/uuid"
 
 	v1 "aviary/api/v1"
 )
@@ -11,12 +12,13 @@ import (
 // callScreen tells how an application calls an agent over A2A: its address,
 // and a request that sends it a message.
 type callScreen struct {
-	env   *env
-	agent v1.Agent
+	env       *env
+	agent     v1.Agent
+	messageID string
 }
 
 func newCall(e *env, agent v1.Agent) *callScreen {
-	return &callScreen{env: e, agent: agent}
+	return &callScreen{env: e, agent: agent, messageID: uuid.NewString()}
 }
 
 func (c *callScreen) title() string { return "Call" }
@@ -47,7 +49,7 @@ func (c *callScreen) curl() string {
 		lines = append(lines, `  -H "Authorization: Bearer $TOKEN" \`)
 	}
 	return strings.Join(append(lines,
-		`  -d '{"message": {"messageId": "1", "role": "ROLE_USER", "parts": [{"text": "Hello"}]}}'`), "\n")
+		`  -d '{"message": {"messageId": "`+c.messageID+`", "role": "ROLE_USER", "parts": [{"text": "Hello"}]}}'`), "\n")
 }
 
 // python returns a program that sends the agent a message with the A2A SDK.
@@ -86,7 +88,8 @@ func (c *callScreen) view(width, height int) string {
 	if c.signedIn() {
 		lines = append(lines, " "+mutedStyle.Render("TOKEN below is your sign-in token."))
 	}
-	lines = append(lines, "", " "+headingStyle.Render("curl")+mutedStyle.Render(" · y copies it"))
+	lines = append(lines, "", " "+headingStyle.Render("curl")+mutedStyle.Render(" · y copies it"),
+		" "+mutedStyle.Render("Retry with the same command and identity. Use a new messageId for a new message."))
 	for _, line := range strings.Split(c.curl(), "\n") {
 		lines = append(lines, "   "+line)
 	}

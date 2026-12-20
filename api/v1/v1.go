@@ -622,7 +622,8 @@ type Turn struct {
 	// Items are what the agent said and did in the turn, in the order in
 	// which each began: what the turn's events amount to, as the activity
 	// extension of A2A describes them.
-	Items []json.RawMessage `json:"items,omitempty"`
+	Items   []json.RawMessage `json:"items,omitempty"`
+	Sources []Source          `json:"sources,omitempty"`
 	// Incomplete reports a gap in the saved history. Items can be partial.
 	Incomplete bool `json:"incomplete,omitempty"`
 	// ForgottenAt is when the Supervisor learned that the agent no longer

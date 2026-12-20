@@ -67,7 +67,16 @@ func TestSynchronousDelegationAtWorkerLimit(t *testing.T) {
 
 	// Asynchronous delegation keeps the original sender and cannot borrow
 	// the other user's place. It runs when the parent returns its own.
-	queued := tell(t, remote, saying("", "asynchronous"))
+	sent := saying("", "asynchronous")
+	queued := tell(t, remote, sent)
+	// Losing the initial response and changing the wait mode must not
+	// turn an accepted message into a refusal or wait on the parent's worker.
+	timed, cancel := context.WithTimeout(t.Context(), time.Second)
+	result, retryErr := remote.SendMessage(timed, &a2a.SendMessageRequest{Message: sent})
+	cancel()
+	if result != nil || codeOf(retryErr) != "task_response_busy" || !strings.Contains(retryErr.Error(), string(queued.ID)) {
+		t.Fatalf("accepted delegation: %v, %v", result, retryErr)
+	}
 	other := tell(t, b.remoteAs(child, token("bob")), saying("", "independent"))
 	probe := i.service.Turn(t)
 	if probe.ID != string(other.ID) {

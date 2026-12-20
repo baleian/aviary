@@ -264,6 +264,7 @@ last `seq` on each page until you reach 1 or receive an empty page.
 | `cancelled_by` | Where callers sign in, who cancelled a `cancelled` turn, as `sender` has it. A turn that stopped because its space was deleted has none. |
 | `message` | The A2A message that began the turn, as its sender sent it, with its parts in order. |
 | `items` | What the agent said and did in the turn, in the order in which each began, as the [activity extension](../extensions/activity/v1.md#the-turn-of-a-task) describes them: what it said and thought, its tool calls, its plan and the approval requests of its harness, with who answered each. |
+| `sources` | Saved text ranges for messages and thoughts. Each entry identifies a `turn_id`, an `item` (counting from 1 in `items`) and a `field` (`text`). Within a `generation`, `end` is the number of saved UTF-8 bytes. Live text may extend beyond it. |
 | `incomplete` | `true` when the saved history has a gap. Any available `items` are kept. This field is independent of `execution`. |
 | `forgotten_at`, `forgotten_after` | When Aviary learned that the agent no longer [remembers](#what-the-agent-forgets) the turn, and, if the agent remembers a part of it, the `id` of the approval request up to which it does. |
 

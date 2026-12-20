@@ -10,6 +10,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
+	"github.com/google/uuid"
 
 	v1 "aviary/api/v1"
 )
@@ -85,6 +86,16 @@ func TestCallingAnAgent(t *testing.T) {
 	a := open(t, api, "team-a")
 	press(t, a, "a", "c")
 	shows(t, a, "/a2a/agents/a1/message:send", "A2A-Version: 1.0", "Authorization: Bearer", "a2a-sdk", "create_client")
+	call := a.top().(*callScreen)
+	command := call.curl()
+	_, rest, _ := strings.Cut(command, `"messageId": "`)
+	id, _, _ := strings.Cut(rest, `"`)
+	if uuid.Validate(id) != nil || call.curl() != command {
+		t.Fatalf("expected a fixed message ID in %s", command)
+	}
+	if newCall(call.env, call.agent).curl() == command {
+		t.Error("another example reused the same message ID")
+	}
 	_, cmd := a.Update(pressOf("y"))
 	if cmd == nil {
 		t.Error("y does not copy the command")

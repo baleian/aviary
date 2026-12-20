@@ -2,7 +2,7 @@ import { Paperclip, X } from "lucide-react";
 import { useMemo, useRef, useState } from "react";
 import { IconButton } from "../../../ui/IconButton.tsx";
 import styles from "./Attachments.module.css";
-import type { Attached } from "./attachments.ts";
+import type { Attached } from "../drafts.ts";
 import { FileCard } from "./FileCard.tsx";
 import { chosen } from "./shown.ts";
 import { Viewer } from "./Viewer.tsx";

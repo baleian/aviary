@@ -8,6 +8,7 @@ import (
 
 	"github.com/a2aproject/a2a-go/v2/a2a"
 	"github.com/a2aproject/a2a-go/v2/a2aclient"
+	"github.com/google/uuid"
 
 	v1 "aviary/api/v1"
 	"aviary/supervisor/internal/auth"
@@ -123,5 +124,82 @@ func TestQueueSharedAcrossSupervisors(t *testing.T) {
 		if !strings.Contains(string(body), line+"\n") {
 			t.Errorf("first Supervisor metrics lack %s", line)
 		}
+	}
+}
+
+func TestSubmissionAcrossSupervisors(t *testing.T) {
+	t.Parallel()
+	i, issuer := signingIn(t)
+	token := func(subject string) string {
+		return issuer.TokenWith(t, map[string]any{"sub": subject, "groups": []string{"aviary-admins"}})
+	}
+	second := *i
+	second.store = storetest.Open(t, i.database)
+	a, b := i.supervisor(), second.supervisor()
+	alice := token("alice")
+	var provider v1.Provider
+	var agent v1.Agent
+	a.requestAs(alice, "POST", "/v1/providers", `{"name":"models","url":"https://models.example.com/v1"}`, &provider)
+	a.requestAs(alice, "POST", "/v1/agents", `{"name":"worker","harness":"opencode","model":"a-model","provider":"`+provider.ID+`"}`, &agent)
+	clients := []*a2aclient.Client{a.remoteAs(agent.ID, alice), b.remoteVia(agent.ID, a2a.TransportProtocolJSONRPC, bearing{token("alice"), httpClient.Transport})}
+	var session string
+	for range 2 {
+		type response struct {
+			result a2a.SendMessageResult
+			err    error
+		}
+		responses := make(chan response, len(clients))
+		start := make(chan struct{})
+		for _, client := range clients {
+			go func() {
+				msg := saying(session, "hello")
+				msg.ID = "same"
+				<-start
+				result, err := client.SendMessage(t.Context(), &a2a.SendMessageRequest{Message: msg, Config: &a2a.SendMessageConfig{ReturnImmediately: true}})
+				responses <- response{result, err}
+			}()
+		}
+		close(start)
+		var first *a2a.Task
+		for range clients {
+			sent := <-responses
+			task, ok := sent.result.(*a2a.Task)
+			if sent.err != nil || !ok {
+				t.Fatal(sent.err, sent.result)
+			}
+			if first != nil && (task.ID != first.ID || task.ContextID != first.ContextID) {
+				t.Fatal(task, first)
+			}
+			first = task
+		}
+		if session == "" {
+			session = first.ContextID
+		} else if first.ContextID != session {
+			t.Fatal(first)
+		}
+		runner := i.service.TurnWith(t, string(first.ID))
+		runner.Tell("started", started)
+		runner.Tell("finished", finished)
+		eventually(t, "one completion", func() bool { return task(t, clients[0], first.ID).Status.State == a2a.TaskStateCompleted })
+	}
+	turns, err := i.store.Turns(t.Context(), uuid.MustParse(session), 100, 10)
+	if err != nil || len(turns) != 2 {
+		t.Fatal(turns, err)
+	}
+	other := saying(session, "changed")
+	other.ID = "same"
+	for _, client := range clients {
+		_, err := client.SendMessage(t.Context(), &a2a.SendMessageRequest{Message: other, Config: &a2a.SendMessageConfig{ReturnImmediately: true}})
+		if !errors.Is(err, a2a.ErrInvalidParams) || codeOf(err) != "message_id_conflict" {
+			t.Fatal(err)
+		}
+	}
+	if task := tell(t, b.remoteAs(agent.ID, token("bob")), other); task.ID == a2a.TaskID(turns[0].ID.String()) {
+		t.Fatal(task)
+	}
+	revoked := issuer.TokenWith(t, map[string]any{"sub": "alice"})
+	other.Parts = []*a2a.Part{a2a.NewTextPart("hello")}
+	if _, err := a.sendAs(revoked, agent.ID, other); err == nil {
+		t.Fatal("accepted after revocation")
 	}
 }

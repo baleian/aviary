@@ -63,9 +63,8 @@ export class Talk {
     return turn?.waiting ? turn : null;
   }
 
-  // Sends the message to the agent's session, and follows the turn. It
-  // resolves once the server has taken the message, and rejects if the
-  // server did not take it.
+  // Resolves on the first task, then follows the turn. A lost response
+  // can leave the message in the session even when send rejects.
   async send(agent: string, session: string, message: Sent): Promise<void> {
     // Until the server tells the turn, the message stands for it.
     const sent = `sending:${crypto.randomUUID()}`;
@@ -100,9 +99,7 @@ export class Talk {
     }
   }
 
-  // Sends the message to the agent as the first of a new session, and
-  // follows the turn. It resolves with the session once the server has
-  // opened it, and rejects if the server did not take the message.
+  // Like send, but starts a session and returns its ID from the first task.
   async open(agent: string, message: Sent): Promise<string> {
     const stream = this.#a2a.send(agent, message);
     const first = await stream.next();
@@ -127,8 +124,7 @@ export class Talk {
   }
 
   // Answers the request of a turn that waits for a person with one of its
-  // options, and follows the turn as it goes on. It resolves once the
-  // server has taken the answer, and rejects if it did not take it.
+  // options, then follows the turn from the first task in the response.
   async answer(
     agent: string,
     session: string,
@@ -148,8 +144,7 @@ export class Talk {
 
   // Answers on the surface on which the agent of the turn waits, with what
   // the person wrote or the button that they pressed, and the surface's
-  // data if they changed it. It resolves once the server has taken the
-  // answer, and rejects if it did not.
+  // data if they changed it.
   async reply(
     agent: string,
     session: string,

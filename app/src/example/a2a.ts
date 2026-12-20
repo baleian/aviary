@@ -182,6 +182,7 @@ function task(turn: Turn) {
       [ACTIVITY]: {
         ...record,
         session_id: session.id,
+        initial_message_id: message.messageId,
         ...(waiting && { approvals: asked(turn) }),
       },
     },

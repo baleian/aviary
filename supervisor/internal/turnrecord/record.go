@@ -192,6 +192,15 @@ func (r *Record) Add(eventType, data string) (Delta, error) {
 	return Delta{}, nil
 }
 
+// TextBoundary identifies the only item a later text delta can extend.
+func (r *Record) TextBoundary() (items int, end int64) {
+	if len(r.items) == 0 {
+		return 0, 0
+	}
+	last := r.items[len(r.items)-1]
+	return len(r.items), last.discarded + int64(last.text.Len())
+}
+
 // say adds a message or thought delta, and returns the text or the block
 // that it adds. It extends the last item if that is the same message or
 // thought, of text or of blocks as the delta is, and starts a new item

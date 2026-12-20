@@ -125,7 +125,7 @@ func (c *Conversation) Say(ctx context.Context, text string) error {
 	t := &turn{conversation: c, text: text}
 	for {
 		if err := t.stream(ctx, message); errors.Is(err, errDropped) {
-			c.note("interrupted before the agent took the message")
+			c.note("interrupted before confirmation, check your sessions before sending again")
 			return nil
 		} else if err != nil {
 			return err
@@ -268,9 +268,7 @@ type turn struct {
 	lastNotice string
 }
 
-// errDropped means that the person interrupted before the agent took the
-// message.
-var errDropped = errors.New("the message was dropped")
+var errDropped = errors.New("interrupted before confirmation")
 
 // stream sends the message and shows what the stream tells until it ends.
 // An interrupt cancels the turn, whose stream then tells how it ended.

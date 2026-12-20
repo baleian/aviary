@@ -111,7 +111,7 @@ func (f *fakeAgent) messages() []*a2a.Message {
 func taskOf(id, session string, seq int, state a2a.TaskState, said, sender string, items ...map[string]any) *a2a.Task {
 	task := &a2a.Task{ID: a2a.TaskID(id), ContextID: session, Status: a2a.TaskStatus{State: state}}
 	task.History = []*a2a.Message{a2a.NewMessage(a2a.MessageRoleUser, a2a.NewTextPart(said))}
-	record := map[string]any{"id": id, "session_id": session, "seq": seq, "state": stateOf(state), "items": items}
+	record := map[string]any{"id": id, "initial_message_id": task.History[0].ID, "session_id": session, "seq": seq, "state": stateOf(state), "items": items}
 	if sender != "" {
 		record["sender"] = map[string]any{"issuer": "https://idp.example.com", "subject": sender, "name": sender}
 	}
@@ -711,5 +711,14 @@ func TestWaitingTurnAlreadyEnded(t *testing.T) {
 	settle(t, a, s.told(event))
 	if s.asking != nil || s.block("t1") == nil || s.told(event) != nil {
 		t.Fatal("a late session update reopened a finished approval")
+	}
+}
+
+func TestTruncatedTaskHistory(t *testing.T) {
+	task := taskOf("t", "s", 1, a2a.TaskStateWorking, "start", "")
+	answer := a2a.NewMessage(a2a.MessageRoleUser, a2a.NewTextPart("Allow once"))
+	task.History = []*a2a.Message{answer}
+	if got := blockOfTask(task); got.said != "" {
+		t.Fatal(got.said)
 	}
 }

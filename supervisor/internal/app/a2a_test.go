@@ -15,6 +15,7 @@ import (
 	"github.com/a2aproject/a2a-go/v2/a2a"
 	"github.com/google/uuid"
 
+	v1 "aviary/api/v1"
 	"aviary/supervisor/internal/events/eventstest"
 	"aviary/supervisor/internal/store/storetest"
 )
@@ -930,5 +931,88 @@ func TestAgentRequestsMustBeJSON(t *testing.T) {
 	response.Body.Close()
 	if response.StatusCode != http.StatusUnsupportedMediaType {
 		t.Errorf("status %d", response.StatusCode)
+	}
+}
+
+func TestTaskSources(t *testing.T) {
+	t.Parallel()
+	i := install(t)
+	s := i.supervisor()
+	agent := s.agent()
+	message := saying("", "ask")
+	first := tell(t, s.remote(agent, bindings[0]), message)
+	runner := i.service.Turn(t)
+	runner.Tell("started", started)
+	runner.Tell("thought.delta", map[string]string{"text": "thought"})
+	prefix := strings.Repeat("가", 256)
+	suffix := "😀\n<\x00>&"
+	runner.Tell("message.delta", map[string]string{"text": prefix, "message_id": "a"})
+	runner.Tell("message.delta", map[string]string{"text": suffix, "message_id": "a"})
+	runner.Tell("message.delta", map[string]string{"text": "다음", "message_id": "b"})
+	runner.Tell("finished", finished)
+	read := s.remote(agent, bindings[0])
+	eventually(t, "saved output", func() bool { return task(t, read, first.ID).Status.State == a2a.TaskStateCompleted })
+	var page v1.Turns
+	if s.request("GET", "/v1/sessions/"+first.ContextID+"/turns", "", &page) != 200 || len(page.Turns) != 1 {
+		t.Fatal(page)
+	}
+	record, err := i.store.ReadTurnCheckpoint(t.Context(), uuid.MustParse(string(first.ID)))
+	if err != nil || len(record.Items) != 3 {
+		t.Fatal(err)
+	}
+	sources := page.Turns[0].Sources
+	if len(sources) != 3 {
+		t.Fatal(sources)
+	}
+	for j, body := range []string{"thought", prefix + suffix, "다음"} {
+		want := v1.Source{TurnID: string(first.ID), Item: j + 1, Field: "text", Generation: 1, End: int64(len(body))}
+		var item struct{ Text string }
+		if sources[j] != want || json.Unmarshal(record.Items[j].Item, &item) != nil || item.Text != body || json.Unmarshal(page.Turns[0].Items[j], &item) != nil || item.Text != body {
+			t.Fatal(j, sources[j], item)
+		}
+	}
+	sourceOf := func(value any) v1.Source {
+		t.Helper()
+		data, err := json.Marshal(value)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var ref v1.Source
+		if err := json.Unmarshal(data, &ref); err != nil {
+			t.Fatal(err)
+		}
+		return ref
+	}
+	for _, binding := range bindings {
+		plain := task(t, s.remote(agent, binding), first.ID)
+		if len(plain.Artifacts) != 1 || len(plain.Artifacts[0].Parts) != 2 || len(plain.History) != 3 || plain.Metadata[activity] != nil {
+			t.Fatal(plain)
+		}
+		for j, part := range plain.Artifacts[0].Parts {
+			if sourceOf(part.Metadata["aviarySource"]) != sources[j+1] || sourceOf(plain.History[j+1].Parts[0].Metadata["aviarySource"]) != sources[j+1] {
+				t.Fatal(part)
+			}
+		}
+		remote := s.remote(agent, binding, activity)
+		for _, n := range []int{0, 1, 3} {
+			got, err := remote.GetTask(t.Context(), &a2a.GetTaskRequest{ID: first.ID, HistoryLength: &n})
+			if err != nil {
+				t.Fatal(err)
+			}
+			meta := got.Metadata[activity].(map[string]any)
+			initial, _ := meta["initial_message_id"].(string)
+			if (n == 3 && initial != message.ID) || (n != 3 && initial != "") {
+				t.Fatal(meta)
+			}
+			refs := meta["sources"].([]any)
+			if len(refs) != len(sources) {
+				t.Fatal(refs)
+			}
+			for j, ref := range refs {
+				if sourceOf(ref) != sources[j] {
+					t.Fatal(ref)
+				}
+			}
+		}
 	}
 }

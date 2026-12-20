@@ -19,6 +19,7 @@ const jiwoo = {
   name: "Jiwoo Han",
 };
 
+const lunch = sessions.find((other) => other.title === "점심 메뉴 추천")!;
 const fizz = sessions.find((other) => other.title === "Fizz buzz in Go")!;
 
 const slow =
@@ -347,7 +348,7 @@ test("says which turns the agent remembers no longer", async () => {
 test("sends a message, and reads the answer as the agent gives it", async () => {
   const user = userEvent.setup();
   pacing.ms = 4;
-  open("/s/default/chat");
+  open(`/s/default/chat/${lunch.id}`);
   const session = await screen.findByRole("region", { name: "점심 메뉴 추천" });
   const before = within(session).getAllByRole("article").length;
   await user.type(
@@ -388,7 +389,7 @@ test("sends a message, and reads the answer as the agent gives it", async () => 
 test("stops a turn, and takes back a message that waits", async () => {
   const user = userEvent.setup();
   pacing.ms = 15;
-  open("/s/default/chat");
+  open(`/s/default/chat/${lunch.id}`);
   const session = await screen.findByRole("region", { name: "점심 메뉴 추천" });
   const field = within(session).getByRole("textbox");
   await user.type(field, "하나{Enter}");
@@ -421,18 +422,20 @@ test("gives a message back that the server did not take, with why", async () => 
           { status: 400 },
         )
       : exampleFetch(input, init);
-  open("/s/default/chat", { send });
+  open(`/s/default/chat/${lunch.id}`, { send });
   const session = await screen.findByRole("region", { name: "점심 메뉴 추천" });
   const field = within(session).getByRole<HTMLTextAreaElement>("textbox");
   await user.type(field, "들리나요?{Enter}");
-  expect(await within(session).findByText(/^Not sent: /)).toBeTruthy();
+  expect(
+    await within(session).findByText("Not sent: the session has ended"),
+  ).toBeTruthy();
   expect(field.value).toBe("들리나요?");
   expect(within(session).queryByText("Sending")).toBeNull();
 });
 
 test("writes a line with Shift and Enter, and sends nothing empty", async () => {
   const user = userEvent.setup();
-  open("/s/default/chat");
+  open(`/s/default/chat/${lunch.id}`);
   const session = await screen.findByRole("region", { name: "점심 메뉴 추천" });
   const field = within(session).getByRole<HTMLTextAreaElement>("textbox");
   const before = within(session).getAllByRole("article").length;

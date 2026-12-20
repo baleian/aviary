@@ -1188,8 +1188,9 @@ with queued as (
     from sessions where sessions.id = $4 and sessions.ended_at is null
     returning id, session_id, seq, state, created_at, dispatched_at, started_at, cancel_requested_at, ended_at, waiting_since, waited, stop_reason, failure_reason, failure_message, total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens, sender_issuer, sender_subject, record_incomplete, forgotten_at, forgotten_after, cancelled_by_issuer, cancelled_by_subject, failure_data, recorded_seq, last_output_seq, writer_id, record_revision, execution_id, copied_after_grant, outcome_unknown, control_deadline, stop_control_seq, record_digest, replay_through, replay_finished, dispatched_awake, status_changed_at
 ), sent as (
-    insert into turn_messages (turn_id, message)
-    select id, $5::jsonb from queued where $5::jsonb is not null
+    insert into turn_messages (turn_id, message, submission_key)
+    select id, $5::jsonb, $6::bytea
+    from queued where $5::jsonb is not null
 )
 select id, session_id, seq, state, created_at, dispatched_at, started_at, cancel_requested_at, ended_at, waiting_since, waited, stop_reason, failure_reason, failure_message, total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens, sender_issuer, sender_subject, record_incomplete, forgotten_at, forgotten_after, cancelled_by_issuer, cancelled_by_subject, failure_data, recorded_seq, last_output_seq, writer_id, record_revision, execution_id, copied_after_grant, outcome_unknown, control_deadline, stop_control_seq, record_digest, replay_through, replay_finished, dispatched_awake, status_changed_at from queued
 `
@@ -1200,6 +1201,7 @@ type CreateTurnParams struct {
 	SenderSubject *string
 	SessionID     uuid.UUID
 	Message       []byte
+	SubmissionKey []byte
 }
 
 type CreateTurnRow struct {
@@ -1255,6 +1257,7 @@ func (q *Queries) CreateTurn(ctx context.Context, arg CreateTurnParams) (CreateT
 		arg.SenderSubject,
 		arg.SessionID,
 		arg.Message,
+		arg.SubmissionKey,
 	)
 	var i CreateTurnRow
 	err := row.Scan(
@@ -5901,6 +5904,22 @@ func (q *Queries) RunningTurn(ctx context.Context, sessionID uuid.UUID) (Turn, e
 	return i, err
 }
 
+const sameMessage = `-- name: SameMessage :one
+select (message = $1::jsonb)::boolean as same from turn_messages where turn_id = $2
+`
+
+type SameMessageParams struct {
+	Sent   []byte
+	TurnID uuid.UUID
+}
+
+func (q *Queries) SameMessage(ctx context.Context, arg SameMessageParams) (bool, error) {
+	row := q.db.QueryRow(ctx, sameMessage, arg.Sent, arg.TurnID)
+	var same bool
+	err := row.Scan(&same)
+	return same, err
+}
+
 const sandboxOrigin = `-- name: SandboxOrigin :one
 select coalesce(sessions.sandbox, '')::text as sandbox, sessions.agent_id, spaces.name as space,
        exists (select 1 from worker_places p where p.session_id = sessions.id
@@ -6486,6 +6505,17 @@ func (q *Queries) StartTurn(ctx context.Context, arg StartTurnParams) (StartTurn
 		&i.Startup,
 	)
 	return i, err
+}
+
+const submittedTurn = `-- name: SubmittedTurn :one
+select turn_id from turn_messages where submission_key = $1::bytea
+`
+
+func (q *Queries) SubmittedTurn(ctx context.Context, key []byte) (uuid.UUID, error) {
+	row := q.db.QueryRow(ctx, submittedTurn, key)
+	var turn_id uuid.UUID
+	err := row.Scan(&turn_id)
+	return turn_id, err
 }
 
 const taskWindow = `-- name: TaskWindow :one

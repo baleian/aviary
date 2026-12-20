@@ -298,6 +298,13 @@ export interface Turn extends TurnState {
   cancelled_by?: Person;
   message: Message;
   items?: Item[];
+  sources?: {
+    turn_id: string;
+    item: number;
+    field: string;
+    generation: number;
+    end: number;
+  }[];
   // Whether the saved history has a gap.
   incomplete?: boolean;
   // When the server learned that the agent remembers the turn no longer,
@@ -1243,7 +1250,7 @@ async function refusal(response: Response): Promise<ApiError> {
 }
 
 // The events of a response that streams them, as the server sends each.
-async function* events(response: Response) {
+export async function* events(response: Response) {
   const reader = response
     .body!.pipeThrough(new TextDecoderStream())
     .pipeThrough(new EventSourceParserStream())
@@ -1255,6 +1262,7 @@ async function* events(response: Response) {
       yield value;
     }
   } finally {
+    await reader.cancel().catch(() => {});
     reader.releaseLock();
   }
 }

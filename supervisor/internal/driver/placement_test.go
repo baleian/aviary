@@ -45,7 +45,7 @@ func TestWorkerRoomForDifferentHarnesses(t *testing.T) {
 	alice := store.Person{Issuer: "test", Subject: "alice"}
 	send := func(agent, session uuid.UUID) store.Turn {
 		t.Helper()
-		turn, err := d.Accept(ctx, agent, session, sent("hello"), nil, alice, "")
+		turn, err := d.Accept(ctx, store.Submission{AgentID: agent, SessionID: session, Message: sent("hello"), Sender: alice})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -87,7 +87,7 @@ func TestWorkerRoomAcrossSupervisors(t *testing.T) {
 	i.start(second)
 	send := func(d *Driver, subject string) store.Turn {
 		t.Helper()
-		turn, err := d.Accept(ctx, agent, uuid.Nil, sent("hello"), nil, store.Person{Issuer: "issuer", Subject: subject}, "")
+		turn, err := d.Accept(ctx, store.Submission{AgentID: agent, SessionID: uuid.Nil, Message: sent("hello"), Sender: store.Person{Issuer: "issuer", Subject: subject}})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -162,7 +162,7 @@ func TestSleepingTurnReacquiresWorkerOnHandoff(t *testing.T) {
 	alice := store.Person{Issuer: "test", Subject: "alice"}
 	add := func(who store.Person) store.Turn {
 		t.Helper()
-		z, err := d.Accept(ctx, agent, uuid.Nil, sent("new"), nil, who, "")
+		z, err := d.Accept(ctx, store.Submission{AgentID: agent, SessionID: uuid.Nil, Message: sent("new"), Sender: who})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -228,7 +228,7 @@ func TestPlacementDoesNotHoldLocksAcrossCreate(t *testing.T) {
 	first.sandboxes = blocked
 	alice := store.Person{Issuer: "test", Subject: "alice"}
 	bob := store.Person{Issuer: "test", Subject: "bob"}
-	cold, err := first.Accept(ctx, awake.AgentID, uuid.Nil, sent("cold"), nil, alice, "")
+	cold, err := first.Accept(ctx, store.Submission{AgentID: awake.AgentID, SessionID: uuid.Nil, Message: sent("cold"), Sender: alice})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -245,10 +245,10 @@ func TestPlacementDoesNotHoldLocksAcrossCreate(t *testing.T) {
 	if _, err := other.store.ReserveWorkerPlace(timed, alice, uuid.New(), nil, 1, time.Minute); !errors.Is(err, store.ErrWorkerLimit) {
 		t.Fatal("reservation during create", err)
 	}
-	if _, err := other.Accept(timed, awake.AgentID, cold.SessionID, sent("next"), nil, alice, ""); err != nil {
+	if _, err := other.Accept(timed, store.Submission{AgentID: awake.AgentID, SessionID: cold.SessionID, Message: sent("next"), Sender: alice}); err != nil {
 		t.Fatal(err)
 	}
-	ready, err := first.Accept(timed, awake.AgentID, awake.ID, sent("warm"), nil, bob, "")
+	ready, err := first.Accept(timed, store.Submission{AgentID: awake.AgentID, SessionID: awake.ID, Message: sent("warm"), Sender: bob})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -284,7 +284,7 @@ func TestClosedWorkspacesLeaveRoomAcrossSupervisors(t *testing.T) {
 			}
 			ws.Close()
 		}
-		z, err := b.Accept(ctx, agent, uuid.Nil, sent("probe"), nil, bob, "")
+		z, err := b.Accept(ctx, store.Submission{AgentID: agent, SessionID: uuid.Nil, Message: sent("probe"), Sender: bob})
 		if err != nil {
 			t.Fatal(err)
 		}

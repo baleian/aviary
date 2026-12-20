@@ -77,7 +77,7 @@ func TestStopDeadlineQuarantinesOnlyOneSession(t *testing.T) {
 	i.events = first.events
 	leave := i.start(first)
 	sender := store.Person{Issuer: "test", Subject: "alice"}
-	turn, err := first.Accept(ctx, session.AgentID, session.ID, sent("one"), nil, sender, "")
+	turn, err := first.Accept(ctx, store.Submission{AgentID: session.AgentID, SessionID: session.ID, Message: sent("one"), Sender: sender})
 	if err != nil {
 		t.Fatal(err)
 	}

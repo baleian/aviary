@@ -20,42 +20,7 @@ import (
 // whose agent opens this one. A missing or deleted agent gives ErrNotFound
 // or ErrAgentDeleted. A refused message leaves no session behind.
 func (s *Store) CreateSession(ctx context.Context, agentID, turnID uuid.UUID, message json.RawMessage, maxQueued int, parent *Session, owner Person, name string, files ...uuid.UUID) (Session, Turn, int, error) {
-	if err := s.previewTurn(ctx, owner, message); err != nil {
-		return Session{}, Turn{}, 0, err
-	}
-	id, err := uuid.NewV7()
-	if err != nil {
-		return Session{}, Turn{}, 0, err
-	}
-	params := db.CreateSessionParams{ID: id, AgentID: agentID}
-	params.OwnerIssuer, params.OwnerSubject = owner.nullable()
-	if parent != nil {
-		root := parent.RootID()
-		params.ParentID, params.RootID, params.Depth = &parent.ID, &root, int32(parent.Depth+1)
-	}
-	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
-	if err != nil {
-		return Session{}, Turn{}, 0, err
-	}
-	defer tx.Rollback(ctx)
-	queries := s.queries.WithTx(tx)
-	row, err := queries.CreateSession(ctx, params)
-	if errors.Is(err, pgx.ErrNoRows) {
-		if _, err := queries.GetAgent(ctx, agentID); errors.Is(err, pgx.ErrNoRows) {
-			return Session{}, Turn{}, 0, ErrNotFound
-		} else if err != nil {
-			return Session{}, Turn{}, 0, err
-		}
-		return Session{}, Turn{}, 0, ErrAgentDeleted
-	}
-	if err != nil {
-		return Session{}, Turn{}, 0, err
-	}
-	turn, queued, err := s.queue(ctx, queries, turnID, id, message, owner, name, maxQueued, files)
-	if err != nil {
-		return Session{}, Turn{}, 0, err
-	}
-	return sessionFrom(row), turn, queued, tx.Commit(ctx)
+	return s.Submit(ctx, turnID, Submission{AgentID: agentID, Message: message, Parent: parent, Sender: owner, Name: name, Files: files}, maxQueued)
 }
 
 // CreateTurn queues a turn under id as the session's next, with the message
@@ -71,37 +36,111 @@ func (s *Store) CreateSession(ctx context.Context, agentID, turnID uuid.UUID, me
 // and ErrFileTaken if another message named one of the files first. A
 // maxQueued of 0 means no limit.
 func (s *Store) CreateTurn(ctx context.Context, id, sessionID uuid.UUID, message json.RawMessage, sender Person, name string, maxQueued int, files ...uuid.UUID) (Turn, int, error) {
-	if err := s.previewTurn(ctx, sender, message); err != nil {
-		return Turn{}, 0, err
+	_, turn, queued, err := s.Submit(ctx, id, Submission{SessionID: sessionID, Message: message, Sender: sender, Name: name, Files: files}, maxQueued)
+	return turn, queued, err
+}
+
+// Submission queues a message in SessionID or opens a session with AgentID.
+// Key identifies an initial send across Supervisors. Answers have their own keys.
+type Submission struct {
+	AgentID, SessionID uuid.UUID
+	Parent             *Session
+	Sender             Person
+	Name               string
+	Files              []uuid.UUID
+	Message            json.RawMessage
+	Key                []byte
+}
+
+var ErrSubmitted = errors.New("message ID already submitted")
+
+// Submit commits the message and its key together with any new session,
+// claimed files and storage charges. A duplicate rolls all of them back.
+func (s *Store) Submit(ctx context.Context, id uuid.UUID, in Submission, maxQueued int) (Session, Turn, int, error) {
+	if err := s.previewTurn(ctx, in.Sender, in.Message); err != nil {
+		return Session{}, Turn{}, 0, err
 	}
 	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
-		return Turn{}, 0, err
+		return Session{}, Turn{}, 0, err
 	}
 	defer tx.Rollback(ctx)
 	queries := s.queries.WithTx(tx)
-	// Lock the session before its status, as EndTurn does. Read the next
-	// sequence number in a separate statement after any prior writer commits.
-	if n, err := queries.SetSessionActive(ctx, sessionID); err != nil {
-		return Turn{}, 0, err
-	} else if n == 0 {
-		return Turn{}, 0, ErrNotFound
+	sessionID := in.SessionID
+	var opened Session
+	if sessionID == uuid.Nil {
+		opened, err = openSession(ctx, queries, in.AgentID, in.Sender, in.Parent)
+		if err != nil {
+			return Session{}, Turn{}, 0, err
+		}
+		sessionID = opened.ID
+	} else {
+		// Lock the session before its status, as EndTurn does. Read the next
+		// sequence number in a separate statement after any prior writer commits.
+		if n, err := queries.SetSessionActive(ctx, sessionID); err != nil {
+			return Session{}, Turn{}, 0, err
+		} else if n == 0 {
+			return Session{}, Turn{}, 0, ErrNotFound
+		}
 	}
-	turn, queued, err := s.queue(ctx, queries, id, sessionID, message, sender, name, maxQueued, files)
+	turn, queued, err := s.queue(ctx, queries, id, sessionID, in, maxQueued)
 	if err != nil {
-		return Turn{}, 0, err
+		return Session{}, Turn{}, 0, err
 	}
-	return turn, queued, tx.Commit(ctx)
+	return opened, turn, queued, tx.Commit(ctx)
 }
 
-// queue adds the turn with its message to the session in the transaction of
-// queries, gives it the files, and returns it with the number of queued
-// turns.
-func (s *Store) queue(ctx context.Context, queries *db.Queries, id, sessionID uuid.UUID, message json.RawMessage, sender Person, name string, maxQueued int, files []uuid.UUID) (Turn, int, error) {
-	params := db.CreateTurnParams{ID: id, SessionID: sessionID, Message: message}
+func openSession(ctx context.Context, queries *db.Queries, agentID uuid.UUID, owner Person, parent *Session) (Session, error) {
+	id, err := uuid.NewV7()
+	if err != nil {
+		return Session{}, err
+	}
+	params := db.CreateSessionParams{ID: id, AgentID: agentID}
+	params.OwnerIssuer, params.OwnerSubject = owner.nullable()
+	if parent != nil {
+		root := parent.RootID()
+		params.ParentID, params.RootID, params.Depth = &parent.ID, &root, int32(parent.Depth+1)
+	}
+	row, err := queries.CreateSession(ctx, params)
+	if errors.Is(err, pgx.ErrNoRows) {
+		if _, err := queries.GetAgent(ctx, agentID); errors.Is(err, pgx.ErrNoRows) {
+			return Session{}, ErrNotFound
+		} else if err != nil {
+			return Session{}, err
+		}
+		return Session{}, ErrAgentDeleted
+	}
+	if err != nil {
+		return Session{}, err
+	}
+
+	return sessionFrom(row), nil
+}
+
+func (s *Store) SubmittedTurn(ctx context.Context, key []byte) (uuid.UUID, error) {
+	id, err := s.queries.SubmittedTurn(ctx, key)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return uuid.Nil, ErrNotFound
+	}
+	return id, err
+}
+
+func (s *Store) SameMessage(ctx context.Context, id uuid.UUID, message json.RawMessage) (bool, error) {
+	same, err := s.queries.SameMessage(ctx, db.SameMessageParams{TurnID: id, Sent: message})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, ErrNotFound
+	}
+	return same, err
+}
+
+func (s *Store) queue(ctx context.Context, queries *db.Queries, id, sessionID uuid.UUID, in Submission, maxQueued int) (Turn, int, error) {
+	sender, name, files := in.Sender, in.Name, in.Files
+	params := db.CreateTurnParams{ID: id, SessionID: sessionID, Message: in.Message, SubmissionKey: in.Key}
 	params.SenderIssuer, params.SenderSubject = sender.nullable()
 	row, err := queries.CreateTurn(ctx, params)
 	switch {
+	case violates(err, "turn_submissions"):
+		return Turn{}, 0, ErrSubmitted
 	case errors.Is(err, pgx.ErrNoRows):
 		return Turn{}, 0, ErrSessionEnded
 	case err != nil:

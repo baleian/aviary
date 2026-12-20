@@ -8,7 +8,6 @@ import (
 
 	"github.com/google/uuid"
 
-	"aviary/supervisor/internal/metrics"
 	"aviary/supervisor/internal/sandbox"
 	"aviary/supervisor/internal/store"
 )
@@ -39,7 +38,6 @@ func (d *Driver) CheckDelegation(ctx context.Context, sender store.Person, calle
 			return nil
 		}
 	}
-	d.metrics.Refused(metrics.SenderWorkerFull)
 	return store.ErrWorkerLimit
 }
 

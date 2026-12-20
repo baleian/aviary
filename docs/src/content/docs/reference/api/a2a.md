@@ -53,6 +53,13 @@ message with a `taskId` is instead the answer to an
 [approval request](#approvals) of that task, or on a [surface](#surfaces)
 on which it waits.
 
+- **The message ID.** Use a fresh UUID for each new message. While the
+  task exists, repeating the same message with the same `messageId`
+  returns that task. Keep the original `contextId` or leave it out again
+  if the first send opened a session. IDs are scoped to the sender,
+  agent and requested context. Calls from an agent also use its calling
+  session. Clients sharing an identity, including all clients without
+  sign-in, share the same IDs.
 - **The context.** A message without `contextId` begins a session of the
   agent, and the task's `contextId` is the session's ID. A message with the
   `contextId` of a session of the agent is the session's next message: if
@@ -148,6 +155,10 @@ reports the turn's [execution status](./sessions.md#execution).
   the task's status asked and the answer that was taken, as its sender sent
   it. A request's `historyLength` keeps no more than that many of the
   latest: `0` keeps none.
+
+Text parts in the task's history and response can carry
+`metadata.aviarySource`, the [saved text range](./sessions.md#turns).
+The blank line between messages is outside that range.
 
 ## Streams
 
@@ -262,6 +273,7 @@ reason.
 
 | Code | Error | Means |
 | --- | --- | --- |
+| `message_id_conflict` | `InvalidParamsError` | Another message already uses this ID. |
 | `session_ended` | `UnsupportedOperationError` | The context has ended. |
 | `agent_deleted` | `UnsupportedOperationError` | The agent is deleted. |
 | `request_busy` | Server error | The operation could not start. Retry later. |
@@ -277,7 +289,9 @@ reason.
 
 If a message, answer or cancellation returns `task_response_busy`, it
 may already have taken effect. Call `GetTask` with the `taskId` in the
-error metadata before retrying.
+error metadata and subscribe again if needed. If the connection drops
+before you get a task ID, check your sessions before sending again.
+A new message ID can start a second task.
 
 If you receive either queue error, Aviary has not created a task.
 You can retry the send later.

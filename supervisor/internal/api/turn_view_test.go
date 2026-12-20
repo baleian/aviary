@@ -126,7 +126,7 @@ func checkTurnRead(t *testing.T, backend events.Log) {
 	add(5, 7, "C")
 	add(7, 11, "D")
 	log.tail = func() { add(11, 13, "E") }
-	check := func(want string, position uint64) {
+	check := func(want string, position uint64, confirmed int) {
 		t.Helper()
 		task, view, err := h.snapshot(ctx, turn, nil)
 		if err != nil {
@@ -136,35 +136,39 @@ func checkTurnRead(t *testing.T, backend events.Log) {
 		if view.output != position || shown.Incomplete || len(shown.Items) != 1 || len(task.Artifacts) != 1 || task.Artifacts[0].Parts[0].Text() != want {
 			t.Fatalf("got %#v, %#v at %d, want %q", shown, task, view.output, want)
 		}
+		source := v1.Source{TurnID: turn.ID.String(), Item: 1, Field: "text", Generation: 1, End: int64(confirmed)}
+		if len(shown.Sources) != 1 || shown.Sources[0] != source || task.Artifacts[0].Parts[0].Metadata["aviarySource"] != source {
+			t.Fatalf("confirmed %d bytes, sources %v and %v", confirmed, shown.Sources, task.Artifacts[0].Parts[0].Metadata)
+		}
 		var got struct{ Text string }
 		if json.Unmarshal(shown.Items[0], &got) != nil || got.Text != want {
 			t.Fatalf("session item %s, want %q", shown.Items[0], want)
 		}
 	}
-	check(prefix+"BCD", 11)
+	check(prefix+"BCD", 11, len(prefix))
 	if log.reads != 2 {
 		t.Fatal(log.reads)
 	}
 	log.tail = nil
-	check(prefix+"BCDE", 13)
+	check(prefix+"BCDE", 13, len(prefix))
 	eventstest.WaitEmpty(t, log, turn.ID)
-	check(prefix, 2)
+	check(prefix, 2, len(prefix))
 	// A missed publication is a hole until the checkpoint catches up.
 	if err := h.events.Publish(ctx, turn.ID, writer, events.Output{Seq: 13, Prev: 11, PrevSaved: true, Type: "message.delta", Data: `{"text":"E"}`}); err != nil {
 		t.Fatal(err)
 	}
-	check(prefix, 2)
+	check(prefix, 2, len(prefix))
 	cp, err = st.SaveTurnCheckpoint(ctx, writer, cp, messageProgress(11, int64(len(prefix)), "BCD"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	check(prefix+"BCDE", 13)
+	check(prefix+"BCDE", 13, len(prefix)+3)
 	log.tail = func() { t.Fatal("ended turn touched the stream") }
 	final := messageProgress(13, int64(len(prefix)+3), "E")
 	if _, err := st.FinishTurnRecord(ctx, writer, cp, &final, store.Outcome{StopReason: "end_turn"}); err != nil {
 		t.Fatal(err)
 	}
-	check(prefix+"BCDE", 13)
+	check(prefix+"BCDE", 13, len(prefix)+4)
 }
 
 func TestTurnReadSubscription(t *testing.T) {
@@ -262,7 +266,7 @@ func TestTurnReadStop(t *testing.T) {
 		if waiting && !task.Status.Timestamp.Equal(view.turn.WaitingSince.Truncate(time.Millisecond)) {
 			t.Fatal(task.Status.Timestamp)
 		}
-		metadata, err := recorded(view.turn, named{}, view.items, waitingIn(view.record), true)
+		metadata, err := recorded(view.turn, named{}, view.items, waitingIn(view.record), true, taskContent{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -515,5 +519,45 @@ func TestSessionSnapshotBound(t *testing.T) {
 	next, err := streams.ReadSession(ctx, id, after, 0)
 	if err != nil || len(next) != 1 || next[0].Data != `{"used":10}` {
 		t.Fatal(next, err)
+	}
+}
+
+func TestSourceVersions(t *testing.T) {
+	text := []byte("가\x00\n😀")
+	prefix := v1.Source{TurnID: "turn", Item: 1, Field: "text", Generation: 1, End: 3}
+	full := prefix
+	full.End = int64(len(text))
+	if !prefix.CanRead(full, 0, prefix.End) || !full.CanRead(full, prefix.End, full.End) || !prefix.CanRead(full, 1, 2) ||
+		prefix.CanRead(full, 0, full.End) || full.CanRead(prefix, 0, 1) || full.CanRead(full, -1, 0) || full.CanRead(full, 2, 1) {
+		t.Fatal("invalid prefix or range")
+	}
+	// The same text can be stored in a single item or in continuations.
+	for _, pieces := range [][]string{{string(text)}, {"가", "\x00", "\n😀"}} {
+		var rows []turnrecord.Item
+		var offset int64
+		for _, part := range pieces {
+			encoded, _ := json.Marshal(part)
+			if offset == 0 {
+				encoded, _ = json.Marshal(map[string]string{"type": "message", "text": part})
+			}
+			rows = append(rows, turnrecord.Item{Seq: 1, StartAt: offset, Item: encoded})
+			offset += int64(len(part))
+		}
+		joined, err := turnrecord.Join(rows)
+		var body struct{ Text string }
+		if err != nil || json.Unmarshal(joined.Item, &body) != nil || int64(len(body.Text)) != full.End ||
+			body.Text[:prefix.End] != "가" || body.Text[prefix.End:full.End] != string(text[prefix.End:]) {
+			t.Fatal(err, body)
+		}
+	}
+	args := v1.Source{TurnID: "turn", Item: 2, Field: "arguments", Generation: 1, End: 4}
+	result := args
+	result.Field = "result"
+	replaced := result
+	replaced.Generation++
+	fork := prefix
+	fork.TurnID = "fork"
+	if result.CanRead(replaced, 0, 4) || result.CanRead(args, 0, 4) || !args.CanRead(args, 0, 4) || prefix.CanRead(fork, 0, 3) {
+		t.Fatal("source identity lost")
 	}
 }

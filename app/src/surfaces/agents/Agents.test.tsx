@@ -103,6 +103,13 @@ test("shows an agent beside the list: what runs it, and how to call it over A2A"
   const curl = within(agent).getByRole("region", { name: "curl" });
   expect(curl.textContent).toContain(`curl -X POST ${address}/message:send`);
   expect(curl.textContent).toContain('"Authorization: Bearer $TOKEN"');
+  const copy = within(curl).getByRole("button", { name: "Copy the curl" });
+  const command = curl.querySelector("pre")!.textContent;
+  expect(command).toMatch(/"messageId": "[0-9a-f-]{36}"/);
+  for (let i = 0; i < 2; i++) {
+    await user.click(copy);
+    expect(await navigator.clipboard.readText()).toBe(command);
+  }
   expect(
     within(agent).getByRole("region", { name: "Python" }).textContent,
   ).toContain(`create_client("${address}", config)`);

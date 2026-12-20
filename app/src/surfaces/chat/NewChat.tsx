@@ -6,8 +6,8 @@ import {
 } from "@tanstack/react-query";
 import {
   Link,
-  useNavigate,
   useParams,
+  useRouter,
   useRouterState,
 } from "@tanstack/react-router";
 import { Popover } from "@base-ui/react/popover";
@@ -20,7 +20,7 @@ import {
   Plug,
   TerminalSquare,
 } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import type { Sent } from "../../client/a2a.ts";
 import { type Agent, titleOf } from "../../client/api.ts";
 import { Notice } from "../../shell/Notice.tsx";
@@ -109,29 +109,25 @@ function Start({
 }) {
   const api = useApi();
   const talk = useTalk();
-  const navigate = useNavigate();
+  const router = useRouter();
   const queryClient = useQueryClient();
-  const words = useDraft(`new.${space}`);
-  const recipient = useDraft(`recipient.${space}`);
+  const draft = useDraft(`new.${space}`);
   const [chosen, setChosen] = useState(() => {
-    const saved = words.read() && recipient.read();
+    const saved = draft.read().recipient;
     return (
       [asked, saved, initial].find((id) => agents.some((a) => a.id === id)) ??
       agents[0]!.id
     );
   });
-  const draft = useMemo(
-    () => ({
-      read: words.read,
-      write: (text: string) => {
-        words.write(text);
-        recipient.write(text ? chosen : "");
-      },
-    }),
-    [words, recipient, chosen],
-  );
   const [attached, setAttached] = useState(false);
   const [pending, request] = useState<Agent>();
+  const latest = useRef<symbol | null>(null);
+  useLayoutEffect(
+    () => () => {
+      latest.current = null;
+    },
+    [chosen],
+  );
   const agent = agents.find((a) => a.id === chosen);
   if (!agent)
     return (
@@ -149,6 +145,9 @@ function Start({
     else setChosen(next.id);
   };
   const send = async (message: Sent) => {
+    const opening = Symbol();
+    latest.current = opening;
+    const path = router.history.location.pathname;
     const session = await talk.open(agent.id, message);
     // A message without a text names the session after its first file. A
     // session that keeps no title is still the session.
@@ -162,7 +161,10 @@ function Start({
         queryClient.invalidateQueries({ queryKey: ["session", session] }),
       )
       .catch(() => {});
-    await navigate({
+    // A route change can start before this form unmounts.
+    if (latest.current !== opening || router.history.location.pathname !== path)
+      return;
+    await router.navigate({
       to: "/s/$space/chat/$session",
       params: { space, session },
     });
@@ -190,6 +192,7 @@ function Start({
         <Composer
           key={agent.id}
           draft={draft}
+          recipient={agent.id}
           agent={agent.name}
           rows={4}
           onSend={send}

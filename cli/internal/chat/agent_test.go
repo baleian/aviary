@@ -195,3 +195,75 @@ func TestAnswerStream(t *testing.T) {
 		})
 	}
 }
+
+func TestInitialSend(t *testing.T) {
+	failure := func(code, id string) string {
+		return fmt.Sprintf(`{"error":{"code":500,"message":"busy","details":[{"@type":%q,"domain":%q,"reason":"SERVER_ERROR","metadata":{"code":%q,"taskId":%q}}]}}`, errordetails.ErrorInfoType, a2a.ProtocolDomain, code, id)
+	}
+	for _, tt := range []struct {
+		name   string
+		status int
+		body   string
+		want   string
+		read   bool
+	}{
+		{"busy", 500, failure("task_response_busy", "t"), "", true},
+		{"busy after keepalive", 200, ": keepalive\n\ndata: " + failure("task_response_busy", "t") + "\n\n", "", true},
+		{"queue full", 500, failure("queue_full", "other"), "busy", false},
+		{"limited", 429, "", "429 Too Many Requests", false},
+		{"no task", 500, failure("task_response_busy", ""), "check", false},
+		{"empty", 200, ": keepalive\n\n", "check", false},
+		{"disconnected", 0, "", "check", false},
+		{"read failed", 500, failure("task_response_busy", "t"), "task t", true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var sends, gets, subscriptions atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/message:stream":
+					sends.Add(1)
+					if tt.status == 0 {
+						panic(http.ErrAbortHandler)
+					}
+					if tt.status == 200 {
+						w.Header().Set("Content-Type", "text/event-stream")
+					}
+					w.WriteHeader(tt.status)
+					io.WriteString(w, tt.body)
+				case "/tasks/t":
+					gets.Add(1)
+					if tt.want != "" {
+						w.WriteHeader(500)
+						return
+					}
+					w.Header().Set("Content-Type", "application/json")
+					io.WriteString(w, `{"id":"t","contextId":"s","status":{"state":"TASK_STATE_WORKING"}}`)
+				case "/tasks/t:subscribe":
+					subscriptions.Add(1)
+					w.Header().Set("Content-Type", "text/event-stream")
+					io.WriteString(w, `data: {"task":{"id":"t","contextId":"s","status":{"state":"TASK_STATE_COMPLETED"}}}`+"\n\n")
+				default:
+					t.Errorf("unexpected %s", r.URL)
+				}
+			}))
+			defer server.Close()
+			remote, err := NewAgent(t.Context(), server.URL, server.Client().Transport)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer remote.Destroy()
+			c := Conversation{Remote: remote, Out: io.Discard, Notes: io.Discard}
+			err = c.Say(t.Context(), "hello")
+			if sends.Load() != 1 || gets.Load() > 1 || (gets.Load() == 1) != tt.read {
+				t.Fatal(sends.Load(), gets.Load(), err)
+			}
+			if tt.want == "" {
+				if err != nil || subscriptions.Load() != 1 || c.Session != "s" {
+					t.Fatal(err, subscriptions.Load(), c.Session)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), tt.want) || subscriptions.Load() != 0 || tt.want == "busy" && err.Error() != tt.want {
+				t.Fatal(err)
+			}
+		})
+	}
+}

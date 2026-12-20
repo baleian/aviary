@@ -5,7 +5,6 @@ package driver
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -219,27 +218,34 @@ func (d *Driver) MaxAgentDepth() int {
 	return d.config.MaxAgentDepth
 }
 
-// Accept queues the message, A2A's JSON as the client sent it, as the next
-// turn of the session, or as the first turn of a new session of the agent if
-// sessionID is uuid.Nil, which the sender sent, and tells the session's
-// stream of the turn. name is the sender's name, or empty. parent is the
-// session whose agent opens the new session, or nil if a client opens it, and
-// the sender owns a new session. files are the uploaded files that the
-// message is the first to name, which the turn takes. Accept returns the
-// errors of store.CreateSession and store.CreateTurn.
-func (d *Driver) Accept(ctx context.Context, agentID, sessionID uuid.UUID, message json.RawMessage, parent *store.Session, sender store.Person, name string, files ...uuid.UUID) (store.Turn, error) {
+// Accept announces and schedules the turn only after its submission commits.
+func (d *Driver) Accept(ctx context.Context, in store.Submission) (store.Turn, error) {
 	id, err := uuid.NewV7()
 	if err != nil {
 		return store.Turn{}, err
 	}
-	var turn store.Turn
-	var queued int
-	if sessionID == uuid.Nil {
-		_, turn, queued, err = d.store.CreateSession(ctx, agentID, id, message, d.config.MaxQueuedTurns, parent, sender, name, files...)
-	} else {
-		turn, queued, err = d.store.CreateTurn(ctx, id, sessionID, message, sender, name, d.config.MaxQueuedTurns, files...)
+	_, turn, queued, err := d.store.Submit(ctx, id, in, d.config.MaxQueuedTurns)
+	if err != nil {
+		return store.Turn{}, err
 	}
+	d.metrics.Accepted(queued)
+	told := events.SessionTold{Turn: id, Seq: turn.Seq, SenderName: in.Name}
+	if !in.Sender.IsZero() {
+		told.Sender = &in.Sender
+	}
+	// The turn runs without it: a client that follows the session misses it.
+	if err := d.events.TellSession(ctx, turn.SessionID, told); err != nil {
+		slog.ErrorContext(ctx, "tell the session of a turn", "session", turn.SessionID, "turn", id, "error", err)
+	}
+	d.Wake()
+	return turn, nil
+}
+
+// Refused counts admission failures after checking for an earlier submission.
+func (d *Driver) Refused(err error) {
 	switch {
+	case errors.Is(err, store.ErrWorkerLimit):
+		d.metrics.Refused(metrics.SenderWorkerFull)
 	case errors.Is(err, store.ErrStorageFull):
 		d.metrics.Refused(metrics.StorageFull)
 	case errors.Is(err, store.ErrStorageRate):
@@ -249,20 +255,6 @@ func (d *Driver) Accept(ctx context.Context, agentID, sessionID uuid.UUID, messa
 	case errors.Is(err, store.ErrSenderQueueFull):
 		d.metrics.Refused(metrics.SenderQueueFull)
 	}
-	if err != nil {
-		return store.Turn{}, err
-	}
-	d.metrics.Accepted(queued)
-	told := events.SessionTold{Turn: id, Seq: turn.Seq, SenderName: name}
-	if !sender.IsZero() {
-		told.Sender = &sender
-	}
-	// The turn runs without it: a client that follows the session misses it.
-	if err := d.events.TellSession(ctx, turn.SessionID, told); err != nil {
-		slog.ErrorContext(ctx, "tell the session of a turn", "session", turn.SessionID, "turn", id, "error", err)
-	}
-	d.Wake()
-	return turn, nil
 }
 
 // Cancel asks the turn to stop at the request of by, who is named name, or

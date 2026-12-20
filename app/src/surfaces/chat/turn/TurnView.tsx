@@ -13,6 +13,7 @@ import type {
   Turn,
   Unsupported,
 } from "../../../client/api.ts";
+import { sendFailure } from "../../../client/a2a.ts";
 import { blocked, unanswered } from "../../../client/turn.ts";
 import { useApi } from "../../../shell/queries.ts";
 import { useCopy } from "../../../ui/copy.ts";
@@ -304,8 +305,8 @@ function Outcome({
           <span>
             {turn.failure?.message ?? turn.failure?.reason ?? "Failed"}
           </span>
-          {turn.execution !== "unknown" && onAgain && (
-            <Again onAgain={() => onAgain(turn)} />
+          {turn.execution !== "unknown" && (
+            <Again turn={turn} onAgain={onAgain} />
           )}
         </p>
       )}
@@ -315,8 +316,8 @@ function Outcome({
       {turn.state === "expired" && (
         <p className={styles.state}>
           Waited in the queue for too long
-          {turn.execution !== "unknown" && onAgain && (
-            <Again onAgain={() => onAgain(turn)} />
+          {turn.execution !== "unknown" && (
+            <Again turn={turn} onAgain={onAgain} />
           )}
         </p>
       )}
@@ -372,8 +373,6 @@ function Acts({ answer, onFork }: { answer?: string; onFork?: () => void }) {
   );
 }
 
-// Sends the message of a turn again, and says why if the server did not
-// take it.
 const executionNotice = {
   not_granted: "The request ended before execution.",
   granted: "The request ended after execution was authorized.",
@@ -383,9 +382,17 @@ const executionNotice = {
   quarantined: "Session quarantined. Execution may still be running.",
 };
 
-function Again({ onAgain }: { onAgain: () => Promise<void> }) {
+function Again({
+  turn,
+  onAgain,
+}: {
+  turn: Turn;
+  onAgain?: (turn: Turn) => Promise<void>;
+}) {
   const [sending, setSending] = useState(false);
-  const [refused, setRefused] = useState<string>();
+  const [notice, setNotice] = useState<string>();
+  // Keep the result while the provisional turn hides the button.
+  if (!onAgain) return null;
   return (
     <>
       <button
@@ -393,19 +400,15 @@ function Again({ onAgain }: { onAgain: () => Promise<void> }) {
         disabled={sending}
         onClick={() => {
           setSending(true);
-          setRefused(undefined);
-          onAgain()
-            .catch((error: unknown) =>
-              setRefused(
-                error instanceof Error ? error.message : String(error),
-              ),
-            )
+          setNotice(undefined);
+          onAgain(turn)
+            .catch((error: unknown) => setNotice(sendFailure(error)))
             .finally(() => setSending(false));
         }}
       >
         Send again
       </button>
-      {refused && <span className={styles.refused}>Not sent: {refused}</span>}
+      {notice && <span className={styles.refused}>{notice}</span>}
     </>
   );
 }

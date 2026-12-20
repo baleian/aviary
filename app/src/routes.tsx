@@ -11,7 +11,6 @@ import {
 import { type Api, ApiError } from "./client/api.ts";
 import type { SignIn } from "./client/signin.ts";
 import type { Talk } from "./client/talk.ts";
-import type { Store } from "./platform/platform.ts";
 import { Notice } from "./shell/Notice.tsx";
 import {
   Connecting,
@@ -41,6 +40,7 @@ import {
   ConversationFailed,
   NoSuchSession,
 } from "./surfaces/chat/Conversation.tsx";
+import type { Draft } from "./surfaces/chat/drafts.ts";
 import { NewChat } from "./surfaces/chat/NewChat.tsx";
 import {
   ForkingPanels,
@@ -65,7 +65,7 @@ export interface Context {
   signIn: SignIn;
   talk: Talk;
   terminals: Terminals;
-  drafts: Store;
+  drafts: (name: string) => Draft;
 }
 
 const root = createRootRouteWithContext<Context>()();

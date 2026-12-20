@@ -59,7 +59,7 @@ func historyLength(request *a2a.SendMessageRequest) *int {
 
 // taskOf projects the same turn and items into A2A history, status and artifacts.
 func taskOf(ctx context.Context, v *turnView, names named, message json.RawMessage, artifacts bool, history *int) (*a2a.Task, error) {
-	turn, items := v.turn, v.items
+	turn := v.turn
 	requests := v.waiting
 	if v.record != nil {
 		requests = waitingIn(v.record)
@@ -74,26 +74,34 @@ func taskOf(ctx context.Context, v *turnView, names named, message json.RawMessa
 	}
 	task.Status = statusOf(turn, task, waiting)
 	withHistory := history == nil || *history > 0
+	activity := tellsActivity(ctx)
+	var contents taskContent
 	if withHistory || artifacts {
-		projectItems(task, message, items, withHistory, artifacts)
+		contents = v.projectItems(task, message, withHistory, artifacts, activity)
 	}
 	if withHistory && history != nil && *history < len(task.History) {
+		contents.initial = ""
 		start := len(task.History) - *history
 		clear(task.History[:start])
 		task.History = task.History[start:]
 	}
-	if tellsActivity(ctx) {
+	if activity {
 		var err error
-		if task.Metadata, err = recorded(turn, names, items, requests, artifacts); err != nil {
+		if task.Metadata, err = recorded(turn, names, v.items, requests, artifacts, contents); err != nil {
 			return nil, err
 		}
 	}
 	return task, nil
 }
 
+type taskContent struct {
+	initial string
+	sources []v1.Source
+}
+
 // projectItems shares message parts between history and the response
 // artifact. Only the artifact joins successive text messages with newlines.
-func projectItems(task *a2a.Task, message json.RawMessage, items []json.RawMessage, history, artifacts bool) {
+func (v *turnView) projectItems(task *a2a.Task, message json.RawMessage, history, artifacts, activity bool) taskContent {
 	var output a2a.ContentParts
 	kept := func(message json.RawMessage) {
 		var sent a2a.Message
@@ -103,11 +111,15 @@ func projectItems(task *a2a.Task, message json.RawMessage, items []json.RawMessa
 			task.History = append(task.History, &sent)
 		}
 	}
+	var contents taskContent
 	if history && message != nil {
 		kept(message)
+		if len(task.History) > 0 {
+			contents.initial = task.History[0].ID
+		}
 	}
-	turn := store.Turn{ID: uuid.MustParse(string(task.ID))}
-	for i, encoded := range items {
+	turn := v.turn
+	for i, encoded := range v.items {
 		var item struct {
 			Type, Text, ID string
 			Content        []json.RawMessage
@@ -116,9 +128,16 @@ func projectItems(task *a2a.Task, message json.RawMessage, items []json.RawMessa
 		}
 		// The items are the Supervisor's own records.
 		_ = json.Unmarshal(encoded, &item)
+		source, committed := v.textSource(i+1, item.Type, len(item.Text))
+		if committed && activity && artifacts {
+			contents.sources = append(contents.sources, source)
+		}
 		switch {
 		case item.Type == "message" && (item.Text != "" || item.Content != nil):
 			parts := []*a2a.Part{a2a.NewTextPart(item.Text)}
+			if committed {
+				parts[0].Metadata = map[string]any{"aviarySource": source}
+			}
 			if item.Content != nil {
 				parts = parts[:0]
 				for _, block := range item.Content {
@@ -133,7 +152,9 @@ func projectItems(task *a2a.Task, message json.RawMessage, items []json.RawMessa
 			}
 			if artifacts {
 				if len(output) > 0 && item.Content == nil {
-					output = append(output, a2a.NewTextPart("\n\n"+item.Text))
+					part := a2a.NewTextPart("\n\n" + item.Text)
+					part.Metadata = parts[0].Metadata
+					output = append(output, part)
 				} else {
 					output = append(output, parts...)
 				}
@@ -156,6 +177,7 @@ func projectItems(task *a2a.Task, message json.RawMessage, items []json.RawMessa
 	if len(output) > 0 {
 		task.Artifacts = []*a2a.Artifact{{ID: responseArtifact, Name: responseArtifact, Parts: output}}
 	}
+	return contents
 }
 
 // partOf returns the part of a message for a content block of the harness

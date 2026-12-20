@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -276,26 +277,81 @@ func (h a2aHandler) accept(ctx context.Context, request *a2a.SendMessageRequest,
 	if err := h.acted(ctx, message, session); err != nil {
 		return store.Turn{}, nil, err
 	}
-	files, err := h.filesOf(ctx, message, session)
-	if err != nil {
-		return store.Turn{}, nil, err
+	// A missing context is a request to open a session. Keep it distinct
+	// from the ID of the session that the server assigns.
+	sender := personOf(ctx)
+	agent := agentOf(ctx).ID
+	scope, _ := json.Marshal([]string{sender.Issuer, sender.Subject, agent.String(), calling.ID.String(), session.String(), message.ID})
+	key := sha256.Sum256(scope)
+	in := store.Submission{AgentID: agent, SessionID: session, Parent: parent, Sender: sender, Name: h.nameOf(ctx), Key: key[:]}
+	turn, err := h.submit(ctx, &in, message, wait && fromSandbox, calling.ID)
+	// A retry can reach a limit or find an upload already claimed
+	// before the transaction gets to the unique key.
+	switch err {
+	case store.ErrSubmitted, errNoFile, store.ErrSessionEnded, store.ErrStorageRate, store.ErrStorageFull, store.ErrWorkerLimit:
+		turn, err = h.previousSubmission(ctx, in, message, err)
 	}
-	encoded, err := sentOf(message)
 	if err != nil {
-		return store.Turn{}, nil, err
+		h.driver.Refused(err)
 	}
-	// A blocking agent holds its own worker until the call returns.
-	// Refuse before creating a task. An accepted blocking send must wait.
-	if wait && fromSandbox {
-		if err := h.driver.CheckDelegation(ctx, personOf(ctx), calling.ID, session); err != nil {
-			return store.Turn{}, nil, refused(err)
+	return turn, nil, refused(err)
+}
+
+func (h a2aHandler) submit(ctx context.Context, in *store.Submission, message *a2a.Message, blocking bool, caller uuid.UUID) (store.Turn, error) {
+	if blocking {
+		if err := h.driver.CheckDelegation(ctx, in.Sender, caller, in.SessionID); err != nil {
+			return store.Turn{}, err
 		}
 	}
-	turn, err := h.driver.Accept(ctx, agentOf(ctx).ID, session, encoded, parent, personOf(ctx), h.nameOf(ctx), files...)
+	var err error
+	in.Files, err = h.filesOf(ctx, message, in.SessionID)
 	if err != nil {
-		return store.Turn{}, nil, refused(err)
+		return store.Turn{}, err
 	}
-	return turn, nil, nil
+	in.Message, err = sentOf(message)
+	if err != nil {
+		return store.Turn{}, err
+	}
+	return h.driver.Accept(ctx, *in)
+}
+
+func (h a2aHandler) previousSubmission(ctx context.Context, in store.Submission, message *a2a.Message, refusal error) (store.Turn, error) {
+	id, err := h.store.SubmittedTurn(ctx, in.Key)
+	if errors.Is(err, store.ErrNotFound) {
+		if errors.Is(refusal, store.ErrSubmitted) {
+			return store.Turn{}, errNoTask
+		}
+		return store.Turn{}, refusal
+	}
+	if err != nil {
+		return store.Turn{}, err
+	}
+	turn, err := h.turnToAct(ctx, a2a.TaskID(id.String()))
+	if err != nil {
+		return store.Turn{}, err
+	}
+	// The first send may have claimed the upload for a new session.
+	if in.Message == nil {
+		if _, err := h.filesOf(ctx, message, turn.SessionID); err != nil {
+			return store.Turn{}, err
+		}
+		in.Message, err = sentOf(message)
+		if err != nil {
+			return store.Turn{}, err
+		}
+	}
+	same, err := h.store.SameMessage(ctx, id, in.Message)
+	if err != nil {
+		return store.Turn{}, err
+	}
+	if !same {
+		return store.Turn{}, coded(a2a.ErrInvalidParams, "messageId already identifies a different message", "message_id_conflict")
+	}
+	// Even a retry must not block a worker needed by the task it found.
+	if refusal == store.ErrWorkerLimit && turn.EndedAt == nil {
+		return store.Turn{}, busyTask(id)
+	}
+	return turn, nil
 }
 
 // sentOf returns the message as its sender sent it, as JSON, to keep: without

@@ -48,6 +48,8 @@ export function AgentView() {
   );
   const address = api.agentAddress(agent.id);
   const signedIn = me.kind === "person";
+  const [messageId] = useState(() => crypto.randomUUID?.());
+  const command = curl(address, signedIn, messageId);
   const workload = useWorkload(space);
   const stats = workload.byAgent.get(id);
   const open = stats?.open ?? agent.open_sessions ?? 0;
@@ -173,10 +175,14 @@ export function AgentView() {
         </Part>
         <Part
           name="curl"
-          copies={curl(address, signedIn)}
+          copies={command}
           note={signedIn ? "TOKEN is your sign-in token" : undefined}
         >
-          <pre className={styles.code}>{curl(address, signedIn)}</pre>
+          <p className={styles.does}>
+            Retry with the same command and identity. Use a new messageId for a
+            new message.
+          </p>
+          <pre className={styles.code}>{command}</pre>
         </Part>
         <Part
           name="Python"
@@ -305,12 +311,13 @@ function Part({
 }
 
 // The command that sends the agent a message.
-function curl(address: string, signedIn: boolean): string {
+function curl(address: string, signedIn: boolean, messageId?: string): string {
+  const id = messageId ?? `'"\${MESSAGE_ID:?Set MESSAGE_ID first}"'`;
   return [
     `curl -X POST ${address}/message:send \\`,
     "  -H 'Content-Type: application/json' -H 'A2A-Version: 1.0' \\",
     ...(signedIn ? ['  -H "Authorization: Bearer $TOKEN" \\'] : []),
-    `  -d '{"message": {"messageId": "1", "role": "ROLE_USER", "parts": [{"text": "Hello"}]}}'`,
+    `  -d '{"message": {"messageId": "${id}", "role": "ROLE_USER", "parts": [{"text": "Hello"}]}}'`,
   ].join("\n");
 }
 

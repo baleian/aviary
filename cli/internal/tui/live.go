@@ -81,7 +81,10 @@ func streamOf(seq iter.Seq2[a2a.Event, error], done <-chan struct{}) *stream {
 // in the task's metadata, with the message that began the turn.
 func blockOfTask(task *a2a.Task) *turnBlock {
 	var turn v1.Turn
+	var initial string
 	if record, found := task.Metadata[chat.Activity]; found {
+		fields, _ := record.(map[string]any)
+		initial, _ = fields["initial_message_id"].(string)
 		encoded, _ := json.Marshal(record)
 		// A record that cannot be read leaves the turn as the task has it.
 		_ = json.Unmarshal(encoded, &turn)
@@ -92,8 +95,11 @@ func blockOfTask(task *a2a.Task) *turnBlock {
 	}
 	turn.Waiting = task.Status.State == a2a.TaskStateInputRequired
 	b := blockOf(turn)
-	if len(task.History) > 0 && task.History[0].Role == a2a.MessageRoleUser {
-		b.said, b.others = textOf(task.History[0])
+	for _, m := range task.History {
+		if initial != "" && m.ID == initial && m.Role == a2a.MessageRoleUser {
+			b.said, b.others = textOf(m)
+			break
+		}
 	}
 	return b
 }

@@ -704,10 +704,17 @@ with queued as (
     from sessions where sessions.id = @session_id and sessions.ended_at is null
     returning *
 ), sent as (
-    insert into turn_messages (turn_id, message)
-    select id, sqlc.narg(message)::jsonb from queued where sqlc.narg(message)::jsonb is not null
+    insert into turn_messages (turn_id, message, submission_key)
+    select id, sqlc.narg(message)::jsonb, sqlc.narg(submission_key)::bytea
+    from queued where sqlc.narg(message)::jsonb is not null
 )
 select * from queued;
+
+-- name: SubmittedTurn :one
+select turn_id from turn_messages where submission_key = @key::bytea;
+
+-- name: SameMessage :one
+select (message = @sent::jsonb)::boolean as same from turn_messages where turn_id = @turn_id;
 
 -- name: GetTurn :one
 select sqlc.embed(t), now()::timestamptz as observed_at from turns t where t.id = @id;

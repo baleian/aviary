@@ -10,6 +10,7 @@ import { Talk } from "./client/talk.ts";
 import type { Platform } from "./platform/platform.ts";
 import { createAppRouter } from "./routes.tsx";
 import { SettingsProvider } from "./shell/SettingsProvider.tsx";
+import { draftsFor } from "./surfaces/chat/drafts.ts";
 import { Terminals } from "./surfaces/chat/panels/terminals.ts";
 
 // The app, where platform runs it, on the server that platform reaches.
@@ -58,7 +59,14 @@ export function App({
       signIn.socket(shellAddress(platform.server, session), [execProtocol]),
     );
     const router = createAppRouter(
-      { api, queryClient, signIn, talk, terminals, drafts: platform.drafts },
+      {
+        api,
+        queryClient,
+        signIn,
+        talk,
+        terminals,
+        drafts: draftsFor(platform.drafts),
+      },
       history,
     );
     return { queryClient, router };
