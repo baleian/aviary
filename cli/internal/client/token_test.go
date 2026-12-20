@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -129,6 +130,11 @@ func TestSignInWithACode(t *testing.T) {
 	token, err := readToken(file)
 	if err != nil || token != provider.Token() {
 		t.Errorf("the token file has %q, %v, want the provider's token", token, err)
+	} else {
+		provider.Lifetime += time.Hour
+		if provider.Token() != token {
+			t.Error("changing the lifetime of future tokens changed the token already issued")
+		}
 	}
 	kept, err := readRefresh(file)
 	if err != nil || kept != (refresh{ClientID: idptest.ClientID, TokenURL: provider.URL + "/token", RefreshToken: provider.RefreshToken()}) {
@@ -178,17 +184,7 @@ func TestSignInInABrowser(t *testing.T) {
 	go func() {
 		signed <- SignIn(context.Background(), v1.AuthClient{Issuer: provider.URL, ClientID: idptest.ClientID}, file, &out)
 	}()
-	var page string
-	for deadline := time.Now().Add(10 * time.Second); page == ""; time.Sleep(10 * time.Millisecond) {
-		for line := range strings.Lines(out.String()) {
-			if line = strings.TrimSpace(line); strings.HasPrefix(line, provider.URL+"/authorize?") {
-				page = line
-			}
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("SignIn showed %q, want a page to open", out.String())
-		}
-	}
+	page := signInPage(t, &out, provider.URL)
 	// The browser opens the page, and goes back with the code.
 	response, err := http.Get(page)
 	if err != nil {
@@ -204,5 +200,79 @@ func TestSignInInABrowser(t *testing.T) {
 	}
 	if token, err := readToken(file); err != nil || token != provider.Token() {
 		t.Errorf("the token file has %q, %v, want the provider's token", token, err)
+	} else {
+		provider.Lifetime += time.Hour
+		if provider.Token() != token {
+			t.Error("changing the lifetime of future tokens changed the token already issued")
+		}
+	}
+}
+
+func signInPage(t *testing.T, out *lockedBuffer, issuer string) string {
+	t.Helper()
+	var page string
+	for deadline := time.Now().Add(10 * time.Second); page == ""; time.Sleep(10 * time.Millisecond) {
+		for line := range strings.Lines(out.String()) {
+			if line = strings.TrimSpace(line); strings.HasPrefix(line, issuer+"/authorize?") {
+				page = line
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("SignIn showed %q, want a page to open", out.String())
+		}
+	}
+	return page
+}
+
+func TestBrowserCallback(t *testing.T) {
+	for _, result := range []string{"denied", "cancelled"} {
+		t.Run(result, func(t *testing.T) {
+			t.Parallel()
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			const issuer = "https://issuer.example.com"
+			config := &oauth2.Config{Endpoint: oauth2.Endpoint{AuthURL: issuer + "/authorize"}}
+			var out lockedBuffer
+			signed := make(chan error, 1)
+			go func() {
+				_, err := inBrowser(ctx, config, &out)
+				signed <- err
+			}()
+			page, err := url.Parse(signInPage(t, &out, issuer))
+			if err != nil {
+				t.Fatal(err)
+			}
+			callback := page.Query().Get("redirect_uri")
+			if result == "cancelled" {
+				cancel()
+				if err := <-signed; !errors.Is(err, context.Canceled) {
+					t.Fatalf("cancel sign-in: %v", err)
+				}
+				if r, err := http.Get(callback); err == nil {
+					r.Body.Close()
+					t.Fatal("callback server still listening")
+				}
+				return
+			}
+
+			for _, state := range []string{"wrong", page.Query().Get("state")} {
+				r, err := http.Get(callback + "?error=access_denied&state=" + url.QueryEscape(state))
+				if err != nil {
+					t.Fatal(err)
+				}
+				body, err := io.ReadAll(r.Body)
+				r.Body.Close()
+				want := http.StatusForbidden
+				if state == "wrong" {
+					want = http.StatusBadRequest
+				}
+				if err != nil || r.StatusCode != want || want == http.StatusForbidden && !strings.Contains(string(body), "sign-in failed") {
+					t.Fatalf("callback: %d %q, %v", r.StatusCode, body, err)
+				}
+			}
+			if err := <-signed; err == nil || !strings.Contains(err.Error(), "access_denied") {
+				t.Fatalf("sign-in: %v", err)
+			}
+		})
 	}
 }

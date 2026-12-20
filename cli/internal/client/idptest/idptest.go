@@ -30,6 +30,7 @@ type Provider struct {
 	mu sync.Mutex
 	// challenges are the PKCE challenges of the codes that it gave.
 	challenges map[string]string
+	access     string
 	given      int
 	refreshed  int
 }
@@ -112,14 +113,16 @@ func New(t *testing.T, device bool) *Provider {
 			return
 		}
 		p.given++
+		p.access = p.token(p.given)
 		answer(w, http.StatusOK, map[string]any{
-			"access_token": p.token(p.given), "token_type": "Bearer", "expires_in": int(p.Lifetime.Seconds()),
+			"access_token": p.access, "token_type": "Bearer", "expires_in": int(p.Lifetime.Seconds()),
 			"refresh_token": fmt.Sprintf("refresh-%d", p.given),
 		})
 	})
 	server := httptest.NewServer(mux)
 	t.Cleanup(server.Close)
 	p.URL = server.URL
+	p.access = p.token(0)
 	return p
 }
 
@@ -128,7 +131,7 @@ func New(t *testing.T, device bool) *Provider {
 func (p *Provider) Token() string {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	return p.token(p.given)
+	return p.access
 }
 
 // RefreshToken returns the refresh token that goes with Token.

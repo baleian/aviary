@@ -105,6 +105,12 @@ func inBrowser(ctx context.Context, config *oauth2.Config, out io.Writer) (*oaut
 	defer cancel()
 	select {
 	case got := <-answers:
+		// The handler may still be flushing the browser's response.
+		drain, stop := context.WithTimeout(ctx, time.Second)
+		if err := server.Shutdown(drain); err != nil {
+			server.Close()
+		}
+		stop()
 		if got.err != nil {
 			return nil, got.err
 		}
