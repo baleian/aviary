@@ -55,6 +55,10 @@ metadata:
     {{- include "aviary.labels" (list $ "supervisor") | nindent 4 }}
 spec:
   replicas: {{ .Values.supervisor.replicas }}
+  strategy:
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
   selector:
     matchLabels:
       {{- include "aviary.labels" (list $ "supervisor") | nindent 6 }}
@@ -68,6 +72,17 @@ spec:
       {{- end }}
     spec:
       serviceAccountName: aviary-supervisor
+      {{- if gt (int .Values.supervisor.replicas) 1 }}
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          # Spread each rollout independently of the pods it replaces.
+          matchLabelKeys: [pod-template-hash]
+          labelSelector:
+            matchLabels:
+              {{- include "aviary.labels" (list $ "supervisor") | nindent 14 }}
+      {{- end }}
       # The token for the cluster's API, to read the Space resources.
       automountServiceAccountToken: true
       securityContext:
@@ -188,10 +203,18 @@ spec:
               containerPort: 50051
             - name: metrics
               containerPort: 9092
-          readinessProbe:
+          startupProbe:
             httpGet:
               path: /healthz
               port: http
+            periodSeconds: 2
+            failureThreshold: 150
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: http
+            periodSeconds: 2
+            failureThreshold: 1
           livenessProbe:
             httpGet:
               path: /healthz
@@ -262,6 +285,20 @@ spec:
           secret:
             secretName: {{ .Values.encryption.secret }}
         {{- end }}
+{{- if gt (int .Values.supervisor.replicas) 1 }}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: aviary-supervisor
+  labels:
+    {{- include "aviary.labels" (list $ "supervisor") | nindent 4 }}
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels:
+      {{- include "aviary.labels" (list $ "supervisor") | nindent 6 }}
+{{- end }}
 ---
 apiVersion: v1
 kind: Service

@@ -132,7 +132,7 @@ brings a new token.
 the sender's roles. Once the sender's token expires, those calls are refused
 until the sender's next message.
 
-`GET /healthz`, `GET /v1/auth` and the metrics port take no token.
+`GET /healthz`, `GET /readyz`, `GET /v1/auth` and the metrics port take no token.
 
 ### The aviary command
 

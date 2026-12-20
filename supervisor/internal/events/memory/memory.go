@@ -80,6 +80,8 @@ func (l *Log) Kept(_ context.Context, name string) (string, bool, error) {
 	return found.value, true, nil
 }
 
+func (*Log) CheckWrites(ctx context.Context) error { return ctx.Err() }
+
 // Close does nothing, since the Supervisors of a test share the log.
 func (*Log) Close() {}
 

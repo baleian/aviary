@@ -33,5 +33,10 @@ Run [multiple Supervisors](../reference/configuration.md#supervisor) so
 another can take over if one stops. A turn can continue only if the
 runner still has the same execution and its history.
 
+With two or more replicas, the chart favors separate nodes and sets a
+disruption budget of one unavailable Supervisor. Leave room for one
+extra pod during rolling updates. The new pod must pass the
+[readiness check](../reference/api/overview.md) before an old one stops.
+
 [Observability](./observability.md) shows how full the queue and the
 workers are.

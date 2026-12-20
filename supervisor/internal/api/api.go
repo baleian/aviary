@@ -113,10 +113,20 @@ func New(ctx context.Context, st *store.Store, ev *events.Streams, dr *driver.Dr
 		callers.Spaces.Watch(func(name string) { a.spaceDeclared(ctx, name) })
 	}
 	mux := http.NewServeMux()
-	mux.Handle("GET /healthz", handler(func(w http.ResponseWriter, _ *http.Request) error {
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
-		return nil
-	}))
+	})
+	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, _ *http.Request) {
+		select {
+		case <-a.watching.listened:
+			if ctx.Err() == nil && (callers.Spaces == nil || callers.Spaces.HasSynced()) && dr.Ready() {
+				w.WriteHeader(http.StatusNoContent)
+				return
+			}
+		default:
+		}
+		w.WriteHeader(http.StatusServiceUnavailable)
+	})
 	mux.Handle("GET /v1/auth", handler(a.howToSignIn))
 	mux.Handle("GET /v1/me", handler(a.me))
 	mux.Handle("GET /v1/harnesses", handler(a.listHarnesses))

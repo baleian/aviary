@@ -128,6 +128,42 @@ func variables(container any) map[string]string {
 	return list
 }
 
+func TestSupervisorAvailability(t *testing.T) {
+	for _, values := range []string{"default", "set"} {
+		objects := chart(t, values)
+		deployment := find(objects, "Deployment", "aviary-supervisor")
+		pod := at(deployment, "spec", "template", "spec")
+		supervisor := container(deployment, "supervisor")
+		for probe, path := range map[string]string{"startupProbe": "/healthz", "readinessProbe": "/readyz", "livenessProbe": "/healthz"} {
+			get := at(supervisor, probe, "httpGet")
+			if at(get, "path") != path || at(get, "port") != "http" {
+				t.Errorf("%s: %s = %v", values, probe, get)
+			}
+		}
+		roll := at(deployment, "spec", "strategy", "rollingUpdate")
+		if at(roll, "maxUnavailable") != 0 || at(roll, "maxSurge") != 1 {
+			t.Errorf("%s: rolling update = %v", values, roll)
+		}
+		budget := find(objects, "PodDisruptionBudget", "aviary-supervisor")
+		spread := at(pod, "topologySpreadConstraints", 0)
+		if values == "default" {
+			if budget != nil || spread != nil {
+				t.Error("a single Supervisor has a disruption budget or spread constraints")
+			}
+			continue
+		}
+		selector := at(deployment, "spec", "selector")
+		if at(budget, "spec", "maxUnavailable") != 1 || !reflect.DeepEqual(at(budget, "spec", "selector"), selector) {
+			t.Errorf("Supervisor disruption budget = %v", budget)
+		}
+		if at(spread, "topologyKey") != "kubernetes.io/hostname" || at(spread, "maxSkew") != 1 ||
+			at(spread, "matchLabelKeys", 0) != "pod-template-hash" ||
+			at(spread, "whenUnsatisfiable") != "ScheduleAnyway" || !reflect.DeepEqual(at(spread, "labelSelector"), selector) {
+			t.Errorf("Supervisor spread = %v", spread)
+		}
+	}
+}
+
 func TestSupervisorSettings(t *testing.T) {
 	for _, test := range []struct {
 		values string
@@ -302,7 +338,14 @@ func TestEvents(t *testing.T) {
 	if uri := at(find(objects, "Secret", "aviary-events"), "stringData", "uri"); uri != "valkey://default:aviary-valkey@aviary-valkey.aviary-system.svc:6379" {
 		t.Errorf("event log = %v", uri)
 	}
-	if !slices.Contains(args(container(find(objects, "Deployment", "aviary-valkey"), "valkey")), "aviary-valkey") {
+	deployment := find(objects, "Deployment", "aviary-valkey")
+	if at(deployment, "spec", "replicas") != 1 || at(deployment, "spec", "strategy", "type") != "Recreate" {
+		t.Error("a rollout could expose independent event logs to the Supervisors")
+	}
+	if at(container(deployment, "valkey"), "resources", "requests", "memory") != "256Mi" {
+		t.Error("expected a memory request for the event log")
+	}
+	if !slices.Contains(args(container(deployment, "valkey")), "aviary-valkey") {
 		t.Error("the chart's Valkey takes no password")
 	}
 	from := at(find(objects, "NetworkPolicy", "aviary-valkey"), "spec", "ingress", 0, "from")
@@ -312,6 +355,11 @@ func TestEvents(t *testing.T) {
 	objects = chart(t, "external")
 	if find(objects, "Deployment", "aviary-valkey") != nil || find(objects, "Secret", "aviary-events") != nil {
 		t.Error("the chart makes an event log although the values name one")
+	}
+	objects = chart(t, "set")
+	if find(objects, "Deployment", "aviary-valkey") != nil ||
+		at(find(objects, "Secret", "aviary-events"), "stringData", "uri") != "valkeys://shared.example.com:6379" {
+		t.Error("the replicated installation did not use the external event log URL")
 	}
 }
 

@@ -28,6 +28,9 @@ type Event struct {
 // as a turn's, under the session's ID. All Supervisors of an installation
 // share one log.
 type Log interface {
+	// CheckWrites checks whether the log accepts leases and stream writes
+	// without taking a lease or creating a stream.
+	CheckWrites(context.Context) error
 	// Publish writes a turn output under its follower's lease. Only a new
 	// entry extends the lifetime of the stream.
 	Publish(ctx context.Context, turnID, follower uuid.UUID, output Output, ttl time.Duration) error

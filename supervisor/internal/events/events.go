@@ -65,6 +65,10 @@ func (s *Streams) Close() {
 	s.log.Close()
 }
 
+func (s *Streams) CheckWrites(ctx context.Context) error {
+	return s.log.CheckWrites(ctx)
+}
+
 // PersonOf returns the person with the name, or nil for no one.
 func PersonOf(person store.Person, name string) *turnrecord.Person {
 	if person.IsZero() {

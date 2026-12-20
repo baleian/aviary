@@ -157,10 +157,10 @@ mode.
 
 ## Your own event log and object storage
 
-`events.external` names a Valkey or Redis of yours, by a URL such as
-`valkeys://user:password@valkey.example.com:6379` (`valkeys` and `rediss`
-use TLS). The event log needs no persistence: see
-[Storage](./storage.md#the-event-log).
+Give all Supervisors the same writable Valkey or Redis endpoint. Put its
+URL under the key `uri` in the Secret named by `events.external.secret`.
+Use `valkeys` or `rediss` for TLS.
+See [Storage](./storage.md#the-event-log) for sizing.
 
 `objectStorage.location` names an S3 bucket, such as `s3://bucket/aviary/`,
 for the snapshots. Substrate reaches it with the access key of

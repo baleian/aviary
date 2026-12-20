@@ -68,6 +68,7 @@ func (d *Driver) dispatchAwake(ctx context.Context, current uuid.UUID) []store.Q
 		slog.ErrorContext(ctx, "read queued turns", "error", err)
 		return nil
 	}
+	d.lastDispatch.Store(time.Now().UnixNano())
 	d.forgetSandboxTold(next)
 	waiting := next[:0]
 	for _, turn := range next {

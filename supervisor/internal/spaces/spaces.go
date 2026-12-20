@@ -99,6 +99,10 @@ func New(st *store.Store, atespaces Atespaces, agents Agents, client dynamic.Int
 	return r
 }
 
+// HasSynced reports whether the initial list of Space declarations
+// is available for role and secret store lookups.
+func (r *Reconciler) HasSynced() bool { return r.informer.HasSynced() }
+
 // Watch calls changed with the name of each Space as it is declared,
 // changes or goes.
 func (r *Reconciler) Watch(changed func(name string)) {

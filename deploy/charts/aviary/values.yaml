@@ -250,7 +250,8 @@ events:
   # policy admits only the Supervisors.
   valkey:
     image: valkey/valkey:9.1.3@sha256:3add1a336a920ea54770a001ab6feb3da5fceea96a40373a3a2cd469b815f0b7
-    resources: {}
+    resources:
+      requests: {memory: 256Mi}
 
 # The snapshots of sleeping sandboxes. The node where a snapshot is taken
 # keeps it and uploads it to the object storage, through its S3 API. A sandbox

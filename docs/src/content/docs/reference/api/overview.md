@@ -11,7 +11,11 @@ The Supervisors serve the API on port 8080, which the chart's Service
 - **`/a2a/agents/{agent}`** serves each agent over the A2A protocol: see
   [A2A](./a2a.md).
 
-`GET /healthz` answers `204 No Content` while the Supervisor serves.
+`GET /healthz` answers `204 No Content` while the HTTP server is alive.
+Use `GET /readyz` to route traffic. It answers `204` after initial
+synchronization while turn processing and event log checks make progress.
+It answers `503 Service Unavailable` during startup, a sustained stall
+or shutdown.
 
 ## Conventions
 

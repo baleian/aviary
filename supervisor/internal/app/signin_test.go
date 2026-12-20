@@ -130,6 +130,10 @@ func TestCallersSignIn(t *testing.T) {
 	if status, _ := s.requestAs("", "GET", "/healthz", "", nil); status != http.StatusNoContent {
 		t.Errorf("GET /healthz without a token: status %d, want 204", status)
 	}
+	eventually(t, "GET /readyz without a token", func() bool {
+		status, _ := s.requestAs("", "GET", "/readyz", "", nil)
+		return status == http.StatusNoContent
+	})
 	var told v1.Auth
 	if status, _ := s.requestAs("", "GET", "/v1/auth", "", &told); status != http.StatusOK || !slices.Equal(told.Issuers, []string{issuer.URL}) ||
 		told.CLI == nil || told.CLI.ClientID != "aviary-cli" || told.CLI.Issuer != issuer.URL || len(told.CLI.Scopes) != 2 {

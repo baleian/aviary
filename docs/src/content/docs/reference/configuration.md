@@ -99,7 +99,8 @@ See [Your own database](../operate/installation.md#your-own-database).
 | `events.retentionSeconds` | `3600` | Seconds after the last new entry before a turn or session stream expires. Minimum `1`. Reads do not extend the period. |
 | `events.external.secret` | `""` | A Secret in the release namespace with the URL of a Valkey or Redis under the key `uri`. |
 | `events.external.uri` | `""` | The URL, such as `valkeys://user:password@host:6379`, of which the chart makes its Secret when `secret` is empty. |
-| `events.valkey.image`, `resources` | `valkey/valkey:9.1.3` by digest | The chart's Valkey, when `events.external` names none. |
+| `events.valkey.image` | `valkey/valkey:9.1.3` by digest | The chart's Valkey, when `events.external` names none. |
+| `events.valkey.resources` | 256Mi memory requested, no limit | Size the pod for the [event log](../operate/storage.md#the-event-log). |
 
 ## Object storage
 

@@ -22,6 +22,7 @@ import (
 	"github.com/a2aproject/a2a-go/v2/a2a"
 	"github.com/coder/websocket"
 	corev1 "k8s.io/api/core/v1"
+	policyv1 "k8s.io/api/policy/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -114,6 +115,10 @@ func installation(t *testing.T) {
 // Run alone so the followed turn identifies exactly one pod.
 func handoff(t *testing.T) {
 	const supervisors = "app.kubernetes.io/name=aviary,app.kubernetes.io/component=supervisor"
+	eventually(t, soon, "expected a budget for one Supervisor eviction", func() bool {
+		budget, err := cluster.PolicyV1().PodDisruptionBudgets(system).Get(ctx, "aviary-supervisor", metav1.GetOptions{})
+		return err == nil && budget.Status.CurrentHealthy == 2 && budget.Status.DisruptionsAllowed == 1
+	})
 	c := talk(t, agentOf(t, harnesses[0]))
 	// A harness can make an additional model request to name a new session.
 	c.run("say ready")
@@ -140,8 +145,9 @@ func handoff(t *testing.T) {
 	}
 	start := time.Now()
 	t.Logf("replacing %s while it follows %s", owner.Name, task.ID)
-	if err := cluster.CoreV1().Pods(system).Delete(ctx, owner.Name, metav1.DeleteOptions{
-		Preconditions: &metav1.Preconditions{UID: &owner.UID},
+	if err := cluster.CoreV1().Pods(system).EvictV1(ctx, &policyv1.Eviction{
+		ObjectMeta:    metav1.ObjectMeta{Name: owner.Name, Namespace: system},
+		DeleteOptions: &metav1.DeleteOptions{Preconditions: &metav1.Preconditions{UID: &owner.UID}},
 	}); err != nil {
 		t.Fatal(err)
 	}

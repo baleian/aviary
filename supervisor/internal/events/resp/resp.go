@@ -86,6 +86,25 @@ func (l *log) Close() {
 	l.client.Close()
 }
 
+// PING can succeed on a read-only or full server. Exercise the same
+// commands as a lease and an append. XX and NOMKSTREAM keep the keys
+// absent, including when a later command is denied.
+var checkWrites = valkey.NewLuaScript(`
+if redis.call('GET', KEYS[2]) or redis.call('TYPE', KEYS[1]).ok ~= 'none' then
+    return redis.error_reply('probe keys in use')
+end
+redis.call('SET', KEYS[2], 'check', 'XX', 'PX', 1)
+redis.call('PEXPIRE', KEYS[2], 1)
+redis.call('XADD', KEYS[1], 'NOMKSTREAM', '*', 'type', 'check')
+redis.call('PEXPIRE', KEYS[1], 1)
+return 1
+`)
+
+func (l *log) CheckWrites(ctx context.Context) error {
+	id := uuid.New()
+	return checkWrites.Exec(ctx, l.client, []string{key(id), followerKey(id)}, nil).Error()
+}
+
 func (l *log) Read(ctx context.Context, turnID uuid.UUID, after string, wait time.Duration) ([]events.Event, error) {
 	if after == events.Start {
 		after = start

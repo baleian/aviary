@@ -250,13 +250,31 @@ func serveStateOn(ctx context.Context, stop context.CancelCauseFunc, on net.List
 	return errors.Join(err, server.shutdown(stopping))
 }
 
+// The chart's startup probe bounds the wait for the first connection.
+// Configuration, authentication and schema errors still fail immediately.
+func openAtStartup[T any](ctx context.Context, name string, open func() (T, error)) (T, error) {
+	for {
+		client, err := open()
+		var network *net.OpError
+		if !errors.As(err, &network) {
+			return client, err
+		}
+		slog.WarnContext(ctx, "waiting for "+name, "error", network)
+		select {
+		case <-ctx.Done():
+			return client, ctx.Err()
+		case <-time.After(5 * time.Second):
+		}
+	}
+}
+
 func serve(ctx context.Context, stop context.CancelCauseFunc, database string) error {
-	st, err := store.Open(ctx, database)
+	st, err := openAtStartup(ctx, "the database", func() (*store.Store, error) { return store.Open(ctx, database) })
 	if err != nil {
 		return err
 	}
 	defer st.Close()
-	ev, err := eventStreams()
+	ev, err := openAtStartup(ctx, "the event log", eventStreams)
 	if err != nil {
 		return err
 	}

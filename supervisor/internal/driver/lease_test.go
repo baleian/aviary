@@ -17,6 +17,37 @@ import (
 	"aviary/supervisor/internal/store"
 )
 
+func TestReadinessNeedsEachLoop(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		d := New(Config{}, nil, nil, nil, nil)
+		if d.Ready() {
+			t.Fatal("ready before startup")
+		}
+		for _, test := range []struct {
+			loop *atomic.Int64
+			age  time.Duration
+		}{
+			{&d.lastDispatch, 3 * recheck},
+			{&d.lastSweep, d.lease()},
+			{&d.lastRenewal, d.lease()},
+		} {
+			last := time.Now().UnixNano()
+			time.Sleep(test.age - time.Nanosecond)
+			d.lastDispatch.Store(time.Now().UnixNano())
+			d.lastSweep.Store(time.Now().UnixNano())
+			d.lastRenewal.Store(time.Now().UnixNano())
+			test.loop.Store(last)
+			if !d.Ready() {
+				t.Fatalf("not ready just before the %s deadline", test.age)
+			}
+			time.Sleep(time.Nanosecond)
+			if d.Ready() {
+				t.Fatalf("ready after a loop stalled for %s", test.age)
+			}
+		}
+	})
+}
+
 type onClaim struct {
 	events.Log
 	claim func(context.Context, uuid.UUID, uuid.UUID, time.Duration) (bool, error)

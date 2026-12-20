@@ -12,6 +12,7 @@ import (
 	"maps"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -140,6 +141,10 @@ type Driver struct {
 	events    *events.Streams
 	metrics   *metrics.Metrics
 	wake      chan struct{}
+
+	lastDispatch atomic.Int64
+	lastSweep    atomic.Int64
+	lastRenewal  atomic.Int64
 
 	mu        sync.Mutex
 	following map[uuid.UUID]*follower
@@ -332,6 +337,15 @@ func (d *Driver) deleteSandbox(ctx context.Context, sessionID uuid.UUID, name, u
 	return d.store.ClearSandbox(ctx, sessionID, name, uid)
 }
 
+// Ready reports recent progress even on an idle installation. Probes do
+// not compete with turns for database connections or event log requests.
+func (d *Driver) Ready() bool {
+	now := time.Now()
+	cutoff := now.Add(-d.lease()).UnixNano()
+	return d.lastDispatch.Load() > now.Add(-3*recheck).UnixNano() &&
+		d.lastSweep.Load() > cutoff && d.lastRenewal.Load() > cutoff
+}
+
 // Run dispatches queued turns and follows them until ctx is done, including
 // turns queued while no Supervisor ran. It also takes over turns whose
 // Supervisor is gone.
@@ -353,7 +367,11 @@ func (d *Driver) Run(ctx context.Context) {
 	// delay renewal of the turns this Supervisor already follows.
 	loops.Go(func() { every(ctx, lookEvery*d.config.Sweep, d.maintain) })
 	loops.Go(func() { every(ctx, lookEvery*d.config.Sweep, d.retrySessionCleanup) })
-	loops.Go(func() { every(ctx, d.config.Sweep, d.sweep) })
+	loops.Go(func() {
+		d.sweep(ctx)
+		every(ctx, d.config.Sweep, d.sweep)
+	})
+	d.lastRenewal.Store(time.Now().UnixNano())
 	every(ctx, d.config.Sweep, d.renew)
 	loops.Wait()
 	// Only dispatch and sweep start followers or background resumes.
@@ -423,6 +441,17 @@ func (d *Driver) sweep(ctx context.Context) {
 			d.tell(turn.ID, func(f *follower) chan struct{} { return f.answers })
 		}
 	}
+	// Even a successful renewal says nothing about granting a new
+	// lease or appending output when the log is full.
+	check, cancel := context.WithTimeout(ctx, min(time.Second, d.config.Sweep/2))
+	defer cancel()
+	if err := d.events.CheckWrites(check); err != nil {
+		if ctx.Err() == nil {
+			slog.WarnContext(ctx, "check event log writes", "error", err)
+		}
+		return
+	}
+	d.lastSweep.Store(time.Now().UnixNano())
 }
 
 // end reports whether this follower ended the turn.

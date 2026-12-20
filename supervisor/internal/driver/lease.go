@@ -172,6 +172,7 @@ func (d *Driver) forgetFollower(f *follower) {
 const renewalWorkers = 16
 
 func (d *Driver) renew(ctx context.Context) {
+	defer func() { d.lastRenewal.Store(time.Now().UnixNano()) }()
 	d.mu.Lock()
 	mine := make(chan *follower, len(d.following))
 	for _, f := range d.following {

@@ -21,15 +21,17 @@ stored. Restrict who can read the database and its backups.
 
 ## The event log
 
-The chart runs Valkey in memory. You can use
-[an external Valkey or Redis](./installation.md#your-own-event-log-and-object-storage).
+All Supervisors share one event log. The chart runs a single Valkey in
+memory. Replacing it interrupts the log and clears its contents. For
+failover, use [an external Valkey or Redis](./installation.md#your-own-event-log-and-object-storage).
 Restrict access to the log. It carries live output and holds
 [encrypted user tokens](./sign-in.md#users-tokens) where enabled.
 
-Allow room for long turns. Each new entry extends the
+Size memory for active turns and recently ended turns. Each new entry extends the
 [retention period](../reference/configuration.md#event-log) of the whole
 stream. [Batching text](../reference/configuration.md#harnesses-and-sandboxes)
-reduces the number of entries.
+reduces the number of entries. Keep spare capacity and disable key eviction.
+Eviction can drop turn leases, and a full log can reject writes.
 
 If the log loses data, clients may need to
 [reconnect](../reference/api/a2a.md#streams). Saved turns and accepted
