@@ -1071,15 +1071,96 @@ select count(*) as total,
        count(*) filter (where sender_issuer = @issuer::text and sender_subject = @subject::text) as by_sender
 from turns where state = 'queued';
 
+-- name: LockWorkerPlaces :exec
+select pg_advisory_xact_lock(hashtextextended('aviary:worker:' || current_schema() || ':' ||
+    @issuer::text || ':' || @subject::text, 0));
+
+-- name: HasWorkerRoom :one
+-- Count each sandbox once. Dispatched work owns its place across follower
+-- changes. An answer alone cannot take a sleeping sandbox's place back.
+with occupied as (
+    select p.session_id from worker_places p
+    where p.issuer = @issuer::text and p.subject = @subject::text and p.expires_at > now()
+      and (p.workspace_uid is null or exists (
+          select 1 from sessions w where w.id = p.session_id and w.sandbox_uid = p.workspace_uid
+          and w.sandbox_state <> 'lost' and w.ended_at is null))
+    union
+    select t.session_id from turns t join sessions s on s.id = t.session_id
+    where t.sender_issuer = @issuer::text and t.sender_subject = @subject::text
+      and t.ended_at is null and t.state <> 'queued'
+      and (t.state = 'dispatching' or s.sandbox_state is distinct from 'asleep' or t.failure_reason is not null)
+)
+select (count(*) < @places::int or count(*) filter (where session_id = @session_id::uuid) > 0)::boolean
+from occupied;
+
+-- name: ReserveWorkerPlace :execrows
+-- Check the head again after locking the session. The remote operation
+-- happens only after commit. A late release cannot remove a replacement.
+insert into worker_places (token, issuer, subject, session_id, turn_id, expires_at)
+select @token, @issuer, @subject, @session_id, sqlc.narg(turn_id)::uuid,
+       clock_timestamp() + make_interval(secs => @seconds::float8)
+where sqlc.narg(turn_id)::uuid is null or exists (
+    select 1 from turns t join sessions s on s.id = t.session_id
+    where t.id = sqlc.narg(turn_id)::uuid and t.session_id = @session_id
+      and t.sender_issuer = @issuer and t.sender_subject = @subject
+      and t.state = 'queued' and s.ended_at is null
+      and coalesce(s.sandbox_uid, '') = @uid::text
+      and coalesce(s.sandbox_state, '') = @sandbox_state::text
+      and (s.sandbox_sleep_lease_until is null or s.sandbox_sleep_lease_until <= clock_timestamp())
+      and not exists (select 1 from turns ahead
+                      where ahead.session_id = t.session_id and ahead.ended_at is null and ahead.seq < t.seq)
+)
+on conflict (turn_id) do update set token = excluded.token, expires_at = excluded.expires_at
+where worker_places.expires_at <= clock_timestamp();
+
+-- name: ReserveWorkspace :execrows
+-- One handle, one lease. The caller has locked the session against sleep.
+insert into worker_places (token, issuer, subject, session_id, workspace_uid, expires_at)
+select @token, @issuer, @subject, s.id, s.sandbox_uid,
+       clock_timestamp() + make_interval(secs => @seconds::float8)
+from sessions s
+where s.id = @session_id and s.sandbox_uid = @uid::text and s.ended_at is null and s.sandbox_state <> 'lost'
+  and (s.sandbox_sleep_lease_until is null or s.sandbox_sleep_lease_until <= clock_timestamp());
+
+-- name: RenewWorkerPlace :execrows
+-- Take the session lock before renewing a workspace so sleep cannot read
+-- an expired lease while its renewal is committing.
+with live as materialized (
+    select p.token from worker_places p join sessions s on s.id = p.session_id and s.sandbox_uid = p.workspace_uid
+    where p.token = @token and s.ended_at is null and s.sandbox_state <> 'lost'
+      and (s.sandbox_sleep_lease_until is null or s.sandbox_sleep_lease_until <= clock_timestamp())
+    for update of s
+)
+update worker_places set expires_at = clock_timestamp() + make_interval(secs => @seconds::float8)
+where worker_places.token = @token and (workspace_uid is null or exists (select 1 from live))
+  and expires_at > clock_timestamp();
+
+-- name: ReleaseWorkerPlace :exec
+-- No token means collect expired leases. Keep only the last end of use
+-- for the idle clock. Neither a stale handle nor a late cleanup can
+-- extend the protection of a different sandbox.
+with released as (
+    delete from worker_places
+    where token = sqlc.narg(token)::uuid or (sqlc.narg(token)::uuid is null and expires_at <= now())
+    returning session_id, workspace_uid, expires_at
+), ends as (
+    select session_id, workspace_uid, least(max(expires_at), clock_timestamp()) as used_until
+    from released where workspace_uid is not null group by session_id, workspace_uid
+)
+update sessions set sandbox_used_until = greatest(sessions.sandbox_used_until, ends.used_until)
+from ends where sessions.id = ends.session_id and sessions.sandbox_uid = ends.workspace_uid;
+
 -- name: NextTurns :many
--- Limit each group separately so a full queue waiting for room cannot
--- hide turns whose sandboxes already have a worker.
+-- Take one head per sender before second heads, separately in each group.
+-- A successful dispatch moves even an old backlog behind waiting peers
+-- on the next read, including a read by another Supervisor.
 with eligible as (
     select turns.id as turn_id, turns.session_id, agents.harness, coalesce(sessions.sandbox, '') as sandbox,
            coalesce(sessions.sandbox_uid, '') as sandbox_uid, coalesce(sessions.sandbox_state, '') as sandbox_state,
            coalesce(spaces.atespace, '')::text as atespace, next.since::timestamptz as queued_since,
-           row_number() over (partition by coalesce(sessions.sandbox_state = 'awake', false)
-                              order by next.since, turns.id) as position
+           turns.sender_issuer, turns.sender_subject, coalesce(sessions.sandbox_state = 'awake', false) as awake,
+           row_number() over (partition by coalesce(sessions.sandbox_state = 'awake', false), turns.sender_issuer, turns.sender_subject
+                              order by next.since, turns.id) as round
     from turns
     cross join lateral (select greatest(turns.created_at, max(earlier.ended_at)) as since from turns earlier
                         where earlier.session_id = turns.session_id and earlier.seq < turns.seq) as next
@@ -1088,12 +1169,24 @@ with eligible as (
     join spaces on spaces.id = agents.space_id
     where turns.state = 'queued'
       and (sessions.sandbox_sleep_lease_until is null or sessions.sandbox_sleep_lease_until <= now())
+      and not exists (select 1 from worker_places p where p.turn_id = turns.id and p.expires_at > now())
       and not exists (select 1 from turns ahead
                       where ahead.session_id = turns.session_id and ahead.ended_at is null and ahead.seq < turns.seq)
+), ranked as (
+    select eligible.*, row_number() over (partition by awake order by round,
+        greatest(queued_since, recent.dispatched_at), queued_since, turn_id) as position
+    from eligible
+    left join lateral (
+        select t.dispatched_at from turns t
+        where t.dispatched_awake is not null and t.sender_issuer = eligible.sender_issuer and t.sender_subject = eligible.sender_subject
+          and t.dispatched_awake = eligible.awake
+        order by t.dispatched_at desc limit 1
+    ) recent on true
 )
-select turn_id, session_id, harness, sandbox, sandbox_uid, sandbox_state, atespace, queued_since
-from eligible where position <= @max::int
-order by queued_since, turn_id;
+select turn_id, session_id, harness, sandbox, sandbox_uid, sandbox_state, atespace, queued_since,
+       coalesce(sender_issuer, '')::text as issuer, coalesce(sender_subject, '')::text as subject
+from ranked where position <= @max::int
+order by position, queued_since, turn_id;
 
 -- name: IdleSandboxes :many
 -- Lists the sessions whose sandboxes are recorded awake and idle, as
@@ -1101,39 +1194,42 @@ order by queued_since, turn_id;
 -- A session's oldest unfinished turn is the one that runs, if any does.
 select sessions.id, coalesce(sessions.sandbox, '') as sandbox, coalesce(sessions.sandbox_uid, '') as sandbox_uid,
        extract(epoch from now() - greatest(coalesce(oldest.waiting_since, last.ended_at, sessions.created_at),
-                                           sessions.sandbox_used_until))::float8 as idle
+                                           sessions.sandbox_used_until, workspace.until))::float8 as idle
 from sessions
-left join lateral (select turns.id, turns.waiting_since, turns.cancel_requested_at, turns.failure_reason,
+left join lateral (select max(p.expires_at) as until from worker_places p
+                   where p.session_id = sessions.id and p.workspace_uid = sessions.sandbox_uid) as workspace on true
+left join lateral (select turns.id, turns.state, turns.sender_issuer, turns.sender_subject, turns.waiting_since, turns.cancel_requested_at, turns.failure_reason,
                           turns.control_deadline, turns.replay_through from turns
                    where turns.session_id = sessions.id and turns.ended_at is null
                    order by turns.seq limit 1) as oldest on true
 left join lateral (select turns.ended_at from turns
                    where turns.session_id = sessions.id order by turns.seq desc limit 1) as last on true
 where sessions.sandbox is not null and sessions.sandbox_state = 'awake'
-  and (oldest.id is null or (oldest.waiting_since is not null and oldest.cancel_requested_at is null and oldest.failure_reason is null
+  and (@subject::text = '' or (oldest.sender_issuer = @issuer::text and oldest.sender_subject = @subject::text
+                             and oldest.waiting_since is not null))
+  and (oldest.id is null or (@pressure::boolean and oldest.state = 'queued' and oldest.sender_subject is not null
+       and not exists (select 1 from worker_places p where p.turn_id = oldest.id and p.expires_at > now()))
+       or (oldest.waiting_since is not null and oldest.cancel_requested_at is null and oldest.failure_reason is null
        and oldest.control_deadline is null and oldest.replay_through = 0
        and not exists (select 1 from turn_requests r where r.turn_id = oldest.id
                        and r.answered_at is not null and r.resolved_seq is null)))
   and sessions.ended_at is null
-  and (sessions.sandbox_used_until is null or sessions.sandbox_used_until <= now())
+  and (workspace.until is null or workspace.until <= now())
   and (sessions.sandbox_sleep_lease_until is null or sessions.sandbox_sleep_lease_until <= now())
 order by idle desc, sessions.id
 limit @max;
-
--- name: UseSandbox :execrows
-update sessions
-set sandbox_used_until = greatest(sandbox_used_until, clock_timestamp() + make_interval(secs => @seconds::float8))
-where id = @id and sandbox_uid = @uid::text and ended_at is null and sandbox_state <> 'lost'
-  and (sandbox_sleep_lease_until is null or sandbox_sleep_lease_until <= clock_timestamp());
 
 -- name: BeginSandboxSleep :one
 -- Compete with workspace use on the same row, without holding a database
 -- connection across the suspend RPC.
 update sessions set sandbox_sleep_lease_until = clock_timestamp() + make_interval(secs => @seconds::float8)
 where sessions.id = @id and sandbox_uid = @uid::text and sessions.ended_at is null and sandbox_state = 'awake'
-  and (sandbox_used_until is null or sandbox_used_until <= clock_timestamp())
+  and not exists (select 1 from worker_places p where p.session_id = sessions.id
+                  and p.workspace_uid = sessions.sandbox_uid and p.expires_at > clock_timestamp())
   and (sandbox_sleep_lease_until is null or sandbox_sleep_lease_until <= clock_timestamp())
-  and coalesce((select waiting_since is not null and cancel_requested_at is null
+  and coalesce((select (@pressure::boolean and state = 'queued' and sender_subject is not null
+                       and not exists (select 1 from worker_places p where p.turn_id = turns.id and p.expires_at > now()))
+                       or waiting_since is not null and cancel_requested_at is null
                        and failure_reason is null and control_deadline is null and replay_through = 0
                        and not exists (select 1 from turn_requests r where r.turn_id = turns.id
                                        and r.answered_at is not null and r.resolved_seq is null)
@@ -1151,8 +1247,13 @@ returning coalesce((select state = 'queued' from turns
 -- name: DispatchTurn :one
 -- Dispatches the turn if it is still queued: it may have been cancelled since
 -- it was read.
-update turns set state = 'dispatching', dispatched_at = now()
+with reserved as (
+    delete from worker_places where token = sqlc.narg(token)::uuid and turn_id = @id
+      and expires_at > clock_timestamp() returning turn_id
+)
+update turns set state = 'dispatching', dispatched_at = clock_timestamp(), dispatched_awake = @awake::boolean
 where id = @id and state = 'queued'
+  and ((sqlc.narg(token)::uuid is null and sender_subject is null) or exists (select 1 from reserved))
 returning dispatched_at::timestamptz as dispatched;
 
 -- name: DispatchedTurns :many
@@ -1236,7 +1337,8 @@ where turns.session_id = @session_id and turns.ended_at is null and turns.state 
 -- queue and has not ended, if there is one, with its sender. The unique index
 -- of such turns serves the join.
 select coalesce(sessions.sandbox, '')::text as sandbox, sessions.agent_id, spaces.name as space,
-       coalesce(sessions.sandbox_used_until > now(), false)::bool as held,
+       exists (select 1 from worker_places p where p.session_id = sessions.id
+               and p.workspace_uid = sessions.sandbox_uid and p.expires_at > now()) as held,
        turns.id as turn_id,
        coalesce(turns.sender_issuer, '')::text as sender_issuer, coalesce(turns.sender_subject, '')::text as sender_subject
 from sessions

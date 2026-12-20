@@ -73,6 +73,29 @@ func Open(t testing.TB, database string) *store.Store {
 	return st
 }
 
+// Dispatch dispatches the next turn in a test with room for its sender.
+func Dispatch(t testing.TB, st *store.Store) store.QueuedTurn {
+	t.Helper()
+	ctx := t.Context()
+	next, err := st.NextTurns(ctx, 1)
+	if err != nil || len(next) == 0 {
+		t.Fatalf("NextTurns = %+v: %v", next, err)
+	}
+	turn := next[0]
+	var token *uuid.UUID
+	if !turn.Sender.IsZero() {
+		place, err := st.ReserveWorkerPlace(ctx, turn.Sender, turn.SessionID, &turn, 1, time.Minute)
+		if err != nil {
+			t.Fatal(err)
+		}
+		token = &place
+	}
+	if at, err := st.DispatchReserved(ctx, turn.TurnID, turn.SandboxState == store.SandboxAwake, token); err != nil || at.IsZero() {
+		t.Fatalf("DispatchTurn = %v, %v", at, err)
+	}
+	return turn
+}
+
 // Exec runs a statement on the database, to arrange what a Store cannot,
 // such as the passing of time or the schema of another release.
 func Exec(t testing.TB, database, statement string, arguments ...any) {

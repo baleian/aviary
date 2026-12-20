@@ -1,0 +1,244 @@
+package driver
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+
+	"aviary/supervisor/internal/metrics"
+	"aviary/supervisor/internal/sandbox"
+	"aviary/supervisor/internal/store"
+	"aviary/supervisor/internal/store/storetest"
+)
+
+func TestWorkerRoomAcrossSupervisors(t *testing.T) {
+	i := install(t)
+	i.service.Room(4)
+	agent := i.session(store.Agent{}).AgentID
+	first, _ := i.supervisor()
+	second := New(i.config, i.service, storetest.Open(t, i.database), i.events, metrics.New(nil))
+	i.start(second)
+	send := func(d *Driver, subject string) store.Turn {
+		t.Helper()
+		turn, err := d.Accept(ctx, agent, uuid.Nil, sent("hello"), nil, store.Person{Issuer: "issuer", Subject: subject}, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return turn
+	}
+	for range 3 {
+		turn := send(first, "alice")
+		i.service.TurnWith(t, turn.ID.String()).Tell("started", started)
+	}
+	extra := send(first, "alice")
+	for range 3 {
+		send(second, "alice")
+	}
+	other := send(second, "bob")
+	for until := time.Now().Add(3 * time.Second); i.turn(other.ID).State == store.TurnQueued; {
+		if i.turn(extra.ID).State != store.TurnQueued {
+			t.Fatal("Alice took all four workers while Bob waited")
+		}
+		if time.Now().After(until) {
+			t.Fatal("Bob stayed queued behind Alice")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	r := i.service.TurnWith(t, other.ID.String())
+	r.Tell("started", started)
+	r.Tell("finished", finished)
+	if i.ended(other.ID).State != store.TurnCompleted || i.turn(extra.ID).State != store.TurnQueued {
+		t.Fatal("expected Bob to finish while Alice's fourth turn waits")
+	}
+}
+
+func TestWorkspaceAndForkShareWorkerPlaces(t *testing.T) {
+	i, d, session := runningSandbox(t)
+	i.service.Room(2)
+	other := New(i.config, i.service, storetest.Open(t, i.database), i.events, metrics.New(nil))
+	who := store.Person{Issuer: "test", Subject: "alice"}
+	first, err := d.Workspace(ctx, session.ID, who)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := other.Workspace(ctx, session.ID, who)
+	if err != nil {
+		first.Close()
+		t.Fatal(err)
+	}
+	first.Close()
+	fork := store.Fork{ID: uuid.New(), Owner: who}
+	err = other.rest(ctx, session.ID, fork)
+	second.Close()
+	if !errors.Is(err, sandbox.ErrNoWorker) {
+		t.Fatalf("fork took the last place: %v", err)
+	}
+	_, release, err := d.usePlace(ctx, who, fork.ID, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	if ws, err := other.Workspace(ctx, session.ID, who); !errors.Is(err, sandbox.ErrNoWorker) {
+		if ws != nil {
+			ws.Close()
+		}
+		t.Fatalf("workspace took the last place: %v", err)
+	}
+}
+
+func TestSleepingTurnReacquiresWorkerOnHandoff(t *testing.T) {
+	i := install(t)
+	i.service.Room(2)
+	i.service.KeepProcesses()
+	d, stop := i.supervisor()
+	agent := i.session(store.Agent{}).AgentID
+	alice := store.Person{Issuer: "test", Subject: "alice"}
+	add := func(who store.Person) store.Turn {
+		t.Helper()
+		z, err := d.Accept(ctx, agent, uuid.Nil, sent("new"), nil, who, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return z
+	}
+	first := add(alice)
+	g := i.service.TurnWith(t, first.ID.String())
+	g.Tell("started", started)
+	g.Tell("approval.requested", asks)
+	i.eventually("waiting", func() bool { return i.turn(first.ID).WaitingSince != nil })
+	execution := i.turn(first.ID).ExecutionID
+	second := add(alice)
+	active := i.service.TurnWith(t, second.ID.String())
+	active.Tell("started", started)
+	if i.sessionOf(first.SessionID).SandboxState != store.SandboxAsleep {
+		t.Fatal("awake wait did not give up its place")
+	}
+	stop()
+	d = New(i.config, i.service, storetest.Open(t, i.database), i.events, metrics.New(nil))
+	i.start(d)
+	i.answer(first.ID, "1", nil)
+	probe := add(store.Person{Issuer: "test", Subject: "bob"})
+	other := i.service.TurnWith(t, probe.ID.String())
+	other.Tell("started", started)
+	if state := i.service.State(g.Sandbox); state != sandbox.Asleep {
+		t.Fatalf("restored over the limit: %s", state)
+	}
+	active.Tell("finished", finished)
+	i.ended(second.ID)
+	if id, option := g.Answered(t); id != "1" || option != "once" {
+		t.Fatal(id, option)
+	}
+	g.Tell("approval.resolved", map[string]string{"id": "1", "outcome": "selected", "option_id": "once"})
+	g.Tell("finished", finished)
+	other.Tell("finished", finished)
+	for _, id := range []uuid.UUID{first.ID, probe.ID} {
+		if ended := i.ended(id); ended.State != store.TurnCompleted {
+			t.Fatal(ended.State)
+		}
+	}
+	// A takeover may resend a command before its confirmation arrives.
+	// Check the executions and committed resolution across both Supervisors.
+	saved, err := i.store.ReadTurnCheckpoint(ctx, first.ID)
+	if err != nil || execution == uuid.Nil || saved.Turn.ExecutionID != execution || len(i.service.Given()) != 3 ||
+		len(saved.Requests) != 1 || !saved.Requests[0].Resolved || saved.Requests[0].AnswerMessageID == "" {
+		t.Fatalf("handoff from %s: execution %s, given %v, requests %+v, error %v", execution, saved.Turn.ExecutionID, i.service.Given(), saved.Requests, err)
+	}
+	// Resolving a request moves the choice into the public approval item.
+	var approval struct {
+		Option string                     `json:"option_id"`
+		Answer struct{ MessageID string } `json:"answer"`
+	}
+	if len(saved.Items) != 1 || json.Unmarshal(saved.Items[0].Item, &approval) != nil ||
+		approval.Option != "once" || approval.Answer.MessageID != saved.Requests[0].AnswerMessageID {
+		t.Fatalf("saved approval: %+v", saved.Items)
+	}
+}
+
+func TestPlacementDoesNotHoldLocksAcrossCreate(t *testing.T) {
+	i, first, awake := runningSandbox(t)
+	i.service.Room(2)
+	blocked := blockedCreation{i.service, make(chan uuid.UUID, 1), make(chan struct{})}
+	first.sandboxes = blocked
+	alice := store.Person{Issuer: "test", Subject: "alice"}
+	bob := store.Person{Issuer: "test", Subject: "bob"}
+	cold, err := first.Accept(ctx, awake.AgentID, uuid.Nil, sent("cold"), nil, alice, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	i.start(first)
+	select {
+	case <-blocked.called:
+	case <-time.After(3 * time.Second):
+		t.Fatal("create did not start")
+	}
+	defer close(blocked.resume)
+	other := New(i.config, i.service, storetest.Open(t, i.database), i.events, metrics.New(nil))
+	timed, cancel := context.WithTimeout(ctx, placing/2)
+	defer cancel()
+	if _, err := other.store.ReserveWorkerPlace(timed, alice, uuid.New(), nil, 1, time.Minute); !errors.Is(err, store.ErrWorkerLimit) {
+		t.Fatal("reservation during create", err)
+	}
+	if _, err := other.Accept(timed, awake.AgentID, cold.SessionID, sent("next"), nil, alice, ""); err != nil {
+		t.Fatal(err)
+	}
+	ready, err := first.Accept(timed, awake.AgentID, awake.ID, sent("warm"), nil, bob, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := i.service.TurnWith(t, ready.ID.String())
+	r.Tell("started", started)
+	r.Tell("finished", finished)
+	if i.ended(ready.ID).State != store.TurnCompleted || i.turn(cold.ID).State != store.TurnQueued {
+		t.Fatal("warm turn had to wait for placement")
+	}
+}
+
+func TestClosedWorkspacesLeaveRoomAcrossSupervisors(t *testing.T) {
+	i := install(t, func(c *Config) { c.Sweep = Sweep })
+	i.service.Room(4)
+	a := i.driverWithLog(i.log)
+	b := New(i.config, i.service, storetest.Open(t, i.database), i.events, metrics.New(nil))
+	alice := store.Person{Issuer: "test", Subject: "alice"}
+	bob := store.Person{Issuer: "test", Subject: "bob"}
+	var sessions [4]uuid.UUID
+	for j := range sessions {
+		id := i.idle().ID
+		if _, _, err := a.create(ctx, id, "", "opencode", sandbox.Egress{}); err != nil {
+			t.Fatal(err)
+		}
+		sessions[j] = id
+	}
+	agent := i.session(store.Agent{}).AgentID
+	for pass := range 3 {
+		for _, id := range sessions {
+			ws, err := a.Workspace(ctx, id, alice)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ws.Close()
+		}
+		z, err := b.Accept(ctx, agent, uuid.Nil, sent("probe"), nil, bob, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		b.dispatch(t.Context())
+		if i.turn(z.ID).State == store.TurnQueued {
+			idle, err := b.store.IdleSandboxes(ctx, 4)
+			t.Errorf("pass %d: Bob queued after Alice closed all four workspaces, reclaimable %d, error %v", pass, len(idle), err)
+			if _, err := b.Cancel(ctx, z.ID, bob, ""); err != nil {
+				t.Fatal(err)
+			}
+			continue
+		}
+		given := i.service.TurnWith(t, z.ID.String())
+		given.Tell("started", started)
+		given.Tell("finished", finished)
+		if i.ended(z.ID).State != store.TurnCompleted {
+			t.Fatal("probe did not complete")
+		}
+	}
+}

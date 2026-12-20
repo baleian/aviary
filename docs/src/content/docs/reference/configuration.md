@@ -67,6 +67,15 @@ seconds or bytes is a whole number.
 | `workers.image` | Substrate's `ateworker-gvisor` of the release | The workers' image. |
 | `workers.resources` | `limits: {cpu: "8", memory: 16Gi}` | A worker's resources, in which its sandboxes fit by their limits. |
 
+When the pool can hold at least two sandboxes, each signed-in sender
+must leave room for one other sandbox. Aviary estimates how many fit on
+each active worker using the largest configured sandbox requirements.
+
+Turns waiting for approval count while their sandboxes are awake.
+Terminals, workspace access and forks share the limit. Several uses of
+the same sandbox by one sender count once. The worker limit still
+applies when the queue limit is off.
+
 ## Limits
 
 | Value | Default | |

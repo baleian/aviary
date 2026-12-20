@@ -122,6 +122,16 @@ func (d *Driver) attempt(ctx context.Context, r *run) (*attachment, error) {
 		if running && r.awaiting == awaitingUser && !r.cancelled() && r.turn.Clock.Replay.Through == 0 {
 			return nil, errParked
 		}
+		if running {
+			// A sleeping turn gave up its place. Answers and takeover must
+			// compete for it before restoring the process.
+			held, free, err := d.usePlace(ctx, turn.Sender, turn.SessionID, "")
+			if err != nil {
+				return nil, err
+			}
+			defer free()
+			ctx = held
+		}
 		if err := d.checkLease(ctx, r.follower); err != nil {
 			return nil, err
 		}

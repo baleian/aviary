@@ -618,6 +618,11 @@ func TestTurnCheckpointContinuation(t *testing.T) {
 	if err := store.MigrateTo(ctx, st.database, 24); err == nil {
 		t.Fatal("downgrade discarded saved continuations")
 	}
+	// Earlier down migrations committed before the protected one failed.
+	// Read the saved data with the current schema.
+	if err := store.Migrate(ctx, st.database); err != nil {
+		t.Fatal(err)
+	}
 
 	fork, err := st.ForkSession(ctx, session, store.Fork{ID: uuid.New(), Seq: 1, Sandbox: "copy", SandboxUID: uuid.NewString()})
 	if err != nil {

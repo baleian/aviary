@@ -52,6 +52,7 @@ const (
 // Sandboxes manages the sandbox of each session. It is implemented by
 // *sandbox.Client.
 type Sandboxes interface {
+	WorkerPlaces(ctx context.Context) (int, error)
 	Create(ctx context.Context, request sandbox.Request) (string, error)
 	SetEgress(ctx context.Context, name string, egress sandbox.Egress) error
 	Sandbox(ctx context.Context, name string) (sandbox.Sandbox, error)
@@ -413,6 +414,9 @@ func (d *Driver) expire(ctx context.Context) {
 const lookEvery = 6
 
 func (d *Driver) maintain(ctx context.Context) {
+	if err := d.store.DropExpiredPlaces(ctx); err != nil {
+		slog.ErrorContext(ctx, "drop expired worker places", "error", err)
+	}
 	d.look(ctx)
 	d.prune(ctx)
 }

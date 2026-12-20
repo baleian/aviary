@@ -158,6 +158,7 @@ type Turn struct {
 	RecordDigest       []byte
 	ReplayThrough      int64
 	ReplayFinished     bool
+	DispatchedAwake    *bool
 }
 
 type TurnRequest struct {

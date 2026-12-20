@@ -16,8 +16,12 @@ of the sandboxes.
 ## Turns
 
 Each session runs one turn at a time. A turn waits for earlier turns in
-its session and for a worker with room. When workers are full, Aviary can
-put idle sandboxes to sleep to make room.
+its session and for a worker with room. Aviary takes turns among senders
+and can put idle sandboxes to sleep to make room.
+
+Allow for the [per-sender worker limit](../reference/configuration.md#workers)
+when several clients share a sign-in. They can have turns waiting even
+when a worker has room.
 
 Set [limits](../reference/configuration.md#limits) on queue length,
 queue time, startup time and run time.

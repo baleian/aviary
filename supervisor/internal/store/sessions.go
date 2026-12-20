@@ -704,7 +704,18 @@ type IdleSandbox struct {
 // A pending answer, replay or stop still needs the sandbox.
 // A sandbox that UseSandbox records in use is not idle until its use ends.
 func (s *Store) IdleSandboxes(ctx context.Context, limit int) ([]IdleSandbox, error) {
-	rows, err := s.queries.IdleSandboxes(ctx, int32(limit))
+	return s.idleSandboxes(ctx, limit, false, Person{})
+}
+
+// ReclaimableSandboxes also includes awake sandboxes whose signed-in
+// sender is queued but has no placement reservation. With a sender, only
+// that sender's idle waits can free one of their places.
+func (s *Store) ReclaimableSandboxes(ctx context.Context, limit int, sender Person) ([]IdleSandbox, error) {
+	return s.idleSandboxes(ctx, limit, true, sender)
+}
+
+func (s *Store) idleSandboxes(ctx context.Context, limit int, pressure bool, sender Person) ([]IdleSandbox, error) {
+	rows, err := s.queries.IdleSandboxes(ctx, db.IdleSandboxesParams{Max: int32(limit), Pressure: pressure, Issuer: sender.Issuer, Subject: sender.Subject})
 	if err != nil {
 		return nil, err
 	}
@@ -755,13 +766,23 @@ func sessionFrom(row db.Session) Session {
 
 // UseSandbox reserves an actor for workspace use unless a suspension won.
 func (s *Store) UseSandbox(ctx context.Context, sessionID uuid.UUID, uid string, used time.Duration) (bool, error) {
-	n, err := s.queries.UseSandbox(ctx, db.UseSandboxParams{ID: sessionID, Uid: uid, Seconds: used.Seconds()})
-	return n == 1, err
+	token, err := s.ReserveWorkspace(ctx, Person{}, sessionID, uid, 0, used)
+	return token != uuid.Nil, err
 }
 
 // BeginSandboxSleep returns a reservation expiring at the returned time,
 // or zero if the actor is no longer idle.
 func (s *Store) BeginSandboxSleep(ctx context.Context, sessionID uuid.UUID, uid string, lease time.Duration) (time.Time, error) {
+	return s.beginSandboxSleep(ctx, sessionID, uid, lease, false)
+}
+
+// BeginReclaim checks the queue and placement reservation again under
+// the same session lock that placement takes.
+func (s *Store) BeginReclaim(ctx context.Context, sessionID uuid.UUID, uid string, lease time.Duration) (time.Time, error) {
+	return s.beginSandboxSleep(ctx, sessionID, uid, lease, true)
+}
+
+func (s *Store) beginSandboxSleep(ctx context.Context, sessionID uuid.UUID, uid string, lease time.Duration, pressure bool) (time.Time, error) {
 	// Read the queue in a new statement after locking the session. A
 	// concurrent CreateTurn may commit while we wait for that lock.
 	tx, err := s.pool.Begin(ctx)
@@ -775,7 +796,7 @@ func (s *Store) BeginSandboxSleep(ctx context.Context, sessionID uuid.UUID, uid 
 	} else if err != nil {
 		return time.Time{}, err
 	}
-	until, err := q.BeginSandboxSleep(ctx, db.BeginSandboxSleepParams{ID: sessionID, Uid: uid, Seconds: lease.Seconds()})
+	until, err := q.BeginSandboxSleep(ctx, db.BeginSandboxSleepParams{ID: sessionID, Uid: uid, Seconds: lease.Seconds(), Pressure: pressure})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return time.Time{}, nil
 	}

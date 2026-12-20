@@ -151,6 +151,11 @@ func (d *Driver) snapshotOf(ctx context.Context, session store.Session, fork uui
 // rest wakes the sandbox and puts it to sleep, durably. Idle sandboxes are put
 // to sleep to make room for it, and rest waits for room as rise does.
 func (d *Driver) rest(ctx context.Context, parent uuid.UUID, fork store.Fork) error {
+	ctx, free, err := d.usePlace(ctx, fork.Owner, fork.ID, "")
+	if err != nil {
+		return err
+	}
+	defer free()
 	id := fork.Sandbox
 	resume := func() error {
 		if _, err := d.lookupActor(ctx, id, fork.SandboxUID); err != nil {
@@ -159,7 +164,7 @@ func (d *Driver) rest(ctx context.Context, parent uuid.UUID, fork store.Fork) er
 		_, err := d.sandboxes.Resume(ctx, id)
 		return err
 	}
-	err := d.patiently(ctx, func() error {
+	err = d.patiently(ctx, func() error {
 		err := resume()
 		for errors.Is(err, sandbox.ErrNoWorker) && d.makeRoom(ctx) {
 			err = resume()

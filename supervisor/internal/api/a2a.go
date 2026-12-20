@@ -141,6 +141,8 @@ func refused(err error) error {
 		return coded(a2a.ErrServerError, "too many tasks are queued; retry later", "queue_full")
 	case errors.Is(err, store.ErrSenderQueueFull):
 		return coded(a2a.ErrServerError, "you have too many tasks queued; retry later", "sender_queue_full")
+	case errors.Is(err, store.ErrWorkerLimit):
+		return coded(a2a.ErrServerError, "the calling agent cannot wait for this task within the sender's worker limit", "sender_worker_full")
 	case errors.Is(err, store.ErrFileTaken):
 		return errNoFile
 	}
@@ -150,11 +152,12 @@ func refused(err error) error {
 // SendMessage returns the task immediately on request, otherwise on
 // input, quarantine or completion.
 func (h a2aHandler) SendMessage(ctx context.Context, request *a2a.SendMessageRequest) (a2a.SendMessageResult, error) {
-	turn, again, err := h.accept(ctx, request)
+	wait := request.Config == nil || !request.Config.ReturnImmediately
+	turn, again, err := h.accept(ctx, request, wait)
 	if err != nil {
 		return nil, err
 	}
-	if again == nil && (request.Config == nil || !request.Config.ReturnImmediately) {
+	if again == nil && wait {
 		if turn, err = h.until(ctx, turn, true); err != nil {
 			return nil, err
 		}
@@ -178,7 +181,7 @@ func retryStatus(task *a2a.Task, again *a2a.TaskStatus) {
 // the answer to an approval request.
 func (h a2aHandler) SendStreamingMessage(ctx context.Context, request *a2a.SendMessageRequest) iter.Seq2[a2a.Event, error] {
 	return func(yield func(a2a.Event, error) bool) {
-		turn, again, err := h.accept(ctx, request)
+		turn, again, err := h.accept(ctx, request, false)
 		if err != nil {
 			yield(nil, err)
 			return
@@ -192,7 +195,7 @@ func (h a2aHandler) SendStreamingMessage(ctx context.Context, request *a2a.SendM
 // if the answer is not taken, accept also returns the status that asks
 // again. Any other message is queued as the next turn of its context's
 // session, or as the first of a new session if it names no context.
-func (h a2aHandler) accept(ctx context.Context, request *a2a.SendMessageRequest) (store.Turn, *a2a.TaskStatus, error) {
+func (h a2aHandler) accept(ctx context.Context, request *a2a.SendMessageRequest, wait bool) (store.Turn, *a2a.TaskStatus, error) {
 	// The token of a person's latest message is kept, sealed: while it
 	// lasts, the egress gateway puts it into the requests of the turns that
 	// the person sends to the endpoints that take it, and the agents call
@@ -221,6 +224,7 @@ func (h a2aHandler) accept(ctx context.Context, request *a2a.SendMessageRequest)
 	}
 	session := uuid.Nil
 	var parent *store.Session
+	calling, fromSandbox := callingSession(ctx)
 	if message.ContextID != "" {
 		found, err := h.sessionIn(ctx, message.ContextID)
 		if err != nil {
@@ -233,7 +237,7 @@ func (h a2aHandler) accept(ctx context.Context, request *a2a.SendMessageRequest)
 			return store.Turn{}, nil, errNotOwnContext
 		}
 		session = found.ID
-	} else if calling, fromSandbox := callingSession(ctx); fromSandbox {
+	} else if fromSandbox {
 		if calling.Depth >= h.driver.MaxAgentDepth() {
 			return store.Turn{}, nil, coded(a2a.ErrUnsupportedOperation,
 				"the agent is as deep in a chain of agents as the installation allows", "chain_too_deep")
@@ -250,6 +254,13 @@ func (h a2aHandler) accept(ctx context.Context, request *a2a.SendMessageRequest)
 	encoded, err := sentOf(message)
 	if err != nil {
 		return store.Turn{}, nil, err
+	}
+	// A blocking agent holds its own worker until the call returns.
+	// Refuse before creating a task. An accepted blocking send must wait.
+	if wait && fromSandbox {
+		if err := h.driver.CheckDelegation(ctx, personOf(ctx), calling.ID, session); err != nil {
+			return store.Turn{}, nil, refused(err)
+		}
 	}
 	turn, err := h.driver.Accept(ctx, agentOf(ctx).ID, session, encoded, parent, personOf(ctx), h.nameOf(ctx), files...)
 	if err != nil {

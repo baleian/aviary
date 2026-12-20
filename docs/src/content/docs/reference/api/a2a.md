@@ -259,6 +259,7 @@ error alone does not say why, its `ErrorInfo` has a `code` in its
 | `agent_deleted` | `UnsupportedOperationError` | The agent is deleted. |
 | `queue_full` | Server error | The shared queue is full. |
 | `sender_queue_full` | Server error | The sender reached the [per-sender limit](../configuration.md#per-sender-limit). |
+| `sender_worker_full` | Server error | An agent cannot wait for another task within the sender's [worker limit](../configuration.md#workers). Aviary has not created a task. |
 | `task_response_busy` | Server error | Retry the read later. A message, answer or cancellation may already have taken effect. Use `GetTask` with the `taskId` in the error metadata before taking further action. |
 | `turn_ended` | `UnsupportedOperationError`, `TaskNotCancelableError` | The task has ended. |
 | `chain_too_deep` | `UnsupportedOperationError` | The agent that sends the message is in a session as deep in a chain of agents as `limits.maxAgentDepth` allows. |
@@ -266,6 +267,10 @@ error alone does not say why, its `ErrorInfo` has a `code` in its
 
 If you receive either queue error, Aviary has not created a task.
 You can retry the send later.
+
+For `sender_worker_full`, send with `configuration.returnImmediately`
+and let the calling turn finish. Waiting for the new task in that turn
+can keep the worker it needs occupied.
 
 A task that does not exist or is not the agent's is not found. Neither is
 such a context: a message to it is refused with `InvalidParamsError`.

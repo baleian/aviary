@@ -21,8 +21,9 @@ func (d *Driver) dispatching(ctx context.Context) {
 	defer ticker.Stop()
 	placed := make(chan bool, 1)
 	var current uuid.UUID
+	var sender store.Person
 	var waiting []store.QueuedTurn
-	var retry bool
+	var retry, revisit bool
 	d.Wake()
 	for ctx.Err() == nil {
 		select {
@@ -33,10 +34,14 @@ func (d *Driver) dispatching(ctx context.Context) {
 		case room := <-placed:
 			current = uuid.Nil
 			if !room {
-				waiting = nil
-				if retry {
-					d.Wake()
+				if sender.IsZero() {
+					waiting = nil
+				} else {
+					waiting = slices.DeleteFunc(waiting, func(t store.QueuedTurn) bool { return t.Sender == sender })
 				}
+				// Finish trying other senders before rereading. An
+				// immediate wake can make two full senders spin.
+				revisit = revisit || retry
 			}
 		case <-ctx.Done():
 			return
@@ -49,11 +54,16 @@ func (d *Driver) dispatching(ctx context.Context) {
 			continue
 		}
 		if len(waiting) == 0 {
+			if revisit {
+				revisit = false
+				d.Wake()
+			}
 			continue
 		}
 		turn := waiting[0]
 		waiting = waiting[1:]
 		current = turn.TurnID
+		sender = turn.Sender
 		retry = false
 		d.inflight.Go(func() { placed <- d.placeAndDispatch(ctx, turn) })
 	}
@@ -71,15 +81,21 @@ func (d *Driver) dispatchAwake(ctx context.Context, current uuid.UUID) []store.Q
 	d.lastDispatch.Store(time.Now().UnixNano())
 	d.forgetSandboxTold(next)
 	waiting := next[:0]
+	full := map[store.Person]bool{}
 	for _, turn := range next {
 		if ctx.Err() != nil {
 			return nil
 		}
-		if turn.TurnID == current {
+		if turn.TurnID == current || full[turn.Sender] {
 			continue
 		}
 		if turn.SandboxState == store.SandboxAwake {
-			d.dispatchTurn(ctx, turn)
+			if !d.tryDispatch(ctx, turn, false) {
+				// An idle user wait may be reclaimable. Keep the suspend
+				// RPC off the loop that dispatches awake sandboxes.
+				waiting = append(waiting, turn)
+				full[turn.Sender] = true
+			}
 		} else {
 			waiting = append(waiting, turn)
 		}
@@ -87,26 +103,49 @@ func (d *Driver) dispatchAwake(ctx context.Context, current uuid.UUID) []store.Q
 	return waiting
 }
 
+// A refusal skips the rest of this sender's candidates in this pass.
 func (d *Driver) placeAndDispatch(ctx context.Context, turn store.QueuedTurn) bool {
-	if !d.place(ctx, turn) {
-		return false
-	}
-	d.dispatchTurn(ctx, turn)
-	return true
+	return d.tryDispatch(ctx, turn, true)
 }
 
-func (d *Driver) dispatchTurn(ctx context.Context, turn store.QueuedTurn) {
-	at, err := d.store.DispatchTurn(ctx, turn.TurnID)
+func (d *Driver) tryDispatch(ctx context.Context, turn store.QueuedTurn, reclaim bool) bool {
+	p, err := d.reserve(ctx, turn.Sender, turn.SessionID, &turn, "")
+	switch {
+	case errors.Is(err, store.ErrChanged):
+		return true
+	case errors.Is(err, store.ErrWorkerLimit):
+		if reclaim && d.makeRoomFor(ctx, turn.Sender) {
+			d.Wake()
+		}
+		return false
+	case err != nil:
+		slog.ErrorContext(ctx, "reserve worker place", "turn", turn.TurnID, "error", err)
+		return false
+	}
+	var token *uuid.UUID
+	if p != nil {
+		token = &p.token
+	}
+	awake := turn.SandboxState == store.SandboxAwake
+	if !awake && !d.place(ctx, turn) {
+		d.releasePlace(ctx, p)
+		return false
+	}
+	at, err := d.store.DispatchReserved(ctx, turn.TurnID, awake, token)
+	if p != nil {
+		p.stop()
+		<-p.done
+	}
 	if err != nil {
 		slog.ErrorContext(ctx, "dispatch turn", "turn", turn.TurnID, "error", err)
-		return
+		return false
 	}
-	if at.IsZero() {
-		return
+	if !at.IsZero() {
+		d.metrics.Dispatched(turn.Harness, at.Sub(turn.QueuedSince))
+		// If following fails here, a sweep takes the turn over.
+		d.follow(ctx, turn.TurnID)
 	}
-	d.metrics.Dispatched(turn.Harness, at.Sub(turn.QueuedSince))
-	// If following fails here, a sweep takes the turn over.
-	d.follow(ctx, turn.TurnID)
+	return true
 }
 
 // place wakes the queued turn's sandbox on a worker, creating it if the
@@ -241,14 +280,18 @@ func (d *Driver) wakeUp(ctx context.Context, sessionID uuid.UUID, id, uid string
 // Try the longest idle sandboxes first. Substrate can still be busy
 // with one of them. Bound the number of attempts per placement retry.
 func (d *Driver) makeRoom(ctx context.Context) bool {
+	return d.makeRoomFor(ctx, store.Person{})
+}
+
+func (d *Driver) makeRoomFor(ctx context.Context, sender store.Person) bool {
 	const candidates = 8
-	idle, err := d.store.IdleSandboxes(ctx, candidates)
+	idle, err := d.store.ReclaimableSandboxes(ctx, candidates, sender)
 	if err != nil {
 		slog.ErrorContext(ctx, "list idle sandboxes", "error", err)
 		return false
 	}
 	for _, each := range idle {
-		switch err := d.suspend(ctx, each.SessionID, each.Sandbox, each.SandboxUID); {
+		switch err := d.sleepSandbox(ctx, each.SessionID, each.Sandbox, each.SandboxUID, true); {
 		case err == nil:
 			slog.InfoContext(ctx, "idle sandbox put to sleep to make room", "session", each.SessionID, "sandbox", each.Sandbox, "idle", each.Idle.String())
 			return true

@@ -99,17 +99,9 @@ func (s supervisor) queue(session uuid.UUID) store.Turn {
 	return turn
 }
 
-// dispatch dispatches the oldest queued turn.
 func (s supervisor) dispatch() store.QueuedTurn {
 	s.t.Helper()
-	next, err := s.NextTurns(ctx, 1)
-	if err != nil || len(next) == 0 {
-		s.t.Fatalf("NextTurns = %+v: %v", next, err)
-	}
-	if at, err := s.DispatchTurn(ctx, next[0].TurnID); err != nil || at.IsZero() {
-		s.t.Fatalf("DispatchTurn = %v, %v", at, err)
-	}
-	return next[0]
+	return storetest.Dispatch(s.t, s.Store)
 }
 
 func (s supervisor) grant(id uuid.UUID) store.Grant {

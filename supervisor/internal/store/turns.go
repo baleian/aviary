@@ -212,6 +212,7 @@ func (s *Store) LastTurns(ctx context.Context, sessionIDs []uuid.UUID) (map[uuid
 
 // QueuedTurn is a queued turn with its session's sandbox.
 type QueuedTurn struct {
+	Sender            Person
 	TurnID, SessionID uuid.UUID
 	Harness           string
 	// The sandbox fields are empty if the session has no sandbox.
@@ -224,8 +225,8 @@ type QueuedTurn struct {
 	QueuedSince time.Time
 }
 
-// NextTurns returns queued turns that are next in their sessions, oldest
-// first. The limit applies separately to awake sandboxes and all others.
+// NextTurns returns queued turns that are next in their sessions,
+// in rounds by sender. The limit applies separately to awake sandboxes and all others.
 func (s *Store) NextTurns(ctx context.Context, limit int) ([]QueuedTurn, error) {
 	rows, err := s.queries.NextTurns(ctx, int32(limit))
 	if err != nil {
@@ -234,6 +235,7 @@ func (s *Store) NextTurns(ctx context.Context, limit int) ([]QueuedTurn, error) 
 	turns := make([]QueuedTurn, len(rows))
 	for i, row := range rows {
 		turns[i] = QueuedTurn{
+			Sender: Person{Issuer: row.Issuer, Subject: row.Subject},
 			TurnID: row.TurnID, SessionID: row.SessionID, Harness: row.Harness,
 			Sandbox: row.Sandbox, SandboxUID: row.SandboxUid, SandboxState: row.SandboxState,
 			Atespace: row.Atespace, QueuedSince: row.QueuedSince,
@@ -242,10 +244,16 @@ func (s *Store) NextTurns(ctx context.Context, limit int) ([]QueuedTurn, error) 
 	return turns, nil
 }
 
-// DispatchTurn returns the time of dispatch, or zero if the turn already
-// left the queue.
+// DispatchTurn dispatches an anonymous turn, returning zero if it already
+// left the queue or needs a sender reservation.
 func (s *Store) DispatchTurn(ctx context.Context, turnID uuid.UUID) (time.Time, error) {
-	dispatched, err := s.queries.DispatchTurn(ctx, turnID)
+	return s.DispatchReserved(ctx, turnID, false, nil)
+}
+
+// DispatchReserved exchanges a live reservation for the dispatched turn
+// atomically. Anonymous turns have no sender reservation.
+func (s *Store) DispatchReserved(ctx context.Context, turnID uuid.UUID, awake bool, token *uuid.UUID) (time.Time, error) {
+	dispatched, err := s.queries.DispatchTurn(ctx, db.DispatchTurnParams{ID: turnID, Awake: awake, Token: token})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return time.Time{}, nil
 	}

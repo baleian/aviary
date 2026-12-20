@@ -722,3 +722,40 @@ func TestSandboxSnapshotObservations(t *testing.T) {
 		t.Errorf("listed: %+v %v, want the observation without snapshot history", list, err)
 	}
 }
+
+func TestWorkerPlaces(t *testing.T) {
+	const gib = 1 << 30
+	c := &Client{settings: Settings{Pool: map[string]string{"pool": "ours"}}, templates: map[string]*ateapi.ActorTemplate{
+		"small": {Resources: &ateapi.ResourceRequirements{Limits: &ateapi.Resources{CpuMillicores: 500, MemoryBytes: gib}}},
+		"large": {Resources: &ateapi.ResourceRequirements{Limits: &ateapi.Resources{CpuMillicores: 2000, MemoryBytes: 2 * gib}}},
+	}}
+	cap := &ateapi.WorkerResources{Actors: 20, CpuMillicores: 8100, MemoryBytes: 16 * gib}
+	runtime := &ateapi.WorkerSandboxRuntime{}
+	status := &ateapi.WorkerStatus{State: ateapi.WorkerState_WORKER_STATE_ACTIVE, RegisteredEpoch: 1, Capacity: cap,
+		SandboxClasses: []*ateapi.WorkerSandboxClass{{SandboxClass: "gvisor", DefaultRuntime: runtime}}}
+	worker := &ateapi.Worker{Labels: map[string]string{"pool": "ours"}, Status: status}
+	check := func(want int) {
+		t.Helper()
+		if n := c.workerPlaces(worker); n != want {
+			t.Fatalf("places = %d, want %d", n, want)
+		}
+	}
+	check(4)
+	cap.MemoryBytes = 6 * gib
+	check(3)
+	runtime.ActorOverhead = &ateapi.RuntimeOverhead{MemoryBytes: gib / 2, MemoryBytesPerGib: gib / 4}
+	check(2)
+	cap.Actors = 1
+	check(1)
+	cap.MemoryBytes = gib
+	check(0)
+	cap.MemoryBytes = 0
+	worker.Labels["pool"] = "other"
+	check(0)
+	worker.Labels["pool"] = "ours"
+	status.RegisteredEpoch = 0
+	check(0)
+	status.RegisteredEpoch = 2
+	status.State = ateapi.WorkerState_WORKER_STATE_DRAINING
+	check(0)
+}

@@ -76,7 +76,11 @@ func TestStopDeadlineQuarantinesOnlyOneSession(t *testing.T) {
 	first := makeDriver()
 	i.events = first.events
 	leave := i.start(first)
-	turn := i.send(first, session, "one")
+	sender := store.Person{Issuer: "test", Subject: "alice"}
+	turn, err := first.Accept(ctx, session.AgentID, session.ID, sent("one"), nil, sender, "")
+	if err != nil {
+		t.Fatal(err)
+	}
 	given := i.service.Turn(t)
 	given.Tell("started", started)
 	given.Tell("approval.requested", asks)
@@ -104,7 +108,10 @@ func TestStopDeadlineQuarantinesOnlyOneSession(t *testing.T) {
 		blocked.EndedAt != nil || i.turn(queued.ID).State != store.TurnQueued {
 		t.Fatalf("unconfirmed stop: %+v %v", blocked, err)
 	}
-	if _, err := first.Workspace(ctx, session.ID); !errors.Is(err, store.ErrSessionBusy) {
+	if _, err := i.store.ReserveWorkerPlace(ctx, sender, uuid.New(), nil, 1, time.Minute); !errors.Is(err, store.ErrWorkerLimit) {
+		t.Fatalf("quarantine released the worker place: %v", err)
+	}
+	if _, err := first.Workspace(ctx, session.ID, sender); !errors.Is(err, store.ErrSessionBusy) {
 		t.Fatalf("workspace during quarantine: %v", err)
 	}
 	if _, err := first.Fork(ctx, session.ID, store.Person{}, nil); !errors.Is(err, store.ErrSessionBusy) {
