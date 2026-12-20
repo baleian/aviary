@@ -170,9 +170,9 @@ unchanged.
 | `reported_requests` | Those requests that have ended with reported token usage, including a reported zero. |
 | `usage` | Sums of `total_tokens`, `input_tokens` and `output_tokens` for the reported requests. Absent when none reported usage. |
 
-The period covers retained records. Deleting a session removes its turns
-from these counts. Turns copied into a fork add no requests or token usage.
-Console and other A2A clients contribute to the same counts.
+Deleting a session's record removes its turns from these counts.
+Turns copied into a fork add no requests or token usage. Console and
+other A2A clients contribute to the same counts.
 
 ## Forks
 

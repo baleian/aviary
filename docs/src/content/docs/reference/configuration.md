@@ -103,8 +103,9 @@ count toward the sender's limit.
 ### Storage per sender
 
 These limits apply across Supervisors, agents and spaces. Calls between
-agents count toward the original sender. Without sign-in, all callers
-share one allowance. Set any value to `0` to disable that check.
+agents count toward the original sender. A fork counts toward the caller's
+allowance. Without sign-in, all callers share one allowance. Set a limit
+to `0` to disable it.
 
 | Value | Default | What counts |
 | --- | --- | --- |
@@ -113,17 +114,18 @@ share one allowance. Set any value to `0` to disable that check.
 | `limits.maxRecordBytesPerSender` | `1073741824` | Retained messages, output, requests, failures and file metadata. Includes 4 KiB per turn and 1 KiB per file for overhead. |
 | `limits.maxFileBytesPerSender` | `4294967296` | File bytes, including pending uploads and copies. |
 
-Both rates refill continuously up to one minute's allowance. Deletion
-does not restore it. A single operation larger than the byte allowance
-can start when that allowance is full. Aviary refuses new work until
-the excess clears and enough bytes become available.
+Both rate limits allow a burst of one minute's worth of work. The
+allowances refill continuously. Deleting data does not replenish them.
+When the byte allowance is full, a single operation can exceed it.
+Aviary deducts the excess from subsequent refills.
 
-A fork charges the caller for the copy. Ending a session keeps its
-record. Delete the session to free space. Files count until object
-deletion succeeds, including unused uploads awaiting cleanup.
+Ending a session keeps its record and attachments. To free space,
+[delete the record](./api/sessions.md) after the session ends. Files
+count until [storage cleanup](../operate/storage.md#when-sessions-end)
+removes them, including unused uploads.
 
-These are logical sizes. An accepted task can finish, answer requests
-and recover even if its output takes the sender over a limit.
+The byte limits measure logical sizes. An accepted task can still finish,
+receive answers and recover if its output takes the sender over a limit.
 
 ## Database
 

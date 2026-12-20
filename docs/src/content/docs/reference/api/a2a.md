@@ -249,13 +249,12 @@ with the message.
 
 ## Errors
 
-Both bindings can return HTTP `429 request_busy` before processing the
-operation. The Supervisor keeps room for cancellations and answers when
-[concurrent requests](./overview.md#concurrent-requests) reach the limit.
+Both bindings can return HTTP `429 request_busy` before the operation
+starts. Reduce [concurrent requests](./overview.md#concurrent-requests)
+and retry later.
 
-A refused request is answered with one of the protocol's errors. Where the
-error alone does not say why, its `ErrorInfo` has a `code` in its
-`metadata`, as the API's [errors](./overview.md#errors) have:
+For protocol errors, `ErrorInfo.metadata.code` can give a more specific
+reason.
 
 | Code | Error | Means |
 | --- | --- | --- |
@@ -267,10 +266,14 @@ error alone does not say why, its `ErrorInfo` has a `code` in its
 | `sender_worker_full` | Server error | An agent cannot wait for another task within the sender's [worker limit](../configuration.md#workers). Aviary has not created a task. |
 | `storage_rate` | Server error | The sender reached a [creation rate limit](../configuration.md#storage-per-sender). Retry the message later. |
 | `storage_full` | Server error | The message exceeds the sender's [storage allowance](../configuration.md#storage-per-sender). Free space before retrying. |
-| `task_response_busy` | Server error | Retry the read later. A message, answer or cancellation may already have taken effect. Use `GetTask` with the `taskId` in the error metadata before taking further action. |
+| `task_response_busy` | Server error | The Supervisor could not return the task data. Retry reads later. |
 | `turn_ended` | `UnsupportedOperationError`, `TaskNotCancelableError` | The task has ended. |
 | `chain_too_deep` | `UnsupportedOperationError` | The agent that sends the message is in a session as deep in a chain of agents as `limits.maxAgentDepth` allows. |
 | `forbidden` | Permission denied | Where callers [sign in](../../operate/sign-in.md#sessions), the caller is not the context's owner or an administrator, and so does not send to it, answer its tasks or cancel them. It reads them. |
+
+If a message, answer or cancellation returns `task_response_busy`, it
+may already have taken effect. Call `GetTask` with the `taskId` in the
+error metadata before retrying.
 
 If you receive either queue error, Aviary has not created a task.
 You can retry the send later.

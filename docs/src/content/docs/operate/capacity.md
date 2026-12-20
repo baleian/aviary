@@ -33,10 +33,10 @@ frees room sooner. A longer one avoids waking the sandbox between messages.
 
 ## Storage
 
-Set [storage limits per sender](../reference/configuration.md#storage-per-sender)
-for the number of active senders and the history you keep. Monitor free
-space in the database and object store separately. Allow for tasks already
-running, database indexes, backups and sandbox snapshots.
+Size the database and object store for the number of active senders and
+the history you keep. Monitor free space in each, even with
+[per-sender limits](../reference/configuration.md#storage-per-sender).
+Allow for running tasks, database indexes, backups and sandbox snapshots.
 
 ## The Supervisors
 
