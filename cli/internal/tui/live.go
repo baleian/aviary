@@ -289,20 +289,31 @@ func questionOf(turn *turnBlock, task a2a.TaskInfoProvider, status a2a.TaskStatu
 	return q
 }
 
-// followAll follows the turns that have not ended.
+// Streams that already supplied a snapshot handle their own retries.
+// Paging through history must not start another retry loop.
 func (s *chatScreen) followAll() tea.Cmd {
 	var cmds []tea.Cmd
 	for _, b := range s.blocks {
-		if b.id != "" && !ended(b.state) && s.followed[b.id] == 0 {
+		if b.id != "" && b.by == nil && !ended(b.state) {
 			cmds = append(cmds, s.followTask(b.id))
 		}
 	}
+	cmds = append(cmds, s.followWaiting())
 	return tea.Batch(cmds...)
+}
+
+// The waiting turn can fall outside the newest history page.
+func (s *chatScreen) followWaiting() tea.Cmd {
+	id := s.session.WaitingTurnID
+	if id == "" || !s.loaded || len(s.sending) != 0 || s.block(id) != nil {
+		return nil
+	}
+	return s.followTask(id)
 }
 
 // followTask reads the stream of the task of a turn that goes on.
 func (s *chatScreen) followTask(task string) tea.Cmd {
-	if s.remote == nil {
+	if s.remote == nil || s.followed[task] > 0 {
 		return nil
 	}
 	id := a2a.TaskID(task)
@@ -332,7 +343,7 @@ func (s *chatScreen) told(event client.Event) tea.Cmd {
 			s.session.Title = s.wanted
 		}
 		s.layout()
-		return nil
+		return s.followWaiting()
 	}
 	if event.Context != nil {
 		s.window = event.Context
@@ -419,6 +430,7 @@ func (s *chatScreen) release() tea.Cmd {
 	for _, event := range held {
 		cmds = append(cmds, s.queued(event))
 	}
+	cmds = append(cmds, s.followWaiting())
 	return tea.Batch(cmds...)
 }
 
@@ -523,6 +535,14 @@ func (s *chatScreen) ask(b *turnBlock, task a2a.TaskInfoProvider, status a2a.Tas
 	s.layout()
 }
 
+// A subscription can fail before the first snapshot supplies the turn.
+func (s *chatScreen) needsTask(id string) bool {
+	if b := s.block(id); b != nil {
+		return !ended(b.state)
+	}
+	return id != "" && id == s.session.WaitingTurnID
+}
+
 // streamEnded takes the end of a stream.
 func (s *chatScreen) streamEnded(st *stream, err error) tea.Cmd {
 	if st.task != "" {
@@ -545,16 +565,15 @@ func (s *chatScreen) streamEnded(st *stream, err error) tea.Cmd {
 		}
 		return tea.Batch(refused(err), s.release())
 	}
-	b := s.block(st.task)
 	switch {
-	case b == nil || ended(b.state) || s.followed[st.task] > 0:
+	case !s.needsTask(st.task) || s.followed[st.task] > 0:
 		if err != nil {
 			return refused(err)
 		}
 		return nil
 	case err != nil:
 		return tea.Batch(refused(err), s.later(followAgain{st.task}, 3*time.Second))
-	case s.asking != nil && s.asking.turn.id == b.id:
+	case s.asking != nil && s.asking.turn.id == st.task:
 		// The stream of a task ends where it asks a person, and someone else
 		// may answer: the screen looks again in a while.
 		return s.later(followAgain{st.task}, 3*time.Second)

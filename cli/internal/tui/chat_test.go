@@ -616,3 +616,68 @@ func TestShortHistoryPages(t *testing.T) {
 		shows(t, a, text)
 	}
 }
+
+func TestApprovalOutsideHistoryPage(t *testing.T) {
+	responses := installation()
+	sessions(responses)
+	session := responses["GET /v1/sessions/s1"].(v1.Session)
+	session.WaitingTurnID = "t1"
+	session.LastTurn = &v1.Turn{ID: "t3", Seq: 3, State: v1.TurnExpired}
+	responses["GET /v1/sessions/s1"] = session
+	responses["GET /v1/sessions/s1/events"] = sessionSaid(t, session)
+	responses["GET /v1/sessions/s1/turns?limit=50"] = v1.Turns{Turns: []v1.Turn{*session.LastTurn}}
+	responses["GET /v1/sessions/s1/turns?before=3&limit=50"] = v1.Turns{Turns: []v1.Turn{
+		{ID: "t2", Seq: 2, State: v1.TurnExpired, Message: json.RawMessage(`{"parts":[{"text":"In between"}]}`)},
+	}}
+	responses["GET /v1/sessions/s1/turns?before=2&limit=50"] = v1.Turns{Turns: []v1.Turn{
+		{ID: "t1", Seq: 1, State: v1.TurnRunning, Waiting: true},
+	}}
+	task := taskOf("t1", "s1", 1, a2a.TaskStateInputRequired, "Clean up", "ada")
+	ask, err := structuredinput.NewRequestEvent(task, permission, a2a.NewTextPart("Permission required"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	task.Status = ask.Status
+	agent := newFakeAgent(map[string][]a2a.Event{
+		"follow t1": {task},
+		"answer t1": {taskOf("t1", "s1", 1, a2a.TaskStateCompleted, "Clean up", "ada")},
+	})
+	fake, a := atReviewer(t, responses, agent)
+	press(t, a, "enter")
+	shows(t, a, "Allow once", "Reject")
+	if fake.called("GET /v1/sessions/s1/turns?before=3&limit=50") {
+		t.Fatal("loaded older history to find the approval")
+	}
+	s := a.top().(*chatScreen)
+	waiting := s.block("t1")
+	for range 2 {
+		_, cmd := a.Update(tea.KeyPressMsg{Code: tea.KeyPgUp})
+		settle(t, a, cmd)
+	}
+	shows(t, a, "In between", "Allow once")
+	if len(s.blocks) != 3 || s.block("t1") != waiting || s.before != 1 {
+		t.Fatal("merged pages lost a turn or duplicated the approval subscription")
+	}
+	press(t, a, "enter")
+	if sent := agent.messages(); len(sent) != 1 || sent[0].TaskID != "t1" || s.asking != nil {
+		t.Fatalf("approval not settled: %v", sent)
+	}
+}
+
+func TestWaitingTurnAlreadyEnded(t *testing.T) {
+	responses := installation()
+	sessions(responses)
+	first := "GET /v1/sessions/s1/turns?limit=50"
+	responses[first] = v1.Turns{Turns: responses[first].(v1.Turns).Turns[:1]}
+	task := taskOf("t1", "s1", 1, a2a.TaskStateCompleted, "Already answered", "ada")
+	_, a := atReviewer(t, responses, newFakeAgent(map[string][]a2a.Event{"get t1": {task}}))
+	press(t, a, "enter")
+	s := a.top().(*chatScreen)
+	session := s.session
+	session.WaitingTurnID = "t1"
+	event := client.Event{Session: &session}
+	settle(t, a, s.told(event))
+	if s.asking != nil || s.block("t1") == nil || s.told(event) != nil {
+		t.Fatal("a late session update reopened a finished approval")
+	}
+}
