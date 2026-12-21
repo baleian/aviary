@@ -301,6 +301,7 @@ export interface Source {
 export interface Excerpt extends Source {
   format: "utf8" | "json" | "blocks" | "binary";
   sha256?: string;
+  no_diff?: boolean;
 }
 export interface ItemPage {
   surface_requests?: SurfaceRequest[];

@@ -720,9 +720,15 @@ func TestLargeHistoryPages(t *testing.T) {
 	if s.request("GET", path, "", &page) != 200 || len(page.Turns) != 3 {
 		t.Fatalf("got %d turns", len(page.Turns))
 	}
+	// A private thought takes the same space on the task page regardless of its original size.
+	all, err := remote.ListTasks(t.Context(), req)
+	if err != nil || len(all.Tasks) != 3 || all.TotalSize != 3 || all.NextPageToken != "" {
+		t.Fatal("an omitted thought shortened the task page", err)
+	}
+	req.PageSize = 1
 	for seq := 3; seq > 0; seq-- {
 		turn := page.Turns[3-seq]
-		if turn.Seq != seq {
+		if turn.Seq != seq || string(all.Tasks[3-seq].ID) != turn.ID {
 			t.Fatal(turn.Seq)
 		}
 		if seq == 2 {
@@ -754,6 +760,7 @@ func TestLargeHistoryPages(t *testing.T) {
 		}
 		req.PageToken = listed.NextPageToken
 	}
+	req.PageSize = 0
 	req.HistoryLength = new(int)
 	listed, err := remote.ListTasks(t.Context(), req)
 	if err != nil || len(listed.Tasks) != 3 || listed.NextPageToken != "" {

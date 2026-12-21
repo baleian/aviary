@@ -168,9 +168,11 @@ func (r *recorder) Unwrap() http.ResponseWriter {
 }
 
 func (r *recorder) Flush() {
-	if flusher, ok := r.ResponseWriter.(http.Flusher); ok {
-		flusher.Flush()
-	}
+	_ = r.FlushError()
+}
+
+func (r *recorder) FlushError() error {
+	return http.NewResponseController(r.ResponseWriter).Flush()
 }
 
 // Hijack lets a request open a WebSocket.

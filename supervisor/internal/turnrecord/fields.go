@@ -124,6 +124,7 @@ func (it *item) change(start int, offset int64, edit bool) (Change, error) {
 	if it.kind == itemMessage || it.kind == itemThought {
 		if it.blocks != nil {
 			c.blocks(it.blocks[start:])
+			it.blockEnd = offset + int64(len(c.Fields["content"].Data))
 		} else {
 			c.Fields["text"] = Field{UTF8, it.text[start:]}
 		}

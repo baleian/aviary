@@ -53,8 +53,9 @@ message with a `taskId` is instead the answer to an
 [approval request](#approvals) of that task, or on a [surface](#surfaces)
 on which it waits.
 
-- **The message ID.** Use a fresh UUID for each new message. While the
-  task exists, repeating the same message with the same `messageId`
+- **The message ID.** Use a fresh UUID for each new message. Other unique
+  strings up to 256 UTF-8 bytes also work. While the task exists,
+  repeating the same message with the same `messageId`
   returns that task. Keep the original `contextId` or leave it out again
   if the first send opened a session. IDs are scoped to the sender,
   agent and requested context. Calls from an agent also use its calling
@@ -107,7 +108,9 @@ to another agent returns an empty page.
 - `pageSize` defaults to 50 and accepts 1 to 100. `totalSize` counts all
   matching tasks before pagination.
 
-Large tasks can shorten a page. Pass `nextPageToken` unchanged as
+Pages with history or artifacts return at most 32 tasks. To list up to 100,
+set `historyLength` to 0 and omit `includeArtifacts`.
+Pass `nextPageToken` unchanged as
 `pageToken` with the same filters until the token is empty. A status
 change can move a task to an earlier page. Start again from the first
 page to see updates.

@@ -20,8 +20,8 @@ func TestSubmissionBusy(t *testing.T) {
 	ctx, st, _, _ := newRecordedTurn(t)
 	ctx = fromPerson(ctx, store.Person{Issuer: "test", Subject: "alice"})
 	h := answerHandler(st, memory.New())
-	q := newTaskResponses(nil)
-	free, err := q.waiting.Acquire(ctx, store.Person{}, taskWaiters, 0)
+	q := newTaskResponses(t.Context())
+	free, err := q.pages.Acquire(ctx, store.Person{}, 2*historyBytes, 0)
 	if err != nil {
 		t.Fatal(err)
 	}

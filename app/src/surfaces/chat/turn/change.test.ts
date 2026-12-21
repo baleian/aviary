@@ -391,6 +391,18 @@ test("review the first edit beyond item 32 with its exact content and locations"
     })),
     next_item: 32,
   };
+  first.excerpts = [
+    {
+      turn_id: first.id,
+      item: 1,
+      generation: 1,
+      field: "content",
+      format: "blocks",
+      end: 8192,
+      no_diff: true,
+    },
+  ];
+  expect(changedTurns([{ ...first, next_item: undefined }])).toEqual([]);
   const content =
     JSON.stringify({
       type: "diff",

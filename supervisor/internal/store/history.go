@@ -39,15 +39,14 @@ func (s *Store) TurnPosition(ctx context.Context, agent, id uuid.UUID) (uuid.UUI
 	return row.SessionID, int(row.Seq), err
 }
 
-// HistoryQuery selects whole turns newest first. By default the first
-// match is included even if its stored bodies alone exceed Budget.
+// HistoryQuery selects a page of task previews, newest first.
 type HistoryQuery struct {
-	Before, Limit, Budget    int
+	Before, Limit            int
 	Messages, Items, Details bool
 	Tasks                    *TaskList
-	RequireFit               bool
-	// Admit runs before any body is loaded. It must not wait inside the snapshot.
-	Admit func(bytes int64) error
+	// Admit reserves the selected cards before reading their bodies.
+	// It must not wait inside the snapshot.
+	Admit func(count int) error
 }
 
 // TaskList selects by status time. Pass uuid.Nil to History to include
@@ -66,10 +65,6 @@ type TaskCursor struct {
 	Seq     int
 }
 
-// ErrHistoryBudget lets a caller wait outside the snapshot and retry
-// without RequireFit before loading an oversized first turn.
-var ErrHistoryBudget = errors.New("first turn exceeds history budget")
-
 // Waiting distinguishes a running turn that needs input in a history filter.
 const Waiting = "waiting"
 
@@ -83,8 +78,8 @@ func (s *Store) history(ctx context.Context, session uuid.UUID, query HistoryQue
 		return History{}, err
 	}
 	defer tx.Rollback(ctx)
-	// Publish outside the snapshot and reselect once, before admitting any
-	// bodies. A finish holding the row can still commit or roll back.
+	// Publish outside the snapshot and reselect once, before assembling
+	// the page. A finish holding the row can still commit or roll back.
 	reselect := func(ids []uuid.UUID) (History, error) {
 		if err := tx.Rollback(ctx); err != nil {
 			return History{}, err
@@ -96,17 +91,21 @@ func (s *Store) history(ctx context.Context, session uuid.UUID, query HistoryQue
 	}
 	q := s.queries.WithTx(tx)
 	var page History
-	var keys []uuid.UUID
+	params := db.ListTurnCardsParams{History: true, Tasks: true, OmitInput: !query.Messages, OmitData: !query.Details}
+	if query.Items {
+		params.CardItems, params.CardBytes = CardItemLimit, CardBytes
+	}
+	count := query.Limit
 	if tasks := query.Tasks; tasks != nil {
-		params := db.TaskWindowParams{
+		window := db.TaskWindowParams{
 			AgentID: tasks.AgentID, SessionID: session, AllContexts: session == uuid.Nil,
 			Count: int32(query.Limit), States: tasks.States, Since: tasks.Since,
 			IncludesCompleted: tasks.States == nil || slices.Contains(tasks.States, TurnCompleted),
 		}
 		if c := tasks.Before; c != nil {
-			params.BeforeAt, params.BeforeSession, params.BeforeSeq = &c.At, c.Session, int32(c.Seq)
+			window.BeforeAt, window.BeforeSession, window.BeforeSeq = &c.At, c.Session, int32(c.Seq)
 		}
-		selected, err := q.TaskWindow(ctx, params)
+		selected, err := q.TaskWindow(ctx, window)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return page, tx.Commit(ctx)
 		}
@@ -116,37 +115,28 @@ func (s *Store) history(ctx context.Context, session uuid.UUID, query HistoryQue
 		if publish && len(selected.Due) > 0 {
 			return reselect(selected.Due)
 		}
-		keys, page.Total = selected.Ids, int(selected.Total)
-		if len(keys) == 0 {
+		page.Total = int(selected.Total)
+		page.More = len(selected.Ids) > count
+		count = min(len(selected.Ids), count)
+		if count == 0 {
 			return page, tx.Commit(ctx)
 		}
-	}
-	window, err := q.HistoryWindow(ctx, db.HistoryWindowParams{
-		SessionID: session, Before: int32(query.Before), Count: int32(query.Limit), Budget: int64(query.Budget),
-		CardItems: CardItemLimit, CardBytes: CardBytes, TaskIds: keys, Messages: query.Messages, Items: query.Items, Details: query.Details,
-	})
-	if err != nil {
-		return History{}, err
-	}
-	if publish && len(window.Due) > 0 {
-		return reselect(window.Due)
-	}
-	if query.RequireFit && window.Bytes > int64(query.Budget) {
-		return History{}, ErrHistoryBudget
+		params.TaskIds = selected.Ids[:count]
+	} else {
+		params.SessionIds = []uuid.UUID{session}
+		params.Before, params.Count = int64(query.Before), int32(count)
 	}
 	if query.Admit != nil {
-		if err := query.Admit(window.Bytes); err != nil {
+		if err := query.Admit(count); err != nil {
 			return History{}, err
 		}
 	}
-	page.More = len(window.Ids) < len(keys)
-	ids := window.Ids
-	if len(ids) == 0 {
-		return page, tx.Commit(ctx)
-	}
-	rows, err := q.ListTurnCards(ctx, db.ListTurnCardsParams{TaskIds: ids, History: true, OmitInput: !query.Messages, OmitData: !query.Details})
+	rows, err := q.ListTurnCards(ctx, params)
 	if err != nil {
 		return History{}, err
+	}
+	if due := dueCards(rows); publish && len(due) != 0 {
+		return reselect(due)
 	}
 	cards := cardsFrom(rows)
 	if query.Items {
@@ -172,7 +162,7 @@ func (s *Store) history(ctx context.Context, session uuid.UUID, query HistoryQue
 		}
 		// Only a complete prefix can seed a live record. Bound even the
 		// requests that have been answered but not yet confirmed.
-		if !query.Items || c.Partial() || slices.Contains(window.Partial, c.ID) {
+		if !query.Items || c.Partial() || rows[i].PartialRequests {
 			if c.WaitingSince != nil && c.CancelRequestedAt == nil && c.Failure == nil {
 				waiting[c.ID] = c
 			}

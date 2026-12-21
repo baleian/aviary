@@ -129,7 +129,7 @@ func readItems(ctx context.Context, conn db.DBTX, ids []uuid.UUID, only int32, c
 				if !bytes.Equal(f.Data[:n], v.Head) {
 					return turnrecord.ErrConflict
 				}
-				sum := fieldHash{v.Format, hashState(h), string(v.Head), v.End, v.Size}
+				sum := fieldHash{v.Format, hashState(h), string(v.Head), v.End}
 				if name == "content.data" {
 					current.prefix.media = sum
 				} else {
@@ -256,6 +256,8 @@ func (s *Store) SessionSource(ctx context.Context, session uuid.UUID, source v1.
 		return SourceRange{}, ErrSourceExpired
 	}
 	var data []byte
+	// Keep the conversion below OFFSET so the length check and the slice
+	// use the same bytes. Inlining this subquery converts the whole JSON twice.
 	err = s.pool.QueryRow(ctx, `
  select substring(convert_to(value,'UTF8') from $6::integer for $7::integer)
  from (
@@ -263,7 +265,7 @@ func (s *Store) SessionSource(ctx context.Context, session uuid.UUID, source v1.
                  when 'failure.data' then t.failure_data::text end as value,
           case when $3='message' or t.ended_at is null then 1 else 2 end as generation
    from turns t left join turn_messages m on t.id=m.turn_id
-   where t.id=$1 and t.session_id=$2
+   where t.id=$1 and t.session_id=$2 offset 0
  ) f where generation=$4 and octet_length(value)=$5`, id, session, source.Field, source.Generation, source.End, start+1, end-start).Scan(&data)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return SourceRange{}, ErrSourceExpired

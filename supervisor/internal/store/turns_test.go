@@ -315,7 +315,7 @@ func TestMessagesAndItemsOfTurns(t *testing.T) {
 	ids := []uuid.UUID{first.ID, second.ID}
 
 	for _, details := range []bool{false, true} {
-		q := store.HistoryQuery{Before: second.Seq + 1, Limit: 2, Budget: 1024, Messages: true, Details: details}
+		q := store.HistoryQuery{Before: second.Seq + 1, Limit: 2, Messages: true, Details: details}
 		page, err := st.History(ctx, session, q)
 		if err != nil || len(page.Turns) != 2 || page.Cards[second.ID].Message != nil || !sameJSON(page.Cards[first.ID].Message, said) {
 			t.Errorf("history with details %t = %v, %v, want the first turn's message only", details, page.Cards, err)
@@ -730,7 +730,7 @@ func TestListedTurns(t *testing.T) {
 		t.Fatal(err)
 	}
 	ended := st.turn(first.ID).EndedAt.Truncate(time.Millisecond)
-	query := store.HistoryQuery{Limit: 10, Budget: 1024, Tasks: &store.TaskList{AgentID: opened.AgentID, Since: &ended}}
+	query := store.HistoryQuery{Limit: 10, Tasks: &store.TaskList{AgentID: opened.AgentID, Since: &ended}}
 	if both, err := st.History(ctx, session, query); err != nil || both.Total != 2 || len(both.Turns) != 2 {
 		t.Errorf("History since the first ended = %+v, %v, want both", both, err)
 	}
@@ -775,7 +775,7 @@ func TestHistoryFilteredTotals(t *testing.T) {
 		}
 	}
 	filter := &store.TaskList{AgentID: agent.ID, States: []string{store.TurnCompleted}}
-	q := store.HistoryQuery{Limit: 2, Budget: 1024, Tasks: filter}
+	q := store.HistoryQuery{Limit: 2, Tasks: filter}
 	check(q, 3, true, 5, 2)
 	filter.Before = &store.TaskCursor{At: cutoff, Session: session, Seq: 2}
 	check(q, 3, false, 4)

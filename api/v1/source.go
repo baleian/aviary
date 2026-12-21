@@ -27,6 +27,7 @@ type Excerpt struct {
 	Source
 	Format string `json:"format"`
 	SHA256 string `json:"sha256,omitempty"`
+	NoDiff bool   `json:"no_diff,omitempty"` // Tool content known to contain no file changes.
 }
 
 // ItemPage continues the items of a single turn at the requested revision.

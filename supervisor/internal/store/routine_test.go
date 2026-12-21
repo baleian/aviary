@@ -44,7 +44,7 @@ func routine(t *testing.T, st supervisor, session uuid.UUID) {
 		{[]string{store.Waiting}, 0},
 	} {
 		page, err := st.History(ctx, session, store.HistoryQuery{
-			Limit: 2, Budget: 1024, Tasks: &store.TaskList{AgentID: opened.AgentID, States: check.states}, Messages: true,
+			Limit: 2, Tasks: &store.TaskList{AgentID: opened.AgentID, States: check.states}, Messages: true,
 		})
 		must("History", err)
 		if page.Total != check.total || len(page.Turns) != min(2, check.total) {

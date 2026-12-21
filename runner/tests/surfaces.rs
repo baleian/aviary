@@ -267,8 +267,10 @@ async fn waits_are_numbered_with_the_approval_requests() {
     runner
         .answer_surface(&execution, "2", json!({"text": "Fine"}))
         .await;
-    let rest = following.rest().await;
-    assert_eq!(said(&rest), r#"{"text":"Fine"}"#);
+    // The ACP approval text can arrive on either side of the MCP call.
+    following.rest().await;
+    let all = runner.replay(&execution, 0).await.rest().await;
+    assert_eq!(said(&all), r#"once{"text":"Fine"}"#);
 }
 
 #[tokio::test(flavor = "multi_thread")]

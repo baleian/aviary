@@ -237,8 +237,7 @@ func (r *Record) say(kind string, fields map[string]json.RawMessage) (Delta, err
 		}
 	} else if said.Block != nil {
 		last.blocks = append(last.blocks, said.Block)
-		line, _ := splitBlock(said.Block)
-		last.blockEnd += int64(len(line) + 1)
+		last.blockEnd = 0
 	} else {
 		last.text = append(last.text, said.Text...)
 	}
@@ -330,6 +329,15 @@ func (r *Record) MarkSaved() {
 		r.savedBody = last.bodyLen()
 		r.savedEnd = last.discarded + int64(len(last.text))
 		if last.blocks != nil {
+			// Writers already counted the framed bytes in ChangedItems.
+			// A reader can mark a prefix without preparing a write.
+			if last.blockEnd == 0 {
+				last.blockEnd = last.discarded
+				for _, block := range last.blocks {
+					line, _ := splitBlock(block)
+					last.blockEnd += int64(len(line) + 1)
+				}
+			}
 			r.savedEnd = last.blockEnd
 		}
 	}

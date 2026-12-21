@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"slices"
@@ -184,7 +185,16 @@ func TestLinkedApproval(t *testing.T) {
 						t.Fatal("lost retry or source", again.Status)
 					}
 				}
-				resumed := tell(t, remote, answering(t, got, "1", "once"))
+				answer := answering(t, got, "1", "once")
+				answer.ID = strings.Repeat("x", 257)
+				if _, err := remote.SendMessage(t.Context(), &a2a.SendMessageRequest{Message: answer, Config: &a2a.SendMessageConfig{ReturnImmediately: true}}); !errors.Is(err, a2a.ErrInvalidParams) {
+					t.Fatalf("overlong answer ID: %v", err)
+				}
+				if current := task(t, remote, sent.ID); current.Status.State != a2a.TaskStateInputRequired {
+					t.Fatal("rejected answer cleared approval")
+				}
+				answer.ID = strings.Repeat("x", 256)
+				resumed := tell(t, remote, answer)
 				if resumed.Status.State != a2a.TaskStateWorking {
 					t.Fatal("not resumed", resumed.Status.State)
 				}
@@ -270,10 +280,18 @@ func TestPreviewIdentity(t *testing.T) {
 			t.Parallel()
 			s := install(t).supervisor()
 			client := s.remote(s.agent(), binding, activity)
+			invalid := saying("", "never accepted")
+			invalid.ID = strings.Repeat("x", 254) + "한"
+			if _, err := client.SendMessage(t.Context(), &a2a.SendMessageRequest{Message: invalid, Config: &a2a.SendMessageConfig{ReturnImmediately: true}}); !errors.Is(err, a2a.ErrInvalidParams) {
+				t.Fatalf("overlong message ID: %v", err)
+			}
+			if page, err := client.ListTasks(t.Context(), &a2a.ListTasksRequest{}); err != nil || page.TotalSize != 0 {
+				t.Fatal("rejected message started a task", err)
+			}
 			for _, input := range []struct{ id, text string }{
 				{uuid.NewString(), "hello"},
 				{"customer/한글", strings.Repeat("x", 9000)},
-				{strings.Repeat("x", (64<<10)-1) + "한", "hello"},
+				{strings.Repeat("x", 253) + "한", strings.Repeat("y", 9000)},
 			} {
 				message := saying("", input.text)
 				message.ID = input.id
@@ -312,7 +330,7 @@ func TestPreviewIdentity(t *testing.T) {
 				runner.Tell("finished", finished)
 				eventually(t, "finished", func() bool { return task(t, client, first.ID).Status.State == a2a.TaskStateCompleted })
 				check("get", task(t, client, first.ID))
-				if len(input.id) > 8192 {
+				if len(input.text) > 8192 {
 					var page json.RawMessage
 					if status := s.request("GET", "/v1/sessions/"+first.ContextID+"/turns?limit=1", "", &page); status != 200 || len(page) > 8192 {
 						t.Fatalf("session preview returned HTTP %d, %d bytes for a short turn", status, len(page))

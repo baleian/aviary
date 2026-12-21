@@ -147,7 +147,7 @@ export function needsReview(turn: Turn) {
       return (
         tool?.type === "tool_call" &&
         tool.status === "completed" &&
-        (ref.field === "content" ||
+        ((ref.field === "content" && !ref.no_diff) ||
           (ref.field === "locations" && changesFile(tool)))
       );
     })
@@ -180,6 +180,7 @@ export async function reviewChanges(
         );
       const ref = field("content");
       let content = item.content;
+      if (ref?.no_diff) continue;
       if (ref) {
         const source = await api.source(session, ref, 0, ref.end, signal);
         const lines = await source.text();

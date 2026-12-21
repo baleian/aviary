@@ -82,7 +82,6 @@ func (s *taskStream) begin(ctx context.Context, turn store.Turn, history *int, a
 		if response.closed {
 			return false
 		}
-		response.streaming = true
 	}
 	task, view, err := s.snapshot(ctx, turn, history)
 	if err != nil {
@@ -147,7 +146,7 @@ func (s *taskStream) snapshots(ctx context.Context, changed <-chan struct{}) err
 		if err != nil {
 			return err
 		}
-		page, err := s.savedPage(ctx, s.turn.SessionID, store.HistoryQuery{Before: s.turn.Seq + 1, Limit: 1, Budget: historyBytes, Items: true, Details: s.activity})
+		page, err := s.savedPage(ctx, s.turn.SessionID, store.HistoryQuery{Before: s.turn.Seq + 1, Limit: 1, Items: true, Details: s.activity})
 		release()
 		if err != nil {
 			return err

@@ -235,6 +235,8 @@ func (h a2aHandler) accept(ctx context.Context, request *a2a.SendMessageRequest,
 		return store.Turn{}, nil, a2a.NewError(a2a.ErrInvalidParams, "message is required")
 	case message.ID == "":
 		return store.Turn{}, nil, a2a.NewError(a2a.ErrInvalidParams, "message.messageId is required")
+	case len(message.ID) > 256:
+		return store.Turn{}, nil, a2a.NewError(a2a.ErrInvalidParams, "message.messageId must be at most 256 bytes")
 	}
 	if message.TaskID != "" {
 		if _, err := uuid.Parse(string(message.TaskID)); err != nil {
@@ -633,7 +635,6 @@ func (h a2aHandler) snapshot(ctx context.Context, turn store.Turn, history *int)
 }
 
 func (h a2aHandler) taskHistory(ctx context.Context, session uuid.UUID, query store.HistoryQuery, artifacts bool, history *int) (historyPage, error) {
-	query.Budget = historyBytes
 	query.Messages = history == nil || *history > 0
 	query.Items = query.Messages || artifacts
 	query.Details = tellsActivity(ctx)

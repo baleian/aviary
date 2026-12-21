@@ -266,7 +266,7 @@ func TestTaskQuarantineTime(t *testing.T) {
 				// The deadline passes after selection, before the bodies are read.
 				page, err := st.History(ctx, turn.SessionID, store.HistoryQuery{
 					Tasks: &store.TaskList{AgentID: agentOf(ctx).ID, States: []string{store.TurnRunning}},
-					Limit: 1, Budget: 1024, Admit: func(int64) error {
+					Limit: 1, Admit: func(int) error {
 						if !time.Now().Before(until) {
 							t.Fatal("deadline already passed before selection")
 						}

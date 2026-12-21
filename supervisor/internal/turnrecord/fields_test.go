@@ -151,3 +151,27 @@ func TestReplayComparesPieces(t *testing.T) {
 		}
 	}
 }
+
+func TestFramedMediaOffset(t *testing.T) {
+	for _, prepare := range []bool{false, true} {
+		r := New()
+		const delta = `{"content":{"type":"image","data":"YWJjZA=="}}`
+		const line = `{"type":"image","data":4}` + "\n"
+		for i := range 3 {
+			addEvent(t, r, messageDelta, delta)
+			if prepare || i > 0 {
+				for range 2 {
+					changes, err := r.ChangedItems()
+					if err != nil || len(changes) != 1 || changes[0].Offset != int64(i*len(line)) ||
+						string(changes[0].Fields["content"].Data) != line || string(changes[0].Fields["content.data"].Data) != "abcd" {
+						t.Fatalf("block %d, prepared %t: %+v, %v", i, prepare, changes, err)
+					}
+				}
+			}
+			r.MarkSaved()
+			if i == 1 {
+				r.ReleaseSavedText()
+			}
+		}
+	}
+}

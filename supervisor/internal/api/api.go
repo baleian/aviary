@@ -110,7 +110,7 @@ var (
 func New(ctx context.Context, st *store.Store, ev *events.Streams, dr *driver.Driver, address string, callers Callers, secrets Secrets,
 	reach *http.Client) (http.Handler, func()) {
 	a := &api{
-		admission: newAdmission(dr.MaxMessageBytes()), responses: newTaskResponses(ctx.Done()),
+		admission: newAdmission(dr.MaxMessageBytes()), responses: newTaskResponses(ctx),
 		store: st, events: ev, driver: dr, address: address, callers: callers, secrets: secrets, reach: reach, closing: ctx.Done(),
 		watching: newWatching()}
 	var changes sync.WaitGroup

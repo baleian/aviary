@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/a2aproject/a2a-go/v2/a2a"
@@ -16,25 +17,23 @@ import (
 )
 
 const (
-	historyBytes     = 10 << 20 // Stored bodies per A2A page before encoding.
-	taskQueueWait    = 5 * time.Second
-	largeTaskTimeout = 30 * time.Second
-	taskWaiters      = 8
+	historyBytes = 10 << 20
+	// The same items can appear in history, an artifact and Activity.
+	// Leave room in a caller's share for another task while writing a list.
+	taskBytes   = 4 * store.CardBytes
+	taskPage    = (8 << 20) / taskBytes
+	pageWait    = 150 * time.Millisecond
+	pageTimeout = 30 * time.Second
 )
 
-// Large task snapshots share one slot across operations and bindings.
+// Session and A2A previews share the same per-caller and process limits.
 type taskResponses struct {
-	pages, waiting *capacity.Limit[store.Person]
-	active         chan struct{}
-	closing        <-chan struct{}
+	pages    *capacity.Limit[store.Person]
+	stopping context.Context
 }
 
-func newTaskResponses(closing <-chan struct{}) *taskResponses {
-	return &taskResponses{
-		pages:   capacity.New[store.Person](2*historyBytes, historyBytes, 8),
-		waiting: capacity.New[store.Person](taskWaiters, taskWaiters/2, 0),
-		active:  make(chan struct{}, 1), closing: closing,
-	}
+func newTaskResponses(stopping context.Context) *taskResponses {
+	return &taskResponses{pages: capacity.New[store.Person](2*historyBytes, historyBytes, 8), stopping: stopping}
 }
 
 type taskResponseKey struct{}
@@ -42,20 +41,36 @@ type taskResponseKey struct{}
 type taskResponse struct {
 	http.ResponseWriter
 	queue  *taskResponses
+	ctx    context.Context
 	cancel context.CancelFunc
 	// The SDK produces SSE events on a separate goroutine. Join the
-	// initial read and encode before releasing its slot, even on disconnect.
-	initial           sync.Mutex
-	closed, streaming bool
-	data              bool
-	finish            func()
+	// initial read and encode before releasing its reservation, even on disconnect.
+	initial sync.Mutex
+	closed  bool
+	finish  func()
+	// The SDK can send a keepalive while the first page is being prepared.
+	pageDeadline  atomic.Pointer[time.Time]
+	writing, data bool
 }
 
 func (q *taskResponses) wrap(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		parent, cancel := context.WithCancel(r.Context())
 		defer cancel()
-		response := &taskResponse{queue: q, ResponseWriter: w, cancel: cancel}
+		stop := context.AfterFunc(q.stopping, cancel)
+		defer stop()
+		// A cancelled request can still be blocked writing to a slow peer.
+		stopped := make(chan struct{})
+		interrupt := context.AfterFunc(parent, func() {
+			_ = http.NewResponseController(w).SetWriteDeadline(time.Now())
+			close(stopped)
+		})
+		defer func() {
+			if !interrupt() {
+				<-stopped
+			}
+		}()
+		response := &taskResponse{queue: q, ResponseWriter: w, ctx: parent, cancel: cancel}
 		defer response.release(true)
 		ctx := context.WithValue(parent, taskResponseKey{}, response)
 		next.ServeHTTP(response, r.WithContext(ctx))
@@ -63,6 +78,16 @@ func (q *taskResponses) wrap(next http.Handler) http.Handler {
 }
 
 func (r *taskResponse) Write(b []byte) (int, error) {
+	// One budget covers id, data and the flush. Time waiting for the
+	// next event does not count against the next write.
+	if !r.writing {
+		if at := r.pageDeadline.Load(); at != nil {
+			r.deadline(*at)
+		} else {
+			r.deadline(time.Now().Add(pageTimeout))
+		}
+		r.writing = true
+	}
 	if bytes.HasPrefix(b, []byte("data:")) {
 		r.data = true
 	}
@@ -74,14 +99,26 @@ func (r *taskResponse) Write(b []byte) (int, error) {
 }
 
 // The SDK flushes each SSE event and each keepalive separately. A
-// keepalive can precede the initial task while it waits for a slot.
+// keepalive can precede the initial task while it waits for capacity.
 func (r *taskResponse) Flush() {
 	if err := http.NewResponseController(r.ResponseWriter).Flush(); err != nil {
 		r.cancel()
+		return
 	}
 	if r.data {
 		r.release(false)
 		r.data = false
+	}
+	r.writing = false
+	r.deadline(time.Time{})
+}
+
+// A concurrent disconnect must win over arming or clearing a deadline.
+func (r *taskResponse) deadline(at time.Time) {
+	controller := http.NewResponseController(r.ResponseWriter)
+	_ = controller.SetWriteDeadline(at)
+	if r.ctx.Err() != nil {
+		_ = controller.SetWriteDeadline(time.Now())
 	}
 }
 
@@ -89,85 +126,10 @@ func (r *taskResponse) release(closed bool) {
 	r.initial.Lock()
 	defer r.initial.Unlock()
 	r.closed = closed
-	if r.finish != nil {
-		r.freePage()
-		if !closed {
-			_ = http.NewResponseController(r.ResponseWriter).SetWriteDeadline(time.Time{})
-		}
-	}
+	r.freePage()
 }
 
 var errTaskBusy = coded(a2a.ErrServerError, "task history is busy, retry later", "task_response_busy")
-
-func (q *taskResponses) acquire(ctx context.Context) error {
-	done, err := q.waiting.Acquire(ctx, personOf(ctx), 1, 0)
-	if errors.Is(err, capacity.ErrBusy) {
-		return errTaskBusy
-	}
-	if err != nil {
-		return err
-	}
-	defer done()
-	timer := time.NewTimer(taskQueueWait)
-	defer timer.Stop()
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-q.closing:
-		return context.Canceled
-	case <-timer.C:
-		return errTaskBusy
-	case q.active <- struct{}{}:
-	}
-	// A cancellation or timeout can race the handoff.
-	select {
-	case <-ctx.Done():
-		<-q.active
-		return ctx.Err()
-	case <-q.closing:
-		<-q.active
-		return context.Canceled
-	case <-timer.C:
-		<-q.active
-		return errTaskBusy
-	default:
-		return nil
-	}
-}
-
-func (r *taskResponse) start(ctx context.Context) (context.Context, error) {
-	q := r.queue
-	if err := q.acquire(ctx); err != nil {
-		return nil, err
-	}
-	controller := http.NewResponseController(r.ResponseWriter)
-	deadline := time.Now().Add(largeTaskTimeout)
-	if err := controller.SetWriteDeadline(deadline); err != nil {
-		<-q.active
-		return nil, err
-	}
-	ctx, cancel := context.WithDeadline(ctx, deadline)
-	done, stopped := make(chan struct{}), make(chan struct{})
-	go func() {
-		defer close(stopped)
-		select {
-		case <-done:
-			return
-		case <-q.closing:
-		case <-ctx.Done():
-		}
-		cancel()
-		// Context cancellation alone does not interrupt a blocked Write.
-		_ = controller.SetWriteDeadline(time.Now())
-	}()
-	r.finish = func() {
-		close(done)
-		<-stopped
-		cancel()
-		<-q.active
-	}
-	return ctx, nil
-}
 
 // A page can change on a refresh. Admit its new cost before reading any
 // bodies, and keep the charge until the binding finishes writing them.
@@ -175,11 +137,19 @@ func (r *taskResponse) freePage() {
 	if r.finish != nil {
 		r.finish()
 		r.finish = nil
+		r.pageDeadline.Store(nil)
 	}
 }
 
 func (a *api) history(ctx context.Context, session uuid.UUID, query store.HistoryQuery) (historyPage, error) {
 	finishLookup(ctx)
+	perTask := int64(store.CardBytes)
+	if query.Items {
+		query.Limit = min(query.Limit, taskPage)
+		perTask = taskBytes
+	}
+	ctx, cancel := context.WithTimeout(ctx, pageTimeout)
+	defer cancel()
 	response, _ := ctx.Value(taskResponseKey{}).(*taskResponse)
 	read := func() (historyPage, error) {
 		var done func()
@@ -201,16 +171,11 @@ func (a *api) history(ctx context.Context, session uuid.UUID, query store.Histor
 	if response == nil {
 		return read()
 	}
-	query.RequireFit = true
-	factor := int64(1)
-	if response.streaming {
-		// The binding buffers the whole frame including history, artifact and activity.
-		factor = 3
-		query.Budget /= 3
-	}
+	// Reserve the item prefix plus room for the input, failure and
+	// pinned results. Only the selected cards count, even on a large list.
 	var reserved int64
-	query.Admit = func(size int64) error {
-		cost := max(256<<10, size*factor)
+	query.Admit = func(count int) error {
+		cost := max(taskBytes, int64(count)*perTask)
 		if reserved >= cost {
 			return nil
 		}
@@ -224,7 +189,7 @@ func (a *api) history(ctx context.Context, session uuid.UUID, query store.Histor
 	if errors.Is(err, capacity.ErrBusy) {
 		// Wait outside the transaction and reselect the entire page. A larger
 		// replacement must pass admission again.
-		response.finish, err = response.queue.pages.Acquire(ctx, personOf(ctx), reserved, 150*time.Millisecond)
+		response.finish, err = response.queue.pages.Acquire(ctx, personOf(ctx), reserved, pageWait)
 		if err == nil {
 			page, err = read()
 		}
@@ -232,17 +197,9 @@ func (a *api) history(ctx context.Context, session uuid.UUID, query store.Histor
 			return historyPage{}, errTaskBusy
 		}
 	}
-	if !errors.Is(err, store.ErrHistoryBudget) {
-		if err == nil {
-			_ = http.NewResponseController(response.ResponseWriter).SetWriteDeadline(time.Now().Add(largeTaskTimeout))
-		}
-		return page, err
+	if err == nil {
+		deadline, _ := ctx.Deadline()
+		response.pageDeadline.Store(&deadline)
 	}
-	response.freePage()
-	ctx, err = response.start(ctx)
-	if err != nil {
-		return historyPage{}, err
-	}
-	query.RequireFit, query.Admit = false, nil
-	return read()
+	return page, err
 }

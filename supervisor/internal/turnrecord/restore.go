@@ -275,10 +275,6 @@ func (it *item) restoreContent(text, content json.RawMessage) error {
 		if err := json.Unmarshal(content, &it.blocks); err != nil {
 			return err
 		}
-		for _, block := range it.blocks {
-			line, _ := splitBlock(block)
-			it.blockEnd += int64(len(line) + 1)
-		}
 		if len(it.blocks) == 0 {
 			return errors.New("empty content")
 		}

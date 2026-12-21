@@ -24,7 +24,7 @@ type fieldVersion struct {
 	Format     string `json:"format"`
 	End        int64  `json:"end"`
 	Digest     []byte `json:"digest"`
-	Size       int64  `json:"size"` // Upper bound for the encoded field on a history page.
+	NoDiff     bool   `json:"no_diff,omitempty"`
 }
 
 // Only the last message can grow. The hash state belongs to the in-memory
@@ -36,7 +36,7 @@ type prefix struct {
 
 type fieldHash struct {
 	format, state, head string
-	end, size           int64
+	end                 int64
 }
 
 // Keep small values intact. Only plain text has a useful prefix when
@@ -70,12 +70,11 @@ func (f *fieldHash) extend(field turnrecord.Field, generation int64, resumable b
 	} else {
 		f.head += string(field.Data[:n-int64(len(f.head))])
 	}
-	f.size += encodedSize(field)
 	if resumable {
 		f.state = hashState(h)
 	}
 	return fieldVersion{
-		Generation: generation, Format: field.Format, End: f.end, Digest: h.Sum(nil), Size: f.size,
+		Generation: generation, Format: field.Format, End: f.end, Digest: h.Sum(nil),
 		Head: []byte(f.head),
 	}, nil
 }
@@ -83,36 +82,6 @@ func (f *fieldHash) extend(field turnrecord.Field, generation int64, resumable b
 func hashState(h hash.Hash) string {
 	state, _ := h.(encoding.BinaryMarshaler).MarshalBinary()
 	return string(state)
-}
-
-func encodedSize(field turnrecord.Field) int64 {
-	n := int64(len(field.Data))
-	switch field.Format {
-	case turnrecord.Blocks:
-		// Each media block is quoted and padded separately on the wire.
-		return n + 4*int64(bytes.Count(field.Data, []byte{'\n'}))
-	case turnrecord.Binary:
-		return 4 * ((n + 2) / 3)
-	case turnrecord.UTF8:
-		// Match encoding/json's escaping without building another string.
-		for i, b := range field.Data {
-			switch b {
-			case '"', '\\', '\b', '\f', '\n', '\r', '\t':
-				n++
-			case '<', '>', '&':
-				n += 5
-			case 0xe2:
-				if i+2 < len(field.Data) && field.Data[i+1] == 0x80 && (field.Data[i+2] == 0xa8 || field.Data[i+2] == 0xa9) {
-					n += 3
-				}
-			default:
-				if b < 0x20 {
-					n += 5
-				}
-			}
-		}
-	}
-	return n
 }
 
 // Bind individual reads to the field and position as well as its bytes.
@@ -175,17 +144,15 @@ func (c *TurnCheckpoint) addItem(items *db.UpsertTurnItemsParams, change turnrec
 				sum = &next.media
 			}
 		}
-		if sum.state == "" {
-			// JSON member separator, quoted key and colon, plus value delimiters.
-			sum.size = int64(len(name) + 4)
-			if field.Format == turnrecord.UTF8 || field.Format == turnrecord.Blocks {
-				sum.size += 2
-			}
-		}
 		at := sum.end
 		version, err := sum.extend(field, generation, kind != "")
 		if err != nil {
 			return err
+		}
+		if kind == "" && field.Format == turnrecord.Blocks && len(field.Data) > InlineBytes {
+			// A diff block must spell "diff" literally or use a Unicode
+			// escape. Ambiguous logs still get checked by the reader.
+			version.NoDiff = !bytes.Contains(field.Data, []byte("diff")) && !bytes.Contains(field.Data, []byte(`\u`))
 		}
 		versions[name] = version
 		for start := 0; start < len(field.Data); start += segmentBytes {

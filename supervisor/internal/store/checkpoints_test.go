@@ -776,7 +776,7 @@ func TestTurnCheckpointBlockOffsets(t *testing.T) {
 	}
 }
 
-func TestHistoryByteBudget(t *testing.T) {
+func TestHistoryCardPage(t *testing.T) {
 	t.Parallel()
 	st := open(t)
 	session := st.session()
@@ -792,19 +792,17 @@ func TestHistoryByteBudget(t *testing.T) {
 		}
 	}
 	storetest.Exec(t, st.database, `insert into turn_messages (turn_id,message) select id,'{"text":"a"}'::jsonb from turns where seq>1`)
-	size := len(`{"text": "a"}`) + len(`{"type":"message","text":"가4"}`)
 	for _, test := range []struct {
-		before, limit, budget int
-		want                  []int
+		before, limit int
+		want          []int
 	}{
-		{5, 100, 2 * size, []int{4, 3}},
-		{5, 100, 2*size - 1, []int{4}},
-		{4, 100, 1, []int{3}},
-		{3, 100, 2 * size, []int{2, 1}},
-		{5, 1, 3 * size, []int{4}},
-		{1, 100, 3 * size, nil},
+		{5, 2, []int{4, 3}},
+		{4, 1, []int{3}},
+		{3, 100, []int{2, 1}},
+		{5, 1, []int{4}},
+		{1, 100, nil},
 	} {
-		page, err := st.History(ctx, session, store.HistoryQuery{Before: test.before, Limit: test.limit, Budget: test.budget, Messages: true, Items: true, Details: true})
+		page, err := st.History(ctx, session, store.HistoryQuery{Before: test.before, Limit: test.limit, Messages: true, Items: true, Details: true})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -825,7 +823,7 @@ func TestHistoryByteBudget(t *testing.T) {
 	}
 }
 
-func TestHistoryFailureBudget(t *testing.T) {
+func TestHistoryFailureCards(t *testing.T) {
 	t.Parallel()
 	st := open(t)
 	agent := st.agentOf("opencode")
@@ -836,25 +834,17 @@ func TestHistoryFailureBudget(t *testing.T) {
 		from generate_series(2, 4) n`, session)
 
 	for _, details := range []bool{false, true} {
-		size := len("오류")
-		if details {
-			size += len(`{"info": "detail"}`)
-		}
-		exact := store.HistoryQuery{Before: 5, Limit: 1, Budget: size, RequireFit: true, Details: details}
-		if page, err := st.History(ctx, session, exact); err != nil || len(page.Turns) != 1 {
-			t.Fatalf("exact budget: %+v, %v", page, err)
-		}
-		exact.Budget--
-		if _, err := st.History(ctx, session, exact); !errors.Is(err, store.ErrHistoryBudget) {
-			t.Fatalf("one byte over budget: %v", err)
-		}
-		for _, test := range []struct {
-			budget, count int
-		}{{1, 1}, {2*size - 1, 1}, {2 * size, 2}, {2*size + 1, 2}, {3 * size, 3}} {
-			query := store.HistoryQuery{Limit: 100, Budget: test.budget, Details: details,
+		for count := 1; count <= 3; count++ {
+			query := store.HistoryQuery{Limit: count, Details: details,
+				Admit: func(n int) error {
+					if n != count {
+						t.Fatalf("reserved %d cards, want %d", n, count)
+					}
+					return nil
+				},
 				Tasks: &store.TaskList{AgentID: agent.ID, States: []string{store.TurnFailed}}}
 			page, err := st.History(ctx, session, query)
-			if err != nil || len(page.Turns) != test.count || page.Total != 3 || page.More != (test.count < 3) {
+			if err != nil || len(page.Turns) != count || page.Total != 3 || page.More != (count < 3) {
 				t.Fatalf("query %+v: %+v, %v", query, page, err)
 			}
 			for i, turn := range page.Turns {
@@ -886,17 +876,18 @@ func TestHistoryRejectsPartialRead(t *testing.T) {
 
 	// The queued turn fits. The next card has its own verified prefix.
 	queued := st.queue(session)
-	query := store.HistoryQuery{Limit: 100, Budget: 1, Items: true, Tasks: &store.TaskList{AgentID: agent.ID}}
+	query := store.HistoryQuery{Limit: 1, Items: true, Tasks: &store.TaskList{AgentID: agent.ID}}
 	page, err := st.History(ctx, session, query)
 	if err != nil || len(page.Turns) != 1 || page.Turns[0].ID != queued.ID || !page.More || page.Total != 3 {
 		t.Fatalf("page before the gap = %+v, %v", page, err)
 	}
 	query.Tasks.Before = &store.TaskCursor{At: queued.CreatedAt.Truncate(time.Millisecond), Session: session, Seq: queued.Seq}
-	query.RequireFit = true
-	if _, err := st.History(ctx, session, query); !errors.Is(err, store.ErrHistoryBudget) {
-		t.Fatalf("oversized turn read before admission: %v", err)
+	query.Limit = 100
+	query.Admit = func(int) error { return context.Canceled }
+	if _, err := st.History(ctx, session, query); !errors.Is(err, context.Canceled) {
+		t.Fatalf("unexpected admission result: %v", err)
 	}
-	query.RequireFit = false
+	query.Admit = nil
 	if page, err := st.History(ctx, session, query); err != nil || len(page.Cards[id].Items) != len(batch) {
 		t.Fatal("display prefix read a segment", err)
 	}

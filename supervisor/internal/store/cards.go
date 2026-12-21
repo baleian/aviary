@@ -297,7 +297,7 @@ func (c *Card) append(seq int, message string, header, manifest []byte) error {
 			c.Sources = append(c.Sources, ref)
 		}
 		if v.End > InlineBytes || blocks && (name == "content" || name == "content.data") {
-			c.Excerpts = append(c.Excerpts, v1.Excerpt{Source: ref, Format: v.Format, SHA256: hex.EncodeToString(v.Digest)})
+			c.Excerpts = append(c.Excerpts, v1.Excerpt{Source: ref, Format: v.Format, SHA256: hex.EncodeToString(v.Digest), NoDiff: v.NoDiff})
 			if v.Format == turnrecord.UTF8 {
 				head := v.Head
 				for i := 0; i < utf8.UTFMax-1 && !utf8.Valid(head); i++ {

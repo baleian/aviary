@@ -291,6 +291,9 @@ When a preview names an earlier task in `referenceTaskIds`, the full
 message carries edits to that task's surfaces. Read the message before
 showing those surfaces again. Apply edits in turn order.
 
+When a tool's `content` excerpt has `no_diff: true`, you can skip that
+field when listing file changes. Otherwise, check the full content.
+
 To read a field, use `turn_id` as `{turn}` in `GET …/turns/{turn}/source`.
 Pass `item`, `field`, `generation` and `end` from the entry as query
 parameters. Item numbers start at 1 across the turn. Item 0 identifies the

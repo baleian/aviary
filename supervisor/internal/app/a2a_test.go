@@ -533,13 +533,14 @@ func TestListingTasksByStatusAcrossPages(t *testing.T) {
 	}
 
 	request.Status = a2a.TaskStateRejected
-	request.HistoryLength = new(int)
 	for _, size := range []int{0, 1, 100} {
+		request.HistoryLength = new(int)
+		request.IncludeArtifacts = size == 100
 		request.PageSize = size
 		seen := map[a2a.TaskID]bool{}
 		for {
 			page, err := remote.ListTasks(t.Context(), request)
-			if err != nil || page.TotalSize != 100 || len(page.Tasks) == 0 {
+			if err != nil || page.TotalSize != 100 || len(page.Tasks) == 0 || request.IncludeArtifacts && len(page.Tasks) > 32 {
 				t.Fatalf("rejected page at %q = %+v, %v", request.PageToken, page, err)
 			}
 			for _, task := range page.Tasks {

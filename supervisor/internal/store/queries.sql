@@ -1044,57 +1044,6 @@ select case when @all_contexts::boolean or @includes_completed::boolean then arr
                and t.control_deadline <= now() and t.status_changed_at < date_trunc('milliseconds', t.control_deadline))::uuid[] as due
 where @all_contexts::boolean or exists (select 1 from scope);
 
--- name: HistoryWindow :one
--- Charge the fields of the first card and its lookahead. The reader
--- restores live indexes only for small, complete request histories.
-with recursive selected as (
-    select coalesce(sqlc.narg(task_ids)::uuid[], array(
-        select t.id from turns t where t.session_id = @session_id and t.seq < @before::integer
-        order by t.seq desc limit @count::int
-    )) as ids
-), page(id, n, used, due, partial) as (
-    select null::uuid, 0, 0::bigint, false, false
-    union all
-    select t.id, p.n + 1, p.used + size.bytes,
-           t.stop_control_seq is not null and t.control_deadline <= now()
-               and t.status_changed_at < date_trunc('milliseconds', t.control_deadline),
-           size.requests > sqlc.arg(card_bytes)::int or size.questions > sqlc.arg(card_items)::int
-    from page p cross join selected s
-    join turns t on t.id = s.ids[p.n + 1]
-    cross join lateral (
-        select coalesce(sum(octets), 0)::bigint as bytes,
-               coalesce(sum(octets) filter (where question),0) as requests,
-               count(*) filter (where question) as questions from (
-            select octet_length(t.failure_message) as octets, false as question
-            union all select octet_length(t.failure_data::text), false where @details::boolean
-            union all select octet_length(m.message::text), false from turn_messages m where m.turn_id = t.id and @messages::boolean
-            union all select octet_length(i.item::text)
-                + coalesce((select sum((f.value->>'size')::bigint) from jsonb_each(i.sources) f), 0), false
-                from (select item,sources from turn_items where turn_id = t.id and @items::boolean
-                      order by seq limit (sqlc.arg(card_items)::int + 1)) i
-            -- Even a status-only task can carry an approval's full arguments.
-            union all select octet_length(r.request_id)::bigint
-                + coalesce(octet_length(r.surface_id), 0) + coalesce(octet_length(r.request::text), 0)
-                + coalesce(octet_length(r.answer_message_id), 0) + coalesce(octet_length(r.option_id), 0)
-                + coalesce(octet_length(r.message::text), 0) + coalesce(octet_length(r.reply::text), 0)
-                + coalesce(octet_length(r.answered_by::text), 0), true
-            from (select r.request_id, r.surface_id, r.request, r.answer_message_id,
-                         r.option_id, r.message, r.reply, r.answered_by
-                  from turn_requests r
-                  where r.turn_id = t.id and t.ended_at is null and t.state <> 'queued'
-                    and (@items::boolean or (t.waiting_since is not null and t.cancel_requested_at is null
-                         and t.failure_reason is null and r.resolved_seq is null and r.answered_at is null))
-                  limit (sqlc.arg(card_items)::int + 1)) r
-        ) records
-    ) size
-    where p.n < @count::int and p.used < @budget::bigint
-      and (p.n = 0 or p.used + size.bytes <= @budget::bigint)
-)
-select array(select id from page where n > 0 order by n)::uuid[] as ids,
-       (select max(used) from page)::bigint as bytes, now()::timestamptz as observed_at,
-       array(select id from page where due)::uuid[] as due,
-       array(select id from page where partial)::uuid[] as partial;
-
 -- name: HasUnfinishedTurn :one
 select exists (select 1 from turns where session_id = @session_id and ended_at is null);
 
@@ -1117,20 +1066,25 @@ select t.id, t.session_id, t.seq, t.state, t.created_at, t.status_changed_at, t.
        t.sender_issuer, t.sender_subject, t.cancelled_by_issuer, t.cancelled_by_subject, t.record_incomplete,
        t.forgotten_at, t.forgotten_after, t.control_deadline, t.execution_id, t.copied_after_grant, t.outcome_unknown,
        t.record_revision, t.last_output_seq, waiting.id as waiting_turn_id, now()::timestamptz as observed_at,
-       case when @history and (t.ended_at is not null or @task_ids::uuid[] is not null) then coalesce((
+       case when @history and (t.ended_at is not null or sqlc.arg(tasks)::boolean) then coalesce((
            select i.seq from turn_items i where i.turn_id=t.id and i.item::text = '{"type":"message"}'
            order by i.seq desc limit 1
        ), 0) else 0 end::int as last_message_item,
        -- Distinguish one omitted surface from a collection without a count.
-       array(select i.seq from turn_items i where @task_ids::uuid[] is not null
+       array(select i.seq from turn_items i where sqlc.arg(tasks)::boolean
              and i.turn_id=t.id and i.item::text like '{"id":%,"type":"surface"}'
              order by i.seq desc limit 2)::int[] as result_surfaces,
        case when octet_length(m.message::text) <= 8192 then m.message end::json as message,
        coalesce(octet_length(m.message::text),0)::int as message_bytes, coalesce(m.preview,'')::text as preview,
        coalesce(m.surface_task,'')::text as surface_task,
-       -- Only A2A history needs the unabridged sender ID. It can be as
-       -- large as the input and is outside the session page budget.
-       case when @task_ids::uuid[] is not null then coalesce(m.preview_message_id,'') else '' end::text as preview_message_id,
+       case when sqlc.arg(tasks) then coalesce(m.preview_message_id,'') else '' end::text as preview_message_id,
+       -- Rebuilding a live record needs every request, including resolved
+       -- ones. Leave a large set on the snapshot path.
+       case when sqlc.arg(card_bytes)::int > 0 and t.ended_at is null and t.state <> 'queued' then (
+           select count(*) > sqlc.arg(card_items)::int or coalesce(sum(r.bytes),0) > sqlc.arg(card_bytes)
+           from (select aviary_receipt_size(q) as bytes from turn_requests q
+                 where q.turn_id=t.id limit (sqlc.arg(card_items)::int + 1)) r
+       ) else false end::boolean as partial_requests,
        coalesce(sender.name,'')::text as sender_name, coalesce(canceller.name,'')::text as canceller_name
 from (
     select page.* from unnest(@session_ids::uuid[]) as listed(session_id)

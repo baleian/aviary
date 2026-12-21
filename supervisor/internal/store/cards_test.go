@@ -47,7 +47,7 @@ func TestCardsWithoutSegments(t *testing.T) {
 	read, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 	defer cancel()
 	for _, items := range []bool{false, true} {
-		tasks, err := st.History(read, session, store.HistoryQuery{Limit: 1, Before: 100, Items: items, Messages: true, Details: true, Budget: 1 << 20})
+		tasks, err := st.History(read, session, store.HistoryQuery{Limit: 1, Before: 100, Items: items, Messages: true, Details: true})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -214,5 +214,61 @@ func TestCardPagesAndMedia(t *testing.T) {
 		default:
 			t.Fatal(ref)
 		}
+	}
+}
+
+func TestCardToolEdits(t *testing.T) {
+	t.Parallel()
+	st := open(t)
+	session := st.session()
+	turn := st.running(session)
+	record := turnrecord.New()
+	cp := turn.Checkpoint
+	log := `{"type":"text","text":"` + strings.Repeat("x", 8192) + `"}`
+	for i, extra := range []string{"", `,{"type":"diff","path":"a"}`, `,{"type":"d\u0069ff","path":"b"}`, ""} {
+		kind := "tool.update"
+		if i == 0 {
+			kind = "tool.call"
+		}
+		if _, err := record.Add(kind, `{"id":"tool","status":"completed","content":[`+log+extra+`]}`); err != nil {
+			t.Fatal(err)
+		}
+		changes, err := record.ChangedItems()
+		if err != nil {
+			t.Fatal(err)
+		}
+		n := uint64(i + 1)
+		cp, err = st.SaveTurnCheckpoint(ctx, st.writer, cp, progress(n, n, changes))
+		if err != nil {
+			t.Fatal(err)
+		}
+		record.MarkSaved()
+		card, err := st.CardItems(ctx, session, turn.ID, cp.Revision(), 0)
+		if err != nil || len(card.Excerpts) != 1 || card.Excerpts[0].NoDiff != (extra == "") {
+			t.Fatalf("content %d: %+v, %v", i, card.Excerpts, err)
+		}
+	}
+}
+
+func TestHistoryLargeReceipt(t *testing.T) {
+	t.Parallel()
+	st := open(t)
+	session := st.session()
+	id := st.running(session).ID
+	for _, request := range []string{"1", "2"} {
+		st.request(id, st.writer, turnrecord.ApprovalRequested, `{"id":"`+request+`","options":[{"id":"once"}]}`)
+	}
+	query := store.HistoryQuery{Before: 100, Limit: 1, Items: true}
+	if page, err := st.History(ctx, session, query); err != nil || page.Active[id] == nil || len(page.Active[id].Requests) != 2 {
+		t.Fatal("missing live requests", err)
+	}
+	answer := choice("m")
+	answer.Message = json.RawMessage(`{"messageId":"m","parts":[{"text":"once"}],"metadata":{"note":"` + strings.Repeat("x", store.CardBytes) + `"}}`)
+	if _, _, err := st.AnswerTurnRequest(ctx, id, "1", answer); err != nil {
+		t.Fatal(err)
+	}
+	page, err := st.History(ctx, session, query)
+	if err != nil || page.Active[id] != nil || page.Cards[id] == nil || len(page.Cards[id].Waiting) != 1 || page.Cards[id].Waiting[0].ID != "2" {
+		t.Fatal("large receipt must leave the next question on the snapshot", err)
 	}
 }

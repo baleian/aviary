@@ -78,7 +78,7 @@ func recordedTurnIn(t *testing.T, database string) (context.Context, *store.Stor
 func answerHandler(st *store.Store, log events.Log) a2aHandler {
 	ev := events.New(log, time.Hour)
 	d := driver.New(driver.Config{}, nil, st, ev, metrics.New(nil))
-	return a2aHandler{&api{store: st, events: ev, driver: d, watching: newWatching(), responses: newTaskResponses(nil)}}
+	return a2aHandler{&api{store: st, events: ev, driver: d, watching: newWatching(), responses: newTaskResponses(context.Background())}}
 }
 
 func TestSurfaceAnswerTarget(t *testing.T) {
@@ -242,8 +242,6 @@ func TestRecordedAnswer(t *testing.T) {
 	}
 }
 
-// A status-only page still loads unanswered approvals, including the
-// arguments that a caller must inspect before granting permission.
 func TestPendingRequestBudget(t *testing.T) {
 	ctx, st, turn, cp := newRecordedTurn(t)
 	record := turnrecord.New()
@@ -259,8 +257,13 @@ func TestPendingRequestBudget(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	query := store.HistoryQuery{Before: turn.Seq + 1, Limit: 1, Budget: 1, RequireFit: true}
-	if _, err = st.History(ctx, turn.SessionID, query); !errors.Is(err, store.ErrHistoryBudget) {
+	query := store.HistoryQuery{Before: turn.Seq + 1, Limit: 1, Admit: func(n int) error {
+		if n != 1 {
+			t.Fatalf("charged %d cards", n)
+		}
+		return errTaskBusy
+	}}
+	if _, err = st.History(ctx, turn.SessionID, query); !errors.Is(err, errTaskBusy) {
 		t.Fatalf("status-only page loaded a request beyond its budget: %v", err)
 	}
 }

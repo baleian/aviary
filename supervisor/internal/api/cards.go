@@ -78,7 +78,7 @@ func (a *api) turnPage(w http.ResponseWriter, r *http.Request, session uuid.UUID
 		t.NextItem, t.Revision = page.NextItem, &c.Revision
 		shown[i] = t
 	}
-	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(largeTaskTimeout))
+	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(pageTimeout))
 	respond(w, http.StatusOK, v1.Turns{Turns: shown})
 	return nil
 }
@@ -157,7 +157,7 @@ func (a *api) moreItems(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	finishLookup(ctx)
-	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(largeTaskTimeout))
+	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(pageTimeout))
 	respond(w, http.StatusOK, itemPage(c))
 	return nil
 }
