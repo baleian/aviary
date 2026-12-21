@@ -42,6 +42,82 @@ func TestCreateTurn(t *testing.T) {
 	}
 }
 
+func TestDelegatedGeneration(t *testing.T) {
+	t.Parallel()
+	st := open(t)
+	other := st.another()
+	agent := st.agentOf("opencode")
+	root := st.running(st.sessionOf(agent.ID))
+	parent, err := st.Session(ctx, root.SessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	childSession, child, _, err := st.Submit(ctx, uuid.New(), store.Submission{
+		AgentID: agent.ID, ParentSession: &parent, Delegation: root.Delegate(),
+		Message: []byte(`{"parts":[{"text":"child"}]}`),
+	}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := store.Outcome{StopReason: "end_turn"}
+	said := json.RawMessage(`{"type":"message","text":"done"}`)
+	st.finishRecord(root.ID, st.writer, done, said)
+
+	st.dispatch()
+	st.authorize(child.ID)
+	other.claim(child.ID, other.writer)
+	current := other.record(child.ID)
+	if current.Turn.Delegation != (store.Delegation{Parent: root.ID, Root: root.ID}) {
+		t.Fatalf("delegation after handoff: %+v", current.Turn.Delegation)
+	}
+	_, grandchild, _, err := other.Submit(ctx, uuid.New(), store.Submission{
+		AgentID: agent.ID, ParentSession: &childSession, Delegation: current.Turn.Delegate(),
+	}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other.finishRecord(child.ID, other.writer, done, said)
+	cards, err := st.Cards(ctx, childSession.ID, 2, 1)
+	if err != nil || len(cards) != 1 || cards[0].Delegation != current.Turn.Delegation {
+		t.Fatal("delegated history", cards, err)
+	}
+	fork, err := st.ForkSession(ctx, childSession.ID, store.Fork{ID: uuid.New(), Seq: 1, Sandbox: "session-copy", SandboxUID: uuid.NewString()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	copies, err := st.Turns(ctx, fork.ID, 2, 1)
+	if err != nil || len(copies) != 1 || copies[0].Delegation != (store.Delegation{}) || copies[0].GeneratedBytes != 0 {
+		t.Fatal("fork inherited execution", copies, err)
+	}
+
+	// A queued child contributes only after it runs. A fork contributes
+	// nothing, even though its copied history shows the original usage.
+	check := func(executions int64) {
+		t.Helper()
+		want := store.Generation{Executions: executions, Events: 2 * executions, Bytes: 2 * executions}
+		if got, err := st.RootGeneration(ctx, root.ID); err != nil || got != want {
+			t.Fatalf("generation = %+v, %v, want %+v", got, err, want)
+		}
+	}
+	check(2)
+	st.dispatch()
+	st.authorize(grandchild.ID)
+	st.finishRecord(grandchild.ID, st.writer, done, said)
+	check(3)
+	for i, session := range []uuid.UUID{childSession.ID, root.SessionID} {
+		if _, err := st.EndSession(ctx, session, ""); err != nil {
+			t.Fatal(err)
+		}
+		if err := st.DeleteSession(ctx, session); err != nil {
+			t.Fatal(err)
+		}
+		check(int64(2 - i))
+	}
+	if got := st.turn(grandchild.ID); got.Delegation != (store.Delegation{Parent: child.ID, Root: root.ID}) {
+		t.Fatal("lost delegation after deleting ancestor sessions", got)
+	}
+}
+
 // The messages that reach a session at the same time are all accepted, and
 // numbered one after another.
 func TestConcurrentCreateTurn(t *testing.T) {

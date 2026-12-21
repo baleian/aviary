@@ -10,8 +10,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/google/uuid"
-
 	v1 "aviary/api/v1"
 	"aviary/supervisor/internal/auth"
 	"aviary/supervisor/internal/gateway"
@@ -62,9 +60,9 @@ type Spaces interface {
 // person or a service with a token, or, where callers do not sign in,
 // anyone.
 type caller struct {
-	session       *store.Session
-	delegatedTurn uuid.UUID
-	person        *auth.Caller
+	session    *store.Session
+	delegation store.Delegation
+	person     *auth.Caller
 	// admin is set for a caller who may do everything.
 	admin bool
 }
@@ -199,7 +197,7 @@ func (a *api) identify(next http.Handler) http.Handler {
 				return err
 			}
 			who.session = &session
-			who.delegatedTurn = running.ID
+			who.delegation = running.Delegate()
 			if !strings.HasPrefix(r.URL.Path, "/a2a/") {
 				return errOnlyA2A
 			}

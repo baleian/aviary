@@ -697,10 +697,11 @@ from sessions where sessions.id = @session_id;
 -- name: CreateTurn :one
 -- Returns no row if the session does not exist or has ended.
 with queued as (
-    insert into turns (id, session_id, seq, state, sender_issuer, sender_subject)
+    insert into turns (id, session_id, seq, state, sender_issuer, sender_subject, parent_turn_id, root_turn_id)
     select @id::uuid, sessions.id,
            (select coalesce(max(seq), 0) + 1 from turns where session_id = sessions.id),
-           'queued', sqlc.narg(sender_issuer)::text, sqlc.narg(sender_subject)::text
+           'queued', sqlc.narg(sender_issuer)::text, sqlc.narg(sender_subject)::text,
+           sqlc.narg(parent_turn_id)::uuid, sqlc.narg(root_turn_id)::uuid
     from sessions where sessions.id = @session_id and sessions.ended_at is null
     returning *
 ), sent as (
@@ -709,6 +710,14 @@ with queued as (
     from queued where sqlc.narg(message)::jsonb is not null
 )
 select * from queued;
+
+-- name: RootGeneration :one
+select count(*) as executions,
+       coalesce(sum(recorded_seq), 0)::bigint as events,
+       coalesce(sum(generated_bytes), 0)::bigint as bytes
+from turns
+where execution_id is not null
+  and ((id = @root::uuid and root_turn_id is null) or root_turn_id = @root);
 
 -- name: SubmittedTurn :one
 select turn_id from turn_messages where submission_key = @key::bytea;
@@ -1066,7 +1075,7 @@ select t.id, t.session_id, t.seq, t.state, t.created_at, t.status_changed_at, t.
        t.total_tokens, t.input_tokens, t.output_tokens, t.thought_tokens, t.cached_read_tokens, t.cached_write_tokens,
        t.sender_issuer, t.sender_subject, t.cancelled_by_issuer, t.cancelled_by_subject, t.record_incomplete,
        t.forgotten_at, t.forgotten_after, t.control_deadline, t.execution_id, t.copied_after_grant, t.outcome_unknown,
-       t.record_revision, t.last_output_seq, t.recorded_seq, t.generated_bytes,
+       t.record_revision, t.last_output_seq, t.recorded_seq, t.generated_bytes, t.parent_turn_id, t.root_turn_id,
        waiting.id as waiting_turn_id, now()::timestamptz as observed_at,
        case when @history and (t.ended_at is not null or sqlc.arg(tasks)::boolean) then coalesce((
            select i.seq from turn_items i where i.turn_id=t.id and i.item::text = '{"type":"message"}'

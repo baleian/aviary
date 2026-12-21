@@ -14,12 +14,14 @@ import (
 	"aviary/supervisor/internal/store/internal/db"
 )
 
-// CreateSession opens a session and queues its first turn as CreateTurn
-// does. The owner sends the first message. A non-nil parent is the session
-// whose agent opens this one. A missing or deleted agent gives ErrNotFound
-// or ErrAgentDeleted. A refused message leaves no session behind.
+// CreateSession opens a session and queues its owner's first message.
+// The parent links sessions only. For a delegated turn, use Submit with
+// Submission.Delegation. A missing or deleted agent gives ErrNotFound or
+// ErrAgentDeleted. A refused message leaves no session behind.
 func (s *Store) CreateSession(ctx context.Context, agentID, turnID uuid.UUID, message json.RawMessage, maxQueued int, parent *Session, owner Person, name string, files ...uuid.UUID) (Session, Turn, int, error) {
-	return s.Submit(ctx, turnID, Submission{AgentID: agentID, Message: message, Parent: parent, Sender: owner, Name: name, Files: files}, maxQueued)
+	return s.Submit(ctx, turnID, Submission{
+		AgentID: agentID, ParentSession: parent, Message: message, Sender: owner, Name: name, Files: files,
+	}, maxQueued)
 }
 
 // CreateTurn queues a turn under id as the session's next, with the message
@@ -43,7 +45,8 @@ func (s *Store) CreateTurn(ctx context.Context, id, sessionID uuid.UUID, message
 // Key identifies an initial send across Supervisors. Answers have their own keys.
 type Submission struct {
 	AgentID, SessionID uuid.UUID
-	Parent             *Session
+	ParentSession      *Session
+	Delegation         Delegation
 	Sender             Person
 	Name               string
 	Files              []uuid.UUID
@@ -68,7 +71,7 @@ func (s *Store) Submit(ctx context.Context, id uuid.UUID, in Submission, maxQueu
 	sessionID := in.SessionID
 	var opened Session
 	if sessionID == uuid.Nil {
-		opened, err = openSession(ctx, queries, in.AgentID, in.Sender, in.Parent)
+		opened, err = openSession(ctx, queries, in.AgentID, in.Sender, in.ParentSession)
 		if err != nil {
 			return Session{}, Turn{}, 0, err
 		}
@@ -136,6 +139,8 @@ func (s *Store) queue(ctx context.Context, queries *db.Queries, id, sessionID uu
 	sender, name, files := in.Sender, in.Name, in.Files
 	params := db.CreateTurnParams{ID: id, SessionID: sessionID, Message: in.Message, SubmissionKey: in.Key}
 	params.SenderIssuer, params.SenderSubject = sender.nullable()
+	params.ParentTurnID = optionalID(in.Delegation.Parent)
+	params.RootTurnID = optionalID(in.Delegation.Root)
 	row, err := queries.CreateTurn(ctx, params)
 	switch {
 	case violates(err, "turn_submissions"):
@@ -242,6 +247,18 @@ func (s *Store) Turn(ctx context.Context, id uuid.UUID) (Turn, error) {
 
 func (s *Store) HasUnfinishedTurn(ctx context.Context, sessionID uuid.UUID) (bool, error) {
 	return s.queries.HasUnfinishedTurn(ctx, sessionID)
+}
+
+// Generation counts granted executions and their committed Runner events.
+type Generation struct {
+	Executions, Events, Bytes int64
+}
+
+// RootGeneration measures the retained turns of an original request.
+// A child can still be running after the root has ended.
+func (s *Store) RootGeneration(ctx context.Context, root uuid.UUID) (Generation, error) {
+	row, err := s.queries.RootGeneration(ctx, root)
+	return Generation(row), err
 }
 
 // Turns returns up to limit turns of the session with sequence numbers below
@@ -750,6 +767,9 @@ func turnFromAt(row db.Turn, at time.Time) Turn {
 	turn.Granted = row.ExecutionID != nil || row.CopiedAfterGrant
 	turn.LastOutputSeq = uint64(row.LastOutputSeq)
 	turn.RecordedSeq, turn.GeneratedBytes = uint64(row.RecordedSeq), row.GeneratedBytes
+	if row.ParentTurnID != nil {
+		turn.Delegation = Delegation{Parent: *row.ParentTurnID, Root: *row.RootTurnID}
+	}
 	turn.Quarantined = row.FailureReason != nil && row.ControlDeadline != nil && !at.Before(*row.ControlDeadline) &&
 		!row.StatusChangedAt.Before(row.ControlDeadline.Truncate(time.Millisecond))
 	if row.ExecutionID != nil {

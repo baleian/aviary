@@ -22,7 +22,7 @@ func (a *api) sourceSession(r *http.Request) (store.Session, error) {
 	who := callerOf(ctx)
 	if who.session != nil {
 		t, err := a.store.RunningTurn(ctx, who.session.ID)
-		if errors.Is(err, store.ErrNotFound) || err == nil && t.ID != who.delegatedTurn {
+		if errors.Is(err, store.ErrNotFound) || err == nil && t.ID != who.delegation.Parent {
 			return store.Session{}, errNoRunningTurn
 		}
 		if err != nil {

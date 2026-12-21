@@ -269,7 +269,7 @@ func (h a2aHandler) accept(ctx context.Context, request *a2a.SendMessageRequest,
 		return store.Turn{}, nil, err
 	}
 	session := uuid.Nil
-	var parent *store.Session
+	var parentSession *store.Session
 	calling, fromSandbox := callingSession(ctx)
 	if message.ContextID != "" {
 		found, err := h.sessionIn(ctx, message.ContextID)
@@ -288,7 +288,7 @@ func (h a2aHandler) accept(ctx context.Context, request *a2a.SendMessageRequest,
 			return store.Turn{}, nil, coded(a2a.ErrUnsupportedOperation,
 				"the agent is as deep in a chain of agents as the installation allows", "chain_too_deep")
 		}
-		parent = &calling
+		parentSession = &calling
 	}
 	if err := h.acted(ctx, message, session); err != nil {
 		return store.Turn{}, nil, err
@@ -299,7 +299,10 @@ func (h a2aHandler) accept(ctx context.Context, request *a2a.SendMessageRequest,
 	agent := agentOf(ctx).ID
 	scope, _ := json.Marshal([]string{sender.Issuer, sender.Subject, agent.String(), calling.ID.String(), session.String(), message.ID})
 	key := sha256.Sum256(scope)
-	in := store.Submission{AgentID: agent, SessionID: session, Parent: parent, Sender: sender, Name: h.nameOf(ctx), Key: key[:]}
+	in := store.Submission{
+		AgentID: agent, SessionID: session, ParentSession: parentSession, Delegation: callerOf(ctx).delegation,
+		Sender: sender, Name: h.nameOf(ctx), Key: key[:],
+	}
 	turn, err := h.submit(ctx, &in, message, wait && fromSandbox, calling.ID)
 	// A retry can reach a limit or find an upload already claimed
 	// before the transaction gets to the unique key.

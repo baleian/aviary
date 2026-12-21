@@ -162,6 +162,8 @@ type Turn struct {
 	DispatchedAwake    *bool
 	StatusChangedAt    time.Time
 	GeneratedBytes     int64
+	ParentTurnID       *uuid.UUID
+	RootTurnID         *uuid.UUID
 }
 
 type TurnRequest struct {

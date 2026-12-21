@@ -307,9 +307,16 @@ func (s Session) RootID() uuid.UUID {
 	return s.Root
 }
 
+// Delegation identifies the calling turn and the original request. Both
+// IDs are zero for a direct send or a copy in a fork.
+type Delegation struct {
+	Parent, Root uuid.UUID
+}
+
 // Turn is how a message to a session, and the work that the agent does in
 // reply, runs.
 type Turn struct {
+	Delegation Delegation
 	// ExecutionID identifies the granted reservation. Copies never inherit it.
 	ExecutionID uuid.UUID
 	// Granted includes grants of the original turn in a fork.
@@ -354,6 +361,15 @@ type Turn struct {
 	// which the agent remembers it, if it remembers a part.
 	ForgottenAt    *time.Time
 	ForgottenAfter *string
+}
+
+// Delegate returns the origin of a new message sent by this turn.
+func (t Turn) Delegate() Delegation {
+	root := t.Delegation.Root
+	if root == uuid.Nil {
+		root = t.ID
+	}
+	return Delegation{Parent: t.ID, Root: root}
 }
 
 // Failure describes why a turn failed.

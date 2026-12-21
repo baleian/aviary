@@ -233,8 +233,11 @@ func TestAgentsCallAsTheirSenders(t *testing.T) {
 	given.Tell("finished", finished)
 	remote := s.remoteAs(caller.ID, both)
 	eventually(t, "ali's task completes", func() bool { return task(t, remote, sent.ID).Status.State == a2a.TaskStateCompleted })
-	_, _, actor = begin(admin, sent.ContextID)
+	adminTurn, _, actor := begin(admin, sent.ContextID)
 	opened = tell(t, s.sandboxRemote(callee.ID, actor), saying("", "hello from the administrator's turn"))
+	if child := checkDelegation(t, s, opened, adminTurn, adminTurn); child.Sender.Subject != "ada" {
+		t.Errorf("administrator's call attributed to %+v", child.Sender)
+	}
 	if status, _ := s.requestAs(both, "GET", "/v1/sessions/"+opened.ContextID, "", &session); status != http.StatusOK || session.Owner == nil || session.Owner.Subject != "ada" {
 		t.Errorf("ali reads the session that the agent opened in the administrator's turn: status %d, owner %+v, want the administrator", status, session.Owner)
 	}
