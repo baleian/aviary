@@ -838,7 +838,8 @@ returning record_revision;
 -- name: SaveTurnCheckpoint :one
 -- The items can only be written through the row that advanced the cursor.
 with advanced as (
-    update turns set recorded_seq = @through::bigint, last_output_seq = @last_output::bigint,
+    update turns set recorded_seq = @through::bigint, generated_bytes = @generated_bytes::bigint,
+           last_output_seq = @last_output::bigint,
            record_digest = sqlc.narg(digest)::bytea,
            replay_through = case when @through::bigint >= replay_through then 0 else replay_through end,
            control_deadline = case
@@ -1065,7 +1066,8 @@ select t.id, t.session_id, t.seq, t.state, t.created_at, t.status_changed_at, t.
        t.total_tokens, t.input_tokens, t.output_tokens, t.thought_tokens, t.cached_read_tokens, t.cached_write_tokens,
        t.sender_issuer, t.sender_subject, t.cancelled_by_issuer, t.cancelled_by_subject, t.record_incomplete,
        t.forgotten_at, t.forgotten_after, t.control_deadline, t.execution_id, t.copied_after_grant, t.outcome_unknown,
-       t.record_revision, t.last_output_seq, waiting.id as waiting_turn_id, now()::timestamptz as observed_at,
+       t.record_revision, t.last_output_seq, t.recorded_seq, t.generated_bytes,
+       waiting.id as waiting_turn_id, now()::timestamptz as observed_at,
        case when @history and (t.ended_at is not null or sqlc.arg(tasks)::boolean) then coalesce((
            select i.seq from turn_items i where i.turn_id=t.id and i.item::text = '{"type":"message"}'
            order by i.seq desc limit 1
@@ -1415,7 +1417,8 @@ with parent as (
     where t.id = @turn_id for no key update of s
 )
 update turns set started_at = statement_timestamp(), record_revision = record_revision + 1,
-       recorded_seq = @through::bigint, last_output_seq = @last_output::bigint,
+       recorded_seq = @through::bigint, generated_bytes = @generated_bytes::bigint,
+       last_output_seq = @last_output::bigint,
        record_digest = sqlc.narg(digest)::bytea,
        replay_through = case when @through::bigint >= replay_through then 0 else replay_through end
 from parent
@@ -1514,7 +1517,8 @@ with parent as (
 update turns set ended_at = statement_timestamp(), state = ending.state, control_deadline = null, stop_control_seq = null,
        status_changed_at = greatest(status_changed_at, date_trunc('milliseconds', clock_timestamp())),
        writer_id = null, record_revision = turns.record_revision + 1,
-       recorded_seq = @through::bigint, last_output_seq = @last_output::bigint,
+       recorded_seq = @through::bigint, generated_bytes = @generated_bytes::bigint,
+       last_output_seq = @last_output::bigint,
        record_digest = sqlc.narg(digest)::bytea,
        replay_through = 0, replay_finished = false, outcome_unknown = @unknown::bool,
        record_incomplete = turns.record_incomplete or @incomplete::bool

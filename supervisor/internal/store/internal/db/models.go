@@ -161,6 +161,7 @@ type Turn struct {
 	ReplayFinished     bool
 	DispatchedAwake    *bool
 	StatusChangedAt    time.Time
+	GeneratedBytes     int64
 }
 
 type TurnRequest struct {

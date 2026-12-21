@@ -107,11 +107,11 @@ func TestControlStatus(t *testing.T) {
 	cases := examples(t)
 	first, next := executions()
 	want := []ExecutionStatus{
-		{first, Prepared, 0, 0, []string{}},
-		{next, Active, 4, 21, []string{"2", "10"}},
-		{next, Stopping, 4, 23, []string{}},
-		{next, Finished, 4, 24, []string{}},
-		{first, Aborted, 0, 0, []string{}},
+		{first, Prepared, 0, 0, Generation{}, []string{}},
+		{next, Active, 4, 21, Generation{Bytes: 672, Peak: Rate{21, 672}}, []string{"2", "10"}},
+		{next, Stopping, 4, 23, Generation{Bytes: 736, Peak: Rate{23, 736}}, []string{}},
+		{next, Finished, 4, 24, Generation{Bytes: 768, Peak: Rate{24, 768}}, []string{}},
+		{first, Aborted, 0, 0, Generation{}, []string{}},
 	}
 	if len(want) != len(cases.Statuses) {
 		t.Fatal("status examples are incomplete")
@@ -156,6 +156,7 @@ func TestControlRejectsInconsistentStatus(t *testing.T) {
 	for _, change := range [][2]string{
 		{"state", `"future"`}, {"state", `"prepared"`}, {"state", `"finished"`},
 		{"extra", "true"}, {"after", ""}, {"after", "null"}, {"after", "-1"},
+		{"generation", ""}, {"generation", `{"bytes":-1}`}, {"generation", `{"bytes":0}`},
 		{"through", "3"}, {"through", "9223372036854775808"},
 		{"waiting", `["2","2"]`}, {"waiting", `["2","1"]`}, {"waiting", `["01"]`},
 		{"waiting", `["22"]`}, {"waiting", `[""]`}, {"waiting", "null"},

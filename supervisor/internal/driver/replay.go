@@ -65,7 +65,8 @@ func (r *turnRecorder) verify(ctx context.Context, event sandbox.Event) error {
 	if a.through < r.saved.RecordedSeq {
 		return nil
 	}
-	if a.digest != r.saved.Digest || a.output != r.saved.LastOutputSeq || a.started != r.current.started {
+	if a.digest != r.saved.Digest || a.generatedBytes != r.saved.GeneratedBytes ||
+		a.output != r.saved.LastOutputSeq || a.started != r.current.started {
 		return fmt.Errorf("%w: different history through event %d", turnrecord.ErrConflict, a.through)
 	}
 	if err := r.current.record.CheckReplay(a.record); err != nil {

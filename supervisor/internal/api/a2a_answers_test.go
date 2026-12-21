@@ -145,7 +145,7 @@ func TestRecordedAnswer(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		cp, _, err = st.SaveTurnRequest(ctx, writer, cp, store.TurnProgress{Through: seq, LastOutput: seq, Digest: [32]byte{byte(seq)}, Items: items}, *delta.Request)
+		cp, _, err = st.SaveTurnRequest(ctx, writer, cp, store.TurnProgress{Through: seq, LastOutput: seq, GeneratedBytes: int64(seq), Digest: [32]byte{byte(seq)}, Items: items}, *delta.Request)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -253,7 +253,7 @@ func TestPendingRequestBudget(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, _, err = st.SaveTurnRequest(ctx, cp.WriterID, cp, store.TurnProgress{Through: 1, LastOutput: 1, Digest: [32]byte{1}, Items: items}, *delta.Request)
+	_, _, err = st.SaveTurnRequest(ctx, cp.WriterID, cp, store.TurnProgress{Through: 1, LastOutput: 1, GeneratedBytes: 1, Digest: [32]byte{1}, Items: items}, *delta.Request)
 	if err != nil {
 		t.Fatal(err)
 	}

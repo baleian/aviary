@@ -26,7 +26,8 @@ func (s *Store) StartTurnRecord(ctx context.Context, writer uuid.UUID, from Turn
 	q := s.queries.WithTx(tx)
 	turn, err := q.StartTurn(ctx, db.StartTurnParams{
 		TurnID: from.turnID, Writer: writer, Revision: from.revision, PreviousSeq: int64(from.RecordedSeq),
-		Through: int64(next.RecordedSeq), LastOutput: int64(next.LastOutputSeq), Digest: next.Digest[:],
+		Through: int64(next.RecordedSeq), GeneratedBytes: next.GeneratedBytes,
+		LastOutput: int64(next.LastOutputSeq), Digest: next.Digest[:],
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return TurnCheckpoint{}, 0, ErrChanged
@@ -59,6 +60,7 @@ func (s *Store) FinishTurnRecord(ctx context.Context, writer uuid.UUID, from Tur
 	}
 	params := endParams(from.turnID, writer, outcome)
 	params.Revision, params.PreviousSeq = from.revision, int64(from.RecordedSeq)
+	params.GeneratedBytes = next.GeneratedBytes
 	params.Through, params.LastOutput = int64(next.RecordedSeq), int64(next.LastOutputSeq)
 	if next.RecordedSeq != 0 {
 		params.Digest = next.Digest[:]

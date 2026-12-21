@@ -136,6 +136,19 @@ pub enum State {
     Aborted,
 }
 
+#[derive(Clone, Copy, Default, Serialize)]
+pub struct Rate {
+    pub events: u64,
+    pub bytes: u64,
+}
+
+#[derive(Default, Serialize)]
+pub struct Generation {
+    pub bytes: u64,
+    pub last_second: Rate,
+    pub peak: Rate,
+}
+
 #[derive(Serialize)]
 pub struct Status {
     pub execution: Execution,
@@ -143,6 +156,7 @@ pub struct Status {
     /// Events in (after, through] are available for replay.
     pub after: i64,
     pub through: i64,
+    pub generation: Generation,
     pub waiting: Vec<String>,
 }
 

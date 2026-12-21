@@ -77,6 +77,14 @@ A prepared or revoked reservation has no stream. The `replay` examples
 use the active status. A matching range alone cannot
 establish that a restored history matches the database.
 
+`through` also counts generated events. `generation.bytes` sums the UTF-8
+bytes of their names and serialized JSON after batching, including hidden
+and terminal events. Reading or replaying an event adds nothing.
+`generation.last_second` reports events and bytes in the last complete
+second since activation. `generation.peak` gives their independent maxima
+over those fixed intervals, including the current partial interval.
+Both readings freeze with the terminal event.
+
 ## Refusals
 
 Require the HTTP status and JSON reason to agree. A transport failure, an

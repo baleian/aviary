@@ -679,7 +679,11 @@ func TestTheGatewayAndMetricsAreServed(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		return strings.Contains(string(exposed), `aviary_turns_ended_total{harness="opencode",reason="",state="completed"} 1`)
+		const size = len(`started{"harness_session_id":"s-1"}finished{"stop_reason":"end_turn"}`)
+		report := string(exposed)
+		return strings.Contains(report, `aviary_turns_ended_total{harness="opencode",reason="",state="completed"} 1`) &&
+			strings.Contains(report, `aviary_turn_recorded_events_sum{harness="opencode",state="completed"} 2`+"\n") &&
+			strings.Contains(report, fmt.Sprintf(`aviary_turn_generated_bytes_sum{harness="opencode",state="completed"} %d`+"\n", size))
 	})
 }
 
@@ -701,7 +705,7 @@ func TestLargeHistoryPages(t *testing.T) {
 		fields := func(text string) map[string]turnrecord.Field {
 			return map[string]turnrecord.Field{"text": {Format: turnrecord.UTF8, Data: []byte(text)}}
 		}
-		final := store.TurnProgress{Through: 3, LastOutput: 2, Items: []turnrecord.Change{
+		final := store.TurnProgress{Through: 3, LastOutput: 2, GeneratedBytes: 3, Items: []turnrecord.Change{
 			{Seq: 1, Header: json.RawMessage(`{"type":"message"}`), Fields: fields(strconv.Itoa(seq))},
 		}}
 		if seq == 2 {
@@ -796,7 +800,7 @@ func TestCardLastMessage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	prog := store.TurnProgress{Through: 2052, LastOutput: 2051, Items: changes}
+	prog := store.TurnProgress{Through: 2052, LastOutput: 2051, GeneratedBytes: 2052, Items: changes}
 	if _, err := s.store.FinishTurnRecord(t.Context(), writer, turn.Checkpoint, &prog, store.Outcome{StopReason: "end_turn"}); err != nil {
 		t.Fatal(err)
 	}

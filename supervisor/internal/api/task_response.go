@@ -127,6 +127,7 @@ func (r *taskResponse) release(closed bool) {
 	defer r.initial.Unlock()
 	r.closed = closed
 	r.freePage()
+	r.pageDeadline.Store(nil)
 }
 
 var errTaskBusy = coded(a2a.ErrServerError, "task history is busy, retry later", "task_response_busy")
@@ -137,8 +138,18 @@ func (r *taskResponse) freePage() {
 	if r.finish != nil {
 		r.finish()
 		r.finish = nil
-		r.pageDeadline.Store(nil)
 	}
+}
+
+// A keepalive may block while the first page is still being selected.
+func (r *taskResponse) beginPage(ctx context.Context) (context.Context, context.CancelFunc) {
+	if r == nil {
+		return context.WithTimeout(ctx, pageTimeout)
+	}
+	deadline := time.Now().Add(pageTimeout)
+	r.pageDeadline.Store(&deadline)
+	// Leave the binding time to report a read timeout before writes expire.
+	return context.WithDeadline(ctx, deadline.Add(-time.Second))
 }
 
 func (a *api) history(ctx context.Context, session uuid.UUID, query store.HistoryQuery) (historyPage, error) {
@@ -148,9 +159,9 @@ func (a *api) history(ctx context.Context, session uuid.UUID, query store.Histor
 		query.Limit = min(query.Limit, taskPage)
 		perTask = taskBytes
 	}
-	ctx, cancel := context.WithTimeout(ctx, pageTimeout)
-	defer cancel()
 	response, _ := ctx.Value(taskResponseKey{}).(*taskResponse)
+	ctx, cancel := response.beginPage(ctx)
+	defer cancel()
 	read := func() (historyPage, error) {
 		var done func()
 		var err error
@@ -196,10 +207,6 @@ func (a *api) history(ctx context.Context, session uuid.UUID, query store.Histor
 		if errors.Is(err, capacity.ErrBusy) {
 			return historyPage{}, errTaskBusy
 		}
-	}
-	if err == nil {
-		deadline, _ := ctx.Deadline()
-		response.pageDeadline.Store(&deadline)
 	}
 	return page, err
 }

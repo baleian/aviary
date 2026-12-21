@@ -76,6 +76,11 @@ func TestRecordReplayHandoff(t *testing.T) {
 		t.Fatalf("end = %+v", got.ended)
 	}
 	s := checkpoint(t, i, owner, 6, 4)
+	status, err := runner.Inspect(ctx, owner.execution())
+	if err != nil || status.Through != int64(s.Checkpoint.RecordedSeq) ||
+		status.Generation.Bytes != s.Checkpoint.GeneratedBytes || status.Generation.Bytes <= before.Checkpoint.GeneratedBytes {
+		t.Fatalf("runner and checkpoint after handoff: %+v, %+v, %v", status, s.Checkpoint, err)
+	}
 	if s.Turn.RecordIncomplete || len(s.Items) != 1 || string(s.Items[0].Item) != `{"type":"message","text":"he`+middle+`llo"}` || i.service.Activations() != 1 {
 		t.Fatal("wrong replay or activation count")
 	}
@@ -384,6 +389,7 @@ func TestRecordReplayFinishBeforeCatchUp(t *testing.T) {
 	given.Tell("message.delta", map[string]string{"text": "saved"})
 	readRecording(t, c, r)
 	readRecording(t, c, r)
+	before := checkpoint(t, i, r, 2, 2).Checkpoint
 	c.disconnect()
 	given.Tell("message.delta", map[string]string{"text": "missing"})
 	c = openRecording(t, d, r, runner, time.Minute)
@@ -395,6 +401,9 @@ func TestRecordReplayFinishBeforeCatchUp(t *testing.T) {
 	c.disconnect()
 	d.giveUp(ctx, r, store.Failure{Reason: store.FailureTimedOut, Message: "expired"})
 	s := checkpoint(t, i, r, 2, 2)
+	if s.Checkpoint.GeneratedBytes != before.GeneratedBytes || s.Checkpoint.GeneratedBytes == 0 {
+		t.Fatal("ending without a terminal event changed the committed byte count")
+	}
 	if !failed(s.Turn, store.FailureTimedOut) || !s.Turn.OutcomeUnknown || !s.Turn.RecordIncomplete {
 		t.Fatalf("stop before catch-up = %+v", s.Turn)
 	}

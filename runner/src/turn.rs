@@ -27,6 +27,7 @@ use crate::show::Reply;
 use crate::surfaces::{self, Acted, Show};
 
 mod execution;
+mod generation;
 pub use execution::Outcome;
 use execution::{Blocked, Reservation};
 
@@ -157,6 +158,7 @@ struct Turn {
     fingerprint: [u8; 32],
     /// An event's number is its index plus one.
     events: Vec<Event>,
+    generated: generation::Meter,
     scratch: String,
     phase: Phase,
     /// Sends cancellations and answers to the harness loop in order.
@@ -250,6 +252,7 @@ impl Turn {
         const MAX_REUSE: usize = 64 * 1024;
         self.scratch.clear();
         write!(self.scratch, "{data}").expect("write JSON to a string");
+        self.generated.add(name.len() + self.scratch.len());
         self.events.push(Event {
             name,
             data: Arc::from(self.scratch.as_str()),
@@ -384,6 +387,7 @@ impl Runner {
             execution,
             fingerprint,
             events: Vec::new(),
+            generated: generation::Meter::new(),
             scratch: String::new(),
             phase: Phase::Starting,
             tell,

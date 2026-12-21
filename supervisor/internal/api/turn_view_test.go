@@ -81,7 +81,7 @@ func TestTurnReadCheckpointInFlight(t *testing.T) {
 }
 
 func messageProgress(last uint64, startAt int64, text string) store.TurnProgress {
-	return store.TurnProgress{Through: last + 1, LastOutput: last, Digest: [32]byte{byte(last)}, Items: []turnrecord.Change{{
+	return store.TurnProgress{Through: last + 1, LastOutput: last, GeneratedBytes: int64(last + 1), Digest: [32]byte{byte(last)}, Items: []turnrecord.Change{{
 		Seq: 1, Offset: startAt, Header: json.RawMessage(`{"type":"message"}`),
 		Fields: map[string]turnrecord.Field{"text": {Format: turnrecord.UTF8, Data: []byte(text)}},
 	}}}
@@ -251,7 +251,7 @@ func TestTurnReadStop(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cp, _, err = st.SaveTurnRequest(ctx, cp.WriterID, cp, store.TurnProgress{Through: 1, LastOutput: 1, Items: items}, *delta.Request)
+	cp, _, err = st.SaveTurnRequest(ctx, cp.WriterID, cp, store.TurnProgress{Through: 1, LastOutput: 1, GeneratedBytes: 1, Items: items}, *delta.Request)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -355,7 +355,7 @@ func testAnswerDuringRead(t *testing.T, session bool) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := st.SaveTurnRequest(ctx, cp.WriterID, cp, store.TurnProgress{Through: 1, LastOutput: 1, Items: items}, *delta.Request); err != nil {
+	if _, _, err := st.SaveTurnRequest(ctx, cp.WriterID, cp, store.TurnProgress{Through: 1, LastOutput: 1, GeneratedBytes: 1, Items: items}, *delta.Request); err != nil {
 		t.Fatal(err)
 	}
 
@@ -447,7 +447,7 @@ func TestTurnReadAnswerWhileStreaming(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		progress := store.TurnProgress{Through: seq, LastOutput: seq, Items: items}
+		progress := store.TurnProgress{Through: seq, LastOutput: seq, GeneratedBytes: int64(seq), Items: items}
 		if delta.Request != nil {
 			cp, _, err = st.SaveTurnRequest(ctx, cp.WriterID, cp, progress, *delta.Request)
 		} else {

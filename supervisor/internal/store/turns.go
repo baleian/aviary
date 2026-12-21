@@ -749,6 +749,7 @@ func turnFromAt(row db.Turn, at time.Time) Turn {
 	turn.OutcomeUnknown = row.OutcomeUnknown
 	turn.Granted = row.ExecutionID != nil || row.CopiedAfterGrant
 	turn.LastOutputSeq = uint64(row.LastOutputSeq)
+	turn.RecordedSeq, turn.GeneratedBytes = uint64(row.RecordedSeq), row.GeneratedBytes
 	turn.Quarantined = row.FailureReason != nil && row.ControlDeadline != nil && !at.Before(*row.ControlDeadline) &&
 		!row.StatusChangedAt.Before(row.ControlDeadline.Truncate(time.Millisecond))
 	if row.ExecutionID != nil {

@@ -19,7 +19,7 @@ func TestStartTurnRecord(t *testing.T) {
 	st := open(t)
 	session := st.session()
 	before := st.running(session)
-	if _, _, err := st.StartTurnRecord(ctx, st.writer, before.Checkpoint, store.TurnProgress{Through: 1, LastOutput: 1}, nil); err != nil {
+	if _, _, err := st.StartTurnRecord(ctx, st.writer, before.Checkpoint, store.TurnProgress{Through: 1, LastOutput: 1, GeneratedBytes: 1}, nil); err != nil {
 		t.Fatal(err)
 	}
 	st.finishRecord(before.ID, st.writer, store.Outcome{StopReason: "end_turn"})
@@ -29,7 +29,7 @@ func TestStartTurnRecord(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	prefix := store.TurnProgress{Through: 3, LastOutput: 3, Items: []turnrecord.Change{textChange(0, `"m"`, "before")}}
+	prefix := store.TurnProgress{Through: 3, LastOutput: 3, GeneratedBytes: 3, Items: []turnrecord.Change{textChange(0, `"m"`, "before")}}
 	other := st.another()
 	storetest.Exec(t, st.database, "alter table turns add constraint refuse_forget check (forgotten_at is null)")
 	if _, _, err := st.StartTurnRecord(ctx, st.writer, from, prefix, nil); err == nil || errors.Is(err, store.ErrChanged) {
@@ -48,7 +48,7 @@ func TestStartTurnRecord(t *testing.T) {
 		t.Fatalf("read back start: %+v", saved)
 	}
 	for _, cp := range []store.TurnCheckpoint{from, next} {
-		if _, _, err := other.StartTurnRecord(ctx, st.writer, cp, store.TurnProgress{Through: 4, LastOutput: 4}, &store.Remembered{Turn: before.ID}); !errors.Is(err, store.ErrChanged) {
+		if _, _, err := other.StartTurnRecord(ctx, st.writer, cp, store.TurnProgress{Through: 4, LastOutput: 4, GeneratedBytes: 4}, &store.Remembered{Turn: before.ID}); !errors.Is(err, store.ErrChanged) {
 			t.Fatalf("repeated start: %v", err)
 		}
 	}
@@ -66,7 +66,7 @@ func TestStartTurnRecordIgnoresNonPredecessors(t *testing.T) {
 		if future {
 			id = st.queue(turn.SessionID).ID
 		}
-		_, _, err := st.StartTurnRecord(ctx, st.writer, turn.Checkpoint, store.TurnProgress{Through: 1, LastOutput: 1}, &store.Remembered{Turn: id, Left: true, Waiting: "1"})
+		_, _, err := st.StartTurnRecord(ctx, st.writer, turn.Checkpoint, store.TurnProgress{Through: 1, LastOutput: 1, GeneratedBytes: 1}, &store.Remembered{Turn: id, Left: true, Waiting: "1"})
 		if err != nil || st.turn(id).ForgottenAt != nil {
 			t.Fatalf("invalid memory report %s: %v", id, err)
 		}
@@ -77,7 +77,7 @@ func TestFinishTurnRecord(t *testing.T) {
 	t.Parallel()
 	st := open(t)
 	turn := st.running(st.session())
-	start, _, err := st.StartTurnRecord(ctx, st.writer, turn.Checkpoint, store.TurnProgress{Through: 1, LastOutput: 1}, nil)
+	start, _, err := st.StartTurnRecord(ctx, st.writer, turn.Checkpoint, store.TurnProgress{Through: 1, LastOutput: 1, GeneratedBytes: 1}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -89,7 +89,7 @@ func TestFinishTurnRecord(t *testing.T) {
 		{Seq: 1, Item: json.RawMessage(`{"type":"message","text":"ab\u0000"}`), MessageID: `"m"`},
 		{Seq: 2, Item: json.RawMessage(`{"entries":[],"type":"plan"}`)},
 	}
-	final := store.TurnProgress{Through: 6, LastOutput: 4, Items: changesOf(wantItems...)}
+	final := store.TurnProgress{Through: 6, LastOutput: 4, GeneratedBytes: 6, Items: changesOf(wantItems...)}
 	final.Items[0] = textChange(1, `"m"`, "b\x00")
 	usage := store.Usage{TotalTokens: 10, InputTokens: 6, OutputTokens: 4, ThoughtTokens: new(int64(0))}
 	outcome := store.Outcome{StopReason: "end_turn", Usage: &usage}
@@ -262,7 +262,7 @@ func TestFinishTurnRecordWithoutEvents(t *testing.T) {
 	session, turn := st.begin("opencode")
 	st.dispatch()
 	from := st.claim(turn.ID, st.writer)
-	progress := store.TurnProgress{Through: 1, LastOutput: 1}
+	progress := store.TurnProgress{Through: 1, LastOutput: 1, GeneratedBytes: 1}
 	if _, _, err := st.StartTurnRecord(ctx, st.writer, from, progress, nil); !errors.Is(err, store.ErrChanged) {
 		t.Fatalf("start before grant: %v", err)
 	}
@@ -286,7 +286,7 @@ func TestTurnRecordWriterHandoff(t *testing.T) {
 	turn := st.running(st.session())
 	other := st.another()
 	next := other.claim(turn.ID, other.writer)
-	start := store.TurnProgress{Through: 1, LastOutput: 1}
+	start := store.TurnProgress{Through: 1, LastOutput: 1, GeneratedBytes: 1}
 	end := store.Outcome{StopReason: "end_turn"}
 	for _, stale := range []store.TurnCheckpoint{turn.Checkpoint, next} {
 		if _, _, err := st.StartTurnRecord(ctx, st.writer, stale, start, nil); !errors.Is(err, store.ErrChanged) {

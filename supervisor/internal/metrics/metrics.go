@@ -25,6 +25,8 @@ type Metrics struct {
 	waited   *prometheus.HistogramVec
 	startup  *prometheus.HistogramVec
 	ran      *prometheus.HistogramVec
+	events   *prometheus.HistogramVec
+	bytes    *prometheus.HistogramVec
 	tokens   *prometheus.CounterVec
 	refused  *prometheus.CounterVec
 	approved *prometheus.HistogramVec
@@ -83,6 +85,16 @@ func New(harnesses []string) *Metrics {
 			Help:    "Time from a turn's harness being ready for the message until the turn ended, in seconds.",
 			Buckets: []float64{1, 2, 5, 10, 30, 60, 120, 300, 600, 1800, 3600, 7200, 14400, 43200, 86400},
 		}, []string{"harness", "state"}),
+		events: prometheus.NewHistogramVec(prometheus.HistogramOpts{
+			Name:    "aviary_turn_recorded_events",
+			Help:    "Runner events through the final checkpoint of each turn with recorded events, including hidden reports.",
+			Buckets: prometheus.ExponentialBuckets(1, 4, 11),
+		}, []string{"harness", "state"}),
+		bytes: prometheus.NewHistogramVec(prometheus.HistogramOpts{
+			Name:    "aviary_turn_generated_bytes",
+			Help:    "Bytes in Runner event names and serialized JSON through the final checkpoint of each turn with recorded events.",
+			Buckets: prometheus.ExponentialBuckets(256, 4, 12),
+		}, []string{"harness", "state"}),
 		tokens: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "aviary_turn_tokens_total",
 			Help: "Number of tokens used by turns, as reported by their harnesses. Not a measurement: harnesses differ in what they count.",
@@ -98,7 +110,7 @@ func New(harnesses []string) *Metrics {
 		}, []string{"harness", "outcome"}),
 	}
 	m.registry.MustRegister(
-		m.queue, m.followed, m.ended, m.waited, m.startup, m.ran, m.tokens, m.refused, m.approved,
+		m.queue, m.followed, m.ended, m.waited, m.startup, m.ran, m.events, m.bytes, m.tokens, m.refused, m.approved,
 		collectors.NewGoCollector(),
 		collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}),
 	)
@@ -117,6 +129,8 @@ func New(harnesses []string) *Metrics {
 		}
 		for _, state := range ranStates {
 			m.ran.WithLabelValues(harness, state)
+			m.events.WithLabelValues(harness, state)
+			m.bytes.WithLabelValues(harness, state)
 		}
 		for _, kind := range tokenKinds {
 			m.tokens.WithLabelValues(harness, kind)
@@ -167,6 +181,10 @@ func (m *Metrics) Ended(harness string, turn store.Turn) {
 	m.ended.WithLabelValues(harness, turn.State, reason).Inc()
 	if turn.StartedAt != nil && turn.EndedAt != nil {
 		m.ran.WithLabelValues(harness, turn.State).Observe(turn.EndedAt.Sub(*turn.StartedAt).Seconds())
+	}
+	if turn.RecordedSeq > 0 {
+		m.events.WithLabelValues(harness, turn.State).Observe(float64(turn.RecordedSeq))
+		m.bytes.WithLabelValues(harness, turn.State).Observe(float64(turn.GeneratedBytes))
 	}
 	if usage := turn.Usage; usage != nil {
 		m.tokens.WithLabelValues(harness, "input").Add(float64(usage.InputTokens))

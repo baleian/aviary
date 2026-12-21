@@ -22,10 +22,11 @@ type TurnCheckpoint struct {
 	count    int
 	prefix   prefix
 
-	WriterID      uuid.UUID
-	RecordedSeq   uint64
-	LastOutputSeq uint64
-	Digest        [32]byte
+	WriterID       uuid.UUID
+	RecordedSeq    uint64
+	GeneratedBytes int64
+	LastOutputSeq  uint64
+	Digest         [32]byte
 }
 
 // TurnSnapshot holds the outcome, position and requests at one checkpoint.
@@ -86,7 +87,7 @@ func (s *Store) RestoreTurn(ctx context.Context, turnID uuid.UUID) (TurnSnapshot
 func checkpointOf(row db.Turn, count int, p prefix) TurnCheckpoint {
 	c := TurnCheckpoint{
 		turnID: row.ID, revision: row.RecordRevision, count: count, prefix: p,
-		RecordedSeq: uint64(row.RecordedSeq), LastOutputSeq: uint64(row.LastOutputSeq),
+		RecordedSeq: uint64(row.RecordedSeq), GeneratedBytes: row.GeneratedBytes, LastOutputSeq: uint64(row.LastOutputSeq),
 	}
 	copy(c.Digest[:], row.RecordDigest)
 	if row.WriterID != nil {
@@ -171,7 +172,8 @@ func saveTurnCheckpoint(ctx context.Context, queries *db.Queries, writer uuid.UU
 	}
 	return next.advanced(queries.SaveTurnCheckpoint(ctx, db.SaveTurnCheckpointParams{
 		ID: from.turnID, Writer: writer, Revision: from.revision, PreviousSeq: int64(from.RecordedSeq),
-		Through: int64(next.RecordedSeq), LastOutput: int64(next.LastOutputSeq), Digest: next.Digest[:],
+		Through: int64(next.RecordedSeq), GeneratedBytes: next.GeneratedBytes,
+		LastOutput: int64(next.LastOutputSeq), Digest: next.Digest[:],
 		RecoveryDeadline: progress.RecoveryDeadline, Resolving: resolving,
 		Seqs: items.Seqs, Items: items.Items, MessageIds: items.MessageIds,
 		Manifests: items.Manifests, Patches: items.Patches,
@@ -181,10 +183,11 @@ func saveTurnCheckpoint(ctx context.Context, queries *db.Queries, writer uuid.UU
 }
 
 // TurnProgress covers the runner events after a checkpoint, including
-// edits to earlier items. Digest covers all runner events up to this position,
-// including session-only events that leave LastOutput unchanged.
+// edits to earlier items. Digest and GeneratedBytes are cumulative and
+// include events that leave LastOutput unchanged.
 type TurnProgress struct {
 	Through, LastOutput uint64
+	GeneratedBytes      int64
 	Digest              [32]byte
 	Items               []turnrecord.Change
 	// RecoveryDeadline bounds outstanding replay or delivery when a wait opens.
@@ -200,8 +203,8 @@ func (from TurnCheckpoint) prepare(writer uuid.UUID, progress *TurnProgress) (Tu
 		return from, items, nil
 	}
 	through, lastOutput := progress.Through, progress.LastOutput
-	if through <= from.RecordedSeq || through > math.MaxInt64 || lastOutput > through ||
-		(lastOutput != from.LastOutputSeq && lastOutput <= from.RecordedSeq) {
+	if through <= from.RecordedSeq || through > math.MaxInt64 || progress.GeneratedBytes <= from.GeneratedBytes ||
+		lastOutput > through || (lastOutput != from.LastOutputSeq && lastOutput <= from.RecordedSeq) {
 		return TurnCheckpoint{}, items, errors.New("invalid turn checkpoint position")
 	}
 	n := len(progress.Items)
@@ -219,6 +222,7 @@ func (from TurnCheckpoint) prepare(writer uuid.UUID, progress *TurnProgress) (Tu
 			return TurnCheckpoint{}, items, err
 		}
 	}
+	from.GeneratedBytes = progress.GeneratedBytes
 	from.RecordedSeq, from.LastOutputSeq, from.Digest = through, lastOutput, progress.Digest
 	return from, items, nil
 }

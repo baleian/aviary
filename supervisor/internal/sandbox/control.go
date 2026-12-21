@@ -82,12 +82,26 @@ const (
 	Aborted  ExecutionState = "aborted"
 )
 
+// Generation counts serialized event names and JSON through the observed
+// position. The two peaks can occur in different one-second intervals.
+type Generation struct {
+	Bytes      int64 `json:"bytes"`
+	LastSecond Rate  `json:"last_second"`
+	Peak       Rate  `json:"peak"`
+}
+
+type Rate struct {
+	Events uint64 `json:"events"`
+	Bytes  uint64 `json:"bytes"`
+}
+
 // ExecutionStatus describes a single observation. Events in (After, Through]
 // are available for replay. Waiting lists open requests in issuance order.
 type ExecutionStatus struct {
 	Execution      Execution
 	State          ExecutionState
 	After, Through int64
+	Generation     Generation
 	Waiting        []string
 }
 
@@ -97,20 +111,22 @@ var errInvalidControl = errors.New("invalid runner control response")
 // another writer, even if the runner reports the expected turn.
 func readStatus(body []byte, want Execution) (ExecutionStatus, error) {
 	var reply struct {
-		Execution Execution      `json:"execution"`
-		State     ExecutionState `json:"state"`
-		After     *int64         `json:"after"`
-		Through   *int64         `json:"through"`
-		Waiting   []string       `json:"waiting"`
+		Execution  Execution      `json:"execution"`
+		State      ExecutionState `json:"state"`
+		After      *int64         `json:"after"`
+		Through    *int64         `json:"through"`
+		Generation *Generation    `json:"generation"`
+		Waiting    []string       `json:"waiting"`
 	}
 	if err := jsonv2.Unmarshal(body, &reply, jsonv2.RejectUnknownMembers(true)); err != nil ||
 		!reply.Execution.valid() || reply.Execution.Owner != want.Owner ||
 		(want.ExecutionID != uuid.Nil && reply.Execution.ExecutionID != want.ExecutionID) ||
 		reply.After == nil || reply.Through == nil || *reply.After < 0 || *reply.After > *reply.Through ||
-		reply.Waiting == nil {
+		reply.Generation == nil || reply.Generation.Bytes < *reply.Through ||
+		*reply.Through == 0 && reply.Generation.Bytes != 0 || reply.Waiting == nil {
 		return ExecutionStatus{}, errInvalidControl
 	}
-	s := ExecutionStatus{reply.Execution, reply.State, *reply.After, *reply.Through, reply.Waiting}
+	s := ExecutionStatus{reply.Execution, reply.State, *reply.After, *reply.Through, *reply.Generation, reply.Waiting}
 	switch s.State {
 	case Prepared, Aborted:
 		if s.Through != 0 {

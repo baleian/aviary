@@ -27,6 +27,8 @@ Each Supervisor also serves Go runtime and process metrics.
 | `aviary_turn_queue_duration_seconds` | Histogram | `harness` | Time from a turn's message, or from when the turns before it in its session ended, until it left the queue. |
 | `aviary_turn_startup_duration_seconds` | Histogram | `harness` | Time from a turn leaving the queue until its harness was ready for the message, waking the sandbox included. |
 | `aviary_turn_run_duration_seconds` | Histogram | `harness`, `state` | Time from a turn's harness being ready until the turn ended. |
+| `aviary_turn_recorded_events` | Histogram | `harness`, `state` | Runner events per ended turn with at least one recorded event. Includes hidden reports and repeated updates. Replays count once. |
+| `aviary_turn_generated_bytes` | Histogram | `harness`, `state` | UTF-8 bytes in the names and JSON payloads of those events. Incomplete records cover only the saved portion. |
 | `aviary_turn_tokens_total` | Counter | `harness`, `kind` | Tokens that turns used, as their harnesses report them: `input`, `output`, `thought`, `cached_read`, `cached_write`. Harnesses differ in what they count. |
 | `aviary_approval_wait_seconds` | Histogram | `harness`, `outcome` | Seconds waiting for answers. Overlapping requests count once. The last request determines the option kind, `cancelled` or `other`. Surface answers count as `other`. |
 

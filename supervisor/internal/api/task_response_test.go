@@ -160,11 +160,32 @@ func TestLargeTaskBlockedWrite(t *testing.T) {
 // both idle keepalives and a later update.
 type slowSubscription struct {
 	a2asrv.RequestHandler
-	update chan struct{}
+	update    chan struct{}
+	readDelay time.Duration
 }
 
 func (s slowSubscription) SubscribeToTask(ctx context.Context, req *a2a.SubscribeToTaskRequest) iter.Seq2[a2a.Event, error] {
 	return func(yield func(a2a.Event, error) bool) {
+		if s.readDelay > 0 {
+			response := ctx.Value(taskResponseKey{}).(*taskResponse)
+			response.initial.Lock()
+			read, cancel := response.beginPage(ctx)
+			var err error
+			response.finish, err = response.queue.pages.Acquire(read, store.Person{}, taskBytes, 0)
+			if err == nil {
+				select {
+				case <-read.Done():
+					err = read.Err()
+				case <-time.After(s.readDelay):
+				}
+			}
+			cancel()
+			response.initial.Unlock()
+			if err != nil {
+				yield(nil, err)
+				return
+			}
+		}
 		task := &a2a.Task{ID: req.ID, Status: a2a.TaskStatus{State: a2a.TaskStateWorking}}
 		if !yield(task, nil) {
 			return
@@ -189,7 +210,7 @@ func (w bufferedStream) Flush()                      { _ = w.FlushError() }
 
 func TestTaskStreamWriteDeadline(t *testing.T) {
 	for _, binding := range []string{"rest", "rpc"} {
-		for _, stop := range []string{"update", "keepalive", "cancel", "shutdown"} {
+		for _, stop := range []string{"initial keepalive", "read timeout", "blocked error", "update", "keepalive", "cancel", "shutdown"} {
 			t.Run(binding+"/"+stop, func(t *testing.T) {
 				synctest.Test(t, func(t *testing.T) { checkStreamWrite(t, binding, stop) })
 			})
@@ -203,6 +224,12 @@ func checkStreamWrite(t *testing.T, binding, stop string) {
 	closing, shutdown := context.WithCancel(t.Context())
 	defer shutdown()
 	s := slowSubscription{update: make(chan struct{})}
+	switch stop {
+	case "initial keepalive":
+		s.readDelay = keepalive + time.Second
+	case "read timeout", "blocked error":
+		s.readDelay = pageTimeout + time.Second
+	}
 	alive := a2asrv.WithTransportKeepAlive(keepalive)
 	handler := a2asrv.NewRESTHandler(s, alive)
 	req := httptest.NewRequestWithContext(ctx, "GET", "/tasks/task:subscribe", nil)
@@ -220,7 +247,9 @@ func checkStreamWrite(t *testing.T, binding, stop string) {
 	}
 	a.calls = capacity.New[store.Person](2, 2, 0)
 	req.URL.Path = "/a2a" + req.URL.Path
-	wrapped := a.logged(a.admit(http.StripPrefix("/a2a", newTaskResponses(closing).wrap(handler))))
+	q := newTaskResponses(closing)
+	wrapped := a.logged(a.admit(http.StripPrefix("/a2a", q.wrap(handler))))
+	start := time.Now()
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -233,18 +262,28 @@ func checkStreamWrite(t *testing.T, binding, stop string) {
 			t.Fatalf("want %s, got %q, %v", want, frame[:n], err)
 		}
 	}
-	read("data:")
-	// Keep reading past the page deadline, then stop. The large
-	// update blocks in Write and the short comment in Flush.
-	for range 3 {
-		read(": keep-alive")
-	}
-	start := time.Now()
-	if stop == "keepalive" {
-		time.Sleep(keepalive)
-		start = time.Now()
+	if s.readDelay > 0 {
+		if stop == "initial keepalive" {
+			time.Sleep(keepalive)
+		} else {
+			read(": keep-alive")
+		}
+		if !pageHeld(t, q) {
+			t.Fatal("first page released during read")
+		}
 	} else {
-		close(s.update)
+		// Keep reading past the page deadline, then stop. The large
+		// update blocks in Write and the short comment in Flush.
+		read("data:")
+		for range 3 {
+			read(": keep-alive")
+		}
+		if stop == "keepalive" {
+			time.Sleep(keepalive)
+		} else {
+			close(s.update)
+		}
+		start = time.Now()
 	}
 	synctest.Wait()
 	other, err := a.calls.Acquire(t.Context(), store.Person{}, 1, 0)
@@ -257,6 +296,19 @@ func checkStreamWrite(t *testing.T, binding, stop string) {
 	}
 	wait := pageTimeout
 	switch stop {
+	case "read timeout":
+		if err := peer.SetReadDeadline(start.Add(pageTimeout + time.Second)); err != nil {
+			t.Fatal(err)
+		}
+		if binding == "rpc" {
+			read(`"error":{"code":-32603`)
+		} else {
+			read(`"status":"DEADLINE_EXCEEDED"`)
+		}
+		wait = time.Since(start)
+		if wait >= pageTimeout || ctx.Err() != nil {
+			t.Fatalf("no time left for an error at %s: %v", wait, ctx.Err())
+		}
 	case "cancel":
 		cancel()
 		wait = 0
@@ -269,8 +321,11 @@ func checkStreamWrite(t *testing.T, binding, stop string) {
 		if elapsed := time.Since(start); elapsed != wait {
 			t.Fatalf("blocked for %s, want %s", elapsed, wait)
 		}
-	case <-time.After(wait + time.Second):
+	case <-time.After(wait - time.Since(start) + time.Second):
 		t.Fatal("stalled stream kept its connection")
+	}
+	if pageHeld(t, q) {
+		t.Fatal("page not released")
 	}
 	free, err := a.calls.Acquire(t.Context(), store.Person{}, 1, 0)
 	if err != nil {

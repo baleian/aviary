@@ -317,6 +317,9 @@ type Turn struct {
 	// Quarantined is true after the deadline to confirm a stop.
 	Quarantined   bool
 	LastOutputSeq uint64
+	// RecordedSeq includes hidden events. GeneratedBytes covers the same committed prefix.
+	RecordedSeq    uint64
+	GeneratedBytes int64
 	// OutcomeUnknown warns of possible external effects, even on cancellation.
 	OutcomeUnknown bool
 	ID             uuid.UUID

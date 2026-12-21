@@ -242,11 +242,15 @@ func TestSurfaceInputWithLostReplies(t *testing.T) {
 				return
 			}
 			w.Header().Set("Content-Type", "application/json")
-			through, waiting := 3, []string{"1"}
-			if answers.Load() >= 3 {
-				through, waiting = 4, []string{}
+			status, err := runner.Inspect(req.Context(), execution)
+			if err != nil {
+				t.Error(err)
+				return
 			}
-			json.NewEncoder(w).Encode(map[string]any{"execution": execution, "state": "active", "after": 0, "through": through, "waiting": waiting})
+			json.NewEncoder(w).Encode(map[string]any{
+				"execution": execution, "state": status.State, "after": 0, "through": status.Through,
+				"generation": status.Generation, "waiting": status.Waiting,
+			})
 		case command["answer_surface"] != nil:
 			if answers.Add(1) <= 2 {
 				w.WriteHeader(http.StatusServiceUnavailable)

@@ -61,8 +61,6 @@ func (h a2aHandler) stream(ctx context.Context, turn store.Turn, history *int, a
 	if !s.begin(ctx, turn, history, again) {
 		return
 	}
-	ctx, cancel := h.untilStopping(ctx)
-	defer cancel()
 	err := errSnapshot
 	if s.record != nil {
 		err = s.follow(ctx, changed, keepalive)
