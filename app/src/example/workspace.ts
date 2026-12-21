@@ -162,7 +162,7 @@ const repository: Record<string, string | number> = {
 };
 
 // The workspace of each session that has one, by the session's ID.
-const workspaces = new Map<string, Map<string, Node>>();
+export const workspaces = new Map<string, Map<string, Node>>();
 
 function workspaceOf(session: string): Map<string, Node> {
   let nodes = workspaces.get(session);

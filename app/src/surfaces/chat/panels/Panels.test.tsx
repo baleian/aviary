@@ -15,7 +15,7 @@ afterEach(() => void (screens.length = 0));
 // A session of someone else's, with an agent of the space payments, and
 // one of the person's own.
 const ledger = "/s/payments/chat/0193a8b0-0004-7000-8000-000200000001";
-const lunch = sessions.find((other) => other.title === "점심 메뉴 추천")!;
+const lunch = () => sessions.find((other) => other.title === "점심 메뉴 추천")!;
 
 test("tells of a session in a panel beside its conversation, which closes and opens", async () => {
   const user = userEvent.setup();
@@ -87,9 +87,8 @@ test("separates the context window, usage totals and what the sandbox uses", asy
 
 test("tells the memory that a sandbox uses between turns, and its CPU only while one runs", async () => {
   // A sandbox that is still awake after the session's last turn has ended.
-  const before = lunch.sandbox;
-  lunch.sandbox = "awake";
-  open(`/s/default/chat/${lunch.id}`);
+  lunch().sandbox = "awake";
+  open(`/s/default/chat/${lunch().id}`);
   const panel = within(await screen.findByRole("region", { name: "Session" }));
   const resources = within(
     await panel.findByRole("group", { name: "Resources" }),
@@ -98,7 +97,6 @@ test("tells the memory that a sandbox uses between turns, and its CPU only while
   // Its CPU keeps its line, with no value on it.
   expect(resources.getByText("— / 2 cores")).toBeTruthy();
   expect(resources.queryByRole("meter", { name: "CPU used" })).toBeNull();
-  lunch.sandbox = before;
 });
 
 test("folds a section of a panel into a line, which the device keeps", async () => {
@@ -287,7 +285,7 @@ test("narrows the list and diffs by path, then opens the current workspace file"
 
 test("opens a terminal in the session's sandbox under the conversation, and again once its shell has ended", async () => {
   const user = userEvent.setup();
-  const { sockets } = open(`/s/default/chat/${lunch.id}`);
+  const { sockets } = open(`/s/default/chat/${lunch().id}`);
   const session = await screen.findByRole("region", { name: "점심 메뉴 추천" });
   // No shell opens until the person opens a terminal.
   expect(screen.queryByRole("region", { name: "Terminal" })).toBeNull();
@@ -364,7 +362,7 @@ test("opens no terminal for those who do not act in a session", async () => {
 
 test("keeps a session's shell while another session shows, where no terminal opens by itself", async () => {
   const user = userEvent.setup();
-  const { sockets } = open(`/s/default/chat/${lunch.id}`);
+  const { sockets } = open(`/s/default/chat/${lunch().id}`);
   const session = await screen.findByRole("region", { name: "점심 메뉴 추천" });
   await user.click(within(session).getByRole("button", { name: "Terminal" }));
   const terminal = () => screen.findByRole("region", { name: "Terminal" });
@@ -436,7 +434,7 @@ test("reflows open panels across desktops until the person chooses a position", 
   const resize = viewport(1628, 1080);
   const user = userEvent.setup();
   const on = device();
-  const { sockets } = open(`/s/default/chat/${lunch.id}`, { on });
+  const { sockets } = open(`/s/default/chat/${lunch().id}`, { on });
   const chat = within(
     await screen.findByRole("region", { name: "점심 메뉴 추천" }),
   );
@@ -474,7 +472,7 @@ test("reflows open panels across desktops until the person chooses a position", 
 test("keeps an unsent message while switching panels on a narrow screen", async () => {
   viewport(390, 760);
   const user = userEvent.setup();
-  open(`/s/default/chat/${lunch.id}`);
+  open(`/s/default/chat/${lunch().id}`);
   const tabs = within(
     await screen.findByRole("navigation", { name: "Session panels" }),
   );
@@ -493,7 +491,7 @@ test("keeps an unsent message while switching panels on a narrow screen", async 
 
 test("searches and copies the terminal's output without sending the search to the shell", async () => {
   const user = userEvent.setup();
-  open(`/s/default/chat/${lunch.id}`);
+  open(`/s/default/chat/${lunch().id}`);
   const session = await screen.findByRole("region", { name: "점심 메뉴 추천" });
   await user.click(within(session).getByRole("button", { name: "Terminal" }));
   const panel = within(await screen.findByRole("region", { name: "Terminal" }));
@@ -530,7 +528,7 @@ test("maximizes a panel without saving the temporary view and restores focus to 
   const panels = "chat|session";
   const sizes = { "w:session": 360 };
   on.settings.write("aviary.settings", JSON.stringify({ panels, sizes }));
-  open(`/s/default/chat/${lunch.id}`, { on });
+  open(`/s/default/chat/${lunch().id}`, { on });
   const message = await screen.findByRole<HTMLTextAreaElement>("textbox", {
     name: "Message assistant",
   });
@@ -574,7 +572,7 @@ test("resets only panel positions, closed locations and sizes, leaving the shell
       width: "full",
     }),
   );
-  const { sockets } = open(`/s/default/chat/${lunch.id}`, { on });
+  const { sockets } = open(`/s/default/chat/${lunch().id}`, { on });
   const chat = within(
     await screen.findByRole("region", { name: "점심 메뉴 추천" }),
   );

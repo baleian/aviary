@@ -1,6 +1,6 @@
 import { cleanup, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, expect, test, vi } from "vitest";
+import { expect, test, vi } from "vitest";
 import { decide, pacing, say } from "../../example/a2a.ts";
 import { exampleFetch } from "../../example/fetch.ts";
 import { sessions, turns } from "../../example/sessions.ts";
@@ -9,9 +9,6 @@ import { device, open, sidebar } from "../../testing.tsx";
 
 // No PDF is read in a test: one has its pages, with nothing drawn on them.
 vi.mock("./files/pdf.ts");
-
-// How long the example's agents take, which a test may change.
-afterEach(() => void (pacing.ms = 0));
 
 const jiwoo = {
   issuer: "https://idp.example.invalid",
@@ -592,31 +589,21 @@ test("quarantine suppresses even a stale approval prompt", async () => {
   turns.set(session.id, [
     { ...saved[0]!, execution: "quarantined", waiting: true },
   ]);
-  try {
-    open("/s/platform/chat/" + session.id);
-    expect(await screen.findByText(/Session quarantined/)).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "Allow once" })).toBeNull();
-  } finally {
-    turns.set(session.id, saved);
-  }
+  open("/s/platform/chat/" + session.id);
+  expect(await screen.findByText(/Session quarantined/)).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Allow once" })).toBeNull();
 });
 
 test("an unknown outcome warns about external effects without offering to resend", async () => {
   const sdk = sessions.find((s) => s.title === "Bump the payment SDK to v4")!;
   const saved = turns.get(sdk.id)!;
   turns.set(sdk.id, [{ ...saved[0]!, execution: "unknown", incomplete: true }]);
-  try {
-    open("/s/platform/chat/" + sdk.id);
-    expect(
-      await screen.findByText(
-        /Outcome unknown. Check whether external actions/,
-      ),
-    ).toBeTruthy();
-    expect(screen.getByText("The saved history is incomplete.")).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "Send again" })).toBeNull();
-  } finally {
-    turns.set(sdk.id, saved);
-  }
+  open("/s/platform/chat/" + sdk.id);
+  expect(
+    await screen.findByText(/Outcome unknown. Check whether external actions/),
+  ).toBeTruthy();
+  expect(screen.getByText("The saved history is incomplete.")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Send again" })).toBeNull();
 });
 
 test("sends the message of the newest turn again, if the turn failed", async () => {

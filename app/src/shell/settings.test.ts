@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from "vitest";
+import { beforeEach, expect, test } from "vitest";
 import script from "../../public/theme.js?raw";
 
 // The page names the schemes that it draws in, as index.html does.
@@ -6,7 +6,7 @@ const scheme = document.createElement("meta");
 scheme.name = "color-scheme";
 document.head.append(scheme);
 
-afterEach(() => {
+beforeEach(() => {
   localStorage.clear();
   scheme.content = "light dark";
   delete document.documentElement.dataset.theme;

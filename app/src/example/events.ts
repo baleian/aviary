@@ -13,6 +13,12 @@ const watching = new Map<string, Set<(name: string, data: object) => void>>();
 const following = new Map<string, Set<(name: string, data: object) => void>>();
 let numbered = 0;
 
+export function resetEvents() {
+  watching.clear();
+  following.clear();
+  numbered = 0;
+}
+
 // How much of a sandbox's CPU and memory is in use, as a turn tells it.
 export const inUse = {
   cpu: { used: 0.42, limit: 2 },

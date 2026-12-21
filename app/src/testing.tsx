@@ -8,6 +8,14 @@ import type { Fetch, Platform, Socket, Store } from "./platform/platform.ts";
 
 // What the tests of the app share.
 
+export function hold() {
+  let release!: () => void;
+  const pending = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  return { pending, release };
+}
+
 export function store(): Store {
   const kept = new Map<string, string>();
   return {

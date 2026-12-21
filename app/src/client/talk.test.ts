@@ -30,7 +30,6 @@ const other = {
 };
 
 afterEach(() => {
-  pacing.ms = 0;
   again.ms = 1000;
 });
 

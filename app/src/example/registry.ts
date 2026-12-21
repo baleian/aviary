@@ -19,6 +19,7 @@ import {
   me,
   missingKeys,
   providers,
+  sequence,
   spaces,
 } from "./installation.ts";
 import { sessions, turns } from "./sessions.ts";
@@ -257,7 +258,7 @@ export const register: Handler = (url, init) => {
       id: id(
         kind.number,
         spaces.findIndex((other) => other.name === space),
-        next++,
+        sequence.registered++,
       ),
       space,
       ...kept,
@@ -365,9 +366,6 @@ function checkStore(name: string): Response {
       .map((key) => ({ key, present: !missingKeys.includes(key) })),
   });
 }
-
-// Numbers what is registered after what the installation has.
-let next = 100;
 
 // The version of something that is kept, as the API tells it: when it was
 // updated, in microseconds.

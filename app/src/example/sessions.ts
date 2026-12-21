@@ -13,7 +13,14 @@ import {
 import { ended } from "../client/turn.ts";
 import { forbidden, type Handler, notFound, refused } from "./answer.ts";
 import { changed, follow, tell } from "./events.ts";
-import { agents, id, mcpServers, me, spaces } from "./installation.ts";
+import {
+  agents,
+  id,
+  mcpServers,
+  me,
+  sequence,
+  spaces,
+} from "./installation.ts";
 import { discount, draft, latency, rollout, signups } from "./surfaces.ts";
 
 const now = Date.now();
@@ -473,10 +480,8 @@ const opened: Record<string, Opened[]> = {
 // The turns of each session, by its ID, oldest first.
 export const turns = new Map<string, Turn[]>();
 
-// How long, in minutes, the snapshot of an ended session is kept, and how
-// many sessions were forked.
+// How long, in minutes, the snapshot of an ended session is kept.
 const kept = 30 * 24 * 60;
-let forked = 0;
 
 export const sessions: Session[] = Object.entries(opened).flatMap(
   ([space, rows], spaceIndex) =>
@@ -752,7 +757,7 @@ function fork(session: Session, title?: string): Response {
   const at = new Date().toISOString();
   const copy: Session = {
     ...structuredClone(session),
-    id: id(10, 0, forked++),
+    id: id(10, 0, sequence.forked++),
     created_at: at,
     active_at: at,
     owner: { issuer: me.issuer!, subject: me.subject!, name: me.name },
@@ -765,7 +770,7 @@ function fork(session: Session, title?: string): Response {
   delete copy.snapshot_until;
   const copies = told.map((turn) => ({
     ...structuredClone(turn),
-    id: id(11, 0, forked++),
+    id: id(11, 0, sequence.forked++),
   }));
   if (copy.last_turn)
     copy.last_turn.id = copies.at(-1)?.id ?? copy.last_turn.id;

@@ -13,7 +13,7 @@ import type {
 } from "../client/api.ts";
 import { after, ended, type TurnEvent, unanswered } from "../client/turn.ts";
 import { changed, happened, inUse } from "./events.ts";
-import { agents, id, me } from "./installation.ts";
+import { agents, id, me, sequence } from "./installation.ts";
 import { sessions, turns } from "./sessions.ts";
 
 const ACTIVITY =
@@ -30,7 +30,24 @@ export const pacing = { ms: import.meta.env.MODE === "test" ? 0 : 45 };
 const stopped = new Set<string>();
 const running = new Map<string, Promise<void>>();
 const streams = new Map<string, Set<(response: object | null) => void>>();
-let opened = 0;
+
+// Turns keep running after the client disconnects. Before replacing the
+// example data, wait for those turns and any replies to finish.
+const pending = new Set<Promise<void>>();
+
+function track(work: Promise<void>) {
+  const done = work.finally(() => pending.delete(done));
+  pending.add(done);
+  return done;
+}
+
+export async function resetTurns() {
+  pacing.ms = 0;
+  while (pending.size) await Promise.all(pending);
+  running.clear();
+  stopped.clear();
+  streams.clear();
+}
 
 const states = {
   queued: "TASK_STATE_SUBMITTED",
@@ -221,7 +238,7 @@ function begin(
   let session = sessions.find((other) => other.id === context);
   if (!session) {
     session = {
-      id: id(7, 0, opened++),
+      id: id(7, 0, sequence.opened++),
       agent_id: agent,
       created_at: now(),
       active_at: now(),
@@ -232,13 +249,13 @@ function begin(
   }
   const told = turns.get(session.id)!;
   const turn: Turn = {
-    id: id(8, 0, opened++),
+    id: id(8, 0, sequence.opened++),
     seq: (told.at(-1)?.seq ?? 0) + 1,
     state: "queued",
     created_at: now(),
     sender,
     message: {
-      messageId: id(9, 0, opened++),
+      messageId: id(9, 0, sequence.opened++),
       role: "ROLE_USER",
       parts: parts.map(({ text, url, data, filename, mediaType }) => ({
         ...(text !== undefined && { text }),
@@ -265,7 +282,7 @@ function begin(
   // The next turn of the session begins once this one has ended.
   running.set(
     session.id,
-    run(turn.id, `${did} “${text}”${got}`, running.get(session.id)),
+    track(run(turn.id, `${did} “${text}”${got}`, running.get(session.id))),
   );
   return turn;
 }
@@ -348,7 +365,7 @@ function answer(id: string, option: string): Response {
   });
   const allowed = chosen.kind?.startsWith("allow") ?? false;
   const call = request.tool_call?.id;
-  void (async () => {
+  const work = (async () => {
     const steps: [string, TurnEvent["data"]][] = [
       [
         "approval.resolved",
@@ -371,6 +388,7 @@ function answer(id: string, option: string): Response {
     happen(id, "turn.completed", { stop_reason: "end_turn" });
     tell(id, null);
   })();
+  void track(work);
   return stream(answered);
 }
 
@@ -403,7 +421,7 @@ function reply(
     { surfaces?: Record<string, unknown> } | undefined;
   const left = model?.surfaces?.[surface];
   const answered = keep({ ...turn, waiting: false, surface_requests: [] });
-  void (async () => {
+  const work = (async () => {
     const steps: [string, TurnEvent["data"]][] = [
       [
         "surface.answered",
@@ -434,6 +452,7 @@ function reply(
     );
     tell(turn.id, null);
   })();
+  void track(work);
   return stream(answered);
 }
 

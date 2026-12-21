@@ -4,18 +4,10 @@ import { expect, test } from "vitest";
 import { exampleFetch } from "../../example/fetch.ts";
 import { sessions, turns } from "../../example/sessions.ts";
 import type { Fetch } from "../../platform/platform.ts";
-import { device, open, sidebar } from "../../testing.tsx";
+import { device, hold, open, sidebar } from "../../testing.tsx";
 
 const lunch = sessions.find((other) => other.title === "점심 메뉴 추천")!;
 const conversation = `/s/default/chat/${lunch.id}`;
-
-function hold() {
-  let release!: () => void;
-  const pending = new Promise<void>((resolve) => {
-    release = resolve;
-  });
-  return { pending, release };
-}
 
 async function chooseAgent(
   user: ReturnType<typeof userEvent.setup>,
