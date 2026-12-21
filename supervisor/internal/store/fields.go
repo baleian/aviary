@@ -149,10 +149,8 @@ func (c *TurnCheckpoint) addItem(items *db.UpsertTurnItemsParams, change turnrec
 		if err != nil {
 			return err
 		}
-		if kind == "" && field.Format == turnrecord.Blocks && len(field.Data) > InlineBytes {
-			// A diff block must spell "diff" literally or use a Unicode
-			// escape. Ambiguous logs still get checked by the reader.
-			version.NoDiff = !bytes.Contains(field.Data, []byte("diff")) && !bytes.Contains(field.Data, []byte(`\u`))
+		if kind == "" && len(field.Data) > InlineBytes {
+			version.NoDiff = field.NoDiff()
 		}
 		versions[name] = version
 		for start := 0; start < len(field.Data); start += segmentBytes {

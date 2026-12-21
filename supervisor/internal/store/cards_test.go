@@ -255,12 +255,24 @@ func TestCardToolEdits(t *testing.T) {
 	record := turnrecord.New()
 	cp := turn.Checkpoint
 	log := `{"type":"text","text":"` + strings.Repeat("x", 8192) + `"}`
-	for i, extra := range []string{"", `,{"type":"diff","path":"a"}`, `,{"type":"d\u0069ff","path":"b"}`, ""} {
+	for i, test := range []struct {
+		content string
+		noDiff  bool
+	}{
+		{log, true},
+		{log + `,{"type":"diff","path":"a"}`, false},
+		{`{"t\u0079pe":"d\u0069ff","path":"b"},` + log, false},
+		{log + `,{"type":"diff","Type":"text","path":"c"}`, false},
+		{log + `,{"type":"diff","type":"text","path":"d"}`, false},
+		{log + `,{"type":"text","text":"<p>test output</p>"}`, true},
+		{log + `,{"type":"text","text":"\u001b[31mgit diff <file>","meta":{"type":"diff"}}`, true},
+		{log, true},
+	} {
 		kind := "tool.update"
 		if i == 0 {
 			kind = "tool.call"
 		}
-		if _, err := record.Add(kind, `{"id":"tool","status":"completed","content":[`+log+extra+`]}`); err != nil {
+		if _, err := record.Add(kind, `{"id":"tool","status":"completed","content":[`+test.content+`]}`); err != nil {
 			t.Fatal(err)
 		}
 		changes, err := record.ChangedItems()
@@ -274,7 +286,7 @@ func TestCardToolEdits(t *testing.T) {
 		}
 		record.MarkSaved()
 		card, err := st.CardItems(ctx, session, turn.ID, cp.Revision(), 0)
-		if err != nil || len(card.Excerpts) != 1 || card.Excerpts[0].NoDiff != (extra == "") {
+		if err != nil || len(card.Excerpts) != 1 || card.Excerpts[0].NoDiff != test.noDiff {
 			t.Fatalf("content %d: %+v, %v", i, card.Excerpts, err)
 		}
 	}

@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"encoding/json/jsontext"
+	jsonv2 "encoding/json/v2"
 	"maps"
 	"slices"
 	"strconv"
@@ -33,6 +34,26 @@ const (
 	Blocks = "blocks"
 	Binary = "binary"
 )
+
+// NoDiff reports whether a reader can skip this field when collecting file changes.
+func (f Field) NoDiff() bool {
+	if f.Format != Blocks {
+		return false
+	}
+	for line := range bytes.Lines(f.Data) {
+		// Only a literal or Unicode-escaped "diff" can name an edit.
+		if !bytes.Contains(line, []byte("diff")) && !bytes.Contains(line, []byte(`\u`)) {
+			continue
+		}
+		var block struct {
+			Type string `json:"type"`
+		}
+		if jsonv2.Unmarshal(line, &block) != nil || block.Type == "" || block.Type == "diff" {
+			return false
+		}
+	}
+	return true
+}
 
 // Validate checks the body shape and returns the kind of appendable item.
 // The store checks its identity and byte offset against the writer's prefix.
