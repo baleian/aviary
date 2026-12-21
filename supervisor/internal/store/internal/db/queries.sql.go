@@ -6630,7 +6630,10 @@ with scope as (
     select k.id, s.id as session_id, k.status_changed_at, k.seq
     from scope s cross join lateral (
         select t.id, t.status_changed_at, t.seq from tasks t
-        where t.session_id = s.id and matches and remaining
+        -- A known session can be much longer than the planner's average
+        -- for a session drawn from scope.
+        where t.session_id = case when $1::boolean then s.id else $6::uuid end
+          and matches and remaining
         order by status_changed_at desc, seq desc limit (1 + $3::int)
     ) k
 ), exceptions as not materialized (

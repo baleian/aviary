@@ -3,11 +3,11 @@ package store_test
 import (
 	"errors"
 	"math"
-	"strconv"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"aviary/supervisor/internal/store"
 	"aviary/supervisor/internal/store/storetest"
@@ -30,27 +30,8 @@ func routine(t *testing.T, st supervisor, session uuid.UUID) {
 	must("CancelTurn", err)
 	turn, _, err := st.CreateTurn(ctx, uuid.New(), session, nil, store.Person{}, "", 500)
 	must("CreateTurn", err)
-	// Read the history with a queued turn before dispatch. Older snapshots
-	// can otherwise keep every intermediate version of the running turn
-	// in the index reads counted for each page.
 	opened, err := st.Session(ctx, session)
 	must("Session", err)
-	for _, check := range []struct {
-		states []string
-		total  int
-	}{
-		{nil, turn.Seq},
-		{[]string{store.TurnCompleted}, turn.Seq - 1},
-		{[]string{store.Waiting}, 0},
-	} {
-		page, err := st.History(ctx, session, store.HistoryQuery{
-			Limit: 2, Tasks: &store.TaskList{AgentID: opened.AgentID, States: check.states}, Messages: true,
-		})
-		must("History", err)
-		if page.Total != check.total || len(page.Turns) != min(2, check.total) {
-			t.Fatalf("History(%v): got %d of %d, want %d of %d", check.states, len(page.Turns), page.Total, min(2, check.total), check.total)
-		}
-	}
 	_, err = st.ExpireTurns(ctx, time.Hour)
 	must("ExpireTurns", err)
 	st.dispatch()
@@ -174,11 +155,105 @@ func routine(t *testing.T, st supervisor, session uuid.UUID) {
 // have ended, nor the history of a session or of its agent.
 func TestRoutineSkipsEndedRecords(t *testing.T) {
 	t.Parallel()
-	// The routine runs in a session of an agent with many ended sessions,
-	// after a history of this many turns.
-	const history = 2000
-	long := uuid.New()
 	database := storetest.New(t)
+	session := seedHistory(t, database, 2000)
+	reads := indexReads(t, database, func(st supervisor) { routine(t, st, session) })
+	if reads > 500 {
+		t.Errorf("the routine read %d index entries, want at most 500", reads)
+	}
+}
+
+// Keep the page size and filters fixed while growing the history. Measure
+// state transitions separately: an old snapshot can keep several index
+// entries for the same turn, even on a page of just two tasks.
+func TestTaskPageReads(t *testing.T) {
+	t.Parallel()
+	t.Run("current", func(t *testing.T) { testTaskPageReads(t, false) })
+	t.Run("held", func(t *testing.T) { testTaskPageReads(t, true) })
+}
+
+func testTaskPageReads(t *testing.T, held bool) {
+	const small, large = 2000, 20000
+	st := open(t)
+	session := seedHistory(t, st.database, small)
+	opened, err := st.Session(ctx, session)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pages := func(label string, total, completed, waiting int) int {
+		t.Helper()
+		reads := indexReads(t, st.database, func(reader supervisor) {
+			checkTaskPage(t, reader, opened, nil, total)
+			checkTaskPage(t, reader, opened, []string{store.TurnCompleted}, completed)
+			checkTaskPage(t, reader, opened, []string{store.Waiting}, waiting)
+		})
+		t.Logf("%s: %d turns, %d index entries", label, total, reads)
+		if reads > 128 {
+			t.Errorf("%s: read %d index entries for three pages, want at most 128", label, reads)
+		}
+		return reads
+	}
+
+	before := pages("completed", small, small, 0)
+	storetest.Exec(t, st.database, `
+		insert into turns (id, session_id, seq, state, dispatched_at, started_at, ended_at)
+		select gen_random_uuid(), $1, n, 'completed', now(), now(), now()
+		from generate_series($2::integer, $3::integer, -1) as n`, session, large, small+1)
+	storetest.Exec(t, st.database, "analyze")
+	if after := pages("completed", large, large, 0); after > 2*before {
+		t.Errorf("10x the history grew page reads from %d to %d index entries", before, after)
+	}
+
+	turn := st.queue(session)
+	pages("queued", turn.Seq, large, 0)
+	if held {
+		tx := st.hold("set transaction isolation level repeatable read")
+		queued := func() {
+			t.Helper()
+			var state string
+			if err := tx.QueryRow(ctx, "select state from turns where id=$1", turn.ID).Scan(&state); err != nil || state != store.TurnQueued {
+				t.Fatal("old snapshot", state, err)
+			}
+		}
+		queued()
+		defer queued()
+	}
+	st.dispatch()
+	st.authorize(turn.ID)
+	cp := st.record(turn.ID).Checkpoint
+	if _, _, err := st.StartTurnRecord(ctx, st.writer, cp, progress(1, 1, nil), nil); err != nil {
+		t.Fatal(err)
+	}
+	st.request(turn.ID, st.writer, "approval.requested", `{"id":"1"}`)
+	pages("approval", turn.Seq, large, 1)
+	if _, _, err := st.AnswerTurnRequest(ctx, turn.ID, "1", choice("m")); err != nil {
+		t.Fatal(err)
+	}
+	pages("answer", turn.Seq, large, 0)
+	st.request(turn.ID, st.writer, "approval.resolved", `{"id":"1","outcome":"selected","option_id":"once"}`)
+	st.end(turn.ID, store.Outcome{StopReason: "end_turn"})
+	pages("finish", turn.Seq, turn.Seq, 0)
+}
+
+func checkTaskPage(t *testing.T, st supervisor, session store.Session, states []string, total int) {
+	t.Helper()
+	const limit = 2
+	page, err := st.History(ctx, session.ID, store.HistoryQuery{
+		Limit: limit, Tasks: &store.TaskList{AgentID: session.AgentID, States: states}, Messages: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if page.Total != total || len(page.Turns) != min(limit, total) || page.More != (total > limit) {
+		t.Fatalf("History(%v): got %d of %d, more=%t, want %d of %d", states, len(page.Turns), page.Total, page.More, min(limit, total), total)
+	}
+}
+
+func seedHistory(t *testing.T, database string, history int) uuid.UUID {
+	t.Helper()
+	// Place the long session among many short ones. A plan based on the
+	// average session length can otherwise pass by chance.
+	long := uuid.MustParse("80000000-0000-4000-8000-000000000001")
 	storetest.Exec(t, database, `
 		with provider as (
 			insert into providers (id, name, url)
@@ -198,34 +273,48 @@ func TestRoutineSkipsEndedRecords(t *testing.T) {
 		insert into turns (id, session_id, seq, state, ended_at)
 		select gen_random_uuid(), id, 1, 'completed', now() from session`, long, history)
 	storetest.Exec(t, database, "analyze")
-	storetest.Exec(t, database, "select pg_stat_reset()")
+	return long
+}
 
-	st, err := store.Open(ctx, database)
+func indexReads(t *testing.T, database string, run func(supervisor)) int {
+	t.Helper()
+	stats, err := pgx.Connect(ctx, database)
 	if err != nil {
 		t.Fatal(err)
 	}
-	routine(t, supervisor{Store: st, t: t, database: database}, long)
-	// A connection adds what it read to the statistics when it closes.
+	defer stats.Close(ctx)
+	if _, err := stats.Exec(ctx, "select pg_stat_reset()"); err != nil {
+		t.Fatal(err)
+	}
+	// Older PostgreSQL versions publish statistics asynchronously. Observe
+	// the reset before running the workload, then wait for the reader's report.
+	wait := func(empty bool) int {
+		for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+			var indexed, scans, entries int
+			err := stats.QueryRow(ctx, `
+				select count(*) filter (where idx_scan > 0), sum(seq_scan),
+				       (select sum(idx_tup_read) from pg_stat_user_indexes where relname in ('sessions', 'turns'))
+				from pg_stat_user_tables where relname in ('sessions', 'turns')`).Scan(&indexed, &scans, &entries)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if empty {
+				if indexed == 0 && scans == 0 && entries == 0 {
+					return 0
+				}
+			} else if scans > 0 {
+				t.Fatalf("read sessions or turns from end to end %d times", scans)
+			} else if indexed == 2 && entries > 0 {
+				return entries
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("waiting for index statistics (empty=%t): %d tables, %d scans, %d entries", empty, indexed, scans, entries)
+			}
+		}
+	}
+	wait(true)
+	st := storetest.Open(t, database)
+	run(supervisor{Store: st, t: t, database: database})
 	st.Close()
-	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(10 * time.Millisecond) {
-		others := rows(t, database, "select count(*) from pg_stat_activity where datname = current_database() and pid <> pg_backend_pid()")
-		if others[0] == "0" {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("%s connections to the database are still open", others[0])
-		}
-	}
-	const growing = "relname in ('sessions', 'turns')"
-	if counted := rows(t, database, "select relname from pg_stat_user_tables where idx_scan > 0 and "+growing); len(counted) != 2 {
-		t.Fatalf("the statistics count index scans of %v, want of both tables", counted)
-	}
-	if read := rows(t, database, "select relname from pg_stat_user_tables where seq_scan > 0 and "+growing); len(read) != 0 {
-		t.Errorf("the routine read %v from end to end", read)
-	}
-	// Through the indexes, it reads far less than the session's history.
-	read := rows(t, database, "select coalesce(sum(idx_tup_read), 0)::bigint from pg_stat_user_indexes where "+growing)
-	if entries, err := strconv.Atoi(read[0]); err != nil || entries > history/4 {
-		t.Errorf("the routine read %s entries of the indexes of the sessions and the turns, want at most %d", read[0], history/4)
-	}
+	return wait(false)
 }
