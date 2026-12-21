@@ -4,8 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"slices"
-	"strconv"
-	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -84,39 +82,37 @@ func (a *api) savedPage(ctx context.Context, session uuid.UUID, query store.Hist
 	return page, nil
 }
 
-func (a *api) outputBound(ctx context.Context, id uuid.UUID) (uint64, error) {
-	tail, err := a.events.Tail(ctx, id)
-	if err != nil || tail == events.Start {
-		return 0, err
-	}
-	number, kind, _ := strings.Cut(tail, "-")
-	if kind != "0" {
-		return 0, events.ErrGap
-	}
-	return strconv.ParseUint(number, 10, 63)
-}
-
 // Fix each live suffix once. A changed question or a committed event can
 // move a task across the cursor, so refresh the entire page together.
 func (a *api) readHistory(ctx context.Context, session uuid.UUID, query store.HistoryQuery) (historyPage, error) {
-	read := func() (historyPage, error) { return a.savedPage(ctx, session, query) }
+	read := func() (historyPage, error) {
+		if err := ctx.Err(); err != nil {
+			return historyPage{}, err
+		}
+		return a.savedPage(ctx, session, query)
+	}
 	page, err := read()
 	if err != nil || !query.Items || len(page.active) == 0 {
 		return page, err
 	}
-	bounds := make(map[uuid.UUID]uint64, len(page.active))
-	for id := range page.active {
-		bound, err := a.outputBound(ctx, id)
-		if err != nil {
-			return read()
-		}
-		bounds[id] = bound
+	after := make(map[uuid.UUID]uint64, len(page.active))
+	for id, view := range page.active {
+		after[id] = view.output
+	}
+	tails, err := a.events.ReadTails(ctx, after, maxLiveBytes)
+	if err != nil {
+		return read()
 	}
 	for range 2 {
 		refresh := false
 		var waiting []uuid.UUID
 		for id, view := range page.active {
-			if err := a.merge(ctx, view, bounds[id]); err != nil {
+			tail := tails[id]
+			if view.output != after[id] {
+				// A new checkpoint may start inside the prefetched suffix.
+				tail.Events = nil
+			}
+			if err := a.merge(ctx, view, tail); err != nil {
 				refresh = true
 				break
 			}
@@ -159,17 +155,17 @@ func waitingIDs(requests []turnrecord.Request) []string {
 	return ids
 }
 
-func (a *api) merge(ctx context.Context, view *turnView, through uint64) error {
-	if view.output >= through {
+func (a *api) merge(ctx context.Context, view *turnView, tail events.Tail) error {
+	if view.output >= tail.Through {
 		return nil
 	}
-	if err := a.liveSuffix(ctx, view.turn.ID, view.output, through, func(kind, data string) error {
+	if err := a.liveSuffix(ctx, view.turn.ID, view.output, tail, func(kind, data string) error {
 		_, err := view.record.Add(kind, data)
 		return err
 	}); err != nil {
 		return err
 	}
-	view.output = through
+	view.output = tail.Through
 	var err error
 	view.items, err = view.record.Items()
 	if len(view.items) > store.CardItemLimit {
@@ -181,9 +177,9 @@ func (a *api) merge(ctx context.Context, view *turnView, through uint64) error {
 // Switch back to the stored snapshot when the live delta grows too large.
 const maxLiveBytes = 64 << 10
 
-func (a *api) liveSuffix(ctx context.Context, id uuid.UUID, after, through uint64, apply func(string, string) error) error {
+func (a *api) liveSuffix(ctx context.Context, id uuid.UUID, after uint64, tail events.Tail, apply func(string, string) error) error {
 	left := maxLiveBytes
-	return a.through(ctx, id, after, through, 0, func(event events.Event) error {
+	return a.through(ctx, id, after, tail, 0, func(event events.Event) error {
 		left -= len(event.Data)
 		if left < 0 || committedEvent(event) {
 			return events.ErrGap
@@ -203,12 +199,16 @@ func committedEvent(event events.Event) bool {
 
 // through reads exactly the linked suffix up to a known public output.
 // A replacement stream can start past the bound while a page is in flight.
-func (a *api) through(ctx context.Context, id uuid.UUID, after, through uint64, grace time.Duration, apply func(events.Event) error) error {
+func (a *api) through(ctx context.Context, id uuid.UUID, after uint64, tail events.Tail, grace time.Duration, apply func(events.Event) error) error {
 	// A single checkpoint can reach the stream in several publications.
 	// Share one deadline across all of them.
 	until := time.Now().Add(grace)
-	for after < through {
-		batch, err := a.events.Read(ctx, id, events.OutputID(after), 0)
+	batch := tail.Events
+	for after < tail.Through {
+		var err error
+		if len(batch) == 0 {
+			batch, err = a.events.Read(ctx, id, events.OutputID(after), 0)
+		}
 		if wait := time.Until(until); err == nil && len(batch) == 0 && wait > 0 {
 			batch, err = a.events.Read(ctx, id, events.OutputID(after), wait)
 		}
@@ -220,17 +220,18 @@ func (a *api) through(ctx context.Context, id uuid.UUID, after, through uint64, 
 		}
 		for _, event := range batch {
 			seq, err := event.SequenceAfter(after)
-			if err != nil || seq <= after || seq > through {
+			if err != nil || seq <= after || seq > tail.Through {
 				return events.ErrGap
 			}
 			if err := apply(event); err != nil {
 				return err
 			}
 			after = seq
-			if after == through {
+			if after == tail.Through {
 				break
 			}
 		}
+		batch = nil
 	}
 	return nil
 }

@@ -92,11 +92,11 @@ func (a *api) liveCard(ctx context.Context, c *store.Card) bool {
 	if c.Partial() {
 		return true
 	}
-	through, err := a.outputBound(ctx, c.ID)
+	tail, err := a.events.OutputTail(ctx, c.ID)
 	if err != nil {
 		return false
 	}
-	if through <= c.LastOutputSeq {
+	if tail.Through <= c.LastOutputSeq {
 		return true
 	}
 	builder := turnrecord.NewRestorer()
@@ -105,7 +105,7 @@ func (a *api) liveCard(ctx context.Context, c *store.Card) bool {
 			return false
 		}
 	}
-	if err := a.liveSuffix(ctx, c.ID, c.LastOutputSeq, through, builder.Overlay); err != nil {
+	if err := a.liveSuffix(ctx, c.ID, c.LastOutputSeq, tail, builder.Overlay); err != nil {
 		return false
 	}
 	items, err := builder.Snapshot()

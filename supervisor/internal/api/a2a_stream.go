@@ -286,7 +286,7 @@ func (s *taskStream) reconcile(ctx context.Context) (bool, error) {
 	// An answer to the first may arrive while we are sending the rest.
 	var questions []events.Event
 	pending := make(map[string]int)
-	if err := s.through(ctx, current.ID, s.output, current.LastOutputSeq, settle, func(event events.Event) error {
+	if err := s.through(ctx, current.ID, s.output, events.Tail{Through: current.LastOutputSeq}, settle, func(event events.Event) error {
 		// The same read can already contain a later question or completion.
 		if event.Type == events.TurnStarted && s.turn.State == store.TurnQueued &&
 			current.DispatchedAt != nil && current.DispatchedAt.After(s.turn.StatusChangedAt) {

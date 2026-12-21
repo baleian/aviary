@@ -2,6 +2,7 @@ package resp
 
 import (
 	"context"
+	"slices"
 	"strconv"
 	"time"
 
@@ -101,4 +102,52 @@ return last and last[1] or ''
 
 func (l *log) Tail(ctx context.Context, id uuid.UUID) (string, error) {
 	return tail.Exec(ctx, l.client, []string{key(id)}, nil).ToString()
+}
+
+// Each script touches one key so a pipeline can span cluster slots.
+// Return just the bound for long suffixes to limit the combined reply.
+var recent = valkey.NewLuaScriptNoSha(`
+local rows = redis.call('XREVRANGE', KEYS[1], '+', '(' .. ARGV[1], 'COUNT', 257)
+if #rows == 0 then return {'', {}} end
+local last = rows[1][1]
+if #rows > 256 then return {last, {}} end
+local left = tonumber(ARGV[2])
+for _, row in ipairs(rows) do
+    left = left - #row[2][4]
+    if left < 0 then return {last, {}} end
+end
+return {last, rows}
+`)
+
+func (l *log) ReadTails(ctx context.Context, after map[uuid.UUID]uint64, maxBytes int) (map[uuid.UUID]events.Tail, error) {
+	ids := make([]uuid.UUID, 0, len(after))
+	reads := make([]valkey.LuaExec, 0, len(after))
+	limit := strconv.Itoa(maxBytes)
+	for id, seq := range after {
+		ids = append(ids, id)
+		reads = append(reads, valkey.LuaExec{Keys: []string{key(id)}, Args: []string{events.OutputID(seq), limit}})
+	}
+	tails := make(map[uuid.UUID]events.Tail, len(ids))
+	for i, result := range recent.ExecMulti(ctx, l.client, reads...) {
+		pair, err := result.ToArray()
+		if err != nil {
+			return nil, err
+		}
+		last, err := pair[0].ToString()
+		if err != nil {
+			return nil, err
+		}
+		suffix, err := events.ParseTail(last)
+		if err != nil {
+			return nil, err
+		}
+		entries, err := pair[1].AsXRange()
+		if err != nil {
+			return nil, err
+		}
+		slices.Reverse(entries)
+		suffix.Events = batchOf(entries)
+		tails[ids[i]] = suffix
+	}
+	return tails, nil
 }

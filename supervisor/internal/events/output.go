@@ -102,6 +102,55 @@ func (s *Streams) Tail(ctx context.Context, id uuid.UUID) (string, error) {
 	return s.log.Tail(ctx, id)
 }
 
+// A Tail fixes a stream position for a history read. Events, when present,
+// is the complete suffix from the requested checkpoint through that position.
+type Tail struct {
+	Through uint64
+	Events  []Event
+}
+
+// A final notice requires a fresh database snapshot, even when its
+// sequence number matches the last stored output.
+func ParseTail(id string) (Tail, error) {
+	if id == Start {
+		return Tail{}, nil
+	}
+	number, kind, _ := strings.Cut(id, "-")
+	seq, err := strconv.ParseUint(number, 10, 63)
+	if err != nil || kind != "0" {
+		return Tail{}, ErrGap
+	}
+	return Tail{Through: seq}, nil
+}
+
+func (s *Streams) OutputTail(ctx context.Context, id uuid.UUID) (Tail, error) {
+	last, err := s.Tail(ctx, id)
+	if err != nil {
+		return Tail{}, err
+	}
+	return ParseTail(last)
+}
+
+type tailReader interface {
+	ReadTails(ctx context.Context, after map[uuid.UUID]uint64, maxBytes int) (map[uuid.UUID]Tail, error)
+}
+
+// ReadTails lets a remote log return short suffixes along with their bounds.
+func (s *Streams) ReadTails(ctx context.Context, after map[uuid.UUID]uint64, maxBytes int) (map[uuid.UUID]Tail, error) {
+	if batch, ok := s.log.(tailReader); ok && len(after) > 1 {
+		return batch.ReadTails(ctx, after, maxBytes)
+	}
+	tails := make(map[uuid.UUID]Tail, len(after))
+	for id := range after {
+		last, err := s.OutputTail(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		tails[id] = last
+	}
+	return tails, nil
+}
+
 func (s *Streams) Retention() time.Duration { return s.kept }
 
 // SessionSnapshot returns the most recent observations at a fixed stream

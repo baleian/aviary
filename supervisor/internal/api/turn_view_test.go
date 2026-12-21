@@ -27,6 +27,7 @@ type observedLog struct {
 	beforeTail func()
 	tail       func()
 	reads      int
+	batches    int
 }
 
 func (l *observedLog) Tail(ctx context.Context, id uuid.UUID) (string, error) {
@@ -38,6 +39,18 @@ func (l *observedLog) Tail(ctx context.Context, id uuid.UUID) (string, error) {
 		l.tail()
 	}
 	return last, err
+}
+
+func (l *observedLog) ReadTails(ctx context.Context, after map[uuid.UUID]uint64, maxBytes int) (map[uuid.UUID]events.Tail, error) {
+	l.batches++
+	if l.beforeTail != nil {
+		l.beforeTail()
+	}
+	tails, err := events.New(l.Log, time.Hour).ReadTails(ctx, after, maxBytes)
+	if l.tail != nil {
+		l.tail()
+	}
+	return tails, err
 }
 
 func (l *observedLog) Read(ctx context.Context, id uuid.UUID, after string, wait time.Duration) ([]events.Event, error) {
@@ -70,7 +83,7 @@ func TestTurnReadCheckpointInFlight(t *testing.T) {
 		}()
 		start := time.Now()
 		var seen int
-		err := h.through(ctx, id, 0, 4, 50*time.Millisecond, func(events.Event) error {
+		err := h.through(ctx, id, 0, events.Tail{Through: 4}, 50*time.Millisecond, func(events.Event) error {
 			seen++
 			return nil
 		})
@@ -336,6 +349,82 @@ func TestTurnReadOutcome(t *testing.T) {
 	}
 }
 
+func TestListTasksLivePage(t *testing.T) {
+	ctx, st, a, ac := newRecordedTurn(t)
+	b, bc := runningTurn(t, ctx, st)
+	backend, err := resp.Open(eventstest.URL(t, "valkey"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(backend.Close)
+	log := &observedLog{Log: backend}
+	h := answerHandler(st, log)
+	turns := map[uuid.UUID]*store.TurnCheckpoint{a.ID: &ac, b.ID: &bc}
+	for id, cp := range turns {
+		if ok, err := h.events.Follow(ctx, id, cp.WriterID, time.Minute); err != nil || !ok {
+			t.Fatal(ok, err)
+		}
+		*cp, err = st.SaveTurnCheckpoint(ctx, cp.WriterID, *cp, messageProgress(2, 0, "start"))
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	publish := func(id uuid.UUID, prev, seq uint64, text string) {
+		t.Helper()
+		out := events.Output{Seq: seq, Prev: prev, PrevSaved: true, Type: "message.delta", Data: `{"text":"` + text + `"}`}
+		if err := h.events.Publish(ctx, id, turns[id].WriterID, out); err != nil {
+			t.Fatal(err)
+		}
+	}
+	req := &a2a.ListTasksRequest{Status: a2a.TaskStateWorking, HistoryLength: new(int)}
+	if page, err := h.ListTasks(ctx, req); err != nil || len(page.Tasks) != 2 || log.batches != 0 {
+		t.Fatal(page, err, log.batches)
+	}
+	req.IncludeArtifacts = true
+	check := func(first, second string, reads int) {
+		t.Helper()
+		log.batches, log.reads = 0, 0
+		page, err := h.ListTasks(ctx, req)
+		if err != nil || len(page.Tasks) != 2 || log.batches != 1 || log.reads != reads {
+			t.Fatal(page, err, log.batches, log.reads)
+		}
+		want := map[string]string{a.ID.String(): first, b.ID.String(): second}
+		for _, task := range page.Tasks {
+			if len(task.Artifacts) != 1 || task.Artifacts[0].Parts[0].Text() != want[string(task.ID)] {
+				t.Fatalf("task %s: got %v, want %q", task.ID, task.Artifacts, want[string(task.ID)])
+			}
+			delete(want, string(task.ID))
+		}
+	}
+
+	publish(a.ID, 2, 5, "A")
+	publish(a.ID, 5, 7, "B")
+	log.tail = func() { publish(a.ID, 7, 9, "C") }
+	check("startAB", "start", 0)
+
+	// The missing link becomes durable after the pipeline. Read from the
+	// new checkpoint, stopping at the original bound on both streams.
+	publish(b.ID, 5, 7, "Y")
+	log.tail = func() {
+		bc, err = st.SaveTurnCheckpoint(ctx, bc.WriterID, bc, messageProgress(5, 5, "X"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		publish(a.ID, 9, 11, "D")
+		publish(b.ID, 7, 9, "Z")
+	}
+	check("startABC", "startXY", 1)
+	log.tail = nil
+	check("startABCD", "startXYZ", 0)
+
+	cancelled, cancel := context.WithCancel(ctx)
+	defer cancel()
+	log.beforeTail = cancel
+	if _, err := h.ListTasks(cancelled, req); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled page: %v", err)
+	}
+}
+
 func TestListTasksAnswerDuringRead(t *testing.T) {
 	testAnswerDuringRead(t, false)
 }
@@ -355,7 +444,8 @@ func testAnswerDuringRead(t *testing.T, session bool) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := st.SaveTurnRequest(ctx, cp.WriterID, cp, store.TurnProgress{Through: 1, LastOutput: 1, GeneratedBytes: 1, Items: items}, *delta.Request); err != nil {
+	progress := store.TurnProgress{Through: 1, LastOutput: 1, GeneratedBytes: 1, Items: items}
+	if _, _, err := st.SaveTurnRequest(ctx, cp.WriterID, cp, progress, *delta.Request); err != nil {
 		t.Fatal(err)
 	}
 
@@ -386,8 +476,14 @@ func testAnswerDuringRead(t *testing.T, session bool) {
 		}
 		return
 	}
+	other, next := runningTurn(t, ctx, st)
+	if _, _, err := st.SaveTurnRequest(ctx, next.WriterID, next, progress, *delta.Request); err != nil {
+		t.Fatal(err)
+	}
+	req.ContextID = ""
 	req.HistoryLength = nil
-	if got, err := h.ListTasks(ctx, req); err != nil || got.TotalSize != 0 || len(got.Tasks) != 0 || got.NextPageToken != "" {
+	if got, err := h.ListTasks(ctx, req); err != nil || log.batches != 1 || got.TotalSize != 1 || len(got.Tasks) != 1 ||
+		string(got.Tasks[0].ID) != other.ID.String() || got.NextPageToken != "" {
 		t.Fatalf("page after answer = %+v, %v", got, err)
 	}
 	req.Status = a2a.TaskStateWorking
@@ -398,6 +494,7 @@ func testAnswerDuringRead(t *testing.T, session bool) {
 
 func TestListTasksFinishDuringRead(t *testing.T) {
 	ctx, st, turn, cp := newRecordedTurn(t)
+	other, _ := runningTurn(t, ctx, st)
 	log := &observedLog{Log: memory.New()}
 	h := answerHandler(st, log)
 	if held, err := h.events.Follow(ctx, turn.ID, cp.WriterID, time.Minute); err != nil || !held {
@@ -414,8 +511,9 @@ func TestListTasksFinishDuringRead(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	req := &a2a.ListTasksRequest{ContextID: turn.SessionID.String(), Status: a2a.TaskStateWorking}
-	if got, err := h.ListTasks(ctx, req); err != nil || got.TotalSize != 0 || len(got.Tasks) != 0 || got.NextPageToken != "" {
+	req := &a2a.ListTasksRequest{Status: a2a.TaskStateWorking}
+	if got, err := h.ListTasks(ctx, req); err != nil || log.batches != 1 || got.TotalSize != 1 || len(got.Tasks) != 1 ||
+		string(got.Tasks[0].ID) != other.ID.String() || got.NextPageToken != "" {
 		t.Fatalf("working page after finish = %+v, %v", got, err)
 	}
 	req.Status = a2a.TaskStateCompleted

@@ -128,11 +128,15 @@ func (l *log) Read(ctx context.Context, turnID uuid.UUID, after string, wait tim
 			return nil, err
 		}
 	}
+	return batchOf(entries), nil
+}
+
+func batchOf(entries []valkey.XRangeEntry) []events.Event {
 	batch := make([]events.Event, len(entries))
 	for i, entry := range entries {
 		batch[i] = events.Event{ID: entry.ID, Prev: entry.FieldValues["prev"], Type: entry.FieldValues["type"], Data: entry.FieldValues["data"]}
 	}
-	return batch, nil
+	return batch
 }
 
 func (l *log) Follow(ctx context.Context, turnID, follower uuid.UUID, lease time.Duration) (bool, error) {

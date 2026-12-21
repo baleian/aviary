@@ -44,14 +44,20 @@ func recordedTurnIn(t *testing.T, database string) (context.Context, *store.Stor
 		t.Fatal(err)
 	}
 	ctx = context.WithValue(ctx, agentKey{}, agent)
-	session, turn, _, err := st.CreateSession(ctx, agent.ID, uuid.New(), nil, 0, nil, store.Person{}, "")
+	turn, cp := runningTurn(t, ctx, st)
+	return ctx, st, turn, cp
+}
+
+func runningTurn(t *testing.T, ctx context.Context, st *store.Store) (store.Turn, store.TurnCheckpoint) {
+	t.Helper()
+	session, turn, _, err := st.CreateSession(ctx, agentOf(ctx).ID, uuid.New(), nil, 0, nil, store.Person{}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if at, err := st.DispatchTurn(ctx, turn.ID); err != nil || at.IsZero() {
 		t.Fatal(at, err)
 	}
-	grant := store.Grant{SessionID: session.ID, Sandbox: "sandbox", SandboxUID: uuid.NewString(), ExecutionID: uuid.New()}
+	grant := store.Grant{SessionID: session.ID, Sandbox: session.ID.String(), SandboxUID: uuid.NewString(), ExecutionID: uuid.New()}
 	if ok, err := st.SetSandbox(ctx, session.ID, grant.Sandbox, grant.SandboxUID); err != nil || !ok {
 		t.Fatal(ok, err)
 	}
@@ -72,7 +78,7 @@ func recordedTurnIn(t *testing.T, database string) (context.Context, *store.Stor
 	if err != nil {
 		t.Fatal(err)
 	}
-	return ctx, st, turn, cp
+	return turn, cp
 }
 
 func answerHandler(st *store.Store, log events.Log) a2aHandler {
