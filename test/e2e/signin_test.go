@@ -177,7 +177,8 @@ func TestSignIn(t *testing.T) {
 	administrator := meOf(t, alice).Subject
 	joined := &conversation{t: t, agent: agent, remote: administering, session: c.session}
 	following := followSession(t, carol, c.session)
-	saidByAlice := "say " + unique("mine")
+	reply := strings.Repeat("report ", 800) + unique("end")
+	saidByAlice := "say " + reply
 	sentByAlice, sentByCarol := joined.send(saidByAlice), c.send("say "+unique("again"))
 	mine, again := joined.end(sentByAlice.ID), c.end(sentByCarol.ID)
 	if mine.State != "completed" || mine.SessionID != c.session || mine.Sender.Issuer != issuer || mine.Sender.Subject != administrator {
@@ -204,10 +205,12 @@ func TestSignIn(t *testing.T) {
 	}
 	// carol reads what the administrator said, and the answer, in the task's
 	// history.
-	if read, err := c.remote.GetTask(ctx, &a2a.GetTaskRequest{ID: sentByAlice.ID}); err != nil || len(read.History) < 2 ||
-		read.History[0].Parts[0].Text() != saidByAlice || read.History[len(read.History)-1].Role != a2a.MessageRoleAgent {
-		t.Errorf("carol reads the administrator's task as %+v, %v, want its message %q and the answer in its history", read, err, saidByAlice)
+	task, err := c.remote.GetTask(ctx, &a2a.GetTaskRequest{ID: sentByAlice.ID})
+	if err != nil || len(task.History) < 2 || task.History[0].Parts[0].Text() != saidByAlice ||
+		task.History[len(task.History)-1].Role != a2a.MessageRoleAgent {
+		t.Fatalf("carol could not read the administrator's message and answer: %v", err)
 	}
+	checkLinkedReply(t, task, reply, carol, dave)
 
 	// carol's agent calls another agent as carol: the session that it opens
 	// is carol's.
@@ -293,4 +296,31 @@ func TestSignIn(t *testing.T) {
 	if before == "" {
 		t.Error("no agent has a session from before callers signed in: the tests without sign-in run first")
 	}
+}
+
+// The link advertised to an A2A client must work outside the cluster and
+// require the same access as the task.
+func checkLinkedReply(t *testing.T, task *a2a.Task, want, member, outsider string) {
+	t.Helper()
+	for _, artifact := range task.Artifacts {
+		for _, part := range artifact.Parts {
+			link, ok := part.Content.(a2a.URL)
+			if !ok || part.MediaType != "text/plain" {
+				continue
+			}
+			path, ok := strings.CutPrefix(string(link), apiURL+"/")
+			if !ok {
+				t.Fatalf("the reply link points outside the API: %s", link)
+			}
+			status, body := exchange(t, member, "GET", "/"+path, "")
+			if status != http.StatusOK || string(body) != want {
+				t.Errorf("linked reply: status %d, got %d bytes, want %d", status, len(body), len(want))
+			}
+			if status := requestAs(t, outsider, "GET", "/"+path, "", nil); status != http.StatusNotFound {
+				t.Errorf("a caller outside the space got status %d for the reply, want 404", status)
+			}
+			return
+		}
+	}
+	t.Fatal("the task has no link to the full answer")
 }

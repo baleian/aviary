@@ -458,15 +458,18 @@ gvisor:
 		docker exec $$node rm /tmp/gvisor.tar.zstd || exit 1; \
 	done
 
+START_KEYCLOAK = $(KUBECTL) apply -f hack/kind/keycloak.yaml
+ENABLE_SIGN_IN = $(KUBECTL) --namespace localhost rollout status deployment/keycloak --timeout 300s && \
+	$(HELM) upgrade aviary $(CHART) --namespace aviary-system --reuse-values \
+		--values hack/kind/keycloak-values.yaml --wait --timeout 10m
+
 # Installs Keycloak, with the realm of hack/kind/keycloak.yaml, at
 # http://keycloak.localhost:8081, and has the callers of the installed Aviary
 # sign in with its tokens, as hack/kind/keycloak-values.yaml says. make
 # deploy installs Aviary without sign-in again: run make keycloak after it.
 keycloak: $(CHART_SUBSTRATE)
-	$(KUBECTL) apply -f hack/kind/keycloak.yaml
-	$(KUBECTL) --namespace localhost rollout status deployment/keycloak --timeout 300s
-	$(HELM) upgrade aviary $(CHART) --namespace aviary-system --reuse-values \
-		--values hack/kind/keycloak-values.yaml --wait --timeout 10m
+	$(START_KEYCLOAK)
+	$(ENABLE_SIGN_IN)
 	@echo "Keycloak is at http://keycloak.localhost:8081"
 
 # Installs OpenBao in dev mode, a secret store for the spaces, at
@@ -515,16 +518,18 @@ grafana:
 # depend on a harness.
 E2E_HARNESSES ?= $(HARNESSES)
 
-# Runs the e2e in a new cluster of its own: once without sign-in, and again
-# after make keycloak has callers sign in. Each run tests what fits the
-# installation, and skips the rest. The cluster is deleted if the tests pass.
+# Run the e2e in a fresh cluster, first without sign-in and then with it.
+# Each run tests what fits the installation and skips the rest.
+# The cluster is deleted if the tests pass.
 # After a failure it is kept, with its logs and kubeconfig in
 # .out/e2e/<cluster>:
 # KUBECONFIG=.out/e2e/aviary-e2e/host.kubeconfig kubectl get pods --all-namespaces
 # make e2e-run runs the tests again, and make e2e-down deletes the cluster.
 e2e: e2e-up
+	# Bring up the issuer while the first run still uses anonymous access.
+	$(START_KEYCLOAK)
 	$(MAKE) e2e-run E2E_HANDOFF=1
-	$(MAKE) keycloak CLUSTER=$(CLUSTER)
+	$(ENABLE_SIGN_IN)
 	$(MAKE) e2e-run
 	$(MAKE) e2e-down
 

@@ -9,7 +9,7 @@ sandbox:
   resources:
     limits: {cpu: "1", memory: 1Gi}
   # Short, so that the tests see sessions sleep without a long wait.
-  idleSeconds: 30
+  idleSeconds: 15
 encryption:
   secret: aviary-encryption
   key: k1

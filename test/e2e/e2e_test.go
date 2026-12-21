@@ -185,6 +185,17 @@ func request(t *testing.T, method, path, body string, into any) int {
 // requestAs sends a request to the API with the token, as request does.
 func requestAs(t *testing.T, token, method, path, body string, into any) int {
 	t.Helper()
+	status, answer := exchange(t, token, method, path, body)
+	if into != nil && status < 300 {
+		if err := json.Unmarshal(answer, into); err != nil {
+			t.Fatalf("%s %s: decode %s: %v", method, path, answer, err)
+		}
+	}
+	return status
+}
+
+func exchange(t *testing.T, token, method, path, body string) (int, []byte) {
+	t.Helper()
 	sent, err := http.NewRequestWithContext(ctx, method, apiURL+path, strings.NewReader(body))
 	if err != nil {
 		t.Fatal(err)
@@ -204,12 +215,7 @@ func requestAs(t *testing.T, token, method, path, body string, into any) int {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if into != nil && response.StatusCode < 300 {
-		if err := json.Unmarshal(answer, into); err != nil {
-			t.Fatalf("%s %s: decode %s: %v", method, path, answer, err)
-		}
-	}
-	return response.StatusCode
+	return response.StatusCode, answer
 }
 
 // followSession follows the events of the session with the token, and
