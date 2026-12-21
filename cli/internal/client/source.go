@@ -23,7 +23,7 @@ func (c *Client) Items(ctx context.Context, session, turn string, revision int64
 	path := fmt.Sprintf("%s/items?after=%d&revision=%d", turnPath(session, turn), after, revision)
 	var page v1.ItemPage
 	if err := c.do(ctx, http.MethodGet, path, nil, &page); err != nil {
-		return page, err
+		return v1.ItemPage{}, err
 	}
 	if page.Revision != revision || page.NextItem != 0 && (page.NextItem <= after || page.NextItem != after+len(page.Items)) {
 		return v1.ItemPage{}, errors.New("turn changed while reading items")

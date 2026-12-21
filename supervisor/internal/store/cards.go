@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
-	_ "embed"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -65,8 +64,8 @@ func dueCards(rows []db.ListTurnCardsRow) []uuid.UUID {
 }
 
 // Cards selects the turns, their item prefixes and open questions at one
-// instant. There is at most one running turn in the session.
-func (s *Store) Cards(ctx context.Context, session uuid.UUID, before, limit int) ([]Card, error) {
+// instant. admit must not wait inside the snapshot.
+func (s *Store) Cards(ctx context.Context, session uuid.UUID, before, limit int, admit func(count int) error) ([]Card, error) {
 	for publish := true; ; publish = false {
 		tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 		if err != nil {
@@ -86,6 +85,11 @@ func (s *Store) Cards(ctx context.Context, session uuid.UUID, before, limit int)
 				return nil, err
 			}
 			continue
+		}
+		if admit != nil {
+			if err := admit(len(rows)); err != nil {
+				return nil, err
+			}
 		}
 		cards := cardsFrom(rows)
 		if err := readCards(ctx, tx, cards, 0); err != nil {
@@ -212,13 +216,7 @@ func (s *Store) CardItems(ctx context.Context, session, id uuid.UUID, revision i
 	return cards[0], tx.Commit(ctx)
 }
 
-const (
-	CardItemLimit = 32
-	CardBytes     = 64 << 10
-)
-
-//go:embed cards.sql
-var listCards string
+const CardItemLimit = 32
 
 func readCards(ctx context.Context, tx pgx.Tx, cards []Card, after int) error {
 	if len(cards) == 0 {
@@ -228,9 +226,16 @@ func readCards(ctx context.Context, tx pgx.Tx, cards []Card, after int) error {
 	for i := range cards {
 		ids[i] = cards[i].ID
 	}
-	// Limit the index walk for each turn independently, including the
-	// lookahead that tells the client to ask for another page.
-	rows, err := tx.Query(ctx, listCards, ids, after, CardItemLimit+1, CardBytes)
+	// Read one extra position per turn, leaving its payload for the next page.
+	rows, err := tx.Query(ctx, `select k.n, i.seq,
+			case when i.seq <= $4::bigint then i.item end,
+			case when i.seq <= $4 then i.message_id else '' end,
+			case when i.seq <= $4 then i.sources end
+		from unnest($1::uuid[]) with ordinality k(id,n)
+		cross join lateral (
+			select seq, item, message_id, sources from turn_items
+			where turn_id=k.id and seq>$2 order by seq limit $3
+		) i order by k.n, i.seq`, ids, after, CardItemLimit+1, int64(after)+CardItemLimit)
 	if err != nil {
 		return err
 	}
@@ -243,16 +248,10 @@ func readCards(ctx context.Context, tx pgx.Tx, cards []Card, after int) error {
 			return err
 		}
 		c := &cards[n-1]
-		if c.NextItem != 0 {
-			continue
-		}
 		if seq != after+len(c.Items)+1 {
 			return turnrecord.ErrConflict
 		}
-		if header == nil || len(c.Items) == CardItemLimit {
-			if len(c.Items) == 0 {
-				return turnrecord.ErrConflict
-			}
+		if len(c.Items) == CardItemLimit {
 			c.NextItem = seq - 1
 			continue
 		}

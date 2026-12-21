@@ -4386,16 +4386,16 @@ order by array_position($9::uuid[], t.id), t.seq desc
 `
 
 type ListTurnCardsParams struct {
-	History    bool
-	OmitData   bool
-	Tasks      bool
-	CardBytes  int32
-	CardItems  int32
-	SessionIds []uuid.UUID
-	Before     int64
-	Count      int32
-	TaskIds    []uuid.UUID
-	OmitInput  bool
+	History      bool
+	OmitData     bool
+	Tasks        bool
+	RequestBytes int32
+	RequestLimit int32
+	SessionIds   []uuid.UUID
+	Before       int64
+	Count        int32
+	TaskIds      []uuid.UUID
+	OmitInput    bool
 }
 
 type ListTurnCardsRow struct {
@@ -4460,8 +4460,8 @@ func (q *Queries) ListTurnCards(ctx context.Context, arg ListTurnCardsParams) ([
 		arg.History,
 		arg.OmitData,
 		arg.Tasks,
-		arg.CardBytes,
-		arg.CardItems,
+		arg.RequestBytes,
+		arg.RequestLimit,
 		arg.SessionIds,
 		arg.Before,
 		arg.Count,

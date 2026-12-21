@@ -163,13 +163,8 @@ func (a *api) merge(ctx context.Context, view *turnView, through uint64) error {
 	if view.output >= through {
 		return nil
 	}
-	left := store.CardBytes
-	if err := a.through(ctx, view.turn.ID, view.output, through, 0, func(event events.Event) error {
-		left -= len(event.Data)
-		if left < 0 || committedEvent(event) {
-			return events.ErrGap
-		}
-		_, err := view.record.Add(event.Type, event.Data)
+	if err := a.liveSuffix(ctx, view.turn.ID, view.output, through, func(kind, data string) error {
+		_, err := view.record.Add(kind, data)
 		return err
 	}); err != nil {
 		return err
@@ -181,6 +176,20 @@ func (a *api) merge(ctx context.Context, view *turnView, through uint64) error {
 		return events.ErrGap
 	}
 	return err
+}
+
+// Switch back to the stored snapshot when the live delta grows too large.
+const maxLiveBytes = 64 << 10
+
+func (a *api) liveSuffix(ctx context.Context, id uuid.UUID, after, through uint64, apply func(string, string) error) error {
+	left := maxLiveBytes
+	return a.through(ctx, id, after, through, 0, func(event events.Event) error {
+		left -= len(event.Data)
+		if left < 0 || committedEvent(event) {
+			return events.ErrGap
+		}
+		return apply(event.Type, event.Data)
+	})
 }
 
 func committedEvent(event events.Event) bool {

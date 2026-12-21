@@ -568,6 +568,37 @@ func TestLargeTaskCancelWhileBusy(t *testing.T) {
 	}
 }
 
+func TestShortSessionUsesSelectedTurns(t *testing.T) {
+	ctx, st, turn, _ := newRecordedTurn(t)
+	h := answerHandler(st, memory.New())
+	q := h.responses
+	// Other readers leave just enough room for one small response.
+	free, err := q.pages.Acquire(ctx, store.Person{}, 2*historyBytes-taskBytes, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer free()
+	w := admittedWriter{httptest.NewRecorder(), func() {
+		if release, err := q.pages.Acquire(ctx, store.Person{}, 1, 0); !errors.Is(err, capacity.ErrBusy) {
+			if release != nil {
+				release()
+			}
+			t.Fatal("missing page reservation", err)
+		}
+	}}
+	if err := h.turnPage(w, httptest.NewRequestWithContext(ctx, "GET", "/", nil), turn.SessionID, 100, 50); err != nil {
+		t.Fatal(err)
+	}
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), turn.ID.String()) {
+		t.Fatal(w.Code, w.Body.String())
+	}
+	release, err := q.pages.Acquire(ctx, store.Person{}, taskBytes, 0)
+	if err != nil {
+		t.Fatal("page reservation not returned", err)
+	}
+	release()
+}
+
 // Small responses also compete for memory. One caller reaching its share
 // must leave a page for someone else, across both protocols.
 func TestSharedHistoryBudget(t *testing.T) {

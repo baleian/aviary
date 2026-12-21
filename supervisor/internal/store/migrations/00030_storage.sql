@@ -219,7 +219,8 @@ begin
                     where f.value->'generation' is distinct from n.sources->f.key->'generation'), 0))::bigint, false)
         from saved n join replaced o using (turn_id, seq) group by n.turn_id;
     else
-        perform aviary_output(turn_id, sum(octet_length(item::text)
+        -- A message keeps its original ID through every append.
+        perform aviary_output(turn_id, sum(octet_length(item::text) + octet_length(message_id)
             + coalesce((select sum((f.value->>'end')::bigint) from jsonb_each(sources) f), 0))::bigint, 0, false)
         from saved group by turn_id;
     end if;

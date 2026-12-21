@@ -56,7 +56,7 @@ func TestCardsWithoutSegments(t *testing.T) {
 			t.Fatal("off-page approval", card)
 		}
 	}
-	cards, err := st.Cards(read, session, 100, 1)
+	cards, err := st.Cards(read, session, 100, 1, nil)
 	if err != nil || len(cards) != 1 {
 		t.Fatal(err, len(cards))
 	}
@@ -101,7 +101,7 @@ func TestCardTextCrossesInlineLimit(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		cards, err := st.Cards(ctx, session, 10, 1)
+		cards, err := st.Cards(ctx, session, 10, 1, nil)
 		if err != nil || len(cards) != 1 || len(cards[0].Items) != 1 {
 			t.Fatal(err)
 		}
@@ -135,7 +135,7 @@ func TestCardInputAndFailure(t *testing.T) {
 	storetest.Exec(t, st.database, `insert into turn_messages(turn_id,message) values ($1,$2::jsonb)`, turn.ID, message)
 	data := `{"value":"` + text + `","n":9007199254740993}`
 	st.finishRecord(turn.ID, st.writer, store.Outcome{Failure: store.Failure{Reason: store.FailureRunner, Message: text, Data: json.RawMessage(data)}})
-	cards, err := st.Cards(ctx, session, 10, 1)
+	cards, err := st.Cards(ctx, session, 10, 1, nil)
 	if err != nil || len(cards) != 1 {
 		t.Fatal(err)
 	}
@@ -162,13 +162,34 @@ func TestCardInputAndFailure(t *testing.T) {
 	}
 }
 
+func TestCardLargeIdentifiers(t *testing.T) {
+	t.Parallel()
+	st := open(t)
+	session := st.session()
+	turn := st.running(session)
+	toolID := strings.Repeat("a", 65507)
+	messageID := `"` + strings.Repeat("m", 80<<10) + `"`
+	items := changesOf(
+		turnrecord.Item{Seq: 1, Item: json.RawMessage(`{"type":"tool_call","id":"` + toolID + `"}`)},
+		turnrecord.Item{Seq: 2, MessageID: messageID, Item: json.RawMessage(`{"type":"message","text":"ok"}`)},
+	)
+	cp, err := st.SaveTurnCheckpoint(ctx, st.writer, turn.Checkpoint, progress(2, 2, items))
+	if err != nil {
+		t.Fatal(err)
+	}
+	page, err := st.CardItems(ctx, session, turn.ID, cp.Revision(), 0)
+	if err != nil || len(page.Items) != 2 || page.NextItem != 0 || !bytes.Contains(page.Items[0].Item, []byte(toolID)) || page.Items[1].MessageID != messageID {
+		t.Fatal("large identifiers on the same page", err)
+	}
+}
+
 func TestCardPagesAndMedia(t *testing.T) {
 	t.Parallel()
 	st := open(t)
 	session := st.session()
 	turn := st.running(session)
 	r := turnrecord.New()
-	const count = 20
+	const count = 32
 	for i := range count {
 		if _, err := r.Add("tool.call", fmt.Sprintf(`{"id":"%d","title":"%s"}`, i, strings.Repeat("x", 4096))); err != nil {
 			t.Fatal(err)
@@ -186,8 +207,17 @@ func TestCardPagesAndMedia(t *testing.T) {
 		t.Fatal(err)
 	}
 	first, err := st.CardItems(ctx, session, turn.ID, cp.Revision(), 0)
-	if err != nil || first.NextItem <= 0 || first.NextItem >= count || len(first.Items) != first.NextItem {
-		t.Fatal("page budget", first.NextItem, err)
+	if err != nil || first.NextItem != count || len(first.Items) != count {
+		t.Fatal("full first page", first.NextItem, err)
+	}
+	for i, item := range first.Items {
+		if item.Seq != i+1 || !bytes.Contains(item.Item, fmt.Appendf(nil, `"id":"%d"`, i)) {
+			t.Fatal("out of order", i)
+		}
+	}
+	exact, err := st.CardItems(ctx, session, turn.ID, cp.Revision(), 1)
+	if err != nil || len(exact.Items) != count || exact.NextItem != 0 {
+		t.Fatal("exactly one page remaining", err)
 	}
 	second, err := st.CardItems(ctx, session, turn.ID, cp.Revision(), first.NextItem)
 	if err != nil || second.NextItem != 0 || len(first.Items)+len(second.Items) != count+1 || len(second.Excerpts) != 2 {
@@ -263,7 +293,7 @@ func TestHistoryLargeReceipt(t *testing.T) {
 		t.Fatal("missing live requests", err)
 	}
 	answer := choice("m")
-	answer.Message = json.RawMessage(`{"messageId":"m","parts":[{"text":"once"}],"metadata":{"note":"` + strings.Repeat("x", store.CardBytes) + `"}}`)
+	answer.Message = json.RawMessage(`{"messageId":"m","parts":[{"text":"once"}],"metadata":{"note":"` + strings.Repeat("x", 128<<10) + `"}}`)
 	if _, _, err := st.AnswerTurnRequest(ctx, id, "1", answer); err != nil {
 		t.Fatal(err)
 	}

@@ -123,7 +123,7 @@ func checkTurnRead(t *testing.T, backend events.Log) {
 	add(2, 5, "B")
 	add(5, 7, "C")
 	add(7, 11, "D")
-	cards, err := st.Cards(ctx, turn.SessionID, 10, 1)
+	cards, err := st.Cards(ctx, turn.SessionID, 10, 1, nil)
 	if err != nil || len(cards) != 1 || !h.liveCard(ctx, &cards[0]) || len(cards[0].Items) != 1 || !strings.Contains(string(cards[0].Items[0].Item), prefix+"BCD") || cards[0].Sources[0].End != int64(len(prefix)) {
 		t.Fatal("session preview lost live output or moved the saved end", err)
 	}

@@ -12,7 +12,7 @@ create function aviary_save_items(
     insert into turn_items (turn_id, seq, item, message_id, sources)
     select target, unnest(positions), unnest(headers), unnest(messages), unnest(manifests)
     on conflict (turn_id, seq) do update set
-        item = excluded.item, message_id = excluded.message_id,
+        item = excluded.item,
         sources = case when excluded.seq = any(patches) then
             (case when excluded.sources ? 'content' then turn_items.sources - 'content.data'
                   else turn_items.sources end) || excluded.sources

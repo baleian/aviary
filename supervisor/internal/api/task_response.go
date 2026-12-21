@@ -18,12 +18,14 @@ import (
 
 const (
 	historyBytes = 10 << 20
+	// Estimate the cost of concurrent responses before reading the items.
 	// The same items can appear in history, an artifact and Activity.
 	// Leave room in a caller's share for another task while writing a list.
-	taskBytes   = 4 * store.CardBytes
-	taskPage    = (8 << 20) / taskBytes
-	pageWait    = 150 * time.Millisecond
-	pageTimeout = 30 * time.Second
+	turnEstimate = 64 << 10
+	taskBytes    = 4 * turnEstimate
+	taskPage     = (8 << 20) / taskBytes
+	pageWait     = 150 * time.Millisecond
+	pageTimeout  = 30 * time.Second
 )
 
 // Session and A2A previews share the same per-caller and process limits.
@@ -47,7 +49,7 @@ type taskResponse struct {
 	// initial read and encode before releasing its reservation, even on disconnect.
 	initial sync.Mutex
 	closed  bool
-	finish  func()
+	pageReservation
 	// The SDK can send a keepalive while the first page is being prepared.
 	pageDeadline  atomic.Pointer[time.Time]
 	writing, data bool
@@ -132,9 +134,28 @@ func (r *taskResponse) release(closed bool) {
 
 var errTaskBusy = coded(a2a.ErrServerError, "task history is busy, retry later", "task_response_busy")
 
-// A page can change on a refresh. Admit its new cost before reading any
-// bodies, and keep the charge until the binding finishes writing them.
-func (r *taskResponse) freePage() {
+type pageReservation struct {
+	cost   int64
+	finish func()
+}
+
+// Charge only the selected turns, before reading their items. A refresh
+// can select a larger page, even within the same request.
+func (r *pageReservation) admit(ctx context.Context, q *taskResponses, perTurn int64) func(int) error {
+	return func(count int) error {
+		cost := max(taskBytes, int64(count)*perTurn)
+		if r.finish != nil && r.cost >= cost {
+			return nil
+		}
+		r.freePage()
+		r.cost = cost
+		var err error
+		r.finish, err = q.pages.Acquire(ctx, personOf(ctx), cost, 0)
+		return err
+	}
+}
+
+func (r *pageReservation) freePage() {
 	if r.finish != nil {
 		r.finish()
 		r.finish = nil
@@ -154,7 +175,7 @@ func (r *taskResponse) beginPage(ctx context.Context) (context.Context, context.
 
 func (a *api) history(ctx context.Context, session uuid.UUID, query store.HistoryQuery) (historyPage, error) {
 	finishLookup(ctx)
-	perTask := int64(store.CardBytes)
+	perTask := int64(turnEstimate)
 	if query.Items {
 		query.Limit = min(query.Limit, taskPage)
 		perTask = taskBytes
@@ -182,25 +203,12 @@ func (a *api) history(ctx context.Context, session uuid.UUID, query store.Histor
 	if response == nil {
 		return read()
 	}
-	// Reserve the item prefix plus room for the input, failure and
-	// pinned results. Only the selected cards count, even on a large list.
-	var reserved int64
-	query.Admit = func(count int) error {
-		cost := max(taskBytes, int64(count)*perTask)
-		if reserved >= cost {
-			return nil
-		}
-		response.freePage()
-		reserved = cost
-		var err error
-		response.finish, err = response.queue.pages.Acquire(ctx, personOf(ctx), cost, 0)
-		return err
-	}
+	query.Admit = response.admit(ctx, response.queue, perTask)
 	page, err := read()
 	if errors.Is(err, capacity.ErrBusy) {
 		// Wait outside the transaction and reselect the entire page. A larger
 		// replacement must pass admission again.
-		response.finish, err = response.queue.pages.Acquire(ctx, personOf(ctx), reserved, pageWait)
+		response.finish, err = response.queue.pages.Acquire(ctx, personOf(ctx), response.cost, pageWait)
 		if err == nil {
 			page, err = read()
 		}

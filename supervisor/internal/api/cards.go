@@ -3,6 +3,8 @@ package api
 import (
 	"context"
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
+	"log/slog"
 	"math"
 	"net/http"
 	"strconv"
@@ -11,19 +13,16 @@ import (
 	"github.com/google/uuid"
 
 	v1 "aviary/api/v1"
-	"aviary/supervisor/internal/events"
 	"aviary/supervisor/internal/store"
 	"aviary/supervisor/internal/turnrecord"
 )
 
 func (a *api) turnPage(w http.ResponseWriter, r *http.Request, session uuid.UUID, before, limit int) error {
 	ctx := r.Context()
-	done, err := a.responses.pages.Acquire(ctx, personOf(ctx), max(256<<10, int64(limit)*store.CardBytes), 0)
-	if err != nil {
-		return err
-	}
-	defer done()
-	cards, err := a.store.Cards(ctx, session, before, limit)
+	var reservation pageReservation
+	defer reservation.freePage()
+	admit := reservation.admit(ctx, a.responses, turnEstimate)
+	cards, err := a.store.Cards(ctx, session, before, limit, admit)
 	if err != nil {
 		return err
 	}
@@ -40,7 +39,7 @@ func (a *api) turnPage(w http.ResponseWriter, r *http.Request, session uuid.UUID
 			}
 		}
 		if !fresh {
-			cards, err = a.store.Cards(ctx, session, before, limit)
+			cards, err = a.store.Cards(ctx, session, before, limit, admit)
 			if err != nil {
 				return err
 			}
@@ -79,7 +78,11 @@ func (a *api) turnPage(w http.ResponseWriter, r *http.Request, session uuid.UUID
 		shown[i] = t
 	}
 	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(pageTimeout))
-	respond(w, http.StatusOK, v1.Turns{Turns: shown})
+	// Stream the turns without buffering a second copy of every preview.
+	w.Header().Set("Content-Type", "application/json")
+	if err := jsonv2.MarshalWrite(w, v1.Turns{Turns: shown}, json.DefaultOptionsV1(), json.ReportErrorsWithLegacySemantics(false)); err != nil {
+		slog.Error("write turn page", "error", err)
+	}
 	return nil
 }
 
@@ -102,14 +105,7 @@ func (a *api) liveCard(ctx context.Context, c *store.Card) bool {
 			return false
 		}
 	}
-	left := store.CardBytes
-	if err := a.through(ctx, c.ID, c.LastOutputSeq, through, 0, func(e events.Event) error {
-		left -= len(e.Data)
-		if left < 0 || committedEvent(e) {
-			return events.ErrGap
-		}
-		return builder.Overlay(e.Type, e.Data)
-	}); err != nil {
+	if err := a.liveSuffix(ctx, c.ID, c.LastOutputSeq, through, builder.Overlay); err != nil {
 		return false
 	}
 	items, err := builder.Snapshot()

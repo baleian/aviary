@@ -685,7 +685,7 @@ func TestTurnCheckpointContinuation(t *testing.T) {
 	if _, err := st.ReadSource(ctx, original, 0, original.End); !errors.Is(err, store.ErrSourceExpired) {
 		t.Fatal("deleted parent", err)
 	}
-	cards, err := st.Cards(ctx, fork.ID, math.MaxInt32, 10)
+	cards, err := st.Cards(ctx, fork.ID, math.MaxInt32, 10, nil)
 	if err != nil || len(cards) != 1 || len(cards[0].Items) != 1 || !reflect.DeepEqual(cards[0].Items[0].Item, want[0]) || len(cards[0].Sources) != 1 || cards[0].Sources[0] != child {
 		t.Fatal("fork preview", err)
 	}

@@ -77,7 +77,7 @@ func TestDelegatedGeneration(t *testing.T) {
 		t.Fatal(err)
 	}
 	other.finishRecord(child.ID, other.writer, done, said)
-	cards, err := st.Cards(ctx, childSession.ID, 2, 1)
+	cards, err := st.Cards(ctx, childSession.ID, 2, 1, nil)
 	if err != nil || len(cards) != 1 || cards[0].Delegation != current.Turn.Delegation {
 		t.Fatal("delegated history", cards, err)
 	}

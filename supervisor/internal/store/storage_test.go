@@ -237,6 +237,57 @@ func TestStorageCheckpoint(t *testing.T) {
 	}
 }
 
+func TestStorageRunnerMessageID(t *testing.T) {
+	t.Parallel()
+	st := open(t)
+	session := st.session()
+	turn := st.running(session)
+	id := `"` + strings.Repeat("가", 28000) + `"`
+	start := textChange(0, id, "a")
+	cp, err := st.SaveTurnCheckpoint(ctx, st.writer, turn.Checkpoint, progress(1, 1, []turnrecord.Change{start}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	last := progress(2, 2, []turnrecord.Change{textChange(1, id, "bc")})
+	if _, err := st.FinishTurnRecord(ctx, st.writer, cp, &last, store.Outcome{StopReason: "end_turn"}); err != nil {
+		t.Fatal(err)
+	}
+	written := len(start.Header) + len(id) + len("abc")
+	if got := rows(t, st.database, "select written from turn_storage where written > 0"); fmt.Sprint(got) != fmt.Sprintf("[%d]", written) {
+		t.Fatalf("written after append = %v, want %d", got, written)
+	}
+
+	copyID := uuid.New()
+	fork := store.Fork{
+		ID: copyID, Owner: store.Person{Issuer: "issuer", Subject: "reader"},
+		Seq: turn.Seq, Sandbox: "copy", SandboxUID: uuid.NewString(),
+	}
+	if _, err := st.ForkSession(ctx, session, fork); err != nil {
+		t.Fatal(err)
+	}
+	check := func(original, copied int) {
+		t.Helper()
+		if got := rows(t, st.database, "select records from storage_accounts order by subject"); fmt.Sprint(got) != fmt.Sprintf("[%d %d]", original, copied) {
+			t.Fatalf("retained = %v, want %d and %d", got, original, copied)
+		}
+	}
+	remove := func(id uuid.UUID) {
+		t.Helper()
+		if _, err := st.EndSession(ctx, id, ""); err != nil {
+			t.Fatal(err)
+		}
+		if err := st.DeleteSession(ctx, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	total := 2*4096 + written
+	check(total, total)
+	remove(session)
+	check(0, total)
+	remove(copyID)
+	check(0, 0)
+}
+
 func TestStorageExpiredUpload(t *testing.T) {
 	t.Parallel()
 	st := open(t)

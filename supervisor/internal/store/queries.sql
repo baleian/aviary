@@ -1091,10 +1091,10 @@ select t.id, t.session_id, t.seq, t.state, t.created_at, t.status_changed_at, t.
        case when sqlc.arg(tasks) then coalesce(m.preview_message_id,'') else '' end::text as preview_message_id,
        -- Rebuilding a live record needs every request, including resolved
        -- ones. Leave a large set on the snapshot path.
-       case when sqlc.arg(card_bytes)::int > 0 and t.ended_at is null and t.state <> 'queued' then (
-           select count(*) > sqlc.arg(card_items)::int or coalesce(sum(r.bytes),0) > sqlc.arg(card_bytes)
+       case when sqlc.arg(request_bytes)::int > 0 and t.ended_at is null and t.state <> 'queued' then (
+           select count(*) > sqlc.arg(request_limit)::int or coalesce(sum(r.bytes),0) > sqlc.arg(request_bytes)
            from (select aviary_receipt_size(q) as bytes from turn_requests q
-                 where q.turn_id=t.id limit (sqlc.arg(card_items)::int + 1)) r
+                 where q.turn_id=t.id limit (sqlc.arg(request_limit)::int + 1)) r
        ) else false end::boolean as partial_requests,
        coalesce(sender.name,'')::text as sender_name, coalesce(canceller.name,'')::text as canceller_name
 from (

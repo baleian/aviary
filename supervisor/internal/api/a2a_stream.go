@@ -300,7 +300,7 @@ func (s *taskStream) reconcile(ctx context.Context) (bool, error) {
 				return errSnapshot
 			}
 			s.bytes += len(event.Data)
-			if s.bytes > store.CardBytes {
+			if s.bytes > maxLiveBytes {
 				return errSnapshot
 			}
 			pending[requestOf(event)] = len(questions)
@@ -423,7 +423,7 @@ func (s *taskStream) history(event events.Event) error {
 
 func (s *taskStream) tell(event events.Event) error {
 	s.bytes += len(event.Data)
-	if len(event.Data) > store.InlineBytes || s.bytes > store.CardBytes {
+	if len(event.Data) > store.InlineBytes || s.bytes > maxLiveBytes {
 		return errSnapshot
 	}
 	delta, err := s.record.Add(event.Type, event.Data)

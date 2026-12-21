@@ -687,6 +687,85 @@ func TestTheGatewayAndMetricsAreServed(t *testing.T) {
 	})
 }
 
+func TestLargeItemMetadata(t *testing.T) {
+	for _, binding := range bindings {
+		t.Run(string(binding), func(t *testing.T) {
+			t.Parallel()
+			s := install(t).supervisor()
+			remote := s.remote(s.agent(), binding, activity)
+			sent := tell(t, remote, saying("", "run"))
+			runner := s.service.TurnWith(t, string(sent.ID))
+			runner.Tell("started", started)
+			ids := []string{
+				strings.Repeat("a", 1<<10), strings.Repeat("b", 2<<10),
+				strings.Repeat("가<", 20<<10),
+				strings.Repeat("d", 3<<10), strings.Repeat("e", 5<<10),
+			}
+			for _, id := range ids {
+				runner.Tell("tool.call", map[string]string{"id": id, "title": "read"})
+			}
+			runner.Tell("tool.update", map[string]string{"id": ids[2], "status": "completed", "output": "ok"})
+			runner.Tell("approval.requested", asks)
+			eventually(t, "the approval follows the tools", func() bool {
+				return task(t, remote, sent.ID).Status.State == a2a.TaskStateInputRequired
+			})
+			sub := receiving(t, remote.SubscribeToTask(t.Context(), &a2a.SubscribeToTaskRequest{ID: sent.ID}))
+			asked := expect[*a2a.Task](sub)
+			sub.ended()
+			check := func(view *a2a.Task, count int) {
+				t.Helper()
+				record, _ := view.Metadata[activity].(map[string]any)
+				items, _ := record["items"].([]any)
+				if len(items) != count || record["next_item"] != nil || record["incomplete"] == true {
+					t.Fatal("unexpected activity page", len(items))
+				}
+				for n, id := range ids {
+					call, _ := items[n].(map[string]any)
+					if call["id"] != id || call["title"] != "read" || n == 2 && call["output"] != "ok" {
+						t.Fatal("missing or changed tool", n)
+					}
+				}
+			}
+			check(asked, 6)
+			finish := sending(t, remote, answering(t, asked, "1", "once"))
+			if id, choice := runner.Answered(t); id != "1" || choice != "once" {
+				t.Fatal("approval", id, choice)
+			}
+			runner.Tell("approval.resolved", map[string]string{"id": "1", "outcome": "selected", "option_id": "once"})
+			runner.Tell("message.delta", map[string]string{"text": "done"})
+			runner.Tell("finished", finished)
+			if finish().Status.State != a2a.TaskStateCompleted {
+				t.Fatal("turn did not complete")
+			}
+			check(task(t, remote, sent.ID), 7)
+			list, err := remote.ListTasks(t.Context(), &a2a.ListTasksRequest{ContextID: sent.ContextID, IncludeArtifacts: true})
+			if err != nil || len(list.Tasks) != 1 {
+				t.Fatal("task list", err)
+			}
+			check(list.Tasks[0], 7)
+			saved, _, err := s.store.RestoreTurn(t.Context(), uuid.MustParse(string(sent.ID)))
+			if err != nil || saved.Turn.RecordIncomplete || saved.Checkpoint.RecordedSeq != 11 || saved.Turn.State != store.TurnCompleted {
+				t.Fatal("restore", err)
+			}
+			next := tell(t, remote, saying(sent.ContextID, "again"))
+			given := s.service.TurnWith(t, string(next.ID))
+			given.Tell("started", started)
+			given.Tell("finished", finished)
+			eventually(t, "neighboring turn completes", func() bool { return task(t, remote, next.ID).Status.State == a2a.TaskStateCompleted })
+			var page v1.Turns
+			if s.request("GET", "/v1/sessions/"+sent.ContextID+"/turns", "", &page) != http.StatusOK ||
+				len(page.Turns) != 2 || page.Turns[0].ID != string(next.ID) || page.Turns[1].ID != string(sent.ID) ||
+				len(page.Turns[1].Items) != 7 || page.Turns[1].NextItem != 0 {
+				t.Fatal("session history")
+			}
+			var tool struct{ ID string }
+			if json.Unmarshal(page.Turns[1].Items[2], &tool) != nil || tool.ID != ids[2] {
+				t.Fatal("changed tool ID in session history")
+			}
+		})
+	}
+}
+
 func TestLargeHistoryPages(t *testing.T) {
 	t.Parallel()
 	s := install(t).supervisor()

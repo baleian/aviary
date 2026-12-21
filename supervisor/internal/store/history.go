@@ -93,7 +93,8 @@ func (s *Store) history(ctx context.Context, session uuid.UUID, query HistoryQue
 	var page History
 	params := db.ListTurnCardsParams{History: true, Tasks: true, OmitInput: !query.Messages, OmitData: !query.Details}
 	if query.Items {
-		params.CardItems, params.CardBytes = CardItemLimit, CardBytes
+		// Large answer receipts stay in the database on the snapshot path.
+		params.RequestLimit, params.RequestBytes = CardItemLimit, 64<<10
 	}
 	count := query.Limit
 	if tasks := query.Tasks; tasks != nil {
