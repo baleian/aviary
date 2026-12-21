@@ -90,6 +90,21 @@ applies when the queue limit is off.
 | `limits.unnamedFileSeconds` | `86400` | Seconds that a file that no message names is kept. |
 | `limits.maxAgentDepth` | `3` | Agents that a chain of agents calling each other over A2A may hold below the session that a client opened. `0`: no agent opens a session. |
 
+### Turn output
+
+A turn can generate up to 32,768 events or 32 MiB, whichever it reaches
+first. This includes event names, JSON data and room to close open requests
+and report the outcome. Sustained bursts slow down. If the output does
+not fit, the turn fails with `output_limit`. Check the recorded work
+before asking the agent to continue.
+
+One request can make up to 64 calls to other tasks, including calls from
+those tasks and calls into existing sessions. The request and its tasks
+share 262,144 events and 256 MiB. Each queued or running turn reserves
+a full turn's allowance. A confirmed end releases the unused part.
+Aviary rejects a call with `delegation_limit` if it cannot reserve that
+allowance or the calling turn has stopped.
+
 ### Per-sender limit
 
 For queues of two or more places, each signed-in sender must leave

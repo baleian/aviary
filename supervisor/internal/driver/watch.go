@@ -176,7 +176,8 @@ func (c *connection) plan(r *run, config Config, now time.Time) (action, time.Ti
 			return replayStalled, at
 		}
 		return waitForInput, sooner(sooner(at, until), c.recording.flushAt)
-	case !r.cancelled() && (c.input || c.recording != nil && c.recording.requestsChanged) && r.turn.Clock.Replay.Through == 0:
+	case !r.cancelled() && r.turn.Clock.Replay.Through == 0 &&
+		(c.input || due(now, c.sleepExpiry) || c.recording != nil && c.recording.requestsChanged):
 		return readInput, at
 	case c.runner == nil && !c.parked:
 		return attachRunner, at
@@ -189,6 +190,9 @@ func (c *connection) plan(r *run, config Config, now time.Time) (action, time.Ti
 	}
 	if c.recording != nil {
 		at = sooner(at, c.recording.flushAt)
+	}
+	if !r.cancelled() {
+		at = sooner(at, c.sleepExpiry)
 	}
 	return waitForInput, at
 }

@@ -1,6 +1,7 @@
 package driver
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"strings"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"aviary/supervisor/internal/events"
 	"aviary/supervisor/internal/sandbox"
 	"aviary/supervisor/internal/store"
 	"aviary/supervisor/internal/store/storetest"
@@ -43,6 +45,200 @@ func checkQuietWait(t *testing.T, d *Driver, r *run, c *connection) {
 		if len(r.follower.answers) != 0 || step != waitForInput || r.turn.Checkpoint != before {
 			t.Fatalf("unanswered request triggered work: step %v, signals %d", step, len(r.follower.answers))
 		}
+	}
+}
+
+func TestOutputLimitBeforeCancellation(t *testing.T) {
+	i, d, r, runner := recordingTurn(t)
+	given := i.service.Turn(t)
+	c := openRecording(t, d, r, runner, time.Minute)
+	given.Tell("started", started)
+	readRecording(t, c, r)
+	given.Tell("failed", store.Failure{Reason: store.FailureOutputLimit, Message: "limit"})
+	i.cancel(r.turn.ID, false)
+	if status, err := runner.Stop(ctx, r.execution()); err != nil || status.State != sandbox.Finished {
+		t.Fatal(status, err)
+	}
+	ended := readRecording(t, c, r).ended
+	if ended == nil || !failed(*ended, store.FailureOutputLimit) || ended.OutcomeUnknown || ended.RecordIncomplete {
+		t.Fatalf("confirmed output limit lost to cancellation: %+v", ended)
+	}
+}
+
+func TestOutputLimitWhileAnswering(t *testing.T) {
+	i, d, r, runner := recordingTurn(t)
+	given := i.service.Turn(t)
+	c := openRecording(t, d, r, runner, time.Minute)
+	given.Tell("started", started)
+	given.Tell("approval.requested", asks)
+	for range 2 {
+		readRecording(t, c, r)
+	}
+	acceptOption(t, i, r, "1")
+	// The Runner has stopped taking answers but has not yet published its cancellations.
+	if status, err := runner.Stop(ctx, r.execution()); err != nil || status.State != sandbox.Stopping {
+		t.Fatal(status, err)
+	}
+	readAnswers(t, d, r, c)
+	if given.AnswerCount() != 0 {
+		t.Fatal("delivered an answer while stopping")
+	}
+	given.Tell("approval.resolved", map[string]string{"id": "1", "outcome": "cancelled"})
+	given.Tell("failed", store.Failure{Reason: store.FailureOutputLimit, Message: "limit"})
+	readRecording(t, c, r)
+	ended := readRecording(t, c, r).ended
+	if ended == nil || !failed(*ended, store.FailureOutputLimit) || ended.RecordIncomplete || ended.OutcomeUnknown {
+		t.Fatal(ended)
+	}
+}
+
+func TestOutputLimitBeforeSurfaceSleep(t *testing.T) {
+	t.Run("awake", func(t *testing.T) { stoppingSurface(t, false) })
+	t.Run("evacuated", func(t *testing.T) { stoppingSurface(t, true) })
+}
+
+func stoppingSurface(t *testing.T, evacuate bool) {
+	i, d, r, runner := recordingTurn(t)
+	i.service.KeepProcesses()
+	given := i.service.Turn(t)
+	c := openRecording(t, d, r, runner, time.Minute)
+	given.Tell("started", started)
+	given.Tell("surface.update", map[string]any{"id": "form", "message": map[string]string{"name": "mail"}})
+	given.Tell("surface.waiting", map[string]string{"id": "form", "request": "1"})
+	for range 3 {
+		readRecording(t, c, r)
+	}
+	d.config.SurfaceAwake = time.Nanosecond
+	if _, err := runner.Stop(ctx, r.execution()); err != nil {
+		t.Fatal(err)
+	}
+	readAnswers(t, d, r, c)
+	deadline := r.turn.Clock.Deadline
+	if c.parked || deadline == nil || !r.surface.IsZero() {
+		t.Fatal("did not wait for the stopping Runner")
+	}
+	readAnswers(t, d, r, c)
+	if r.turn.Clock.Deadline == nil || !r.turn.Clock.Deadline.Equal(*deadline) {
+		t.Fatal("extended stop deadline")
+	}
+	for _, handoff := range []bool{false, true} {
+		if evacuate {
+			i.service.Drain(given.Sandbox)
+			d.evacuate(ctx)
+			if i.service.State(given.Sandbox) != sandbox.Asleep {
+				t.Fatal("worker did not evacuate the stopping Runner")
+			}
+		}
+		c.disconnect()
+		if handoff {
+			if err := i.log.Leave(ctx, r.turn.ID, r.follower.id); err != nil {
+				t.Fatal(err)
+			}
+			d = i.driverWithLog(i.log)
+			r = i.claim(d, r.turn.ID)
+			d.config.SurfaceAwake = time.Nanosecond
+		}
+		readAnswers(t, d, r, c)
+		if err := d.connect(t.Context(), r, c); err != nil {
+			t.Fatal(err)
+		}
+		if c.parked || c.runner == nil || i.service.State(given.Sandbox) != sandbox.Running || i.service.Activations() != 1 {
+			t.Fatalf("did not resume the stopping execution: handoff=%t, parked=%t", handoff, c.parked)
+		}
+		for range 3 {
+			readRecording(t, c, r)
+		}
+		checkStopWait(t, d, r, c, *deadline)
+		readAnswers(t, d, r, c)
+		checkStopWait(t, d, r, c, *deadline)
+	}
+	given.Tell("surface.cancelled", map[string]string{"id": "form", "request": "1"})
+	given.Tell("failed", store.Failure{Reason: store.FailureOutputLimit, Message: "limit"})
+	readRecording(t, c, r)
+	checkStopWait(t, d, r, c, *deadline)
+	if got := readRecording(t, c, r).ended; got == nil || !failed(*got, store.FailureOutputLimit) || got.OutcomeUnknown || got.RecordIncomplete {
+		t.Fatal(got)
+	}
+}
+
+func checkStopWait(t *testing.T, d *Driver, r *run, c *connection, until time.Time) {
+	t.Helper()
+	clock, err := d.store.TurnClock(ctx, r.turn.ID, r.follower.id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, seen := range []store.TurnClock{clock, r.turn.Clock} {
+		if seen.Replay.Through != 0 || seen.Deadline == nil || !seen.Deadline.Equal(until) {
+			t.Errorf("after replay: deadline %v, want %v, target %+v", seen.Deadline, until, seen.Replay)
+		}
+	}
+	if step, _ := c.plan(r, d.config, until); step != checkLimit || c.parked {
+		t.Errorf("missed original deadline: step %v, parked %v", step, c.parked)
+	}
+}
+
+func TestOutputLimitDuringApprovalReplay(t *testing.T) {
+	i, d, r, runner := recordingTurn(t)
+	given := i.service.Turn(t)
+	c := openRecording(t, d, r, runner, time.Minute)
+	given.Tell("started", started)
+	given.Tell("approval.requested", asks)
+	for range 2 {
+		readRecording(t, c, r)
+	}
+	readAnswers(t, d, r, c)
+	c.disconnect()
+	// Adopt sees a stopping Runner with one new event. No answer or
+	// surface sleep will trigger a later inspection.
+	given.Tell("context.update", map[string]int{"used": 30, "size": 200})
+	if _, err := runner.Stop(ctx, r.execution()); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.connect(t.Context(), r, c); err != nil {
+		t.Fatal(err)
+	}
+	deadline := r.turn.Clock.Deadline
+	if deadline == nil {
+		t.Fatal("unbounded replay")
+	}
+	for range 3 {
+		readRecording(t, c, r)
+	}
+	checkStopWait(t, d, r, c, *deadline)
+	readAnswers(t, d, r, c)
+	checkStopWait(t, d, r, c, *deadline)
+	at, failure := r.limit(d.config)
+	if !at.Equal(*deadline) || failure.Reason != store.FailureRunner {
+		t.Fatal(at, failure)
+	}
+	c.disconnect()
+	d.giveUp(ctx, r, failure)
+	s := checkpoint(t, i, r, 3, 2)
+	if !failed(s.Turn, store.FailureRunner) || !s.Turn.OutcomeUnknown || !s.Turn.RecordIncomplete {
+		t.Fatal(s.Turn)
+	}
+}
+
+func TestStoppingAtFirstQuestion(t *testing.T) {
+	i, d, r, runner := recordingTurn(t)
+	given := i.service.Turn(t)
+	given.Tell("started", started)
+	given.Tell("approval.requested", asks)
+	if _, err := runner.Stop(ctx, r.execution()); err != nil {
+		t.Fatal(err)
+	}
+	c := openRecording(t, d, r, runner, time.Minute)
+	readRecording(t, c, r)
+	before := r.turn.Checkpoint.Revision()
+	readRecording(t, c, r)
+	if r.turn.Clock.Deadline == nil || r.turn.Clock.Waiting == nil {
+		t.Fatal("paused MaxTurn on the last replayed event without a deadline")
+	}
+	until := *r.turn.Clock.Deadline
+	readAnswers(t, d, r, c)
+	checkStopWait(t, d, r, c, until)
+	if r.turn.Checkpoint.Revision() != before+1 {
+		t.Fatal("expected one write for the question and its deadline")
 	}
 }
 
@@ -236,7 +432,7 @@ func sleepingHandoff(t *testing.T, keep bool) {
 	for range 4 {
 		readRecording(t, c, r)
 	}
-	given.Tell("resources.update", map[string]int{"used": 1})
+	given.Tell("context.update", map[string]int{"used": 30, "size": 200})
 	readRecording(t, c, r)
 	if keep {
 		i.service.KeepProcesses()
@@ -362,6 +558,225 @@ func TestRecordedInputSleepReservation(t *testing.T) {
 	idle(true)
 	if seen, err := d.actor(ctx, r); err != nil || seen.State != sandbox.Running {
 		t.Fatal(seen, err)
+	}
+}
+
+func TestSurfaceSleepRetry(t *testing.T) {
+	t.Parallel()
+	i := install(t, func(c *Config) {
+		c.SurfaceAwake = 150 * time.Millisecond
+		c.Sweep = time.Second
+	})
+	i.service.KeepProcesses()
+	d := i.driverWithLog(i.log)
+	sleep := blockedSleep{i.service, make(chan string), make(chan struct{}, 1)}
+	d.sandboxes = sleep
+	i.start(d)
+	turn := i.send(d, i.session(store.Agent{}), "ask")
+	given := i.service.Turn(t)
+	i.service.Operate(given.Sandbox, 2)
+	given.Tell("started", started)
+	given.Tell("surface.update", map[string]any{"id": "form", "message": map[string]string{"name": "mail"}})
+	given.Tell("surface.waiting", map[string]string{"id": "form", "request": "1"})
+
+	sleep.expect(t, given.Sandbox)
+	before, err := i.store.FollowTurn(ctx, turn.ID)
+	if err != nil || before.Checkpoint.RecordedSeq != 3 {
+		t.Fatal("surface not recorded", before.Checkpoint, err)
+	}
+	for range 2 {
+		// A rejected suspension also announces the reservation's release.
+		released := time.Now()
+		sleep.reply <- struct{}{}
+		sleep.expect(t, given.Sandbox)
+		if elapsed := time.Since(released); elapsed < d.config.SurfaceAwake {
+			t.Errorf("retried sleep after %v, want at least %v", elapsed, d.config.SurfaceAwake)
+		}
+		after, err := i.store.FollowTurn(ctx, turn.ID)
+		if err != nil || after.Checkpoint != before.Checkpoint || after.Clock.Deadline != nil {
+			t.Fatal("refused sleep triggered recovery", after.Checkpoint, after.Clock.Deadline, err)
+		}
+	}
+	if i.service.State(given.Sandbox) != sandbox.Asleep {
+		t.Fatal("did not sleep when the conflict cleared")
+	}
+	close(sleep.reply)
+	i.answer(turn.ID, "1", json.RawMessage(`{"text":"yes"}`))
+	if id, body := given.Replied(t); id != "1" || string(body) != `{"text":"yes"}` {
+		t.Fatal(id, string(body))
+	}
+	given.Tell("surface.answered", map[string]string{"id": "form", "request": "1", "text": "yes"})
+	given.Tell("finished", finished)
+	if end := i.ended(turn.ID); end.State != store.TurnCompleted || end.RecordedSeq != 5 || i.service.Activations() != 1 {
+		t.Fatal("unexpected completion after resume", end.State, end.RecordedSeq, i.service.Activations())
+	}
+}
+
+func TestRecordedInputSleepExpiry(t *testing.T) {
+	t.Parallel()
+	// The next sweep comes after the confirmation deadline. The reserving
+	// Supervisor disappears without attempting Suspend or releasing its lease.
+	i := install(t, func(c *Config) {
+		c.Sweep = time.Minute
+		c.CancelGrace = 2 * time.Second
+	})
+	d, _ := i.supervisor()
+	turn := i.send(d, i.session(store.Agent{}), "ask")
+	given := i.service.Turn(t)
+	given.Tell("started", started)
+	given.Tell("approval.requested", asks)
+	given.Tell("approval.requested", map[string]any{"id": "2", "options": asks["options"]})
+	i.eventually("both approvals open", func() bool { return i.turn(turn.ID).RecordedSeq == 3 && d.lastSweep.Load() != 0 })
+	uid := i.sessionOf(turn.SessionID).SandboxUID
+	until, err := i.store.BeginSandboxSleep(ctx, turn.SessionID, uid, 500*time.Millisecond)
+	if err != nil || until.IsZero() {
+		t.Fatal("sleep reservation", err)
+	}
+	i.answer(turn.ID, "1", nil)
+	var deadline time.Time
+	i.eventually("confirmation clock started", func() bool {
+		s, err := i.store.FollowTurn(ctx, turn.ID)
+		if err != nil || s.Clock.Deadline == nil {
+			return false
+		}
+		deadline = *s.Clock.Deadline
+		return true
+	})
+	if !time.Now().Before(until) || !until.Before(deadline) || given.AnswerCount() != 0 {
+		t.Fatal("answer was not held until lease expiry", until, deadline)
+	}
+	i.eventually("delivery without another signal", func() bool {
+		if !time.Now().Before(deadline) {
+			t.Fatal("missed the interval between lease expiry and the deadline")
+		}
+		return given.AnswerCount() != 0
+	})
+	if id, option := given.Answered(t); id != "1" || option != "once" || time.Now().Before(until) {
+		t.Fatal("unexpected delivery", id, option)
+	}
+	s, err := i.store.FollowTurn(ctx, turn.ID)
+	if err != nil || s.Clock.Deadline == nil || !s.Clock.Deadline.Equal(deadline) {
+		t.Fatal("changed deadline", s.Clock, err)
+	}
+	given.Tell("approval.resolved", map[string]string{"id": "1", "outcome": "selected", "option_id": "once"})
+	i.eventually("confirmation", func() bool { return i.turn(turn.ID).RecordedSeq == 4 })
+	s, err = i.store.FollowTurn(ctx, turn.ID)
+	if err != nil || s.Clock.Deadline != nil || s.Clock.Waiting == nil || given.AnswerCount() != 1 {
+		t.Fatal("did not return to a plain user wait", s.Clock, err)
+	}
+}
+
+type sleepNotifications struct {
+	events.Log
+	turn uuid.UUID
+}
+
+func (l *sleepNotifications) Announce(ctx context.Context, channel string, id uuid.UUID) error {
+	l.turn = id
+	return l.Log.Announce(ctx, channel, id)
+}
+
+func TestRecordedInputDuringSleep(t *testing.T) {
+	for _, test := range []struct {
+		name      string
+		pressure  bool
+		refused   bool
+		remaining requestWait
+	}{
+		{"reclaim", true, false, noWait},
+		{"idle", false, false, noWait},
+		{"refused with another approval open", true, true, awaitingUser},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			i, d, r, runner := recordingTurn(t)
+			i.service.KeepProcesses()
+			if _, err := d.attempt(ctx, r); err != nil {
+				t.Fatal(err)
+			}
+			c := openRecording(t, d, r, runner, time.Minute)
+			given := i.service.Turn(t)
+			given.Tell("started", started)
+			given.Tell("approval.requested", asks)
+			for range 2 {
+				readRecording(t, c, r)
+			}
+			if test.remaining == awaitingUser {
+				given.Tell("approval.requested", map[string]any{"id": "2", "options": asks["options"]})
+				readRecording(t, c, r)
+			}
+			if test.refused {
+				i.service.Operate(given.Sandbox, 1)
+			}
+			readAnswers(t, d, r, c)
+			checkQuietWait(t, d, r, c)
+			execution := r.execution()
+			notices := &sleepNotifications{Log: i.log}
+			other := i.driverWithLog(notices)
+			other.sandboxes = afterSandboxRead{i.service, func() {
+				// The reservation is committed but the actor is still running.
+				acceptOption(t, i, r, "1")
+				readAnswers(t, d, r, c)
+				if given.AnswerCount() != 0 || !c.recording.current.record.Requests()[0].Pending() {
+					t.Fatal("lost or delivered an answer before Suspend")
+				}
+				if test.refused {
+					deadline := r.turn.Clock.Deadline
+					step, wake := c.plan(r, d.config, time.Now())
+					if deadline == nil || !deadline.Before(c.sleepExpiry) || step != waitForInput || !wake.Equal(*deadline) {
+						t.Fatal("lease displaced confirmation deadline", deadline, wake)
+					}
+				} else {
+					// The stream can close before the sleep reservation is released.
+					c.disconnect()
+					readAnswers(t, d, r, c)
+					step, wake := c.plan(r, d.config, time.Now())
+					if step != waitForInput || wake.IsZero() || !wake.Equal(c.sleepExpiry) {
+						t.Fatal("expected to wait for release before reconnecting", step, wake)
+					}
+				}
+			}}
+			err := other.sleepSandbox(ctx, r.turn.SessionID, given.Sandbox, r.turn.SandboxUID, test.pressure)
+			if notices.turn != r.turn.ID {
+				t.Fatal("did not announce the held answer on release", notices.turn)
+			}
+			deadline := r.turn.Clock.Deadline
+			if test.refused {
+				if !errors.Is(err, sandbox.ErrOperating) || deadline == nil {
+					t.Fatal("missing confirmation deadline", err)
+				}
+				d.sweep(ctx)
+				select {
+				case <-r.follower.answers:
+				default:
+					t.Fatal("no retry after a refused sleep")
+				}
+			} else {
+				if err != nil || deadline != nil || i.service.State(given.Sandbox) != sandbox.Asleep {
+					t.Fatal("did not sleep with the answer pending", err)
+				}
+				readAnswers(t, d, r, c)
+				if step, _ := c.plan(r, d.config, time.Now()); step != attachRunner {
+					t.Fatal("release did not allow resume", step)
+				}
+				if err := d.connect(t.Context(), r, c); err != nil || c.runner == nil {
+					t.Fatal("resume", err)
+				}
+				for range 2 {
+					readRecording(t, c, r)
+				}
+			}
+			readAnswers(t, d, r, c)
+			if id, option := given.Answered(t); id != "1" || option != "once" || r.execution() != execution || !c.sleepExpiry.IsZero() ||
+				(deadline != nil && (r.turn.Clock.Deadline == nil || !r.turn.Clock.Deadline.Equal(*deadline))) {
+				t.Fatal("wrong delivery after sleep", id, option, r.turn.Clock)
+			}
+			given.Tell("approval.resolved", map[string]string{"id": "1", "outcome": "selected", "option_id": "once"})
+			readRecording(t, c, r)
+			readAnswers(t, d, r, c)
+			if given.AnswerCount() != 1 || r.turn.Clock.Deadline != nil || r.awaiting != test.remaining {
+				t.Fatal("did not settle the pending answer")
+			}
+		})
 	}
 }
 

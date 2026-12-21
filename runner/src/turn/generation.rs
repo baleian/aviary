@@ -1,11 +1,37 @@
 use std::time::Instant;
 
+use serde::Deserialize;
+
 use crate::control::{Generation, Rate};
 
+#[derive(Clone, Copy, Deserialize)]
+pub(crate) struct Limit {
+    pub events: usize,
+    pub bytes: u64,
+}
+
+pub(super) const FAILURE_BYTES: u64 = 256;
+
+impl Limit {
+    pub(crate) fn valid(&self) -> bool {
+        self.events >= 2 && self.bytes >= FAILURE_BYTES
+    }
+}
+
+impl Default for Limit {
+    fn default() -> Self {
+        Self {
+            events: 32_768,
+            bytes: 32 << 20,
+        }
+    }
+}
+
 /// Fixed seconds since activation. Idle seconds need no timer.
+#[derive(Clone)]
 pub(super) struct Meter {
     start: Instant,
-    bytes: u64,
+    pub(super) bytes: u64,
     second: u64,
     current: Rate,
     previous: Rate,

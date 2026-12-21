@@ -174,7 +174,7 @@ func saveTurnCheckpoint(ctx context.Context, queries *db.Queries, writer uuid.UU
 		ID: from.turnID, Writer: writer, Revision: from.revision, PreviousSeq: int64(from.RecordedSeq),
 		Through: int64(next.RecordedSeq), GeneratedBytes: next.GeneratedBytes,
 		LastOutput: int64(next.LastOutputSeq), Digest: next.Digest[:],
-		RecoveryDeadline: progress.RecoveryDeadline, Resolving: resolving,
+		RecoveryDeadline: progress.RecoveryDeadline, Resolving: resolving, RunnerStopping: progress.RunnerStopping,
 		Seqs: items.Seqs, Items: items.Items, MessageIds: items.MessageIds,
 		Manifests: items.Manifests, Patches: items.Patches,
 		Owners: items.Owners, Names: items.Names, Generations: items.Generations,
@@ -190,8 +190,9 @@ type TurnProgress struct {
 	GeneratedBytes      int64
 	Digest              [32]byte
 	Items               []turnrecord.Change
-	// RecoveryDeadline bounds outstanding replay or delivery when a wait opens.
+	// RecoveryDeadline bounds outstanding replay, delivery or shutdown when a wait opens.
 	RecoveryDeadline *time.Time
+	RunnerStopping   bool
 }
 
 func (from TurnCheckpoint) prepare(writer uuid.UUID, progress *TurnProgress) (TurnCheckpoint, db.UpsertTurnItemsParams, error) {

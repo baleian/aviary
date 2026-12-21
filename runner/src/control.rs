@@ -119,8 +119,14 @@ impl<'de> Deserialize<'de> for Input {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let raw = <&RawValue>::deserialize(deserializer)?.get();
         // Start drops unknown fields. They still count when comparing retries.
+        let start: Start = serde_json::from_str(raw).map_err(serde::de::Error::custom)?;
+        if !start.output_limit.valid() {
+            return Err(serde::de::Error::custom(
+                "output limit leaves no room for termination",
+            ));
+        }
         Ok(Self {
-            start: serde_json::from_str(raw).map_err(serde::de::Error::custom)?,
+            start,
             fingerprint: Sha256::digest(raw.as_bytes()).into(),
         })
     }

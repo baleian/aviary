@@ -6,7 +6,7 @@ mod support;
 use serde_json::{Value, json};
 use support::{
     Event, Home, PATIENCE, Session, ending, names, open_call, owner, prompt, refused, runner, said,
-    start,
+    start, status,
 };
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::net::UnixStream;
@@ -52,6 +52,139 @@ async fn run(runner: &Session, id: u64, text: &str, surfaces: bool) -> Vec<Event
     let turn = json!({"prompt": prompt(text), "surfaces": surfaces});
     let execution = runner.turn_with(id, turn).await;
     runner.events(&execution).await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn output_limit_during_startup_survives_stop_and_adoption() {
+    let home = Home::new();
+    let runner = start(runner(&home)).await;
+    let input = json!({
+        "prompt": prompt("say too late"), "surfaces": true,
+        "environment": {"FAKE_HARNESS_START_MS": "60000"},
+        "output_limit": {"events": 2, "bytes": 256},
+    });
+    let mut execution = runner.turn_with(1, input).await;
+    let result = reply(open_call(&runner, json!({"ui":DRAFT})).await).await;
+    assert!(
+        result["error"].as_str().unwrap().contains("output limit"),
+        "{result}"
+    );
+    for command in ["stop", "inspect", "stop", "adopt", "stop"] {
+        if command == "adopt" {
+            execution["owner"] = owner(1, 2);
+        }
+        let seen = status(&runner, json!({command: execution})).await;
+        assert!(
+            matches!(seen["state"].as_str(), Some("stopping" | "finished")),
+            "{command}: {seen}"
+        );
+    }
+    let events = runner.events(&execution).await;
+    assert_eq!(names(&events), ["failed"]);
+    assert_eq!(events[0].data["reason"], "output_limit");
+    let stopped = status(&runner, json!({"stop":execution})).await;
+    assert_eq!(stopped["state"], "finished");
+    assert_eq!(stopped["through"], 1);
+    assert_eq!(said(&runner.run(2, "say next").await), "next");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn show_reports_belong_to_the_turn_that_made_them() {
+    let home = Home::new();
+    let mut command = runner(&home);
+    command.env("AVIARY_MCP_TOOL_TITLE", "{server}: {tool}");
+    let runner = start(command).await;
+    let mut script = Vec::new();
+    for (id, status) in [
+        ("done", "completed"),
+        ("bad", "failed"),
+        ("open", "in_progress"),
+    ] {
+        let call = json!({
+            "sessionUpdate": "tool_call", "toolCallId": id, "title": "aviary: show",
+            "status": "in_progress", "rawInput": {"ui": id},
+        });
+        let end = json!({
+            "sessionUpdate": "tool_call_update", "toolCallId": id,
+            "status": status, "rawOutput": {"output": id},
+        });
+        script.push(format!("update {call} ; update {end}"));
+    }
+    let events = run(&runner, 1, &script.join(" ; "), true).await;
+    assert!(data(&events, "tool.update").is_empty());
+    let failed = data(&events, "tool.call");
+    assert_eq!(failed.len(), 1);
+    assert_eq!(failed[0]["input"]["ui"], "bad");
+    assert_eq!(failed[0]["output"]["output"], "bad");
+    let next = ["done", "bad", "open"].map(|id| {
+        let call = json!({"sessionUpdate": "tool_call", "toolCallId": id, "title": "ls"});
+        format!("update {call}")
+    });
+    let events = run(&runner, 2, &next.join(" ; "), true).await;
+    let calls = data(&events, "tool.call");
+    assert_eq!(
+        calls.iter().map(|c| &c["id"]).collect::<Vec<_>>(),
+        ["done", "bad", "open"]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn unfinished_show_calls_cannot_grow_without_limit() {
+    let home = Home::new();
+    let mut command = runner(&home);
+    command.env("AVIARY_MCP_TOOL_TITLE", "{server}: {tool}");
+    let runner = start(command).await;
+    let calls = ["a", "b"].map(|id| {
+        let call = json!({
+            "sessionUpdate": "tool_call", "toolCallId": id, "title": "aviary: show",
+            "rawInput": {"ui": "x".repeat(3000)},
+        });
+        format!("update {call}")
+    });
+    let input = json!({
+        "prompt": prompt(&format!("say before ; {}", calls.join(" ; "))),
+        "surfaces": true, "batch_milliseconds": 60000,
+        "output_limit": {"events": 32, "bytes": 4096}
+    });
+    let execution = runner.turn_with(1, input).await;
+    let events = runner.events(&execution).await;
+    assert_eq!(names(&events), ["started", "message.delta", "failed"]);
+    assert_eq!(said(&events), "before");
+    assert_eq!(events[2].data["reason"], "output_limit");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn output_limit_never_draws_a_question_without_its_wait() {
+    let home = Home::new();
+    let mut command = runner(&home);
+    command.env("AVIARY_MCP_TOOL_TITLE", "{server}: {tool}");
+    let runner = start(command).await;
+    let call = json!({"ui":DRAFT,"waits":"mail"});
+    let input = json!({"prompt":prompt(&format!("show {call}")), "surfaces":true,
+        "output_limit":{"events":4,"bytes":4096}});
+    let execution = runner.turn_with(1, input).await;
+    let events = runner.events(&execution).await;
+    assert_eq!(names(&events), ["started", "failed"]);
+    assert_eq!(events[1].data["reason"], "output_limit");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn output_limit_cancels_a_surface_instead_of_delivering_an_unrecordable_reply() {
+    let home = Home::new();
+    let runner = start(runner(&home)).await;
+    let call = json!({"ui":DRAFT,"waits":"mail"});
+    let input = json!({"prompt":prompt(&format!("show {call}")), "surfaces":true,
+        "output_limit":{"events":64,"bytes":4096}});
+    let execution = runner.turn_with(1, input).await;
+    let mut following = runner.replay(&execution, 0).await;
+    following.until("surface.waiting").await;
+    runner
+        .answer_surface(&execution, "1", json!({"text":"x".repeat(4096)}))
+        .await;
+    let tail = following.rest().await;
+    assert_eq!(names(&tail), ["surface.cancelled", "failed"]);
+    assert_eq!(tail[0].data, json!({"id":"mail","request":"1"}));
+    assert_eq!(tail[1].data["reason"], "output_limit");
 }
 
 #[tokio::test(flavor = "multi_thread")]

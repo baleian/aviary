@@ -146,8 +146,13 @@ func (d *Driver) releasePlace(ctx context.Context, p *reservation) {
 }
 
 // usePlace stops a temporary user if its reservation cannot be renewed.
-func (d *Driver) usePlace(ctx context.Context, sender store.Person, session uuid.UUID, workspaceUID string) (context.Context, func(), error) {
+// Only a resuming turn can displace another wait of the same sender.
+func (d *Driver) usePlace(ctx context.Context, sender store.Person, session uuid.UUID, workspaceUID string, reclaim bool) (context.Context, func(), error) {
 	p, err := d.reserve(ctx, sender, session, nil, workspaceUID)
+	if reclaim && errors.Is(err, store.ErrWorkerLimit) && d.makeRoomFor(ctx, sender) {
+		// Another Supervisor may have taken the freed place. Retry once.
+		p, err = d.reserve(ctx, sender, session, nil, workspaceUID)
+	}
 	if errors.Is(err, store.ErrWorkerLimit) {
 		return nil, nil, sandbox.ErrNoWorker
 	}

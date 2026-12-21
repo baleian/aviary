@@ -158,8 +158,9 @@ func TestReclaimAndReservationExcludeEachOther(t *testing.T) {
 	if err != nil || until.IsZero() || reserve() != uuid.Nil {
 		t.Fatal("sleep lost its reservation", err)
 	}
-	if queued, err := st.EndSandboxSleep(ctx, session.ID, turn.SandboxUID, until); err != nil || !queued {
-		t.Fatal("missed wake", err)
+	head, err := st.EndSandboxSleep(ctx, session.ID, turn.SandboxUID, until)
+	if err != nil || head.State != store.TurnQueued || head.ID != turn.TurnID {
+		t.Fatal("missed wake", head, err)
 	}
 	if reserve() == uuid.Nil {
 		t.Fatal("did not reserve")

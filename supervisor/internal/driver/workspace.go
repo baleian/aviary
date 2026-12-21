@@ -65,7 +65,7 @@ func (d *Driver) Workspace(ctx context.Context, sessionID uuid.UUID, sender stor
 	var release func()
 	if err := d.patiently(ctx, func() error {
 		var err error
-		held, release, err = d.usePlace(ctx, sender, sessionID, session.SandboxUID)
+		held, release, err = d.usePlace(ctx, sender, sessionID, session.SandboxUID, false)
 		return err
 	}); err != nil {
 		return nil, err

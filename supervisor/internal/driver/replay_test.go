@@ -414,7 +414,7 @@ func TestRecordReplayWaitStartsDuringCatchUp(t *testing.T) {
 	given := i.service.Turn(t)
 	given.Tell("started", started)
 	given.Tell("approval.requested", asks)
-	given.Tell("resources.update", map[string]int{"used": 1})
+	given.Tell("context.update", map[string]int{"used": 30, "size": 200})
 	c := openRecording(t, d, r, runner, time.Minute)
 	readRecording(t, c, r)
 	if s := checkpoint(t, i, r, 1, 1); s.Clock.Deadline != nil || s.Clock.Replay.Through != 3 {
@@ -427,7 +427,7 @@ func TestRecordReplayWaitStartsDuringCatchUp(t *testing.T) {
 	}
 	first := *waiting.Clock.Deadline
 	c.disconnect()
-	given.Tell("resources.update", map[string]int{"used": 2})
+	given.Tell("context.update", map[string]int{"used": 45, "size": 200})
 	c = openRecording(t, d, r, runner, time.Minute)
 	revision := c.recording.saved.Revision()
 	if clock := r.turn.Clock; clock.Deadline == nil || !clock.Deadline.Equal(first) || clock.Replay.Through != 4 {
@@ -481,7 +481,7 @@ func TestRecordReplayKeepsAnswerDeadline(t *testing.T) {
 	if err := d.setRecoveryDeadline(ctx, r, &until); err != nil {
 		t.Fatal(err)
 	}
-	given.Tell("resources.update", map[string]int{"used": 1})
+	given.Tell("context.update", map[string]int{"used": 30, "size": 200})
 	c = openRecording(t, d, r, runner, time.Minute)
 	for range 4 {
 		readRecording(t, c, r)

@@ -405,6 +405,8 @@ const (
 	// FailureMessageLost means that the store does not have the turn's
 	// message, so that the turn did not run: its sender sends it again.
 	FailureMessageLost = "message_lost"
+	// FailureOutputLimit means the turn exhausted its generation budget.
+	FailureOutputLimit = "output_limit"
 	// FailureRunner means that the runner failed in some other way.
 	FailureRunner = "runner_error"
 	// FailureHostNotAllowed means that the agent's model provider is at a
@@ -415,7 +417,7 @@ const (
 // FailureReasons are the failure reasons.
 var FailureReasons = []string{
 	FailureHarness, FailureStartup, FailureResume, FailureTimedOut, FailureSandboxLost,
-	FailureSessionExpired, FailureMessageLost, FailureRunner,
+	FailureSessionExpired, FailureMessageLost, FailureOutputLimit, FailureRunner,
 }
 
 // Usage is the token usage of a turn as reported by its harness. Harnesses

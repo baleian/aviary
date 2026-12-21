@@ -69,10 +69,10 @@ func (s *Store) BeginTurnReplay(ctx context.Context, from TurnCheckpoint, target
 }
 
 // CompleteTurnReplay releases the recovery deadline after verification,
-// unless an accepted answer still needs confirmation.
-func (s *Store) CompleteTurnReplay(ctx context.Context, from TurnCheckpoint) (TurnCheckpoint, *time.Time, error) {
+// unless an answer or the Runner's shutdown still needs confirmation.
+func (s *Store) CompleteTurnReplay(ctx context.Context, from TurnCheckpoint, runnerStopping bool) (TurnCheckpoint, *time.Time, error) {
 	row, err := s.queries.CompleteTurnReplay(ctx, db.CompleteTurnReplayParams{
-		ID: from.turnID, Writer: from.WriterID, Revision: from.revision,
+		ID: from.turnID, Writer: from.WriterID, Revision: from.revision, RunnerStopping: runnerStopping,
 	})
 	next, err := from.advanced(row.RecordRevision, err)
 	return next, row.ControlDeadline, err

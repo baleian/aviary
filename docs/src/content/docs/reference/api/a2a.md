@@ -302,6 +302,7 @@ reason.
 | `request_busy` | Server error | The operation could not start. Retry later. |
 | `queue_full` | Server error | The shared queue is full. |
 | `sender_queue_full` | Server error | The sender reached the [per-sender limit](../configuration.md#per-sender-limit). |
+| `delegation_limit` | Server error | The calling turn has stopped or cannot reserve another task within the [turn output limits](../configuration.md#turn-output). Aviary has not created a task. |
 | `sender_worker_full` | Server error | An agent cannot wait for another task within the sender's [worker limit](../configuration.md#workers). Aviary has not created a task. |
 | `storage_rate` | Server error | The sender reached a [creation rate limit](../configuration.md#storage-per-sender). Retry the message later. |
 | `storage_full` | Server error | The message exceeds the sender's [storage allowance](../configuration.md#storage-per-sender). Free space before retrying. |

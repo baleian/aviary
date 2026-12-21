@@ -72,6 +72,12 @@ func RunnerAt(address string) *Runner {
 	return &Runner{address: address, http: stream, quiet: time.Minute}
 }
 
+// OutputLimit covers the entire replay log, including the terminal event.
+type OutputLimit struct {
+	Events int64 `json:"events"`
+	Bytes  int64 `json:"bytes"`
+}
+
 // Turn is a turn as the runner receives it. The runner starts a new harness
 // for a turn whose instructions, environment or MCP servers differ from those
 // that the running harness started with.
@@ -85,7 +91,8 @@ type Turn struct {
 	// agent's model.
 	Environment map[string]string `json:"environment"`
 	// McpServers are the MCP servers that the harness can use in the turn.
-	McpServers []McpServer `json:"mcp_servers,omitempty"`
+	McpServers  []McpServer `json:"mcp_servers,omitempty"`
+	OutputLimit OutputLimit `json:"output_limit,omitzero"`
 	// BatchMilliseconds is how long the runner gathers what the agent says
 	// or thinks before it reports it as one event. With zero, it reports
 	// each piece that the harness sends.

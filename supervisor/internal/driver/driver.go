@@ -247,6 +247,8 @@ func (d *Driver) Accept(ctx context.Context, in store.Submission) (store.Turn, e
 // Refused counts admission failures after checking for an earlier submission.
 func (d *Driver) Refused(err error) {
 	switch {
+	case errors.Is(err, store.ErrDelegation):
+		d.metrics.Refused(metrics.DelegationLimit)
 	case errors.Is(err, store.ErrWorkerLimit):
 		d.metrics.Refused(metrics.SenderWorkerFull)
 	case errors.Is(err, store.ErrStorageFull):

@@ -21,7 +21,7 @@ Each Supervisor also serves Go runtime and process metrics.
 | Metric | Type | Labels | |
 | --- | --- | --- | --- |
 | `aviary_turn_queue_length` | Histogram | | Number of queued turns when a turn is accepted, including that turn. |
-| `aviary_messages_refused_total` | Counter | `reason` | Messages refused with [`queue_full`, `sender_queue_full`, `sender_worker_full`, `storage_rate` or `storage_full`](./api/a2a.md#errors). |
+| `aviary_messages_refused_total` | Counter | `reason` | Messages refused with [`queue_full`, `sender_queue_full`, `sender_worker_full`, `delegation_limit`, `storage_rate` or `storage_full`](./api/a2a.md#errors). |
 | `aviary_turns_followed` | Gauge | `harness` | Turns that this Supervisor follows. |
 | `aviary_turns_ended_total` | Counter | `harness`, `state`, `reason` | Turns that have ended, by state and, for failed turns, [reason](./extensions/activity/v1.md#the-turn-of-a-task). |
 | `aviary_turn_queue_duration_seconds` | Histogram | `harness` | Time from a turn's message, or from when the turns before it in its session ended, until it left the queue. |

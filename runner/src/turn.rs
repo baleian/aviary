@@ -59,6 +59,8 @@ pub const SURFACE_CANCELLED: &str = "surface.cancelled";
 pub struct Start {
     /// The user's message: what the harness is given, in order.
     pub prompt: Vec<ContentBlock>,
+    #[serde(default)]
+    pub(crate) output_limit: generation::Limit,
     /// The agent's instructions, written to the instructions file before
     /// every turn.
     #[serde(default)]
@@ -122,6 +124,7 @@ pub struct Before {
 
 /// A message from an HTTP handler to the running turn.
 pub enum Told {
+    Exhausted,
     Stop,
     Approval { request: String, option_id: String },
     Surface { request: String, answer: Answered },
@@ -159,6 +162,8 @@ struct Turn {
     /// An event's number is its index plus one.
     events: Vec<Event>,
     generated: generation::Meter,
+    limit: generation::Limit,
+    exhausted: bool,
     scratch: String,
     phase: Phase,
     /// Sends cancellations and answers to the harness loop in order.
@@ -173,6 +178,7 @@ struct Turn {
     texts: u64,
     /// Whether the agent draws surfaces in the turn.
     draws: bool,
+    shown: mcp::ShowCalls,
     /// How many requests for a person the turn has made: its approval
     /// requests and the calls of show that wait on a surface.
     requests: u64,
@@ -198,6 +204,7 @@ struct Approval {
 struct Waiting {
     request: u64,
     surface: String,
+    cancel_bytes: u64,
     answer: oneshot::Sender<Reply>,
 }
 
@@ -246,13 +253,67 @@ struct Gathered {
 }
 
 impl Turn {
-    fn push(&mut self, name: &'static str, data: &Value) {
+    // Keep one cancellation per open request and a final failure in
+    // reserve. Closing a request releases its reservation before writing.
+    fn stage(&mut self, name: &'static str, data: &Value) -> bool {
+        if self.exhausted {
+            return false;
+        }
+        self.encode(data);
+        let pending = self.approvals.len() + usize::from(self.waiting.is_some());
+        let reserved = 128 * self.approvals.len() as u64
+            + self.waiting.as_ref().map_or(0, |call| call.cancel_bytes);
+        let running = self.phase != Phase::Ended;
+        let tail = if running {
+            generation::FAILURE_BYTES
+        } else {
+            0
+        };
+        let bytes = (name.len() + self.scratch.len()) as u64;
+        if self.events.len() + 1 + pending + usize::from(running) > self.limit.events
+            || self.generated.bytes + bytes + reserved + tail > self.limit.bytes
+        {
+            self.exhaust();
+            return false;
+        }
+        true
+    }
+
+    fn exhaust(&mut self) {
+        self.exhausted = true;
+        self.scratch = String::new();
+        if self.phase != Phase::Ended {
+            self.phase = Phase::Stopping;
+            let _ = self.tell.unbounded_send(Told::Exhausted);
+        }
+    }
+
+    fn push(&mut self, name: &'static str, data: &Value) -> bool {
+        if !self.stage(name, data) {
+            return false;
+        }
+        self.publish(name);
+        true
+    }
+
+    fn settle(&mut self, name: &'static str, data: &Value) {
+        self.encode(data);
+        self.publish(name);
+    }
+
+    fn encode(&mut self, data: &Value) {
+        self.scratch.clear();
+        write!(self.scratch, "{data}").expect("write JSON to a string");
+    }
+
+    fn publish(&mut self, name: &'static str) {
         // Keep the serializer's spare capacity once per turn. A large event
         // can grow the buffer, but must not pin it for the rest of the turn.
         const MAX_REUSE: usize = 64 * 1024;
-        self.scratch.clear();
-        write!(self.scratch, "{data}").expect("write JSON to a string");
         self.generated.add(name.len() + self.scratch.len());
+        debug_assert!(
+            self.generated.bytes <= self.limit.bytes && self.events.len() < self.limit.events
+        );
         self.events.push(Event {
             name,
             data: Arc::from(self.scratch.as_str()),
@@ -268,7 +329,7 @@ impl Turn {
             Phase::Starting | Phase::Running => {}
         }
         match &told {
-            Told::Stop => self.phase = Phase::Stopping,
+            Told::Exhausted | Told::Stop => self.phase = Phase::Stopping,
             Told::Approval { request, .. } => {
                 if !request_number(request).is_some_and(|id| self.approvals.contains_key(&id)) {
                     return;
@@ -319,13 +380,13 @@ impl Turn {
         }
     }
 
-    fn resolve(&mut self, id: u64, option: Option<&str>) {
-        self.push(RESOLVED, &event::resolved(&id.to_string(), option));
+    fn cancel_approval(&mut self, id: u64) {
+        self.settle(RESOLVED, &event::resolved(&id.to_string(), None));
     }
 
     fn cancel_surface(&mut self, why: &str) {
         if let Some(waited) = self.waiting.take() {
-            self.push(
+            self.settle(
                 SURFACE_CANCELLED,
                 &json!({"id": waited.surface, "request": waited.request.to_string()}),
             );
@@ -341,7 +402,7 @@ impl Turn {
             let sent = approval.responder.respond(RequestPermissionResponse::new(
                 RequestPermissionOutcome::Cancelled,
             ));
-            self.resolve(id, None);
+            self.cancel_approval(id);
             result = result.and(sent);
         }
         result
@@ -388,6 +449,8 @@ impl Runner {
             fingerprint,
             events: Vec::new(),
             generated: generation::Meter::new(),
+            limit: start.output_limit,
+            exhausted: false,
             scratch: String::new(),
             phase: Phase::Starting,
             tell,
@@ -396,6 +459,7 @@ impl Runner {
             gathered: None,
             texts: 0,
             draws: start.surfaces,
+            shown: mcp::ShowCalls::default(),
             requests: 0,
             approvals: BTreeMap::new(),
             waiting: None,
@@ -409,6 +473,28 @@ impl Runner {
         turn
     }
 
+    pub fn tool(&self, titles: &mcp::Titles, name: &'static str, call: Value) {
+        let mut session = self.session.lock().expect("session lock poisoned");
+        let Some(turn) = session
+            .current
+            .as_mut()
+            .filter(|turn| turn.phase != Phase::Ended && !turn.exhausted)
+        else {
+            return;
+        };
+        if let Some((name, data)) = turn.shown.report(titles, name, call) {
+            turn.report();
+            turn.push(name, &data);
+            self.changed.send_replace(());
+        } else if !turn.shown.fits(turn.limit.events, turn.limit.bytes) {
+            // Unfinished show calls are held outside the replay log.
+            turn.report();
+            if !turn.exhausted {
+                turn.exhaust();
+            }
+        }
+    }
+
     /// Appends an event to the running turn, if there is one. Where the turn
     /// has a batch, a piece of text that the agent says or thinks is gathered
     /// with those that follow it, and they are one event once the batch has
@@ -420,9 +506,14 @@ impl Runner {
             .as_mut()
             .filter(|turn| turn.phase != Phase::Ended)
         {
+            if turn.exhausted && !matches!(name, FINISHED | FAILED) {
+                return;
+            }
             if let Some((text, message)) = piece(name, data).filter(|_| !turn.batch.is_zero()) {
                 if let Some(gathered) = turn.gathered.as_mut().filter(|gathered| {
-                    gathered.name == name && gathered.message.as_ref() == message
+                    gathered.name == name
+                        && gathered.message.as_ref() == message
+                        && gathered.text.len() + text.len() <= 1 << 20
                 }) {
                     gathered.text.push_str(text);
                     return;
@@ -452,24 +543,41 @@ impl Runner {
                 FINISHED | FAILED => {
                     let _ = turn.cancel_pending("The turn has ended.");
                     surfaces::end(&turn.id);
+                    turn.shown = mcp::ShowCalls::default();
                     turn.phase = Phase::Ended;
                     keep(&turn.before());
                 }
                 _ => {}
             }
-            turn.push(name, data);
+            if !turn.push(name, data) && turn.phase == Phase::Ended {
+                turn.settle(FAILED, &crate::harness::Failure::limit().to_json());
+            }
         }
         drop(session);
         self.changed.send_replace(());
     }
 
-    /// Returns whether turn `id` runs.
-    pub fn runs(&self, id: &str) -> bool {
-        let session = self.session.lock().expect("session lock poisoned");
-        session
-            .current
-            .as_ref()
-            .is_some_and(|turn| turn.id == id && turn.phase != Phase::Ended)
+    /// Sampling must not exhaust a turn while its clock waits for a person.
+    /// Check the turn and publish under one lock so a late sample cannot
+    /// spend the next turn's allowance.
+    pub fn report_resources(&self, id: &str, sample: Option<Value>) -> bool {
+        let mut session = self.session.lock().expect("session lock poisoned");
+        let Some(turn) = session.current.as_mut().filter(|turn| {
+            turn.id == id
+                && matches!(turn.phase, Phase::Starting | Phase::Running)
+                && !turn.exhausted
+        }) else {
+            return false;
+        };
+        if let Some(data) = sample
+            && turn.approvals.is_empty()
+            && turn.waiting.is_none()
+        {
+            turn.report();
+            turn.push(resources::UPDATE, &data);
+            self.changed.send_replace(());
+        }
+        true
     }
 
     /// Publish the request and retain its responder together, only while a
@@ -499,9 +607,14 @@ impl Runner {
             .into_iter()
             .map(|option| option.option_id)
             .collect();
-        turn.approvals.insert(id, Approval { options, responder });
         turn.report();
-        turn.push(REQUESTED, &data);
+        turn.approvals.insert(id, Approval { options, responder });
+        if !turn.push(REQUESTED, &data) {
+            let approval = turn.approvals.remove(&id).unwrap();
+            return approval.responder.respond(RequestPermissionResponse::new(
+                RequestPermissionOutcome::Cancelled,
+            ));
+        }
         keep(&turn.before());
         self.changed.send_replace(());
         Ok(())
@@ -520,6 +633,7 @@ impl Runner {
         let Some(id) = request_number(request) else {
             return Ok(());
         };
+        turn.report();
         let Entry::Occupied(entry) = turn.approvals.entry(id) else {
             return Ok(());
         };
@@ -528,11 +642,20 @@ impl Runner {
             return Ok(());
         }
         let approval = entry.remove();
-        let sent = approval.responder.respond(RequestPermissionResponse::new(
-            RequestPermissionOutcome::Selected(SelectedPermissionOutcome::new(choice)),
-        ));
-        turn.report();
-        turn.resolve(id, sent.is_ok().then_some(option));
+        let selected = turn.stage(RESOLVED, &event::resolved(request, Some(option)));
+        let outcome = if selected {
+            RequestPermissionOutcome::Selected(SelectedPermissionOutcome::new(choice))
+        } else {
+            RequestPermissionOutcome::Cancelled
+        };
+        let sent = approval
+            .responder
+            .respond(RequestPermissionResponse::new(outcome));
+        if selected && sent.is_ok() {
+            turn.publish(RESOLVED);
+        } else {
+            turn.cancel_approval(id);
+        }
         keep(&turn.before());
         self.changed.send_replace(());
         sent
@@ -552,6 +675,9 @@ impl Runner {
         else {
             return Err("No turn is running.".to_owned());
         };
+        if turn.exhausted {
+            return Err("The turn exceeded its output limit.".to_owned());
+        }
         if !turn.draws {
             return Err("The agent draws no surfaces in this turn.".to_owned());
         }
@@ -566,24 +692,35 @@ impl Runner {
         }
         let drawn = surfaces::take(&turn.id, &show)?;
         turn.report();
+        // Publish the complete drawing and its wait together, or neither.
+        let before = turn.generated.clone();
+        let start = turn.events.len();
         for (surface, message) in drawn {
-            turn.push(SURFACE_UPDATE, &json!({"id": surface, "message": message}));
+            if !turn.push(SURFACE_UPDATE, &json!({"id": surface, "message": message})) {
+                turn.generated = before;
+                turn.events.truncate(start);
+                return Err("The turn exceeded its output limit.".to_owned());
+            }
         }
         let shown = match show.waits {
             None => Shown::Now,
             Some(surface) => {
                 turn.requests += 1;
                 let request = turn.requests;
-                turn.push(
-                    SURFACE_WAITING,
-                    &json!({"id": surface, "request": request.to_string()}),
-                );
+                let data = json!({"id": surface, "request": request.to_string()});
                 let (answer, answered) = oneshot::channel();
                 turn.waiting = Some(Waiting {
                     request,
                     surface,
+                    cancel_bytes: (SURFACE_CANCELLED.len() + data.to_string().len()) as u64,
                     answer,
                 });
+                if !turn.push(SURFACE_WAITING, &data) {
+                    turn.waiting = None;
+                    turn.generated = before;
+                    turn.events.truncate(start);
+                    return Err("The turn exceeded its output limit.".to_owned());
+                }
                 keep(&turn.before());
                 Shown::Waiting {
                     turn: turn.id.clone(),
@@ -606,6 +743,7 @@ impl Runner {
         else {
             return;
         };
+        turn.report();
         let Some(waited) = turn
             .waiting
             .take_if(|call| Some(call.request) == request_number(request))
@@ -625,10 +763,13 @@ impl Runner {
         if let Some(data) = answer.data {
             answered["data"] = Value::Object(data);
         }
-        turn.report();
-        turn.push(SURFACE_ANSWERED, &answered);
+        if turn.push(SURFACE_ANSWERED, &answered) {
+            let _ = waited.answer.send(Reply::Text(told.to_string()));
+        } else {
+            turn.waiting = Some(waited);
+            turn.cancel_surface("The turn exceeded its output limit.");
+        }
         keep(&turn.before());
-        let _ = waited.answer.send(Reply::Text(told.to_string()));
         self.changed.send_replace(());
     }
 

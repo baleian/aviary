@@ -406,11 +406,11 @@ the turn ends before. Like the context, a new client gets the newest
 `sandbox` event after the first `session` event.
 
 A `resources` event tells how much of the sandbox's CPU and memory is in
-use, as the sandbox reports it every two seconds while a turn runs. `cpu`
-has the CPUs in use, `used`, where `0.5` is half of one, of the `limit`, the
-whole CPUs that the sandbox has. `memory` has both in bytes. Like the
-context, a new client gets the newest `resources` event after the first
-`session` event.
+use. The sandbox reports every two seconds while a turn runs. Reports
+pause while an approval or a surface awaits an answer. `cpu` gives the
+number of CPUs in use (`used`) and the maximum (`limit`). A value of
+`0.5` means half a CPU. `memory` gives both in bytes. A new client gets
+the latest `resources` event after the first `session` event.
 
 To reconnect, send the last event ID in `Last-Event-ID`. The stream
 starts with the current session, then returns later `task`, `context`,

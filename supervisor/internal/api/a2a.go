@@ -155,6 +155,8 @@ func refused(err error) error {
 		return coded(a2a.ErrServerError, "too many tasks are queued; retry later", "queue_full")
 	case errors.Is(err, store.ErrSenderQueueFull):
 		return coded(a2a.ErrServerError, "you have too many tasks queued; retry later", "sender_queue_full")
+	case errors.Is(err, store.ErrDelegation):
+		return coded(a2a.ErrServerError, store.ErrDelegation.Error(), "delegation_limit")
 	case errors.Is(err, store.ErrWorkerLimit):
 		return coded(a2a.ErrServerError, "the calling agent cannot wait for this task within the sender's worker limit", "sender_worker_full")
 	case errors.Is(err, store.ErrFileTaken):

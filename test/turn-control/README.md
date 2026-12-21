@@ -42,6 +42,12 @@ copied control state and keeps the harness. It rejects a different parent
 or a live execution. Repeating the same binding leaves child work intact.
 Never send this command in response to a generic session mismatch.
 
+The Supervisor grants `input.output_limit` in `prepare`. Its `events`
+and `bytes` cover the same prefix as `through` and `generation.bytes`.
+They include request cancellations and a terminal event. A failed turn
+with `reason: output_limit` has a replayable end. The rate observations
+are diagnostic and do not authorize more output.
+
 Retry prepare with the original bytes of the JSON value under `input`.
 The Runner compares SHA-256 fingerprints computed locally over that value,
 including unknown fields, internal whitespace and key order. The surrounding

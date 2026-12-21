@@ -140,7 +140,7 @@ func TestWorkspaceAndForkShareWorkerPlaces(t *testing.T) {
 	if !errors.Is(err, sandbox.ErrNoWorker) {
 		t.Fatalf("fork took the last place: %v", err)
 	}
-	_, release, err := d.usePlace(ctx, who, fork.ID, "")
+	_, release, err := d.usePlace(ctx, who, fork.ID, "", false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -153,6 +153,74 @@ func TestWorkspaceAndForkShareWorkerPlaces(t *testing.T) {
 	}
 }
 
+func (i *installation) sendAs(d *Driver, agent uuid.UUID, sender store.Person) store.Turn {
+	i.t.Helper()
+	turn, err := d.Accept(ctx, store.Submission{AgentID: agent, Message: sent("new"), Sender: sender})
+	if err != nil {
+		i.t.Fatal(err)
+	}
+	return turn
+}
+
+func TestSleepingTurnReclaimsSenderPlace(t *testing.T) {
+	t.Run("same supervisor", func(t *testing.T) { reclaimSenderPlace(t, false) })
+	t.Run("handoff", func(t *testing.T) { reclaimSenderPlace(t, true) })
+}
+
+func reclaimSenderPlace(t *testing.T, handoff bool) {
+	i := install(t, func(c *Config) {
+		c.CancelGrace = time.Second
+		c.Idle = 10 * time.Second
+	})
+	i.service.Room(2)
+	i.service.KeepProcesses()
+	d, stop := i.supervisor()
+	agent := i.session(store.Agent{}).AgentID
+	alice := store.Person{Issuer: "test", Subject: "alice"}
+	first := i.sendAs(d, agent, alice)
+	a := i.service.TurnWith(t, first.ID.String())
+	a.Tell("started", started)
+	a.Tell("approval.requested", asks)
+	a.Tell("approval.requested", map[string]any{"id": "2", "options": asks["options"]})
+	i.eventually("both approvals open", func() bool { return i.turn(first.ID).RecordedSeq == 3 })
+	execution := i.turn(first.ID).ExecutionID
+	second := i.sendAs(d, agent, alice)
+	b := i.service.TurnWith(t, second.ID.String())
+	b.Tell("started", started)
+	b.Tell("approval.requested", asks)
+	i.eventually("second turn waiting", func() bool { return i.turn(second.ID).WaitingSince != nil })
+	idle, err := i.store.ReclaimableSandboxes(ctx, 8, alice)
+	if err != nil || len(idle) != 1 || idle[0].SessionID != second.SessionID || i.service.State(a.Sandbox) != sandbox.Asleep {
+		t.Fatalf("expected only the second sandbox to be reclaimable: %v, %v", idle, err)
+	}
+	if handoff {
+		stop()
+		i.start(New(i.config, i.service, storetest.Open(t, i.database), i.events, metrics.New(nil)))
+	}
+
+	// The second approval keeps MaxTurn paused while the first answer needs confirmation.
+	i.answer(first.ID, "1", nil)
+	i.eventually("first answer delivered", func() bool {
+		if turn := i.turn(first.ID); turn.Quarantined || turn.EndedAt != nil {
+			t.Fatalf("answers %d, quarantined %t, failure %v", a.AnswerCount(), turn.Quarantined, turn.Failure)
+		}
+		return a.AnswerCount() > 0
+	})
+	if id, option := a.Answered(t); id != "1" || option != "once" || i.service.State(b.Sandbox) != sandbox.Asleep {
+		t.Fatalf("answer %s = %s, second sandbox %s", id, option, i.service.State(b.Sandbox))
+	}
+	a.Tell("approval.resolved", map[string]string{"id": "1", "outcome": "selected", "option_id": "once"})
+	i.eventually("answer confirmed", func() bool { return i.turn(first.ID).RecordedSeq == 4 })
+	s, err := storetest.ReadRecord(ctx, i.store, first.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.Turn.ExecutionID != execution || i.service.Activations() != 2 || s.Clock.Deadline != nil ||
+		s.Clock.Waiting == nil || len(s.Requests) != 2 || !s.Requests[0].Resolved || !s.Requests[1].Waiting() {
+		t.Fatalf("lost the execution or its remaining question: %+v", s)
+	}
+}
+
 func TestSleepingTurnReacquiresWorkerOnHandoff(t *testing.T) {
 	i := install(t)
 	i.service.Room(2)
@@ -160,21 +228,13 @@ func TestSleepingTurnReacquiresWorkerOnHandoff(t *testing.T) {
 	d, stop := i.supervisor()
 	agent := i.session(store.Agent{}).AgentID
 	alice := store.Person{Issuer: "test", Subject: "alice"}
-	add := func(who store.Person) store.Turn {
-		t.Helper()
-		z, err := d.Accept(ctx, store.Submission{AgentID: agent, SessionID: uuid.Nil, Message: sent("new"), Sender: who})
-		if err != nil {
-			t.Fatal(err)
-		}
-		return z
-	}
-	first := add(alice)
+	first := i.sendAs(d, agent, alice)
 	g := i.service.TurnWith(t, first.ID.String())
 	g.Tell("started", started)
 	g.Tell("approval.requested", asks)
 	i.eventually("waiting", func() bool { return i.turn(first.ID).WaitingSince != nil })
 	execution := i.turn(first.ID).ExecutionID
-	second := add(alice)
+	second := i.sendAs(d, agent, alice)
 	active := i.service.TurnWith(t, second.ID.String())
 	active.Tell("started", started)
 	if i.sessionOf(first.SessionID).SandboxState != store.SandboxAsleep {
@@ -184,7 +244,7 @@ func TestSleepingTurnReacquiresWorkerOnHandoff(t *testing.T) {
 	d = New(i.config, i.service, storetest.Open(t, i.database), i.events, metrics.New(nil))
 	i.start(d)
 	i.answer(first.ID, "1", nil)
-	probe := add(store.Person{Issuer: "test", Subject: "bob"})
+	probe := i.sendAs(d, agent, store.Person{Issuer: "test", Subject: "bob"})
 	other := i.service.TurnWith(t, probe.ID.String())
 	other.Tell("started", started)
 	if state := i.service.State(g.Sandbox); state != sandbox.Asleep {

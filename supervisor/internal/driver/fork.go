@@ -171,7 +171,7 @@ func forkSnapshot(session store.Session) (string, error) {
 // rest wakes the sandbox and puts it to sleep, durably. Idle sandboxes are put
 // to sleep to make room for it, and rest waits for room as rise does.
 func (d *Driver) rest(ctx context.Context, parent uuid.UUID, fork store.Fork) error {
-	ctx, free, err := d.usePlace(ctx, fork.Owner, fork.ID, "")
+	ctx, free, err := d.usePlace(ctx, fork.Owner, fork.ID, "", false)
 	if err != nil {
 		return err
 	}

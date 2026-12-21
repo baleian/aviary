@@ -169,6 +169,10 @@ where sessions.id = $2 and sandbox_uid = $3::text and sessions.ended_at is null 
                        and failure_reason is null and control_deadline is null and replay_through = 0
                        and not exists (select 1 from turn_requests r where r.turn_id = turns.id
                                        and r.answered_at is not null and r.resolved_seq is null)
+                       -- Lock only the revision whose answers we checked. If an answer
+                       -- is committing or already advanced it, skip this sleep attempt.
+                       and exists (select 1 from turns t where t.id = turns.id and t.record_revision = turns.record_revision
+                                   for no key update skip locked)
                 from turns where session_id = sessions.id and ended_at is null order by seq limit 1), true)
 returning sandbox_sleep_lease_until
 `
@@ -554,11 +558,11 @@ func (q *Queries) ClearSessionMcpServers(ctx context.Context, sessionID uuid.UUI
 
 const completeTurnReplay = `-- name: CompleteTurnReplay :one
 update turns t set replay_through = 0, record_revision = record_revision + 1,
-       control_deadline = case when exists (
+       control_deadline = case when $1::bool or exists (
            select 1 from turn_requests r where r.turn_id = t.id
              and r.answered_at is not null and r.resolved_seq is null
        ) then control_deadline end
-where t.id = $1 and writer_id = $2::uuid and record_revision = $3
+where t.id = $2 and writer_id = $3::uuid and record_revision = $4
   and state = 'running' and failure_reason is null
   and replay_through > 0 and recorded_seq = replay_through
   and (control_deadline is null or control_deadline > clock_timestamp())
@@ -566,9 +570,10 @@ returning record_revision, control_deadline
 `
 
 type CompleteTurnReplayParams struct {
-	ID       uuid.UUID
-	Writer   uuid.UUID
-	Revision int64
+	RunnerStopping bool
+	ID             uuid.UUID
+	Writer         uuid.UUID
+	Revision       int64
 }
 
 type CompleteTurnReplayRow struct {
@@ -576,9 +581,13 @@ type CompleteTurnReplayRow struct {
 	ControlDeadline *time.Time
 }
 
-// An answer that still lacks confirmation shares the original deadline.
 func (q *Queries) CompleteTurnReplay(ctx context.Context, arg CompleteTurnReplayParams) (CompleteTurnReplayRow, error) {
-	row := q.db.QueryRow(ctx, completeTurnReplay, arg.ID, arg.Writer, arg.Revision)
+	row := q.db.QueryRow(ctx, completeTurnReplay,
+		arg.RunnerStopping,
+		arg.ID,
+		arg.Writer,
+		arg.Revision,
+	)
 	var i CompleteTurnReplayRow
 	err := row.Scan(&i.RecordRevision, &i.ControlDeadline)
 	return i, err
@@ -1713,10 +1722,14 @@ func (q *Queries) EndAgentSessions(ctx context.Context, agentID uuid.UUID) ([]Se
 }
 
 const endSandboxSleep = `-- name: EndSandboxSleep :one
-update sessions set sandbox_sleep_lease_until = null
-where sessions.id = $1 and sandbox_uid = $2::text and sandbox_sleep_lease_until = $3::timestamptz
-returning coalesce((select state = 'queued' from turns
-                    where session_id = sessions.id and ended_at is null order by seq limit 1), false)::boolean as queued
+with released as (
+    update sessions set sandbox_sleep_lease_until = null
+    where sessions.id = $1 and sandbox_uid = $2::text and sandbox_sleep_lease_until = $3::timestamptz
+    returning id
+)
+select t.id, t.state
+from released join turns t on t.session_id = released.id
+where t.ended_at is null order by t.seq limit 1
 `
 
 type EndSandboxSleepParams struct {
@@ -1725,13 +1738,18 @@ type EndSandboxSleepParams struct {
 	Until time.Time
 }
 
-// A queued turn behind a user wait cannot run yet. Waking dispatch for
-// it would keep retrying the same busy sandbox to make room.
-func (q *Queries) EndSandboxSleep(ctx context.Context, arg EndSandboxSleepParams) (bool, error) {
+type EndSandboxSleepRow struct {
+	ID    uuid.UUID
+	State string
+}
+
+// An answer can commit after this snapshot and still see the reservation.
+// Let the running turn check its input after release.
+func (q *Queries) EndSandboxSleep(ctx context.Context, arg EndSandboxSleepParams) (EndSandboxSleepRow, error) {
 	row := q.db.QueryRow(ctx, endSandboxSleep, arg.ID, arg.Uid, arg.Until)
-	var queued bool
-	err := row.Scan(&queued)
-	return queued, err
+	var i EndSandboxSleepRow
+	err := row.Scan(&i.ID, &i.State)
+	return i, err
 }
 
 const endSession = `-- name: EndSession :one
@@ -1791,6 +1809,8 @@ with parent as (
     select t.id, $5::bool and t.failure_reason is not null as keep_failure,
            t.control_deadline, (t.stop_control_seq is not null)::boolean as stopping,
            case
+               -- A terminal output_limit event confirms the Runner stopped itself.
+               when $14::text = 'output_limit' and $1::bigint > t.recorded_seq then 'failed'
                when t.cancel_requested_at is not null and $7::text in ('', 'cancelled') then 'cancelled'
                when $7::text <> '' then 'completed'
                else 'failed'
@@ -2825,6 +2845,71 @@ func (q *Queries) GetTurnHarness(ctx context.Context, id uuid.UUID) (string, err
 	var harness string
 	err := row.Scan(&harness)
 	return harness, err
+}
+
+const getTurnInput = `-- name: GetTurnInput :one
+select t.id, t.session_id, t.seq, t.state, t.created_at, t.dispatched_at, t.started_at, t.cancel_requested_at, t.ended_at, t.waiting_since, t.waited, t.stop_reason, t.failure_reason, t.failure_message, t.total_tokens, t.input_tokens, t.output_tokens, t.thought_tokens, t.cached_read_tokens, t.cached_write_tokens, t.sender_issuer, t.sender_subject, t.record_incomplete, t.forgotten_at, t.forgotten_after, t.cancelled_by_issuer, t.cancelled_by_subject, t.failure_data, t.recorded_seq, t.last_output_seq, t.writer_id, t.record_revision, t.execution_id, t.copied_after_grant, t.outcome_unknown, t.control_deadline, t.stop_control_seq, t.record_digest, t.replay_through, t.replay_finished, t.dispatched_awake, t.status_changed_at, t.generated_bytes, t.parent_turn_id, t.root_turn_id, greatest(0, extract(epoch from s.sandbox_sleep_lease_until - now()))::float8 as sleep_remaining
+from turns t join sessions s on s.id = t.session_id
+where t.id = $1
+`
+
+type GetTurnInputRow struct {
+	Turn           Turn
+	SleepRemaining float64
+}
+
+func (q *Queries) GetTurnInput(ctx context.Context, id uuid.UUID) (GetTurnInputRow, error) {
+	row := q.db.QueryRow(ctx, getTurnInput, id)
+	var i GetTurnInputRow
+	err := row.Scan(
+		&i.Turn.ID,
+		&i.Turn.SessionID,
+		&i.Turn.Seq,
+		&i.Turn.State,
+		&i.Turn.CreatedAt,
+		&i.Turn.DispatchedAt,
+		&i.Turn.StartedAt,
+		&i.Turn.CancelRequestedAt,
+		&i.Turn.EndedAt,
+		&i.Turn.WaitingSince,
+		&i.Turn.Waited,
+		&i.Turn.StopReason,
+		&i.Turn.FailureReason,
+		&i.Turn.FailureMessage,
+		&i.Turn.TotalTokens,
+		&i.Turn.InputTokens,
+		&i.Turn.OutputTokens,
+		&i.Turn.ThoughtTokens,
+		&i.Turn.CachedReadTokens,
+		&i.Turn.CachedWriteTokens,
+		&i.Turn.SenderIssuer,
+		&i.Turn.SenderSubject,
+		&i.Turn.RecordIncomplete,
+		&i.Turn.ForgottenAt,
+		&i.Turn.ForgottenAfter,
+		&i.Turn.CancelledByIssuer,
+		&i.Turn.CancelledBySubject,
+		&i.Turn.FailureData,
+		&i.Turn.RecordedSeq,
+		&i.Turn.LastOutputSeq,
+		&i.Turn.WriterID,
+		&i.Turn.RecordRevision,
+		&i.Turn.ExecutionID,
+		&i.Turn.CopiedAfterGrant,
+		&i.Turn.OutcomeUnknown,
+		&i.Turn.ControlDeadline,
+		&i.Turn.StopControlSeq,
+		&i.Turn.RecordDigest,
+		&i.Turn.ReplayThrough,
+		&i.Turn.ReplayFinished,
+		&i.Turn.DispatchedAwake,
+		&i.Turn.StatusChangedAt,
+		&i.Turn.GeneratedBytes,
+		&i.Turn.ParentTurnID,
+		&i.Turn.RootTurnID,
+		&i.SleepRemaining,
+	)
+	return i, err
 }
 
 const getTurnMessage = `-- name: GetTurnMessage :one
@@ -5507,6 +5592,58 @@ func (q *Queries) ReserveCopies(ctx context.Context, arg ReserveCopiesParams) (i
 	return result.RowsAffected(), nil
 }
 
+const reserveDelegation = `-- name: ReserveDelegation :execrows
+with caller as (
+    select id, session_id from turns where id = $8::uuid
+      and coalesce(root_turn_id, id) = $1::uuid
+      and state = 'running' and failure_reason is null and cancel_requested_at is null
+), active as (
+    select t.id from turns t join caller c on t.id = c.id
+    where c.session_id <> $2::uuid and t.state = 'running'
+      and t.failure_reason is null and t.cancel_requested_at is null
+    for share of t
+)
+insert into delegation_budgets as b (root_id)
+select $1::uuid
+where exists (select from active) or exists (select from caller where session_id = $2::uuid)
+on conflict (root_id) do update
+set calls = b.calls + 1, outstanding = b.outstanding + 1
+where b.calls < $3::integer
+  and b.events + (b.outstanding + b.unconfirmed + 1) * $4::bigint <= $5::bigint
+  and b.bytes + (b.outstanding + b.unconfirmed + 1) * $6::bigint <= $7::bigint
+`
+
+type ReserveDelegationParams struct {
+	RootID      uuid.UUID
+	TargetID    uuid.UUID
+	Calls       int32
+	Events      int64
+	TotalEvents int64
+	Bytes       int64
+	TotalBytes  int64
+	ParentID    uuid.UUID
+}
+
+// Serialize with the end of the authenticated parent, not a later turn
+// in its session. For a call back into the same session SetSessionActive
+// already excludes EndTurn, so avoid locking a turn after its status.
+func (q *Queries) ReserveDelegation(ctx context.Context, arg ReserveDelegationParams) (int64, error) {
+	result, err := q.db.Exec(ctx, reserveDelegation,
+		arg.RootID,
+		arg.TargetID,
+		arg.Calls,
+		arg.Events,
+		arg.TotalEvents,
+		arg.Bytes,
+		arg.TotalBytes,
+		arg.ParentID,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const reserveFork = `-- name: ReserveFork :exec
 insert into fork_storage (id, issuer, subject, bytes, expires_at)
 values ($1, $2, $3, $4, clock_timestamp() + make_interval(secs => $5::float8))
@@ -5910,25 +6047,26 @@ with advanced as (
            record_digest = $15::bytea,
            replay_through = case when $12::bigint >= replay_through then 0 else replay_through end,
            control_deadline = case
-               -- A new question can pause MaxTurn before an earlier answer settles.
+               -- A question can pause MaxTurn while the Runner still owes a confirmation.
                when $16::timestamptz is not null and cancel_requested_at is null
-                    and failure_reason is null and (replay_through > $12::bigint or exists (
+                    and failure_reason is null and ($17::bool or replay_through > $12::bigint or exists (
                         select 1 from turn_requests r where r.turn_id = turns.id
                           and r.answered_at is not null and r.resolved_seq is null
                     )) then coalesce(control_deadline, $16::timestamptz)
                -- The request transition follows this update in the same transaction.
-               when (replay_through = $12::bigint or (replay_through = 0 and $17::text <> ''))
+               when not $17::bool
+                    and (replay_through = $12::bigint or (replay_through = 0 and $18::text <> ''))
                     and failure_reason is null and control_deadline > clock_timestamp() and not exists (
                    select 1 from turn_requests r where r.turn_id = turns.id
                      and r.answered_at is not null and r.resolved_seq is null
-                     and r.request_id <> $17::text
+                     and r.request_id <> $18::text
                ) then null
                else control_deadline
            end,
            record_revision = record_revision + 1
-    where id = $18 and state = 'running' and ended_at is null
-      and writer_id = $19::uuid and record_revision = $20
-      and recorded_seq = $21::bigint and recorded_seq < $12::bigint
+    where id = $19 and state = 'running' and ended_at is null
+      and writer_id = $20::uuid and record_revision = $21
+      and recorded_seq = $22::bigint and recorded_seq < $12::bigint
       and (not replay_finished or $12::bigint < replay_through)
       and (replay_through = 0 or (failure_reason is null and
            (control_deadline is null or control_deadline > clock_timestamp())))
@@ -5957,6 +6095,7 @@ type SaveTurnCheckpointParams struct {
 	LastOutput       int64
 	Digest           []byte
 	RecoveryDeadline *time.Time
+	RunnerStopping   bool
 	Resolving        string
 	ID               uuid.UUID
 	Writer           uuid.UUID
@@ -5983,6 +6122,7 @@ func (q *Queries) SaveTurnCheckpoint(ctx context.Context, arg SaveTurnCheckpoint
 		arg.LastOutput,
 		arg.Digest,
 		arg.RecoveryDeadline,
+		arg.RunnerStopping,
 		arg.Resolving,
 		arg.ID,
 		arg.Writer,

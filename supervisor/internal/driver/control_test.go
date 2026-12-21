@@ -38,6 +38,11 @@ func (s delayedRunner) Runner(name string) *sandbox.Runner {
 }
 
 func TestStopDeadlineQuarantinesOnlyOneSession(t *testing.T) {
+	t.Run("cancel", func(t *testing.T) { checkQuarantine(t, false) })
+	t.Run("output limit", func(t *testing.T) { checkQuarantine(t, true) })
+}
+
+func checkQuarantine(t *testing.T, overLimit bool) {
 	i := install(t, func(c *Config) { c.CancelGrace = 400 * time.Millisecond })
 	session := i.idle()
 	name := sandbox.ID("", session.ID)
@@ -85,7 +90,13 @@ func TestStopDeadlineQuarantinesOnlyOneSession(t *testing.T) {
 	given.Tell("started", started)
 	given.Tell("approval.requested", asks)
 	i.eventually("waiting for approval", func() bool { return i.turn(turn.ID).WaitingSince != nil })
-	i.cancel(turn.ID, true)
+	if overLimit {
+		for range store.MaxTurnEvents - 2 {
+			given.Tell("hidden", nil)
+		}
+	} else {
+		i.cancel(turn.ID, true)
+	}
 	i.eventually("stop in flight", func() bool { return stops.Load() == 1 })
 	queued := i.send(first, session, "behind")
 	other := i.send(first, &store.Session{AgentID: session.AgentID}, "independent")
@@ -104,7 +115,8 @@ func TestStopDeadlineQuarantinesOnlyOneSession(t *testing.T) {
 	i.left(first, turn.ID)
 	leave()
 	blocked, err := i.store.FollowTurn(ctx, turn.ID)
-	if err != nil || blocked.Clock.Deadline == nil || blocked.Clock.Deadline.After(blocked.CancelRequestedAt.Add(i.config.CancelGrace)) ||
+	if err != nil || blocked.Clock.Deadline == nil || !overLimit && blocked.Clock.Deadline.After(blocked.CancelRequestedAt.Add(i.config.CancelGrace)) ||
+		overLimit && (blocked.Failure == nil || blocked.Failure.Reason != store.FailureOutputLimit || blocked.RecordedSeq != store.MaxTurnEvents-1) ||
 		blocked.EndedAt != nil || i.turn(queued.ID).State != store.TurnQueued {
 		t.Fatalf("unconfirmed stop: %+v %v", blocked, err)
 	}
@@ -152,7 +164,11 @@ func TestStopDeadlineQuarantinesOnlyOneSession(t *testing.T) {
 	storetest.Exec(t, i.database, "alter table turns drop constraint refuse_end")
 	recovered := makeDriver()
 	recovered.sweep(t.Context())
-	if ended := i.ended(turn.ID); ended.State != store.TurnCancelled || !ended.OutcomeUnknown || stops.Load() != 1 || commands.Load() != before {
+	want := store.TurnCancelled
+	if overLimit {
+		want = store.TurnFailed
+	}
+	if ended := i.ended(turn.ID); ended.State != want || !ended.OutcomeUnknown || stops.Load() != 1 || commands.Load() != before {
 		t.Fatalf("confirmation: %+v, stops %d, commands %d", ended, stops.Load(), commands.Load()-before)
 	}
 	i.left(recovered, turn.ID)

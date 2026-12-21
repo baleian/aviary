@@ -65,9 +65,10 @@ func (s *Store) FirstWaitingRequest(ctx context.Context, id uuid.UUID) (*turnrec
 }
 
 type TurnInput struct {
-	Clock      TurnClock
-	Checkpoint TurnCheckpoint
-	Requests   []turnrecord.Request
+	Clock          TurnClock
+	Checkpoint     TurnCheckpoint
+	Requests       []turnrecord.Request
+	SleepRemaining time.Duration
 }
 
 // ReadTurnInput reads the clock and open requests at one revision, without
@@ -79,7 +80,7 @@ func (s *Store) ReadTurnInput(ctx context.Context, from TurnCheckpoint, executio
 	}
 	defer tx.Rollback(ctx)
 	q := s.queries.WithTx(tx)
-	current, err := q.GetTurn(ctx, from.turnID)
+	current, err := q.GetTurnInput(ctx, from.turnID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return TurnInput{}, ErrChanged
 	}
@@ -104,7 +105,7 @@ func (s *Store) ReadTurnInput(ctx context.Context, from TurnCheckpoint, executio
 		return TurnInput{}, err
 	}
 	requests, err := requestsFrom(rows)
-	return TurnInput{Clock: clockOf(row), Checkpoint: from, Requests: requests}, err
+	return TurnInput{Clock: clockOf(row), Checkpoint: from, Requests: requests, SleepRemaining: seconds(current.SleepRemaining)}, err
 }
 
 // SaveTurnRequest commits a runner request or its resolution at the same

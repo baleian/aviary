@@ -275,7 +275,7 @@ func TestRecordingRejectsUnexplainedRevision(t *testing.T) {
 	c := openRecording(t, d, r, runner, time.Minute)
 	applyPacket(t, c, packet(1, "started", "{}"))
 	applyPacket(t, c, packet(2, "approval.requested", `{"id":"1","options":[{"id":"once"}]}`))
-	applyPacket(t, c, packet(3, "resources.update", "{}"))
+	applyPacket(t, c, packet(3, "context.update", `{"used":30,"size":200}`))
 	until := time.Now().Add(time.Minute)
 	if _, err := i.store.SetRecoveryDeadline(ctx, c.recording.saved, &until); err != nil {
 		t.Fatal(err)

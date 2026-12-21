@@ -12,8 +12,33 @@ import (
 
 	"aviary/supervisor/internal/events"
 	"aviary/supervisor/internal/sandbox"
+	"aviary/supervisor/internal/store"
 	"aviary/supervisor/internal/turnrecord"
 )
+
+func TestReplayByteLimit(t *testing.T) {
+	block := make([]byte, (1<<20)-len("hidden"))
+	for _, name := range []string{"finished", "failed", "hidden"} {
+		for _, extra := range []int{0, 1} {
+			var sent uint64
+			receive := limitedOutput(func(e sandbox.Event) error { sent = e.Seq; return nil })
+			const last = store.MaxTurnBytes >> 20
+			for seq := uint64(1); seq < last; seq++ {
+				if err := receive(sandbox.Event{Seq: seq, Name: "hidden", Data: block}); err != nil {
+					t.Fatal(seq, err)
+				}
+			}
+			err := receive(sandbox.Event{Seq: last, Name: name, Data: make([]byte, (1<<20)-len(name)+extra)})
+			if name == "hidden" || extra != 0 {
+				if !errors.Is(err, errOutputLimit) || sent != last-1 {
+					t.Fatal(name, extra, sent, err)
+				}
+			} else if err != nil || sent != last {
+				t.Fatal(name, sent, err)
+			}
+		}
+	}
+}
 
 // Count both calls into the reader's callback and completed sends. A full
 // stream can hold one more parsed event, but cannot read the following one.

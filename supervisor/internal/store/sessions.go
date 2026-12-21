@@ -804,12 +804,16 @@ func (s *Store) beginSandboxSleep(ctx context.Context, sessionID uuid.UUID, uid 
 	return *until, tx.Commit(ctx)
 }
 
-// EndSandboxSleep releases this reservation and reports whether a queued
-// turn may now be eligible for dispatch.
-func (s *Store) EndSandboxSleep(ctx context.Context, sessionID uuid.UUID, uid string, until time.Time) (bool, error) {
-	queued, err := s.queries.EndSandboxSleep(ctx, db.EndSandboxSleepParams{ID: sessionID, Uid: uid, Until: until})
+type SessionHead struct {
+	ID    uuid.UUID
+	State string
+}
+
+// EndSandboxSleep returns the oldest unfinished turn if it released this reservation.
+func (s *Store) EndSandboxSleep(ctx context.Context, sessionID uuid.UUID, uid string, until time.Time) (SessionHead, error) {
+	row, err := s.queries.EndSandboxSleep(ctx, db.EndSandboxSleepParams{ID: sessionID, Uid: uid, Until: until})
 	if errors.Is(err, pgx.ErrNoRows) {
-		return false, nil
+		return SessionHead{}, nil
 	}
-	return queued, err
+	return SessionHead(row), err
 }

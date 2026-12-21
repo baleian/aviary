@@ -101,7 +101,7 @@ func TestTurnReplayDeadline(t *testing.T) {
 	if _, err := st.SetRecoveryDeadline(ctx, replay, nil); !errors.Is(err, store.ErrChanged) {
 		t.Fatal("cleared during replay", err)
 	}
-	if _, _, err := st.CompleteTurnReplay(ctx, replay); !errors.Is(err, store.ErrChanged) {
+	if _, _, err := st.CompleteTurnReplay(ctx, replay, false); !errors.Is(err, store.ErrChanged) {
 		t.Fatal("skipped a suffix", err)
 	}
 	if _, err := st.BeginTurnReplay(ctx, replay, store.ReplayTarget{Through: 2}, nil); !errors.Is(err, store.ErrChanged) {
@@ -124,7 +124,7 @@ func TestTurnReplayDeadline(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := st.CompleteTurnReplay(ctx, prefix); !errors.Is(err, store.ErrChanged) {
+	if _, _, err := st.CompleteTurnReplay(ctx, prefix, false); !errors.Is(err, store.ErrChanged) {
 		t.Fatal("cleared expired replay", err)
 	}
 	ended, err := st.FinishTurnRecord(ctx, st.writer, prefix, nil, store.Outcome{Failure: store.Failure{Reason: store.FailureRunner, Message: "unverified"}})

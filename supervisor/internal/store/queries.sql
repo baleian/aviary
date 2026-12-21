@@ -711,6 +711,29 @@ with queued as (
 )
 select * from queued;
 
+-- name: ReserveDelegation :execrows
+-- Serialize with the end of the authenticated parent, not a later turn
+-- in its session. For a call back into the same session SetSessionActive
+-- already excludes EndTurn, so avoid locking a turn after its status.
+with caller as (
+    select id, session_id from turns where id = @parent_id::uuid
+      and coalesce(root_turn_id, id) = @root_id::uuid
+      and state = 'running' and failure_reason is null and cancel_requested_at is null
+), active as (
+    select t.id from turns t join caller c on t.id = c.id
+    where c.session_id <> @target_id::uuid and t.state = 'running'
+      and t.failure_reason is null and t.cancel_requested_at is null
+    for share of t
+)
+insert into delegation_budgets as b (root_id)
+select @root_id::uuid
+where exists (select from active) or exists (select from caller where session_id = @target_id::uuid)
+on conflict (root_id) do update
+set calls = b.calls + 1, outstanding = b.outstanding + 1
+where b.calls < @calls::integer
+  and b.events + (b.outstanding + b.unconfirmed + 1) * @events::bigint <= @total_events::bigint
+  and b.bytes + (b.outstanding + b.unconfirmed + 1) * @bytes::bigint <= @total_bytes::bigint;
+
 -- name: RootGeneration :one
 select count(*) as executions,
        coalesce(sum(recorded_seq), 0)::bigint as events,
@@ -801,9 +824,8 @@ where id = @id and writer_id = @writer::uuid and record_revision = @revision
 returning record_revision;
 
 -- name: CompleteTurnReplay :one
--- An answer that still lacks confirmation shares the original deadline.
 update turns t set replay_through = 0, record_revision = record_revision + 1,
-       control_deadline = case when exists (
+       control_deadline = case when @runner_stopping::bool or exists (
            select 1 from turn_requests r where r.turn_id = t.id
              and r.answered_at is not null and r.resolved_seq is null
        ) then control_deadline end
@@ -852,14 +874,15 @@ with advanced as (
            record_digest = sqlc.narg(digest)::bytea,
            replay_through = case when @through::bigint >= replay_through then 0 else replay_through end,
            control_deadline = case
-               -- A new question can pause MaxTurn before an earlier answer settles.
+               -- A question can pause MaxTurn while the Runner still owes a confirmation.
                when sqlc.narg(recovery_deadline)::timestamptz is not null and cancel_requested_at is null
-                    and failure_reason is null and (replay_through > @through::bigint or exists (
+                    and failure_reason is null and (@runner_stopping::bool or replay_through > @through::bigint or exists (
                         select 1 from turn_requests r where r.turn_id = turns.id
                           and r.answered_at is not null and r.resolved_seq is null
                     )) then coalesce(control_deadline, sqlc.narg(recovery_deadline)::timestamptz)
                -- The request transition follows this update in the same transaction.
-               when (replay_through = @through::bigint or (replay_through = 0 and @resolving::text <> ''))
+               when not @runner_stopping::bool
+                    and (replay_through = @through::bigint or (replay_through = 0 and @resolving::text <> ''))
                     and failure_reason is null and control_deadline > clock_timestamp() and not exists (
                    select 1 from turn_requests r where r.turn_id = turns.id
                      and r.answered_at is not null and r.resolved_seq is null
@@ -899,6 +922,11 @@ select r.turn_id, r.request_id from turn_requests r join turns t on t.id = r.tur
 where r.turn_id = any(@ids::uuid[]) and r.resolved_seq is null and r.answered_at is null
   and t.state = 'running' and t.ended_at is null and t.cancel_requested_at is null and t.failure_reason is null
 order by r.turn_id, r.request_seq;
+
+-- name: GetTurnInput :one
+select sqlc.embed(t), greatest(0, extract(epoch from s.sandbox_sleep_lease_until - now()))::float8 as sleep_remaining
+from turns t join sessions s on s.id = t.session_id
+where t.id = @id;
 
 -- name: ListOpenTurnRequests :many
 select r.* from turn_requests r join turns t on t.id = r.turn_id
@@ -1302,16 +1330,24 @@ where sessions.id = @id and sandbox_uid = @uid::text and sessions.ended_at is nu
                        and failure_reason is null and control_deadline is null and replay_through = 0
                        and not exists (select 1 from turn_requests r where r.turn_id = turns.id
                                        and r.answered_at is not null and r.resolved_seq is null)
+                       -- Lock only the revision whose answers we checked. If an answer
+                       -- is committing or already advanced it, skip this sleep attempt.
+                       and exists (select 1 from turns t where t.id = turns.id and t.record_revision = turns.record_revision
+                                   for no key update skip locked)
                 from turns where session_id = sessions.id and ended_at is null order by seq limit 1), true)
 returning sandbox_sleep_lease_until;
 
 -- name: EndSandboxSleep :one
--- A queued turn behind a user wait cannot run yet. Waking dispatch for
--- it would keep retrying the same busy sandbox to make room.
-update sessions set sandbox_sleep_lease_until = null
-where sessions.id = @id and sandbox_uid = @uid::text and sandbox_sleep_lease_until = @until::timestamptz
-returning coalesce((select state = 'queued' from turns
-                    where session_id = sessions.id and ended_at is null order by seq limit 1), false)::boolean as queued;
+-- An answer can commit after this snapshot and still see the reservation.
+-- Let the running turn check its input after release.
+with released as (
+    update sessions set sandbox_sleep_lease_until = null
+    where sessions.id = @id and sandbox_uid = @uid::text and sandbox_sleep_lease_until = @until::timestamptz
+    returning id
+)
+select t.id, t.state
+from released join turns t on t.session_id = released.id
+where t.ended_at is null order by t.seq limit 1;
 
 -- name: DispatchTurn :one
 -- Dispatches the turn if it is still queued: it may have been cancelled since
@@ -1504,6 +1540,8 @@ with parent as (
     select t.id, @unknown::bool and t.failure_reason is not null as keep_failure,
            t.control_deadline, (t.stop_control_seq is not null)::boolean as stopping,
            case
+               -- A terminal output_limit event confirms the Runner stopped itself.
+               when @reason::text = 'output_limit' and @through::bigint > t.recorded_seq then 'failed'
                when t.cancel_requested_at is not null and @stop_reason::text in ('', 'cancelled') then 'cancelled'
                when @stop_reason::text <> '' then 'completed'
                else 'failed'

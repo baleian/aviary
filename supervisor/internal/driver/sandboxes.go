@@ -298,10 +298,14 @@ func (d *Driver) sleepSandbox(ctx context.Context, sessionID uuid.UUID, name, ui
 	defer func() {
 		release, done := context.WithTimeout(context.WithoutCancel(ctx), storeTimeout)
 		defer done()
-		if queued, err := d.store.EndSandboxSleep(release, sessionID, uid, until); err != nil {
+		if next, err := d.store.EndSandboxSleep(release, sessionID, uid, until); err != nil {
 			slog.ErrorContext(ctx, "release sandbox sleep reservation", "sandbox", name, "error", err)
-		} else if queued {
+		} else if next.State == store.TurnQueued {
 			d.Wake()
+		} else if next.State == store.TurnRunning {
+			if err := d.events.AnnounceAnswer(release, next.ID); err != nil {
+				slog.WarnContext(ctx, "check input after sleep", "turn", next.ID, "error", err)
+			}
 		}
 	}()
 	if _, err := d.lookupActor(sleep, name, uid); err != nil {

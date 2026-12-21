@@ -222,6 +222,37 @@ func TestConcurrentQueueAndFork(t *testing.T) {
 	}
 }
 
+func TestDelegationDuringParentEnd(t *testing.T) {
+	t.Parallel()
+	st := open(t)
+	other := st.another()
+	agent := st.agentOf("opencode")
+	parent := st.running(st.sessionOf(agent.ID))
+
+	// The caller was authenticated before the parent began committing.
+	// Its replacement in the same session cannot sponsor the delayed call.
+	tx := st.hold("select session_id from session_status where session_id = $1 for update", parent.SessionID)
+	ending, finished := blockedBy(t, tx, tx.Conn().PgConn().PID(), func() error {
+		_, err := st.FinishTurnRecord(t.Context(), st.writer, parent.Checkpoint, nil, store.Outcome{StopReason: "end_turn"})
+		return err
+	})
+	in := store.Submission{AgentID: agent.ID, Delegation: parent.Delegate()}
+	_, submitted := blockedBy(t, tx, ending, func() error {
+		_, _, _, err := other.Submit(t.Context(), uuid.New(), in, 0)
+		return err
+	})
+	if err := tx.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if end, add := <-finished, <-submitted; end != nil || !errors.Is(add, store.ErrDelegation) {
+		t.Fatalf("finish: %v, submit: %v", end, add)
+	}
+	st.running(parent.SessionID)
+	if _, _, _, err := other.Submit(ctx, uuid.New(), in, 0); !errors.Is(err, store.ErrDelegation) {
+		t.Fatal("delegated on behalf of a later turn", err)
+	}
+}
+
 func TestQueueDuringUsageUpdate(t *testing.T) {
 	t.Parallel()
 	st := open(t)

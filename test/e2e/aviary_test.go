@@ -491,6 +491,22 @@ func agentsCall(t *testing.T) {
 	if said := c.run(tokenless + callee).said(); !strings.Contains(said, "status 401") {
 		t.Errorf("a sandbox's request without the token: said %q, want status 401", said)
 	}
+
+	// Queue calls back into this session. None can release its reservation
+	// before the calling turn ends, whichever Supervisor handles each POST.
+	const delegate = `run node -e "(async () => {for (let id = 1; id <= 8; id++) {` +
+		`const message = {messageId: 'child-' + id, contextId: process.argv[2], role: 'ROLE_USER', parts: [{text: 'say child'}]};` +
+		`const reply = await fetch(process.env.AVIARY_A2A_URL + '/' + process.argv[1], {method: 'POST', ` +
+		`headers: {'content-type': 'application/json', 'a2a-version': '1.0', authorization: 'Bearer ' + process.env.AVIARY_A2A_TOKEN}, ` +
+		`body: JSON.stringify({jsonrpc: '2.0', id, method: 'SendMessage', params: {message, configuration: {returnImmediately: true}}})});` +
+		`const body = await reply.json(); if (body.error) {console.log('refused', id, JSON.stringify(body.error)); break}}})()" `
+	parent := c.run(delegate + caller + " " + c.session)
+	if said := parent.said(); !strings.Contains(said, "refused 8") || !strings.Contains(said, "delegation_limit") {
+		t.Fatalf("unexpected delegation result %q", said)
+	}
+	if next := c.run("say next"); next.Seq != parent.Seq+8 || strings.TrimSpace(next.said()) != "next" {
+		t.Fatalf("unexpected turn after delegated work: %+v", next)
+	}
 }
 
 // A turn that is cancelled stops, and the session takes its next message.

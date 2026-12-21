@@ -42,6 +42,110 @@ func TestCreateTurn(t *testing.T) {
 	}
 }
 
+func TestDelegationBudget(t *testing.T) {
+	t.Parallel()
+	st := open(t)
+	agent := st.agentOf("opencode")
+	root := st.running(st.sessionOf(agent.ID))
+	in := store.Submission{AgentID: agent.ID, Delegation: root.Delegate()}
+	const parallel = 12
+	writers := st.supervisors(parallel)
+	children := make(chan store.Turn, parallel)
+	atOnce(parallel, func(i int) {
+		_, child, _, err := writers[i].Submit(ctx, uuid.New(), in, 0)
+		if err == nil {
+			children <- child
+		} else if !errors.Is(err, store.ErrDelegation) {
+			t.Error(err)
+		}
+	})
+	if len(children) != 7 {
+		t.Fatalf("reserved %d children beside their parent", len(children))
+	}
+	cancel := func(child store.Turn) {
+		t.Helper()
+		if _, changed, err := st.CancelTurn(ctx, child.ID, store.Person{}, ""); err != nil || !changed {
+			t.Fatal(changed, err)
+		}
+	}
+	cancel(<-children)
+	// Return the execution grant, but never the admission itself.
+	for calls := 7; calls < 64; calls++ {
+		_, child, _, err := st.Submit(ctx, uuid.New(), in, 0)
+		if err != nil {
+			t.Fatal(calls, err)
+		}
+		cancel(child)
+	}
+	if _, _, _, err := st.Submit(ctx, uuid.New(), in, 0); !errors.Is(err, store.ErrDelegation) {
+		t.Fatal("unbounded chain", err)
+	}
+	close(children)
+	for child := range children {
+		cancel(child)
+	}
+	st.finishRecord(root.ID, st.writer, store.Outcome{StopReason: "end_turn"})
+	if _, _, _, err := st.Submit(ctx, uuid.New(), in, 0); !errors.Is(err, store.ErrDelegation) {
+		t.Fatal("stale caller", err)
+	}
+	tx := st.hold("select 1")
+	var rows int
+	if err := tx.QueryRow(ctx, "select count(*) from delegation_budgets").Scan(&rows); err != nil || rows != 0 {
+		t.Fatal("budget outlived last turn", rows, err)
+	}
+}
+
+func TestDelegationSettlement(t *testing.T) {
+	t.Parallel()
+	for _, unknown := range []bool{false, true} {
+		st := open(t)
+		agent := st.agentOf("opencode")
+		root := st.running(st.sessionOf(agent.ID))
+		in := store.Submission{AgentID: agent.ID, Delegation: root.Delegate()}
+		_, child, _, err := st.Submit(ctx, uuid.New(), in, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		st.dispatch()
+		st.authorize(child.ID)
+		// A failed end must not return any part of the grant.
+		cp := st.record(root.ID).Checkpoint
+		final := &store.TurnProgress{Through: 1, GeneratedBytes: 100}
+		outcome := store.Outcome{StopReason: "end_turn"}
+		if unknown {
+			final = nil
+			outcome = store.Outcome{Unknown: true, Incomplete: true, Failure: store.Failure{Reason: store.FailureRunner}}
+		}
+		storetest.Exec(t, st.database, "alter table delegation_budgets add constraint reject_return check (outstanding >= 2) not valid")
+		if _, err := st.FinishTurnRecord(ctx, st.writer, cp, final, outcome); err == nil || st.turn(root.ID).EndedAt != nil {
+			t.Fatal("non-atomic return", err)
+		}
+		storetest.Exec(t, st.database, "alter table delegation_budgets drop constraint reject_return")
+		if _, err := st.FinishTurnRecord(ctx, st.writer, cp, final, outcome); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := st.EndSession(ctx, root.SessionID, ""); err != nil {
+			t.Fatal(err)
+		}
+		if err := st.DeleteSession(ctx, root.SessionID); err != nil {
+			t.Fatal(err)
+		}
+		tx := st.hold("select 1")
+		var outstanding, uncertain, events, bytes int
+		err = tx.QueryRow(ctx, "select outstanding,unconfirmed,events,bytes from delegation_budgets where root_id=$1", root.ID).Scan(&outstanding, &uncertain, &events, &bytes)
+		if err != nil || outstanding != 1 || unknown && (uncertain != 1 || events != 0 || bytes != 0) || !unknown && (uncertain != 0 || events != 1 || bytes != 100) {
+			t.Fatal("settlement", unknown, outstanding, uncertain, events, bytes, err)
+		}
+		in.Delegation = child.Delegate()
+		for n := 0; n < 7; n++ {
+			_, _, _, err := st.Submit(ctx, uuid.New(), in, 0)
+			if n < 6 && err != nil || n == 6 && !errors.Is(err, store.ErrDelegation) {
+				t.Fatal("deleted root restored spent budget", unknown, n, err)
+			}
+		}
+	}
+}
+
 func TestDelegatedGeneration(t *testing.T) {
 	t.Parallel()
 	st := open(t)

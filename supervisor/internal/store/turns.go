@@ -54,6 +54,17 @@ type Submission struct {
 	Key                []byte
 }
 
+// Each delegation reserves a full execution until its final checkpoint.
+// A separate call limit also bounds chains of empty or cancelled turns.
+const (
+	MaxTurnEvents  = 32768
+	MaxTurnBytes   = 32 << 20
+	rootGrants     = 8
+	maxDelegations = 64
+)
+
+var ErrDelegation = errors.New("the calling turn has stopped or exhausted its delegation budget")
+
 var ErrSubmitted = errors.New("message ID already submitted")
 
 // Submit commits the message and its key together with any new session,
@@ -149,6 +160,19 @@ func (s *Store) queue(ctx context.Context, queries *db.Queries, id, sessionID uu
 		return Turn{}, 0, ErrSessionEnded
 	case err != nil:
 		return Turn{}, 0, err
+	}
+	if in.Delegation.Parent != uuid.Nil {
+		n, err := queries.ReserveDelegation(ctx, db.ReserveDelegationParams{
+			ParentID: in.Delegation.Parent, RootID: in.Delegation.Root, TargetID: sessionID,
+			Calls: maxDelegations, Events: MaxTurnEvents, Bytes: MaxTurnBytes,
+			TotalEvents: rootGrants * MaxTurnEvents, TotalBytes: rootGrants * MaxTurnBytes,
+		})
+		if err != nil {
+			return Turn{}, 0, err
+		}
+		if n == 0 {
+			return Turn{}, 0, ErrDelegation
+		}
 	}
 	if len(files) > 0 {
 		named, err := queries.NameFiles(ctx, db.NameFilesParams{TurnID: &id, Ids: files})

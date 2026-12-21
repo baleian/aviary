@@ -1,6 +1,7 @@
 package store_test
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -69,6 +70,67 @@ func choice(messageID string) turnrecord.Answer {
 		OptionID: "once",
 		Message:  json.RawMessage(fmt.Sprintf(`{"messageId":%q,"parts":[{"text":"once"}]}`, messageID)),
 		By:       &turnrecord.Person{Issuer: "issuer", Subject: "ada", Name: "Ada"},
+	}
+}
+
+func TestSleepSkipsAnswerInProgress(t *testing.T) {
+	t.Parallel()
+	st := open(t)
+	turn := st.running(st.session())
+	st.request(turn.ID, st.writer, turnrecord.ApprovalRequested, `{"id":"1","options":[{"id":"once"}]}`)
+
+	// Pause acceptance after it has claimed the turn, before the answer is visible.
+	tx := st.hold("select request_id from turn_requests where turn_id = $1 for update", turn.ID)
+	_, accepted := blockedBy(t, tx, tx.Conn().PgConn().PID(), func() error {
+		_, _, err := st.AnswerTurnRequest(t.Context(), turn.ID, "1", choice("answer"))
+		return err
+	})
+	check, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	if until, err := st.BeginReclaim(check, turn.SessionID, turn.SandboxUID, time.Minute); err != nil || !until.IsZero() {
+		t.Fatalf("sleep during acceptance: %v, %v", until, err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-accepted; err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestAnswerDuringSleepRelease(t *testing.T) {
+	t.Parallel()
+	st := open(t)
+	turn := st.running(st.session())
+	saved := st.request(turn.ID, st.writer, turnrecord.ApprovalRequested, `{"id":"1","options":[{"id":"once"}]}`)
+	until, err := st.BeginReclaim(ctx, turn.SessionID, turn.SandboxUID, time.Minute)
+	if err != nil || until.IsZero() {
+		t.Fatal("reserve sleep", err)
+	}
+
+	// The answer commits after release took its snapshot. Its own notice can
+	// arrive while the reservation is still visible.
+	tx := st.hold("select id from sessions where id = $1 for no key update", turn.SessionID)
+	var next store.SessionHead
+	_, released := blockedBy(t, tx, tx.Conn().PgConn().PID(), func() error {
+		var err error
+		next, err = st.EndSandboxSleep(t.Context(), turn.SessionID, turn.SandboxUID, until)
+		return err
+	})
+	check, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	if _, _, err := st.AnswerTurnRequest(check, turn.ID, "1", choice("answer")); err != nil {
+		t.Fatal(err)
+	}
+	input, err := st.ReadTurnInput(check, saved, turn.ExecutionID)
+	if err != nil || input.SleepRemaining <= 0 || len(input.Requests) != 1 || !input.Requests[0].Pending() {
+		t.Fatal("expected a held answer", input, err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-released; err != nil || next.ID != turn.ID || next.State != store.TurnRunning {
+		t.Fatal("missing input check on release", next, err)
 	}
 }
 

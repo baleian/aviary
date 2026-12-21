@@ -115,6 +115,7 @@ type turnRecorder struct {
 	current    assembly
 	prefix     *assembly
 	target     store.ReplayTarget
+	stopping   bool
 	progressAt time.Time
 	interval   time.Duration
 	flushAt    time.Time
@@ -350,7 +351,7 @@ func (r *turnRecorder) commit(ctx context.Context, b boundary) (recordChange, er
 	}
 	p := store.TurnProgress{
 		Through: r.current.through, LastOutput: r.current.output, GeneratedBytes: r.current.generatedBytes,
-		Digest: r.current.digest, Items: changed,
+		Digest: r.current.digest, Items: changed, RunnerStopping: r.stopping,
 	}
 	var next store.TurnCheckpoint
 	var result recordChange

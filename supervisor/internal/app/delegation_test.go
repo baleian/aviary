@@ -80,6 +80,36 @@ func TestDelegationAcrossContexts(t *testing.T) {
 	later.Tell("finished", finished)
 }
 
+func TestDelegationLimitAndRetry(t *testing.T) {
+	t.Parallel()
+	actors := authtest.New(t)
+	i := install(t, func(c *driver.Config) { c.SandboxAPI, c.MaxAgentDepth = sandboxURL, 2 })
+	i.tokens = auth.NewSandboxes(actors.URL, actors.Keys, sandboxURL, actors.Client())
+	s := i.supervisor()
+	a, b := s.agent(), s.agent()
+	first := tell(t, s.remote(a, a2a.TransportProtocolHTTPJSON), saying("", "start"))
+	parent := i.service.TurnWith(t, string(first.ID))
+	parent.Tell("started", started)
+	token := actors.Token(t, "actor/"+atespace+"/"+parent.Sandbox, sandboxURL)
+	client := s.sandboxRemote(b, token)
+	message := saying("", "first")
+	child := tell(t, client, message)
+	for range 6 {
+		tell(t, client, saying(child.ContextID, "more"))
+	}
+	for _, binding := range []a2a.TransportProtocol{a2a.TransportProtocolHTTPJSON, a2a.TransportProtocolJSONRPC} {
+		remote := s.remoteVia(b, binding, fromSandbox{token, httpClient.Transport})
+		if retry := tell(t, remote, message); retry.ID != child.ID {
+			t.Fatal("duplicate", retry.ID)
+		}
+		_, err := remote.SendMessage(t.Context(), &a2a.SendMessageRequest{Message: saying(child.ContextID, "overflow"), Config: &a2a.SendMessageConfig{ReturnImmediately: true}})
+		if !errors.Is(err, a2a.ErrServerError) || codeOf(err) != "delegation_limit" {
+			t.Fatal("expected refusal", err)
+		}
+	}
+	parent.Tell("finished", finished)
+}
+
 func TestDelegationWorkerLimitsAndAttribution(t *testing.T) {
 	i, issuer := signingIn(t)
 	i.service.Room(2)

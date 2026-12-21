@@ -110,31 +110,40 @@ func (d *Driver) actOnInput(ctx context.Context, r *run, c *connection, pending 
 			return d.deliver(cmd, state, c.runner, pending)
 		})
 	}
-	if r.sleepDue(d.config) {
-		if c.recording != nil {
-			if err := c.recording.flush(ctx); err != nil {
-				return err
-			}
-		}
-		err := d.command(ctx, r, func(cmd context.Context, state *run) error {
-			if err := d.canCommand(cmd, state); err != nil {
-				return err
-			}
-			if state.cancelled() {
-				return errInterrupted
-			}
-			return d.suspend(cmd, state.turn.SessionID, state.turn.Sandbox, state.turn.SandboxUID)
-		})
-		if errors.Is(err, errNotIdle) {
-			r.surface = time.Now()
-			return nil
-		}
-		if err != nil {
+	if !r.sleepDue(d.config) {
+		return nil
+	}
+	if c.recording != nil {
+		if err := c.recording.flush(ctx); err != nil {
 			return err
 		}
-		c.disconnect()
-		c.parked = true
-		r.surface = time.Time{}
 	}
+	err := d.command(ctx, r, func(cmd context.Context, state *run) error {
+		if err := d.canCommand(cmd, state); err != nil {
+			return err
+		}
+		if state.cancelled() {
+			return errInterrupted
+		}
+		err := d.suspend(cmd, state.turn.SessionID, state.turn.Sandbox, state.turn.SandboxUID)
+		if errors.Is(err, sandbox.ErrOperating) {
+			// A conflict can also occur after suspension has started.
+			if seen, check := d.actor(cmd, state); check == nil && seen.State == sandbox.Running {
+				return errNotIdle
+			}
+		}
+		return err
+	})
+	if err != nil {
+		// Defer the next sleep attempt across release notices and reconnects.
+		r.surface = time.Now()
+		if errors.Is(err, errNotIdle) {
+			return nil
+		}
+		return err
+	}
+	c.disconnect()
+	c.parked = true
+	r.surface = time.Time{}
 	return nil
 }
