@@ -8,6 +8,7 @@ import { Talk } from "../../../client/talk.ts";
 import { Api, type Excerpt, type Turn } from "../../../client/api.ts";
 import { TurnView } from "./TurnView.tsx";
 import { TurnIndex } from "../TurnIndex.tsx";
+import { Ask } from "./Ask.tsx";
 import { Details } from "./Details.tsx";
 
 const send = vi.fn<typeof fetch>();
@@ -62,7 +63,8 @@ test("continue at the first unread byte when a range splits a character", async 
 test("jump to a waiting item, then open its exact generation before answering", async () => {
   const user = userEvent.setup();
   const show = vi.fn();
-  const text = '{"id":"call","title":"read file"}';
+  const text =
+    '{"id":"call","title":"read file","input":{"target":9007199254740993}}';
   const field = {
     ...ref,
     item: 41,
@@ -106,6 +108,9 @@ test("jump to a waiting item, then open its exact generation before answering", 
   );
   expect(show.mock.calls[1]![0].items[0].tool_call).toEqual(JSON.parse(text));
   expect(show.mock.calls[1]![0].excerpts).toEqual([]);
+  rerender(<Ask request={show.mock.calls[1]![0].items[0]} />);
+  expect(screen.getByText(/9007199254740993/)).toBeTruthy();
+  expect(screen.queryByText(/9007199254740992/)).toBeNull();
 });
 
 test("a short response never enables reuse of an input preview", async () => {
@@ -417,4 +422,47 @@ test("release file card queries after a broken live picture is replaced or remov
   }
   unmount();
   await waitFor(() => expect(files()).toHaveLength(0));
+});
+
+test("a saved snapshot replaces live items while keeping the input and exact approval target", () => {
+  const saved = after(
+    { ...turn, state: "running", items: [{ type: "message", text: "live" }] },
+    {
+      type: "turn.snapshot",
+      data: {
+        id: "t",
+        state: "running",
+        revision: 7,
+        next_item: 2,
+        waiting_item: 2,
+        approvals: [{ id: "a" }],
+        items: [
+          { type: "message", text: "saved" },
+          {
+            type: "approval",
+            id: "a",
+            tool_call: { id: "r", input: { target: "9007199254740993" } },
+          },
+        ],
+        excerpts: [ref],
+      },
+    },
+    "",
+  );
+  expect(saved.message).toBe(turn.message);
+  expect(saved.items).toHaveLength(2);
+  expect(saved).toMatchObject({
+    revision: 7,
+    waiting: true,
+    waiting_item: 2,
+    next_item: 2,
+    excerpts: [ref],
+  });
+  const item = saved.items![1]!;
+  if (item.type !== "approval") throw new Error("missing approval");
+  render(<Ask request={item} />);
+  expect(screen.getByText(/9007199254740993/)).toBeTruthy();
+  expect(
+    after(saved, { type: "turn.snapshot", data: { id: "other" } }, ""),
+  ).toBe(saved);
 });

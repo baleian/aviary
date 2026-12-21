@@ -141,7 +141,10 @@ func pieceOf(id, session, text string, begins bool) *a2a.TaskArtifactUpdateEvent
 	}
 }
 
-// permission is what the agent asks before it removes files.
+func permissionCall() *a2a.Part {
+	return a2a.NewDataPart(map[string]any{"toolCall": map[string]any{"title": "rm -r build", "kind": "execute", "input": map[string]any{"command": "rm -r build"}}})
+}
+
 var permission = &structuredinput.Request{ID: "1", Schema: &jsonschema.Schema{
 	Type: "object", Title: "rm -r build",
 	Properties: map[string]*jsonschema.Schema{"option": {Type: "string", OneOf: []*jsonschema.Schema{
@@ -233,7 +236,7 @@ func TestAnApproval(t *testing.T) {
 	responses := installation()
 	sessions(responses)
 	asks, err := structuredinput.NewRequestEvent(&a2a.Task{ID: "t3", ContextID: "s1"}, permission,
-		a2a.NewTextPart("Permission required: rm -r build."))
+		a2a.NewTextPart("Permission required: rm -r build."), permissionCall())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -278,7 +281,7 @@ func TestARefusedAnswer(t *testing.T) {
 	responses := installation()
 	sessions(responses)
 	task := taskOf("t3", "s1", 3, a2a.TaskStateWorking, "Clean up", "ada")
-	asks, err := structuredinput.NewRequestEvent(task, permission, a2a.NewTextPart("Permission required"))
+	asks, err := structuredinput.NewRequestEvent(task, permission, permissionCall())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -665,7 +668,7 @@ func TestApprovalOutsideHistoryPage(t *testing.T) {
 		{ID: "t1", Seq: 1, State: v1.TurnRunning, Waiting: true},
 	}}
 	task := taskOf("t1", "s1", 1, a2a.TaskStateInputRequired, "Clean up", "ada")
-	ask, err := structuredinput.NewRequestEvent(task, permission, a2a.NewTextPart("Permission required"))
+	ask, err := structuredinput.NewRequestEvent(task, permission, permissionCall())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -720,5 +723,114 @@ func TestTruncatedTaskHistory(t *testing.T) {
 	task.History = []*a2a.Message{answer}
 	if got := blockOfTask(task); got.said != "" {
 		t.Fatal(got.said)
+	}
+}
+
+func TestReplacementSnapshot(t *testing.T) {
+	responses := installation()
+	sessions(responses)
+	replacement := statusOf("t3", "s1", a2a.TaskStateCompleted, "turn.snapshot", map[string]any{
+		"id": "t3", "seq": 3, "session_id": "s1", "state": "completed", "revision": 3,
+		"items":    []any{map[string]any{"type": "message", "text": "Saved prefix"}},
+		"excerpts": []any{map[string]any{"turn_id": "t3", "field": "text", "item": 1, "generation": 1, "end": 9000}},
+	})
+	agent := newFakeAgent(map[string][]a2a.Event{
+		"Send": {taskOf("t3", "s1", 3, a2a.TaskStateWorking, "Send", "ada"), pieceOf("t3", "s1", "Partial", true), replacement},
+	})
+	_, a := atReviewer(t, responses, agent)
+	press(t, a, "enter")
+	typing(t, a, "Send")
+	press(t, a, "enter")
+	shows(t, a, "Saved prefix", "Send")
+	if got := screenOf(a); strings.Contains(got, "Partial") || strings.Count(got, "Saved prefix") != 1 {
+		t.Fatal(got)
+	}
+}
+
+func TestLinkedQuestion(t *testing.T) {
+	task := taskOf("t", "s", 1, a2a.TaskStateInputRequired, "Send", "ada")
+	schema, err := permission.Part()
+	if err != nil {
+		t.Fatal(err)
+	}
+	task.Status.Message = a2a.NewMessageForTask(a2a.MessageRoleAgent, task, schema)
+	b := blockOfTask(task)
+	if questionOf(b, task, task.Status) != nil {
+		t.Fatal("offered approval without a tool call")
+	}
+	task.Status.Message.Parts = append(task.Status.Message.Parts, permissionCall())
+	if questionOf(b, task, task.Status) == nil {
+		t.Fatal("missing options")
+	}
+	task.Status.Message.Parts = append(task.Status.Message.Parts, &a2a.Part{Content: a2a.URL("https://example.com/source")})
+	if questionOf(b, task, task.Status) != nil {
+		t.Fatal("offered approval without arguments")
+	}
+}
+
+func TestApprovalPreviewTarget(t *testing.T) {
+	for _, tc := range []struct {
+		name, target string
+		offPage      bool
+	}{
+		{"two open", "1", false},
+		{"first answered, awaiting confirmation", "2", false},
+		{"outside first page", "2", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			responses := installation()
+			sessions(responses)
+			approval := func(id, path string) map[string]any {
+				return map[string]any{"id": id, "type": "approval", "tool_call": map[string]any{
+					"kind": "edit", "title": "change file", "input": map[string]any{"command": "change " + path},
+					"content": []any{map[string]any{"type": "diff", "path": path, "new_text": "add " + path}},
+				}}
+			}
+			a, b := approval("1", "A.go"), approval("2", "B.go")
+			items := []map[string]any{a, b}
+			target, path, other := a, "A.go", "B.go"
+			if tc.target == "2" {
+				target, path, other = b, "B.go", "A.go"
+				a["answer"] = map[string]any{"messageId": "yes"}
+			}
+			if tc.offPage {
+				items = items[:1]
+				for len(items) < 32 {
+					items = append(items, map[string]any{"type": "thought", "text": "later"})
+				}
+			}
+			task := taskOf("t3", "s1", 3, a2a.TaskStateInputRequired, "Review", "ada", items...)
+			if tc.offPage {
+				task.Metadata[chat.Activity].(map[string]any)["waiting_item"] = 33
+			}
+			req := *permission
+			req.ID = tc.target
+			schema := *req.Schema
+			schema.Title = "change file"
+			req.Schema = &schema
+			status, err := structuredinput.NewRequestEvent(task, &req, a2a.NewDataPart(map[string]any{"toolCall": target["tool_call"]}))
+			if err != nil {
+				t.Fatal(err)
+			}
+			task.Status = status.Status
+			agent := newFakeAgent(map[string][]a2a.Event{
+				"Review":    {task},
+				"answer t3": {taskOf("t3", "s1", 3, a2a.TaskStateCompleted, "Review", "ada")},
+			})
+			_, ui := atReviewer(t, responses, agent)
+			press(t, ui, "enter")
+			typing(t, ui, "Review")
+			press(t, ui, "enter")
+			bottom := ui.top().(*chatScreen).bottom(100)
+			press(t, ui, "1")
+			sent := agent.messages()
+			if len(sent) != 2 {
+				t.Fatalf("sent %d messages", len(sent))
+			}
+			meta, ok := structuredinput.GetPartMetadata(sent[1].Parts[0])
+			if !ok || meta.ID != tc.target || !strings.Contains(bottom, "change "+path) || !strings.Contains(bottom, "add "+path) || strings.Contains(bottom, other) {
+				t.Fatalf("answer ID %q, wanted %q and preview of %s, got %s", meta.ID, tc.target, path, bottom)
+			}
+		})
 	}
 }

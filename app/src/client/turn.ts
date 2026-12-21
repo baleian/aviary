@@ -37,6 +37,23 @@ export function after(
   { type, data, waiting }: TurnEvent,
   at: string,
 ): Turn {
+  if (type === "turn.snapshot") {
+    const { approvals, ...record } = data as unknown as Turn & {
+      approvals?: unknown[];
+    };
+    if (record.id !== turn.id) return turn;
+    const input = turn.excerpts?.find(
+      (ref) => ref.item === 0 && ref.field === "message",
+    );
+    return {
+      ...record,
+      message: turn.message,
+      ...(input && { excerpts: [input, ...(record.excerpts ?? [])] }),
+      waiting:
+        !blocked(record) &&
+        !!(approvals?.length || record.surface_requests?.length),
+    };
+  }
   const items = turn.items ?? [];
   if (
     [

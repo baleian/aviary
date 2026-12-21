@@ -53,6 +53,11 @@ export function Ask({
         {questions[call.kind ?? ""] ?? "Allow this?"}
       </p>
       <pre>{about(call)}</pre>
+      {request.tool_call_json ? (
+        <pre>{request.tool_call_json}</pre>
+      ) : (
+        call.input != null && <pre>{JSON.stringify(call.input, null, 2)}</pre>
+      )}
       {changes.map(({ content, line }, index) => (
         <Diff key={index} parts={changeOf(content, line).parts} />
       ))}

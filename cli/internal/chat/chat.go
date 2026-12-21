@@ -41,7 +41,8 @@ type Remote interface {
 
 // Conversation is a conversation with an agent, in one session.
 type Conversation struct {
-	Remote Remote
+	Records RecordReader
+	Remote  Remote
 	// Session is the session to continue, or empty for a new one. The
 	// conversation sets it when the agent begins a session.
 	Session string
@@ -179,7 +180,7 @@ func (c *Conversation) recall(recalled v1.Turn) {
 		}
 		switch item.Type {
 		case "message":
-			if t.said != "" {
+			if t.written != 0 {
 				item.Text = "\n\n" + item.Text
 			}
 			t.say(item.Text)
@@ -261,8 +262,8 @@ type turn struct {
 	// text is the message that began the turn.
 	text string
 	task *a2a.Task
-	// said is what the agent has said in the turn, as shown.
-	said string
+	// Number of public text bytes already printed, including separators.
+	written int64
 	// thought is what the agent thinks, until it is shown.
 	thought strings.Builder
 	state   a2a.TaskState
@@ -315,13 +316,15 @@ func (t *turn) stream(ctx context.Context, message *a2a.Message) error {
 			t.task = task
 			known <- task.ID
 		}
-		t.tell(ctx, event)
+		if err := t.tell(ctx, event); err != nil {
+			return err
+		}
 	}
 	return nil
 }
 
 // tell shows an event of a turn's stream.
-func (t *turn) tell(ctx context.Context, event a2a.Event) {
+func (t *turn) tell(ctx context.Context, event a2a.Event) error {
 	c := t.conversation
 	switch event := event.(type) {
 	case *a2a.Task:
@@ -330,28 +333,36 @@ func (t *turn) tell(ctx context.Context, event a2a.Event) {
 			c.note("session " + event.ContextID)
 			c.retitle(ctx, t.text)
 		}
-		var said strings.Builder
-		for _, artifact := range event.Artifacts {
-			for _, part := range artifact.Parts {
-				said.WriteString(part.Text())
+		t.status, t.state = event.Status.Message, event.Status.State
+		if record, ok := event.Metadata[Activity]; ok && c.Records != nil {
+			if err := t.snapshot(ctx, record); err != nil {
+				return err
+			}
+		} else {
+			skip := t.written
+			for _, artifact := range event.Artifacts {
+				for _, part := range artifact.Parts {
+					t.suffix(part.Text(), &skip)
+				}
 			}
 		}
-		// A task that is streamed again has what was shown already.
-		if more, ok := strings.CutPrefix(said.String(), t.said); ok {
-			t.say(more)
-		} else {
-			c.note("The saved reply differs from the live output. Saved reply follows.")
-			t.said = ""
-			t.say(said.String())
-		}
-		t.status, t.state = event.Status.Message, event.Status.State
 	case *a2a.TaskArtifactUpdateEvent:
+		// A replacement is followed by its numbered activity snapshot.
+		if !event.Append && event.Metadata == nil && c.Records != nil {
+			break
+		}
 		for _, part := range event.Artifact.Parts {
 			t.say(part.Text())
 		}
 	case *a2a.TaskStatusUpdateEvent:
 		t.status, t.state = event.Status.Message, event.Status.State
-		t.act(ctx, event.Metadata)
+		if activity, _ := event.Metadata[Activity].(map[string]any); activity["type"] == "turn.snapshot" {
+			if err := t.snapshot(ctx, activity["data"]); err != nil {
+				return err
+			}
+		} else {
+			t.act(ctx, event.Metadata)
+		}
 	}
 	if t.state == a2a.TaskStateWorking && t.status != nil && t.status.ID != t.lastNotice {
 		if why := textOf(t.status); why != "" {
@@ -359,6 +370,7 @@ func (t *turn) tell(ctx context.Context, event a2a.Event) {
 			t.lastNotice = t.status.ID
 		}
 	}
+	return nil
 }
 
 // say shows what the agent says.
@@ -367,7 +379,7 @@ func (t *turn) say(text string) {
 		return
 	}
 	t.flushThought()
-	t.said += text
+	t.written += int64(len(text))
 	c := t.conversation
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -486,12 +498,15 @@ func (t *turn) end() error {
 func (c *Conversation) ask(ctx context.Context, t *turn) (*a2a.Message, error) {
 	t.flushThought()
 	c.endLine()
+	if LinkedQuestion(t.status) {
+		return nil, fmt.Errorf("review the full request in session %s before answering in the app", c.Session)
+	}
 	request, err := structuredinput.ParseRequest(t.status)
 	if err != nil {
 		return nil, err
 	}
 	options := optionsOf(request)
-	fmt.Fprintln(c.Notes, firstLine(textOf(t.status)))
+	fmt.Fprintln(c.Notes, textOf(t.status))
 	for i, option := range options {
 		fmt.Fprintf(c.Notes, "  %d) %s\n", i+1, option.name)
 	}

@@ -141,30 +141,37 @@ Its status message explains the block. The
 [activity extension](../extensions/activity/v1.md#the-turn-of-a-task)
 reports the turn's [execution status](./sessions.md#execution).
 
-- **`artifacts`** has the artifact `response` once the agent has said
-  something: what the agent has said so far, with a text part for each of
-  its messages. The parts read as one text: each part after the first
-  begins with a blank line. What the agent says that is not text, such as
-  a picture, is a part of its own: its bytes as `raw`, a link as `url`, and
-  any other ACP content block as `data`. What else the agent did is in the turn's record,
-  which a caller of the [activity extension](../extensions/activity/v1.md)
-  gets with the task.
-- **`history`** has the turn's messages, in order: the message that began
-  it, as its sender sent it; what the agent said, a message for each of its
-  messages, with the parts that are not text together; and for each [approval request](#approvals), the question that
-  the task's status asked and the answer that was taken, as its sender sent
-  it. A request's `historyLength` keeps no more than that many of the
-  latest: `0` keeps none.
+- **`artifacts`** includes the agent's reply in the `response` artifact.
+  Text messages are separated by a blank line. Other parts carry bytes
+  (`raw`), links (`url`) or structured content (`data`). A list of tasks
+  includes artifacts only when requested with `includeArtifacts`.
+- **`history`** includes messages in turn order, including questions and
+  answers. Long turns can omit intermediate history. `historyLength` keeps
+  at most that many of the latest entries and `0` omits them all.
 
-Text parts in the task's history and response can carry
-`metadata.aviarySource`, the [saved text range](./sessions.md#turns).
-The blank line between messages is outside that range.
+### Reading a large reply
+
+An input preview keeps the sender's `messageId`.
+A preview includes a notice and a file part with a `url` and `mediaType`.
+Use the file in place of the preview. When messages between the first
+part of a reply and its last message are omitted, `messages.json` links
+to them in order. Each entry is an array of file parts for one message.
+For mixed media, read the [block descriptions and bytes](./sessions.md#reading-more-of-a-turn)
+together.
+
+Fetch Aviary files with the same credentials as the task. Never forward
+credentials to other origins. The link fixes the version and length at
+the time of the reply. If the version expires, read the task again.
+Text parts can also carry `metadata.aviarySource`, the
+[saved text range](./sessions.md#turns). The blank line between messages
+is outside that range.
 
 ## Streams
 
-The first event is the current task. A `statusUpdate` carries the
-task's status. Append each `artifactUpdate` to the `response` artifact. A blank
-line separates successive messages from the agent.
+The first event is the current task. A `statusUpdate` carries the task's
+status. For each `artifactUpdate`, find the artifact by ID. Append the
+parts only when `append` is true. Otherwise replace the artifact, including
+any earlier preview and file links. `lastChunk` marks a final update.
 
 The stream ends when the turn ends or asks for input. If the stream
 breaks, use `GetTask` to replace the partial result. Subscribe again if
@@ -175,7 +182,7 @@ to recover a stream.**
 ## Approvals
 
 While a turn's harness waits for a person's approval, the turn's task is
-`TASK_STATE_INPUT_REQUIRED`. Its status message asks with three parts:
+`TASK_STATE_INPUT_REQUIRED`. Its status message can include these parts:
 
 - text for people: what the harness is about to do, and the names of the
   options;
@@ -185,6 +192,10 @@ While a turn's harness waits for a person's approval, the turn's task is
   has it, which the agent's card declares: the JSON Schema of an object
   whose `option` is the ID of one of the options. Its ID is the ID of the
   approval request.
+
+Read any linked tool call and options before granting permission.
+Integer identifiers outside JavaScript's safe range appear as decimal
+strings in tool data.
 
 If several requests wait, the task asks for the oldest. A structured input
 answers the request with its ID. Plain text answers the oldest request.
@@ -229,12 +240,21 @@ show surfaces, has the agent answer in text.
 
 **A surface is told in A2UI messages**, as the `data` of a part whose
 `mediaType`, and `metadata.mimeType`, is `application/a2ui+json`: a list of
-A2UI messages. A [stream](#streams) tells each message as the agent draws
-it, in the status message of a `statusUpdate`. A task has, in its
-`history`, a message of the agent for each surface, with all of the
-surface's messages in order. A caller of the
-[activity extension](../extensions/activity/v1.md) also gets them as
-`surface.update` events, and as the `surface` items of the turn's record.
+A2UI messages. A [stream](#streams) can carry these messages in a `statusUpdate`.
+Task history groups them by surface. If the status or history links to
+the messages, read the file before drawing the surface. The
+[activity extension](../extensions/activity/v1.md) provides `surface.update`
+events and the `surface` items of the turn's record.
+
+For results outside the included history, check the `surfaces` artifact.
+When listing tasks, set `includeArtifacts` to `true` to receive it.
+It can carry A2UI parts or a link to `surfaces.json`, a list of file parts
+grouped by surface in creation order. Read the linked messages before
+enabling actions. On `412 changed`, read the task again.
+
+If a result becomes a question, the stream replaces the `surfaces`
+artifact with the remaining results. An empty A2UI list clears the
+last result. Use the status message for the question.
 
 **An agent may wait on a surface** until a person answers there, such as a
 form to fill in or a draft to agree on. The task is then

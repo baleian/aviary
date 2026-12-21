@@ -11,28 +11,22 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	v1 "aviary/api/v1"
-
 	"aviary/supervisor/internal/store/internal/db"
 	"aviary/supervisor/internal/turnrecord"
 )
 
 // A History page and its active turns come from the same database snapshot.
 type History struct {
-	Turns    []Turn
-	Names    map[Person]string
-	Messages map[uuid.UUID]json.RawMessage
-	Items    map[uuid.UUID][]json.RawMessage
-	Sources  map[uuid.UUID][]v1.Source
-	Active   map[uuid.UUID]*ActiveHistory
-	Total    int
-	More     bool
+	Turns  []Turn
+	Cards  map[uuid.UUID]*Card
+	Active map[uuid.UUID]*ActiveHistory
+	Total  int
+	More   bool
 }
 
-// ActiveHistory holds the prefix needed to merge live output. A status-only
-// page needs just the questions that are still waiting for an answer.
+// ActiveHistory holds the requests needed to resume a complete prefix.
 type ActiveHistory struct {
 	Turn     Turn
-	Items    []turnrecord.Item
 	Requests []turnrecord.Request
 }
 
@@ -129,7 +123,7 @@ func (s *Store) history(ctx context.Context, session uuid.UUID, query HistoryQue
 	}
 	window, err := q.HistoryWindow(ctx, db.HistoryWindowParams{
 		SessionID: session, Before: int32(query.Before), Count: int32(query.Limit), Budget: int64(query.Budget),
-		TaskIds: keys, Messages: query.Messages, Items: query.Items, Details: query.Details,
+		CardItems: CardItemLimit, CardBytes: CardBytes, TaskIds: keys, Messages: query.Messages, Items: query.Items, Details: query.Details,
 	})
 	if err != nil {
 		return History{}, err
@@ -150,43 +144,132 @@ func (s *Store) history(ctx context.Context, session uuid.UUID, query HistoryQue
 	if len(ids) == 0 {
 		return page, tx.Commit(ctx)
 	}
-	// Use the same transaction time as TaskWindow even if a stop expires
-	// between selecting a page and reading its bodies.
-	if err := page.readTurns(ctx, q, ids, query, window.ObservedAt); err != nil {
+	rows, err := q.ListTurnCards(ctx, db.ListTurnCardsParams{TaskIds: ids, History: true, OmitInput: !query.Messages, OmitData: !query.Details})
+	if err != nil {
 		return History{}, err
 	}
-	if err := page.readActive(ctx, q, query.Items); err != nil {
-		return History{}, err
-	}
+	cards := cardsFrom(rows)
 	if query.Items {
-		page.Sources = make(map[uuid.UUID][]v1.Source)
-		page.Items, err = itemsOf(ctx, tx, ids, page.Active, page.Sources)
-		if err != nil {
+		if err := readCards(ctx, tx, cards, 0); err != nil {
 			return History{}, err
 		}
 	}
-	return page, tx.Commit(ctx)
-}
-
-func (page *History) readActive(ctx context.Context, q *db.Queries, items bool) error {
-	var active []uuid.UUID
-	for _, turn := range page.Turns {
-		if turn.EndedAt != nil || turn.State == TurnQueued {
+	page.Cards = make(map[uuid.UUID]*Card, len(cards))
+	waiting := make(map[uuid.UUID]*Card)
+	var extra []extraItem
+	for i := range cards {
+		c := &cards[i]
+		page.Cards[c.ID] = c
+		page.Turns = append(page.Turns, c.Turn)
+		if query.Items && c.LastMessageItem > len(c.Items) {
+			extra = append(extra, extraItem{c, c.LastMessageItem})
+		}
+		if query.Items && c.LastSurfaceItem > len(c.Items) && c.previousSurface <= len(c.Items) {
+			extra = append(extra, extraItem{c, c.LastSurfaceItem})
+		}
+		if c.EndedAt != nil || c.State == TurnQueued {
 			continue
 		}
-		if !items && (turn.WaitingSince == nil || turn.CancelRequestedAt != nil || turn.Failure != nil) {
+		// Only a complete prefix can seed a live record. Bound even the
+		// requests that have been answered but not yet confirmed.
+		if !query.Items || c.Partial() || slices.Contains(window.Partial, c.ID) {
+			if c.WaitingSince != nil && c.CancelRequestedAt == nil && c.Failure == nil {
+				waiting[c.ID] = c
+			}
 			continue
 		}
 		if page.Active == nil {
 			page.Active = make(map[uuid.UUID]*ActiveHistory)
 		}
-		page.Active[turn.ID] = &ActiveHistory{Turn: turn}
-		active = append(active, turn.ID)
+		page.Active[c.ID] = &ActiveHistory{Turn: c.Turn}
+	}
+	if err := cardQuestions(ctx, q, 0, waiting); err != nil {
+		return History{}, err
+	}
+	for _, c := range waiting {
+		for i := range c.Waiting {
+			r := &c.Waiting[i]
+			if r.ItemSeq > len(c.Items) {
+				extra = append(extra, extraItem{c, r.ItemSeq})
+			} else if r.Surface == "" {
+				r.Question = c.Items[r.ItemSeq-1].Item
+			}
+		}
+	}
+	if err := readExtra(ctx, tx, extra); err != nil {
+		return History{}, err
+	}
+	if err := page.readActive(ctx, q); err != nil {
+		return History{}, err
+	}
+	return page, tx.Commit(ctx)
+}
+
+type extraItem struct {
+	card *Card
+	seq  int
+}
+
+// Include the final message, result surface and oldest open question even
+// when tools filled the page. Keep them separate from the numbered prefix.
+func readExtra(ctx context.Context, tx pgx.Tx, extra []extraItem) error {
+	if len(extra) == 0 {
+		return nil
+	}
+	ids := make([]uuid.UUID, len(extra))
+	seqs := make([]int32, len(extra))
+	for i, e := range extra {
+		ids[i], seqs[i] = e.card.ID, int32(e.seq)
+	}
+	rows, err := tx.Query(ctx, `select k.n, i.item, i.sources::text,
+		coalesce((select p.seq from turn_items p where p.turn_id=i.turn_id and p.seq<i.seq
+		and p.item::text='{"type":"message"}' order by p.seq desc limit 1),0)
+		from unnest($1::uuid[],$2::int[]) with ordinality k(id,seq,n)
+		join turn_items i on i.turn_id=k.id and i.seq=k.seq`, ids, seqs)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var n, previous int
+		var header, manifest []byte
+		if err := rows.Scan(&n, &header, &manifest, &previous); err != nil {
+			return err
+		}
+		c, seq := extra[n-1].card, extra[n-1].seq
+		if err := c.append(seq, "", header, manifest); err != nil {
+			return err
+		}
+		last := len(c.Items) - 1
+		item := c.Items[last]
+		c.Items = c.Items[:last]
+		if seq == c.LastMessageItem {
+			c.Final = item.Item
+			c.Earlier = previous > len(c.Items)
+		} else if seq == c.LastSurfaceItem {
+			c.SingleSurface = item.Item
+		} else {
+			c.Waiting[0].Question = item.Item
+		}
+	}
+	if rows.Err() != nil {
+		return rows.Err()
+	}
+	if int(rows.CommandTag().RowsAffected()) != len(ids) {
+		return turnrecord.ErrConflict
+	}
+	return nil
+}
+
+func (page *History) readActive(ctx context.Context, q *db.Queries) error {
+	var active []uuid.UUID
+	for id := range page.Active {
+		active = append(active, id)
 	}
 	if len(active) == 0 {
 		return nil
 	}
-	rows, err := q.ListHistoryRequests(ctx, db.ListHistoryRequestsParams{Ids: active, Items: items})
+	rows, err := q.ListHistoryRequests(ctx, active)
 	if err != nil {
 		return err
 	}
@@ -218,53 +301,7 @@ func (s *Store) WaitingRequestIDs(ctx context.Context, ids []uuid.UUID) (map[uui
 	return waiting, nil
 }
 
-func (page *History) readTurns(ctx context.Context, q *db.Queries, ids []uuid.UUID, query HistoryQuery, at time.Time) error {
-	page.Turns = make([]Turn, 0, len(ids))
-	if query.Messages {
-		page.Messages = make(map[uuid.UUID]json.RawMessage, len(ids))
-	}
-	if query.Details {
-		rows, err := q.ListHistoryTurns(ctx, db.ListHistoryTurnsParams{Ids: ids, Messages: query.Messages})
-		if err != nil {
-			return err
-		}
-		page.Names = make(map[Person]string)
-		for _, row := range rows {
-			turn := turnFromAt(row.Turn, at)
-			page.Turns = append(page.Turns, turn)
-			if row.Message != nil {
-				page.Messages[turn.ID] = row.Message
-			}
-			if !turn.Sender.IsZero() {
-				page.Names[turn.Sender] = row.SenderName
-			}
-			if turn.State == TurnCancelled && !turn.CancelledBy.IsZero() {
-				page.Names[turn.CancelledBy] = row.CancellerName
-			}
-		}
-		return nil
-	}
-	rows, err := q.ListTaskStatuses(ctx, db.ListTaskStatusesParams{Ids: ids, Messages: query.Messages})
-	if err != nil {
-		return err
-	}
-	for _, r := range rows {
-		if r.Message != nil {
-			page.Messages[r.ID] = r.Message
-		}
-		page.Turns = append(page.Turns, turnFromAt(db.Turn{
-			ID: r.ID, SessionID: r.SessionID, Seq: r.Seq, State: r.State, CreatedAt: r.CreatedAt,
-			StatusChangedAt: r.StatusChangedAt, DispatchedAt: r.DispatchedAt,
-			StartedAt: r.StartedAt, EndedAt: r.EndedAt, WaitingSince: r.WaitingSince,
-			CancelRequestedAt: r.CancelRequestedAt, FailureReason: r.FailureReason, FailureMessage: r.FailureMessage,
-			ControlDeadline: r.ControlDeadline, ExecutionID: r.ExecutionID, CopiedAfterGrant: r.CopiedAfterGrant,
-			OutcomeUnknown: r.OutcomeUnknown, RecordIncomplete: r.RecordIncomplete, LastOutputSeq: r.LastOutputSeq,
-		}, at))
-	}
-	return nil
-}
-
-func itemsOf(ctx context.Context, conn db.DBTX, ids []uuid.UUID, active map[uuid.UUID]*ActiveHistory, sources map[uuid.UUID][]v1.Source) (map[uuid.UUID][]json.RawMessage, error) {
+func itemsOf(ctx context.Context, conn db.DBTX, ids []uuid.UUID) (map[uuid.UUID][]json.RawMessage, error) {
 	items := make(map[uuid.UUID][]json.RawMessage, len(ids))
 	err := readItems(ctx, conn, ids, 0, func(saved storedItem) error {
 		id := saved.turn
@@ -272,18 +309,76 @@ func itemsOf(ctx context.Context, conn db.DBTX, ids []uuid.UUID, active map[uuid
 		if err != nil {
 			return err
 		}
-		if v := saved.versions["text"]; sources != nil && saved.prefix.kind != "" && v.End > 0 {
-			sources[id] = append(sources[id], v1.Source{TurnID: id.String(), Item: saved.seq, Field: "text", Generation: v.Generation, End: v.End})
-		}
-		if current := active[id]; current != nil {
-			current.Items = append(current.Items, item)
-		} else {
-			items[id] = append(items[id], item.Item)
-		}
+		items[id] = append(items[id], item.Item)
 		return nil
 	})
 	if err != nil {
 		return nil, err
 	}
 	return items, nil
+}
+
+// PublicMessages reads a page of field references, never tool calls,
+// private thoughts or the bytes that the references identify.
+func (s *Store) PublicMessages(ctx context.Context, session, id uuid.UUID, after, before int) ([][]v1.Excerpt, error) {
+	const query = `select i.seq,i.sources::text from turn_items i
+		where i.turn_id=$1 and i.seq>$2 and i.seq<$3 and i.item::text='{"type":"message"}'
+		and exists (select from turns t join turn_items last on last.turn_id=t.id
+			where t.id=$1 and t.session_id=$4 and last.seq=$3 and last.item::text='{"type":"message"}')
+		order by i.seq limit $5`
+	return s.publicFiles(ctx, id, query, []string{"text", "content", "content.data"}, id, after, before, session, CardItemLimit)
+}
+
+// A previously drawn surface can change. Check the revision after each
+// batch, including the last empty one, before publishing its links.
+func (s *Store) PublicSurfaces(ctx context.Context, session, id uuid.UUID, after int, revision int64) ([][]v1.Excerpt, error) {
+	const query = `select i.seq,i.sources::text from turn_items i join turns t on t.id=i.turn_id
+		where i.turn_id=$1 and i.seq>$2 and t.session_id=$3 and i.item::text like '{"id":%,"type":"surface"}'
+		order by i.seq limit $4`
+	page, err := s.publicFiles(ctx, id, query, []string{"messages"}, id, after, session, CardItemLimit)
+	if err != nil {
+		return nil, err
+	}
+	var current int64
+	if err := s.pool.QueryRow(ctx, "select record_revision from turns where id=$1 and session_id=$2", id, session).Scan(&current); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, ErrNotFound
+		}
+		return nil, err
+	}
+	if current != revision {
+		return nil, ErrChanged
+	}
+	return page, nil
+}
+
+func (s *Store) publicFiles(ctx context.Context, id uuid.UUID, query string, fields []string, args ...any) ([][]v1.Excerpt, error) {
+	rows, err := s.pool.Query(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var page [][]v1.Excerpt
+	for rows.Next() {
+		var seq int
+		var data []byte
+		if err := rows.Scan(&seq, &data); err != nil {
+			return nil, err
+		}
+		var versions map[string]fieldVersion
+		if json.Unmarshal(data, &versions) != nil {
+			return nil, turnrecord.ErrConflict
+		}
+		var refs []v1.Excerpt
+		for _, name := range fields {
+			if v, ok := versions[name]; ok && v.End > 0 {
+				refs = append(refs, v1.Excerpt{Source: v1.Source{TurnID: id.String(), Item: seq, Field: name, Generation: v.Generation, End: v.End}, Format: v.Format})
+			}
+		}
+		if len(refs) == 0 {
+			return nil, turnrecord.ErrConflict
+		}
+		page = append(page, refs)
+	}
+	return page, rows.Err()
 }

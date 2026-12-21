@@ -218,7 +218,11 @@ func (s *Store) AgentTurn(ctx context.Context, agent, id uuid.UUID) (Turn, Sessi
 	if err != nil {
 		return Turn{}, Session{}, err
 	}
-	return turnFromAt(row.Turn, row.ObservedAt), sessionFrom(row.Session), nil
+	turn := Turn{ID: row.ID, SessionID: row.SessionID, Seq: int(row.Seq), State: row.State, EndedAt: row.EndedAt, CancelRequestedAt: row.CancelRequestedAt}
+	if row.FailureReason != nil {
+		turn.Failure = &Failure{Reason: *row.FailureReason}
+	}
+	return turn, sessionFrom(row.Session), nil
 }
 
 // Turn publishes a due quarantine before returning the visible status.
@@ -527,7 +531,7 @@ func (s *Store) TurnItems(ctx context.Context, id uuid.UUID) ([]json.RawMessage,
 
 // ItemsOf returns the saved items grouped by turn.
 func (s *Store) ItemsOf(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID][]json.RawMessage, error) {
-	return itemsOf(ctx, s.pool, ids, nil, nil)
+	return itemsOf(ctx, s.pool, ids)
 }
 
 // Remembered is what the harness of a session remembers, as the runner tells

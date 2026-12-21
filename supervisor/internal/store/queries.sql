@@ -720,7 +720,7 @@ select (message::jsonb = @sent::jsonb)::boolean as same from turn_messages where
 select sqlc.embed(t), now()::timestamptz as observed_at from turns t where t.id = @id;
 
 -- name: GetAgentTurn :one
-select sqlc.embed(t), sqlc.embed(s), now()::timestamptz as observed_at
+select t.id, t.session_id, t.seq, t.state, t.ended_at, t.cancel_requested_at, t.failure_reason, sqlc.embed(s)
 from turns t join sessions s on s.id = t.session_id
 where t.id = @id and s.agent_id = @agent_id;
 
@@ -881,7 +881,7 @@ select * from turn_requests where turn_id = @turn_id order by request_seq;
 
 -- name: ListHistoryRequests :many
 select * from turn_requests
-where turn_id = any(@ids::uuid[]) and (@items::boolean or (resolved_seq is null and answered_at is null))
+where turn_id = any(@ids::uuid[])
 order by turn_id, request_seq;
 
 -- name: WaitingRequestIDs :many
@@ -1045,39 +1045,46 @@ select case when @all_contexts::boolean or @includes_completed::boolean then arr
 where @all_contexts::boolean or exists (select 1 from scope);
 
 -- name: HistoryWindow :one
--- Select by session sequence for session history, or use the ordered
--- task keys. Only walk bodies up to the first turn outside the budget.
+-- Charge the fields of the first card and its lookahead. The reader
+-- restores live indexes only for small, complete request histories.
 with recursive selected as (
     select coalesce(sqlc.narg(task_ids)::uuid[], array(
         select t.id from turns t where t.session_id = @session_id and t.seq < @before::integer
         order by t.seq desc limit @count::int
     )) as ids
-), page(id, n, used, due) as (
-    select null::uuid, 0, 0::bigint, false
+), page(id, n, used, due, partial) as (
+    select null::uuid, 0, 0::bigint, false, false
     union all
     select t.id, p.n + 1, p.used + size.bytes,
            t.stop_control_seq is not null and t.control_deadline <= now()
-               and t.status_changed_at < date_trunc('milliseconds', t.control_deadline)
+               and t.status_changed_at < date_trunc('milliseconds', t.control_deadline),
+           size.requests > sqlc.arg(card_bytes)::int or size.questions > sqlc.arg(card_items)::int
     from page p cross join selected s
     join turns t on t.id = s.ids[p.n + 1]
     cross join lateral (
-        select coalesce(sum(octets), 0)::bigint as bytes from (
-            select octet_length(t.failure_message) as octets
-            union all select octet_length(t.failure_data::text) where @details::boolean
-            union all select octet_length(m.message::text) from turn_messages m where m.turn_id = t.id and @messages::boolean
+        select coalesce(sum(octets), 0)::bigint as bytes,
+               coalesce(sum(octets) filter (where question),0) as requests,
+               count(*) filter (where question) as questions from (
+            select octet_length(t.failure_message) as octets, false as question
+            union all select octet_length(t.failure_data::text), false where @details::boolean
+            union all select octet_length(m.message::text), false from turn_messages m where m.turn_id = t.id and @messages::boolean
             union all select octet_length(i.item::text)
-                + coalesce((select sum((f.value->>'size')::bigint) from jsonb_each(i.sources) f), 0)
-                from turn_items i where i.turn_id = t.id and @items::boolean
+                + coalesce((select sum((f.value->>'size')::bigint) from jsonb_each(i.sources) f), 0), false
+                from (select item,sources from turn_items where turn_id = t.id and @items::boolean
+                      order by seq limit (sqlc.arg(card_items)::int + 1)) i
             -- Even a status-only task can carry an approval's full arguments.
             union all select octet_length(r.request_id)::bigint
                 + coalesce(octet_length(r.surface_id), 0) + coalesce(octet_length(r.request::text), 0)
                 + coalesce(octet_length(r.answer_message_id), 0) + coalesce(octet_length(r.option_id), 0)
                 + coalesce(octet_length(r.message::text), 0) + coalesce(octet_length(r.reply::text), 0)
-                + coalesce(octet_length(r.answered_by::text), 0)
-            from turn_requests r
-            where r.turn_id = t.id and t.ended_at is null and t.state <> 'queued'
-              and (@items::boolean or (t.waiting_since is not null and t.cancel_requested_at is null
-                   and t.failure_reason is null and r.resolved_seq is null and r.answered_at is null))
+                + coalesce(octet_length(r.answered_by::text), 0), true
+            from (select r.request_id, r.surface_id, r.request, r.answer_message_id,
+                         r.option_id, r.message, r.reply, r.answered_by
+                  from turn_requests r
+                  where r.turn_id = t.id and t.ended_at is null and t.state <> 'queued'
+                    and (@items::boolean or (t.waiting_since is not null and t.cancel_requested_at is null
+                         and t.failure_reason is null and r.resolved_seq is null and r.answered_at is null))
+                  limit (sqlc.arg(card_items)::int + 1)) r
         ) records
     ) size
     where p.n < @count::int and p.used < @budget::bigint
@@ -1085,25 +1092,8 @@ with recursive selected as (
 )
 select array(select id from page where n > 0 order by n)::uuid[] as ids,
        (select max(used) from page)::bigint as bytes, now()::timestamptz as observed_at,
-       array(select id from page where due)::uuid[] as due;
-
--- name: ListHistoryTurns :many
-select sqlc.embed(t), m.message, coalesce(sender.name, '')::text as sender_name,
-       coalesce(canceller.name, '')::text as canceller_name
-from turns t
-left join turn_messages m on @messages::boolean and m.turn_id = t.id
-left join people sender on sender.issuer = t.sender_issuer and sender.subject = t.sender_subject
-left join people canceller on t.state = 'cancelled'
-    and canceller.issuer = t.cancelled_by_issuer and canceller.subject = t.cancelled_by_subject
-where t.id = any(@ids::uuid[]) order by array_position(@ids::uuid[], t.id);
-
--- name: ListTaskStatuses :many
--- A standard task exposes the failure message, but never the harness data.
-select t.id, t.session_id, t.seq, t.state, t.status_changed_at, t.created_at, t.dispatched_at, t.started_at, t.ended_at, t.waiting_since,
-       t.cancel_requested_at, t.failure_reason, t.failure_message, t.control_deadline,
-       t.execution_id, t.copied_after_grant, t.outcome_unknown, t.record_incomplete, t.last_output_seq, m.message
-from turns t left join turn_messages m on @messages::boolean and m.turn_id = t.id
-where t.id = any(@ids::uuid[]) order by array_position(@ids::uuid[], t.id);
+       array(select id from page where due)::uuid[] as due,
+       array(select id from page where partial)::uuid[] as partial;
 
 -- name: HasUnfinishedTurn :one
 select exists (select 1 from turns where session_id = @session_id and ended_at is null);
@@ -1121,42 +1111,54 @@ select t.id, t.session_id, t.seq, t.state, t.created_at, t.status_changed_at, t.
        coalesce(case when octet_length(t.failure_message) > 4096 then left(t.failure_message, 512)
                      else t.failure_message end, '')::text as failure_message,
        coalesce(octet_length(t.failure_message),0)::int as failure_bytes,
-       case when @history::boolean and octet_length(t.failure_data::text) <= 4096 then t.failure_data end::json as failure_data,
-       coalesce(octet_length(t.failure_data::text),0)::int as data_bytes,
+       case when @history::boolean and not @omit_data::boolean and octet_length(t.failure_data::text) <= 4096 then t.failure_data end::json as failure_data,
+       case when @omit_data then 0 else coalesce(octet_length(t.failure_data::text),0) end::int as data_bytes,
        t.total_tokens, t.input_tokens, t.output_tokens, t.thought_tokens, t.cached_read_tokens, t.cached_write_tokens,
        t.sender_issuer, t.sender_subject, t.cancelled_by_issuer, t.cancelled_by_subject, t.record_incomplete,
        t.forgotten_at, t.forgotten_after, t.control_deadline, t.execution_id, t.copied_after_grant, t.outcome_unknown,
        t.record_revision, t.last_output_seq, waiting.id as waiting_turn_id, now()::timestamptz as observed_at,
-       case when @history and t.ended_at is not null then coalesce((
+       case when @history and (t.ended_at is not null or @task_ids::uuid[] is not null) then coalesce((
            select i.seq from turn_items i where i.turn_id=t.id and i.item::text = '{"type":"message"}'
            order by i.seq desc limit 1
        ), 0) else 0 end::int as last_message_item,
+       -- Distinguish one omitted surface from a collection without a count.
+       array(select i.seq from turn_items i where @task_ids::uuid[] is not null
+             and i.turn_id=t.id and i.item::text like '{"id":%,"type":"surface"}'
+             order by i.seq desc limit 2)::int[] as result_surfaces,
        case when octet_length(m.message::text) <= 8192 then m.message end::json as message,
        coalesce(octet_length(m.message::text),0)::int as message_bytes, coalesce(m.preview,'')::text as preview,
        coalesce(m.surface_task,'')::text as surface_task,
+       -- Only A2A history needs the unabridged sender ID. It can be as
+       -- large as the input and is outside the session page budget.
+       case when @task_ids::uuid[] is not null then coalesce(m.preview_message_id,'') else '' end::text as preview_message_id,
        coalesce(sender.name,'')::text as sender_name, coalesce(canceller.name,'')::text as canceller_name
-from unnest(@session_ids::uuid[]) as listed(session_id)
-cross join lateral (select * from turns where turns.session_id = listed.session_id
-                    and turns.seq < @before::bigint order by turns.seq desc limit @count::int) as t
-left join turns waiting on not @history and waiting.session_id = listed.session_id and waiting.ended_at is null
+from (
+    select page.* from unnest(@session_ids::uuid[]) as listed(session_id)
+    cross join lateral (select * from turns where turns.session_id = listed.session_id
+                        and turns.seq < @before::bigint order by turns.seq desc limit @count::int) as page
+    union all
+    select * from turns where turns.id = any(@task_ids::uuid[])
+) t
+left join turns waiting on not @history and @task_ids::uuid[] is null and waiting.session_id = t.session_id and waiting.ended_at is null
     and waiting.state <> 'queued' and waiting.waiting_since is not null
     and waiting.cancel_requested_at is null and waiting.failure_reason is null
-left join turn_messages m on @history and m.turn_id = t.id
+left join turn_messages m on @history and not @omit_input::boolean and m.turn_id = t.id
 left join people sender on @history and sender.issuer = t.sender_issuer and sender.subject = t.sender_subject
 left join people canceller on @history and t.state = 'cancelled'
     and canceller.issuer = t.cancelled_by_issuer and canceller.subject = t.cancelled_by_subject
-order by t.seq desc;
+order by array_position(@task_ids::uuid[], t.id), t.seq desc;
 
 -- name: CardRequests :many
 -- Return the first pending question even if its item falls outside this page.
-select request_id, surface_id, item_seq
+select turn_id, request_id, surface_id, item_seq
 from (
-    select r.request_id, r.surface_id, r.item_seq, row_number() over (order by r.request_seq) as position
+    select r.turn_id, r.request_id, r.surface_id, r.item_seq,
+           row_number() over (partition by r.turn_id order by r.request_seq) as position
     from turn_requests r
-    where r.turn_id = @turn_id and r.resolved_seq is null and r.answered_at is null
+    where r.turn_id = any(@turn_ids::uuid[]) and r.resolved_seq is null and r.answered_at is null
 ) as open
-where position = 1 or item_seq between @first_item::int and @last_item::int
-order by position;
+where position = 1 or item_seq between @first_item::int and (@last_items::int[])[array_position(@turn_ids::uuid[], turn_id)]
+order by turn_id, position;
 
 -- name: GetTurnHarness :one
 select agents.harness

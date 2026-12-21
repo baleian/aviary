@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"iter"
 	"net/http/httptest"
 	"os"
@@ -369,5 +370,86 @@ func TestRecoverConversation(t *testing.T) {
 	}
 	if remote.sends != 1 || remote.gets != 2 || remote.subscriptions != 1 || out.String() != "Hi there\n" || !strings.Contains(notes.String(), "Outcome unknown") {
 		t.Fatal(remote, out, notes)
+	}
+}
+
+type sourceReader struct {
+	RecordReader
+	body    string
+	offsets []int64
+}
+
+func (r *sourceReader) WriteSource(_ context.Context, session string, ref v1.Excerpt, start, end int64, out io.Writer) error {
+	if session != "s" || ref.TurnID != "t" || ref.Generation != 8 || end > int64(len(r.body)) {
+		return errors.New("unexpected source")
+	}
+	r.offsets = append(r.offsets, start)
+	_, err := io.WriteString(out, r.body[start:end])
+	return err
+}
+
+func TestSnapshotSuffix(t *testing.T) {
+	const prefix = "🐈"
+	body := strings.Repeat(prefix, 4096)
+	reader := &sourceReader{body: body}
+	out := new(bytes.Buffer)
+	c := &Conversation{Records: reader, Out: out, Notes: io.Discard, Session: "s"}
+	turn := turn{conversation: c, task: &a2a.Task{ID: "t"}}
+	turn.say(prefix)
+	for _, end := range []int{8192, 8192, len(body)} {
+		record := map[string]any{"id": "t", "items": []any{map[string]any{"type": "message", "text": prefix}}, "excerpts": []any{map[string]any{"turn_id": "t", "item": 1, "field": "text", "end": end, "generation": 8}}}
+		saved := &a2a.TaskStatusUpdateEvent{Metadata: map[string]any{Activity: map[string]any{"type": "turn.snapshot", "data": record}}}
+		if err := turn.tell(t.Context(), saved); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if out.String() != body || !slices.Equal(reader.offsets, []int64{4, 8192}) {
+		t.Fatal(out.Len(), reader.offsets)
+	}
+	q := a2a.NewMessage(a2a.MessageRoleAgent, &a2a.Part{Content: a2a.URL("https://untrusted.invalid")})
+	turn.status = q
+	if msg, err := c.ask(t.Context(), &turn); err == nil || msg != nil {
+		t.Fatal("approved partial input")
+	}
+}
+
+type pagedReply struct {
+	RecordReader
+	reads []int
+}
+
+func (p *pagedReply) Items(_ context.Context, session, id string, revision int64, after int) (v1.ItemPage, error) {
+	if session != "s" || id != "t" || revision != 4 {
+		return v1.ItemPage{}, errors.New("unexpected page")
+	}
+	p.reads = append(p.reads, after)
+	if after == 32 {
+		return v1.ItemPage{Items: []json.RawMessage{json.RawMessage(`{"type":"message","text":"middle"}`)}, NextItem: 33}, nil
+	}
+	return v1.ItemPage{Items: []json.RawMessage{json.RawMessage(`{"type":"message","text":"last"}`)}}, nil
+}
+
+func TestSnapshotPages(t *testing.T) {
+	for _, tc := range []struct {
+		more  bool
+		last  int
+		reads []int
+		want  string
+	}{
+		{false, 2049, []int{2048}, "first\n\nlast"},
+		{true, 34, []int{32, 33}, "first\n\nmiddle\n\nlast"},
+	} {
+		reader := new(pagedReply)
+		out := new(bytes.Buffer)
+		c := &Conversation{Records: reader, Out: out, Notes: io.Discard, Session: "s"}
+		tr := turn{conversation: c, task: &a2a.Task{ID: "t"}, state: a2a.TaskStateWorking}
+		record := map[string]any{"id": "t", "revision": 4, "items": []any{map[string]string{"type": "message", "text": "first"}}, "next_item": 32, "last_message_item": tc.last, "more_messages": tc.more}
+		if err := tr.snapshot(t.Context(), record); err != nil || len(reader.reads) != 0 || out.String() != "first" {
+			t.Fatal(reader.reads, out, err)
+		}
+		tr.state = a2a.TaskStateCompleted
+		if err := tr.snapshot(t.Context(), record); err != nil || !slices.Equal(reader.reads, tc.reads) || out.String() != tc.want {
+			t.Fatal(reader.reads, out, err)
+		}
 	}
 }

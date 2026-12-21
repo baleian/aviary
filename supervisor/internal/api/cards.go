@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"math"
 	"net/http"
-	"slices"
 	"strconv"
 	"time"
 
@@ -87,7 +86,7 @@ func (a *api) turnPage(w http.ResponseWriter, r *http.Request, session uuid.UUID
 // Merge only a suffix that fits the complete display prefix. An excerpt
 // cannot stand in for the original when applying a delta.
 func (a *api) liveCard(ctx context.Context, c *store.Card) bool {
-	if c.NextItem != 0 || slices.ContainsFunc(c.Excerpts, func(e v1.Excerpt) bool { return e.Item > 0 }) {
+	if c.Partial() {
 		return true
 	}
 	through, err := a.outputBound(ctx, c.ID)
@@ -124,7 +123,7 @@ func (a *api) liveCard(ctx context.Context, c *store.Card) bool {
 func itemPage(c store.Card) v1.ItemPage {
 	page := v1.ItemPage{Items: make([]json.RawMessage, 0, len(c.Items)), Sources: c.Sources, Excerpts: c.Excerpts, NextItem: c.NextItem, Revision: c.Revision}
 	for _, it := range c.Items {
-		page.Items = append(page.Items, it.Item)
+		page.Items = append(page.Items, displayItem(it.Item))
 	}
 	page.Surfaces, page.SurfaceRequests = surfaceWaits(c.Waiting)
 	return page

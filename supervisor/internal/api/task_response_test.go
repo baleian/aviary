@@ -283,7 +283,7 @@ func TestLargeTaskSubscription(t *testing.T) {
 		}()
 		select {
 		case <-w.released:
-			if len(q.active) != 0 || !w.Flushed || !bytes.Contains(w.Body.Bytes(), []byte(prefix)) {
+			if len(q.active) != 0 || !w.Flushed || !bytes.Contains(w.Body.Bytes(), []byte(prefix[:512])) || w.Body.Len() > 8192 || !strings.Contains(w.Body.String(), "end=4194304") {
 				t.Error("slot must cover the snapshot through flush only")
 			}
 		case <-done:
@@ -375,7 +375,7 @@ func TestLargeTaskCancelWhileBusy(t *testing.T) {
 	}}
 	server.ServeHTTP(w, request())
 	var task a2a.Task
-	if err := json.Unmarshal(w.Body.Bytes(), &task); err != nil || task.Status.State != a2a.TaskStateCanceled || len(task.Artifacts[0].Parts[0].Text()) != historyBytes || len(q.active) != 0 {
+	if err := json.Unmarshal(w.Body.Bytes(), &task); err != nil || task.Status.State != a2a.TaskStateCanceled || len(task.Artifacts[0].Parts[0].Text()) != 1024 || !strings.Contains(w.Body.String(), "end=10485760") || len(q.active) != 0 {
 		t.Fatalf("lost cancellation result: %.200s, %v", w.Body.Bytes(), err)
 	}
 }

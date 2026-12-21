@@ -15,6 +15,27 @@ import (
 	"aviary/supervisor/internal/turnrecord"
 )
 
+// A sandbox may lose its delegation between two batches, even if
+// the same session is already running another turn.
+func (a *api) sourceSession(r *http.Request) (store.Session, error) {
+	ctx := r.Context()
+	who := callerOf(ctx)
+	if who.session != nil {
+		t, err := a.store.RunningTurn(ctx, who.session.ID)
+		if errors.Is(err, store.ErrNotFound) || err == nil && t.ID != who.delegatedTurn {
+			return store.Session{}, errNoRunningTurn
+		}
+		if err != nil {
+			return store.Session{}, err
+		}
+	}
+	session, err := a.session(r)
+	if err == nil && r.PathValue("agent") != "" && agentOf(ctx).ID != session.AgentID {
+		return store.Session{}, errNotFound
+	}
+	return session, err
+}
+
 func (a *api) readSource(w http.ResponseWriter, r *http.Request) error {
 	id, err := pathID(r, "turn")
 	if err != nil {
@@ -35,7 +56,7 @@ func (a *api) readSource(w http.ResponseWriter, r *http.Request) error {
 	}
 	ref := v1.Source{TurnID: id.String(), Item: int(item), Field: q.Get("field"), Generation: gen, End: size}
 	ctx := r.Context()
-	session, err := a.session(r)
+	session, err := a.sourceSession(r)
 	if err != nil {
 		return err
 	}
@@ -63,7 +84,7 @@ func (a *api) readSource(w http.ResponseWriter, r *http.Request) error {
 			return store.SourceRange{}, err
 		}
 		defer release()
-		if _, err := a.session(r); err != nil {
+		if _, err := a.sourceSession(r); err != nil {
 			return store.SourceRange{}, err
 		}
 		return a.store.SessionSource(ctx, session.ID, ref, at, until)
@@ -99,8 +120,7 @@ func (a *api) readSource(w http.ResponseWriter, r *http.Request) error {
 			header.Set("Cache-Control", "private, no-store")
 			header.Set("Accept-Ranges", "bytes")
 			header.Set("Content-Length", strconv.FormatInt(end-start, 10))
-			media := map[string]string{turnrecord.UTF8: "text/plain; charset=utf-8", turnrecord.JSON: "application/json", turnrecord.Binary: "application/octet-stream", turnrecord.Blocks: "application/x-ndjson"}
-			asDownload(w, "turn-field", media[part.Format])
+			asDownload(w, "turn-field", sourceMedia(part.Format))
 			if r.Header.Get("Range") != "" {
 				header.Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, end-1, size))
 				w.WriteHeader(http.StatusPartialContent)

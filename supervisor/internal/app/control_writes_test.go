@@ -68,7 +68,7 @@ func checkSlowReplies(t *testing.T, binding a2a.TransportProtocol, operation str
 	token := issuer.TokenWith(t, map[string]any{"sub": "alice", "groups": []string{"aviary-admins"}})
 	transport := bearing{token, httpClient.Transport}
 	remote := s.remoteVia(s.agentAs(token), binding, transport)
-	text := strings.Repeat(writeMarker, 512)
+	text := strings.Repeat(writeMarker, 256)
 	first, _ := s.approval(remote, text)
 	second, _ := s.approval(remote, text)
 	if operation == "cancel" {

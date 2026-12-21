@@ -317,17 +317,17 @@ func TestMessagesAndItemsOfTurns(t *testing.T) {
 	for _, details := range []bool{false, true} {
 		q := store.HistoryQuery{Before: second.Seq + 1, Limit: 2, Budget: 1024, Messages: true, Details: details}
 		page, err := st.History(ctx, session, q)
-		if err != nil || len(page.Turns) != 2 || len(page.Messages) != 1 || !sameJSON(page.Messages[first.ID], said) {
-			t.Errorf("history with details %t = %s, %v, want the first turn's message only", details, page.Messages, err)
+		if err != nil || len(page.Turns) != 2 || page.Cards[second.ID].Message != nil || !sameJSON(page.Cards[first.ID].Message, said) {
+			t.Errorf("history with details %t = %v, %v, want the first turn's message only", details, page.Cards, err)
 		}
 		q.Messages = false
-		if page, err := st.History(ctx, session, q); err != nil || len(page.Turns) != 2 || len(page.Messages) != 0 {
-			t.Errorf("history with details %t = %s, %v, want no messages", details, page.Messages, err)
+		if page, err := st.History(ctx, session, q); err != nil || len(page.Turns) != 2 || page.Cards[first.ID].Message != nil {
+			t.Errorf("history with details %t = %v, %v, want no messages", details, page.Cards, err)
 		}
 	}
 	read, err := st.ItemsOf(ctx, ids)
 	if err != nil || len(read) != 1 || len(read[first.ID]) != 2 || !sameJSON(read[first.ID][0], items[0]) || !sameJSON(read[first.ID][1], items[1]) {
-		t.Errorf("ItemsOf = %s, %v, want the first turn's items in order", read, err)
+		t.Errorf("ItemsOf = %v, %v, want the first turn's items in order", read, err)
 	}
 }
 

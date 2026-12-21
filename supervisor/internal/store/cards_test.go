@@ -46,6 +46,16 @@ func TestCardsWithoutSegments(t *testing.T) {
 	}
 	read, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 	defer cancel()
+	for _, items := range []bool{false, true} {
+		tasks, err := st.History(read, session, store.HistoryQuery{Limit: 1, Before: 100, Items: items, Messages: true, Details: true, Budget: 1 << 20})
+		if err != nil {
+			t.Fatal(err)
+		}
+		card := tasks.Cards[id]
+		if card == nil || len(card.Waiting) != 1 || card.Waiting[0].ItemSeq != 36 || !bytes.Contains(card.Waiting[0].Question, []byte("once")) || len(card.Excerpts) != 1 || card.Excerpts[0].Field != "tool_call" || len(card.Items) > 32 {
+			t.Fatal("off-page approval", card)
+		}
+	}
 	cards, err := st.Cards(read, session, 100, 1)
 	if err != nil || len(cards) != 1 {
 		t.Fatal(err, len(cards))

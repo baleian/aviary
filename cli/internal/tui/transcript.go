@@ -31,13 +31,8 @@ type item struct {
 	OptionID string          `json:"option_id"`
 	// AnsweredBy is who answered an approval, where callers sign in.
 	AnsweredBy *v1.Sender `json:"answered_by"`
-	ToolCall   struct {
-		Title   string          `json:"title"`
-		Kind    string          `json:"kind"`
-		Input   json.RawMessage `json:"input"`
-		Content []content       `json:"content"`
-	} `json:"tool_call"`
-	Options []struct {
+	ToolCall   toolCall   `json:"tool_call"`
+	Options    []struct {
 		ID   string `json:"id"`
 		Name string `json:"name"`
 	} `json:"options"`
@@ -363,6 +358,13 @@ func planMark(status string) string {
 		return warnStyle.Render("◐")
 	}
 	return mutedStyle.Render("○")
+}
+
+type toolCall struct {
+	Title   string          `json:"title"`
+	Kind    string          `json:"kind"`
+	Input   json.RawMessage `json:"input"`
+	Content []content       `json:"content"`
 }
 
 // content is an entry of what a tool call does, as the runner tells it: a

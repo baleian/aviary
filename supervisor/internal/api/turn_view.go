@@ -25,6 +25,7 @@ type turnView struct {
 	waiting []turnrecord.Request
 	output  uint64
 	sources []v1.Source
+	card    *store.Card
 }
 
 func savedView(turn store.Turn, items []turnrecord.Item, requests []turnrecord.Request) (*turnView, error) {
@@ -52,7 +53,12 @@ func (page historyPage) view(turn store.Turn) *turnView {
 	if current := page.active[turn.ID]; current != nil {
 		return current
 	}
-	return &turnView{turn: turn, items: page.Items[turn.ID], sources: page.Sources[turn.ID], output: turn.LastOutputSeq}
+	c := page.Cards[turn.ID]
+	view := &turnView{turn: turn, card: c, sources: c.Sources, waiting: c.Waiting, output: turn.LastOutputSeq}
+	for _, item := range c.Items {
+		view.items = append(view.items, item.Item)
+	}
+	return view
 }
 
 func (a *api) savedPage(ctx context.Context, session uuid.UUID, query store.HistoryQuery) (historyPage, error) {
@@ -67,15 +73,12 @@ func (a *api) savedPage(ctx context.Context, session uuid.UUID, query store.Hist
 	page.Active = nil
 	page.active = make(map[uuid.UUID]*turnView, len(saved.Active))
 	for id, current := range saved.Active {
-		if !query.Items {
-			page.active[id] = &turnView{turn: current.Turn, waiting: current.Requests}
-			continue
-		}
-		view, err := savedView(current.Turn, current.Items, current.Requests)
+		c := saved.Cards[id]
+		view, err := savedView(current.Turn, c.Items, current.Requests)
 		if err != nil {
 			return historyPage{}, err
 		}
-		view.sources = saved.Sources[id]
+		view.sources, view.card = c.Sources, c
 		page.active[id] = view
 	}
 	return page, nil
@@ -160,8 +163,10 @@ func (a *api) merge(ctx context.Context, view *turnView, through uint64) error {
 	if view.output >= through {
 		return nil
 	}
+	left := store.CardBytes
 	if err := a.through(ctx, view.turn.ID, view.output, through, 0, func(event events.Event) error {
-		if committedEvent(event) {
+		left -= len(event.Data)
+		if left < 0 || committedEvent(event) {
 			return events.ErrGap
 		}
 		_, err := view.record.Add(event.Type, event.Data)
@@ -172,6 +177,9 @@ func (a *api) merge(ctx context.Context, view *turnView, through uint64) error {
 	view.output = through
 	var err error
 	view.items, err = view.record.Items()
+	if len(view.items) > store.CardItemLimit {
+		return events.ErrGap
+	}
 	return err
 }
 

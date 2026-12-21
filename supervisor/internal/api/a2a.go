@@ -10,6 +10,7 @@ import (
 	"math"
 	"mime"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/a2aproject/a2a-go/v2/a2a"
@@ -66,6 +67,9 @@ func (a *api) serveAgents(mux *http.ServeMux) {
 	}
 	alive := a2asrv.WithTransportKeepAlive(keepalive)
 	responses := a.responses
+	const fields = "GET /a2a/agents/{agent}/sessions/{session}/turns/{turn}/"
+	mux.Handle(fields+"source", a.forAgent(handler(a.readSource)))
+	mux.Handle(fields+"messages", a.forAgent(handler(a.readMessages)))
 	mux.Handle("GET /a2a/agents/{agent}/.well-known/agent-card.json", a.forAgent(handler(a.agentCard)))
 	mux.Handle("POST /a2a/agents/{agent}", a.forAgent(responses.wrap(a2asrv.NewJSONRPCHandler(served, alive))))
 	mux.Handle("/a2a/agents/{agent}/", a.forAgent(responses.wrap(a2asrv.NewRESTHandler(served, alive))))
@@ -186,6 +190,16 @@ func (h a2aHandler) SendMessage(ctx context.Context, request *a2a.SendMessageReq
 // Another client may have answered or cancelled before the refresh.
 func retryStatus(task *a2a.Task, again *a2a.TaskStatus) {
 	if again != nil && again.Message != nil && task.Status.State == a2a.TaskStateInputRequired && task.Status.Message != nil && task.Status.Message.ID == again.Message.ID {
+		// Keep the snapshot's drawing or file links when adding a diagnostic.
+		for _, part := range task.Status.Message.Parts {
+			if _, linked := part.Content.(a2a.URL); linked || part.MediaType == a2uiType {
+				if len(again.Message.Parts) > 0 {
+					why, _, _ := strings.Cut(again.Message.Parts[0].Text(), ". ")
+					task.Status.Message.Parts = append([]*a2a.Part{a2a.NewTextPart(why + ". ")}, task.Status.Message.Parts...)
+				}
+				return
+			}
+		}
 		task.Status.Message = again.Message
 	}
 }
@@ -627,12 +641,12 @@ func (h a2aHandler) taskHistory(ctx context.Context, session uuid.UUID, query st
 }
 
 func (page historyPage) task(ctx context.Context, view *turnView, artifacts bool, history *int) (*a2a.Task, error) {
-	turn := view.turn
-	message, err := addressedFiles(ctx, page.Messages[turn.ID])
+	card := view.card
+	message, err := addressedFiles(ctx, card.Message)
 	if err != nil {
 		return nil, err
 	}
-	names := named{sender: page.Names[turn.Sender], canceller: page.Names[turn.CancelledBy]}
+	names := named{sender: card.SenderName, canceller: card.CancellerName}
 	return taskOf(ctx, view, names, message, artifacts, history)
 }
 
@@ -646,7 +660,7 @@ func (h a2aHandler) CancelTask(ctx context.Context, request *a2a.CancelTaskReque
 		return nil, err
 	}
 	turn, err := h.turnToAct(ctx, request.ID)
-	if err == nil {
+	if err == nil && turn.EndedAt == nil {
 		turn, err = h.driver.Cancel(ctx, turn.ID, personOf(ctx), h.nameOf(ctx))
 	}
 	release()

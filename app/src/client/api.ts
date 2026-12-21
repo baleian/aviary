@@ -477,6 +477,7 @@ export interface Approval {
   type: "approval";
   id: string;
   tool_call?: Omit<ToolCall, "type">;
+  tool_call_json?: string;
   options?: ApprovalOption[];
   waiting?: boolean;
   answer?: Message;

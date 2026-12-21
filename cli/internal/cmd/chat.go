@@ -48,7 +48,7 @@ to the standard output.`,
 				signal.Notify(interrupts, os.Interrupt)
 				defer signal.Stop(interrupts)
 				conversation := &chat.Conversation{
-					Remote: remote, Session: session, Out: command.OutOrStdout(), Notes: command.ErrOrStderr(),
+					Records: api, Remote: remote, Session: session, Out: command.OutOrStdout(), Notes: command.ErrOrStderr(),
 					Prompt: term.IsTerminal(int(os.Stdin.Fd())), Interrupts: interrupts,
 					Retitle: func(ctx context.Context, session, title string) error {
 						_, err := api.TitleSession(ctx, session, title)

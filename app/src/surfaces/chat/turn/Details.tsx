@@ -85,6 +85,7 @@ export function Details({
         const item = turn.items![at];
         next.items = turn.items!.with(at, {
           ...item,
+          ...(ref.field === "tool_call" && { tool_call_json: text }),
           [ref.field]: ref.format === "json" ? JSON.parse(text) : text,
         } as Item);
       }

@@ -43,6 +43,9 @@ func (a *api) agentCard(w http.ResponseWriter, r *http.Request) error {
 // addressFor returns the address of the API: the one that the installation
 // names, or else the one at which the request reached it.
 func (a *api) addressFor(r *http.Request) string {
+	if _, fromSandbox := callingSession(r.Context()); fromSandbox {
+		return a.driver.SandboxAPI()
+	}
 	if a.address != "" {
 		return a.address
 	}

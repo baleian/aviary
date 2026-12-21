@@ -22,15 +22,20 @@ import (
 
 // A card contains display values only. Never resume a writer from this view.
 type Card struct {
+	Media map[int]string
 	Turn
-	Revision                  int64
-	SenderName, CancellerName string
-	Message                   json.RawMessage
-	Items                     []turnrecord.Item
-	Sources                   []v1.Source
-	Excerpts                  []v1.Excerpt
-	NextItem, LastMessageItem int
-	Waiting                   []turnrecord.Request
+	Revision                         int64
+	SenderName, CancellerName        string
+	Message                          json.RawMessage
+	Items                            []turnrecord.Item
+	Sources                          []v1.Source
+	Excerpts                         []v1.Excerpt
+	NextItem, LastMessageItem        int
+	Waiting                          []turnrecord.Request
+	Final                            json.RawMessage
+	Earlier                          bool
+	LastSurfaceItem, previousSurface int
+	SingleSurface                    json.RawMessage
 }
 
 func cardTurn(r db.ListTurnCardsRow) db.Turn {
@@ -80,36 +85,14 @@ func (s *Store) Cards(ctx context.Context, session uuid.UUID, before, limit int)
 			}
 			continue
 		}
-		cards := make([]Card, len(rows))
-		for i, row := range rows {
-			c := &cards[i]
-			c.Turn = turnFromAt(cardTurn(row), row.ObservedAt)
-			c.SenderName, c.CancellerName = row.SenderName, row.CancellerName
-			c.Revision = row.RecordRevision
-			c.LastMessageItem = int(row.LastMessageItem)
-			c.Message = row.Message
-			if row.MessageBytes > 0 && row.Message == nil {
-				preview := map[string]any{"role": "ROLE_USER", "parts": []map[string]string{{"text": row.Preview}}}
-				if row.SurfaceTask != "" {
-					preview["referenceTaskIds"] = []string{row.SurfaceTask}
-				}
-				c.Message, _ = json.Marshal(preview)
-				c.detail("message", turnrecord.JSON, row.MessageBytes, 1)
-			}
-			if row.FailureBytes > int32(len(row.FailureMessage)) {
-				c.detail("failure.message", turnrecord.UTF8, row.FailureBytes, failureGeneration(c.EndedAt != nil))
-			}
-			if row.DataBytes > 0 && row.FailureData == nil {
-				c.detail("failure.data", turnrecord.JSON, row.DataBytes, failureGeneration(c.EndedAt != nil))
-			}
-		}
+		cards := cardsFrom(rows)
 		if err := readCards(ctx, tx, cards, 0); err != nil {
 			return nil, err
 		}
 		for i := range cards {
 			c := &cards[i]
 			if c.WaitingSince != nil && c.CancelRequestedAt == nil && c.Failure == nil {
-				if err := c.questions(ctx, q, 0); err != nil {
+				if err := cardQuestions(ctx, q, 0, map[uuid.UUID]*Card{c.ID: c}); err != nil {
 					return nil, err
 				}
 			}
@@ -118,12 +101,57 @@ func (s *Store) Cards(ctx context.Context, session uuid.UUID, before, limit int)
 	}
 }
 
-func (c *Card) questions(ctx context.Context, q *db.Queries, after int) error {
-	rows, err := q.CardRequests(ctx, db.CardRequestsParams{TurnID: c.ID, FirstItem: int32(after + 1), LastItem: int32(after + len(c.Items))})
+func cardsFrom(rows []db.ListTurnCardsRow) []Card {
+	cards := make([]Card, len(rows))
+	for i, row := range rows {
+		c := &cards[i]
+		c.Turn = turnFromAt(cardTurn(row), row.ObservedAt)
+		c.SenderName, c.CancellerName = row.SenderName, row.CancellerName
+		c.Revision = row.RecordRevision
+		c.LastMessageItem = int(row.LastMessageItem)
+		if len(row.ResultSurfaces) > 0 {
+			c.LastSurfaceItem = int(row.ResultSurfaces[0])
+			if len(row.ResultSurfaces) > 1 {
+				c.previousSurface = int(row.ResultSurfaces[1])
+			}
+		}
+		c.Message = row.Message
+		if row.MessageBytes > 0 && row.Message == nil {
+			preview := map[string]any{"role": "ROLE_USER", "parts": []map[string]string{{"text": row.Preview}}}
+			if row.PreviewMessageID != "" {
+				preview["messageId"] = row.PreviewMessageID
+			}
+			if row.SurfaceTask != "" {
+				preview["referenceTaskIds"] = []string{row.SurfaceTask}
+			}
+			c.Message, _ = json.Marshal(preview)
+			c.detail("message", turnrecord.JSON, row.MessageBytes, 1)
+		}
+		if row.FailureBytes > int32(len(row.FailureMessage)) {
+			c.detail("failure.message", turnrecord.UTF8, row.FailureBytes, failureGeneration(c.EndedAt != nil))
+		}
+		if row.DataBytes > 0 && row.FailureData == nil {
+			c.detail("failure.data", turnrecord.JSON, row.DataBytes, failureGeneration(c.EndedAt != nil))
+		}
+	}
+	return cards
+}
+
+func cardQuestions(ctx context.Context, q *db.Queries, after int, cards map[uuid.UUID]*Card) error {
+	if len(cards) == 0 {
+		return nil
+	}
+	params := db.CardRequestsParams{FirstItem: int32(after + 1)}
+	for id, c := range cards {
+		params.TurnIds = append(params.TurnIds, id)
+		params.LastItems = append(params.LastItems, int32(after+len(c.Items)))
+	}
+	rows, err := q.CardRequests(ctx, params)
 	if err != nil {
 		return err
 	}
 	for _, r := range rows {
+		c := cards[r.TurnID]
 		waiting := turnrecord.Request{ID: r.RequestID, ItemSeq: int(r.ItemSeq)}
 		if r.SurfaceID != nil {
 			waiting.Surface = *r.SurfaceID
@@ -175,7 +203,7 @@ func (s *Store) CardItems(ctx context.Context, session, id uuid.UUID, revision i
 		return Card{}, err
 	}
 	if waiting && len(cards[0].Items) > 0 {
-		if err := cards[0].questions(ctx, s.queries.WithTx(tx), after); err != nil {
+		if err := cardQuestions(ctx, s.queries.WithTx(tx), after, map[uuid.UUID]*Card{id: &cards[0]}); err != nil {
 			return Card{}, err
 		}
 	}
@@ -233,6 +261,10 @@ func readCards(ctx context.Context, tx pgx.Tx, cards []Card, after int) error {
 	return rows.Err()
 }
 
+func (c *Card) Partial() bool {
+	return c.NextItem != 0 || slices.ContainsFunc(c.Excerpts, func(e v1.Excerpt) bool { return e.Item > 0 })
+}
+
 func (c *Card) append(seq int, message string, header, manifest []byte) error {
 	var versions map[string]fieldVersion
 	var meta struct{ Type string }
@@ -240,7 +272,21 @@ func (c *Card) append(seq int, message string, header, manifest []byte) error {
 		return turnrecord.ErrConflict
 	}
 	fields := make(map[string]turnrecord.Field, len(versions))
-	blocks := versions["content"].Format == turnrecord.Blocks && (versions["content"].End > previewBytes || versions["content.data"].End > previewBytes)
+	blocks := versions["content"].Format == turnrecord.Blocks && (versions["content"].End > InlineBytes || versions["content.data"].End > InlineBytes)
+	// A single image or audio block occupies the whole binary field.
+	// Mixed blocks keep their ordered descriptors and byte stream.
+	if blocks && meta.Type == "message" && versions["content.data"].End > 0 {
+		var b struct {
+			Type, MimeType string
+			Data           int64
+		}
+		if json.Unmarshal(versions["content"].Head, &b) == nil && (b.Type == "image" || b.Type == "audio") && b.Data == versions["content.data"].End && b.MimeType != "" {
+			if c.Media == nil {
+				c.Media = make(map[int]string)
+			}
+			c.Media[seq] = b.MimeType
+		}
+	}
 	for _, name := range slices.Sorted(maps.Keys(versions)) {
 		v := versions[name]
 		if v.Generation <= 0 || v.End < 0 || int64(len(v.Head)) != previewLength(v.Format, v.End) || len(v.Digest) != sha256.Size {
@@ -250,7 +296,7 @@ func (c *Card) append(seq int, message string, header, manifest []byte) error {
 		if name == "text" && (meta.Type == "message" || meta.Type == "thought") {
 			c.Sources = append(c.Sources, ref)
 		}
-		if v.End > previewBytes || blocks && (name == "content" || name == "content.data") {
+		if v.End > InlineBytes || blocks && (name == "content" || name == "content.data") {
 			c.Excerpts = append(c.Excerpts, v1.Excerpt{Source: ref, Format: v.Format, SHA256: hex.EncodeToString(v.Digest)})
 			if v.Format == turnrecord.UTF8 {
 				head := v.Head
@@ -280,4 +326,51 @@ func (c *Card) append(seq int, message string, header, manifest []byte) error {
 	}
 	c.Items = append(c.Items, item)
 	return nil
+}
+
+// SurfaceAsked checks a follow-up action without loading any bodies.
+func (s *Store) SurfaceAsked(ctx context.Context, id uuid.UUID, surface string) (bool, error) {
+	// A tool ID elsewhere in the turn can contain an escaped NUL.
+	// Decode only surface headers, in Go, as in a history read.
+	rows, err := s.pool.Query(ctx, `select item from turn_items where turn_id=$1 and item::text like '%"type":"surface"}'`, id)
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var header struct {
+			ID    string
+			Asked bool
+		}
+		if err := rows.Scan(&header); err != nil {
+			return false, err
+		}
+		if header.ID == surface {
+			return header.Asked, nil
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return false, err
+	}
+	return false, ErrNotFound
+}
+
+// TaskStatus polls the same bounded failure fields as a task read.
+func (s *Store) TaskStatus(ctx context.Context, id uuid.UUID) (Card, error) {
+	for publish := true; ; publish = false {
+		rows, err := s.queries.ListTurnCards(ctx, db.ListTurnCardsParams{TaskIds: []uuid.UUID{id}, History: true, OmitInput: true})
+		if err != nil {
+			return Card{}, err
+		}
+		if len(rows) == 0 {
+			return Card{}, ErrNotFound
+		}
+		if due := dueCards(rows); publish && len(due) > 0 {
+			if err := s.queries.PublishQuarantines(ctx, due); err != nil {
+				return Card{}, err
+			}
+			continue
+		}
+		return cardsFrom(rows)[0], nil
+	}
 }

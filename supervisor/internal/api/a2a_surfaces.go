@@ -126,7 +126,14 @@ func (a *asked) heard(task *a2a.Task, message *a2a.Message) (json.RawMessage, *a
 // its turn, so that the same message has the same ID however often it is
 // read.
 func drawn(turn store.Turn, task *a2a.Task, key string, messages []json.RawMessage) *a2a.Message {
-	var data []any
+	said := a2a.NewMessageForTask(a2a.MessageRoleAgent, task, drawing(messages))
+	said.Extensions = []string{a2uiExtension}
+	said.ID = uuid.NewSHA1(turn.ID, []byte(key)).String()
+	return said
+}
+
+func drawing(messages []json.RawMessage) *a2a.Part {
+	data := make([]any, 0, len(messages))
 	for _, message := range messages {
 		var value any
 		// The messages are the Supervisor's own records.
@@ -136,10 +143,46 @@ func drawn(turn store.Turn, task *a2a.Task, key string, messages []json.RawMessa
 	part := a2a.NewDataPart(data)
 	part.MediaType = a2uiType
 	part.SetMeta("mimeType", a2uiType)
-	said := a2a.NewMessageForTask(a2a.MessageRoleAgent, task, part)
-	said.Extensions = []string{a2uiExtension}
-	said.ID = uuid.NewSHA1(turn.ID, []byte(key)).String()
-	return said
+	return part
+}
+
+func hasDrawing(task *a2a.Task, turn store.Turn, id string) bool {
+	messageID := uuid.NewSHA1(turn.ID, []byte("surface "+id)).String()
+	for _, m := range task.History {
+		if m.Role == a2a.MessageRoleAgent && m.ID == messageID {
+			return true
+		}
+	}
+	return false
+}
+
+func (v *turnView) surfaceMessage(task *a2a.Task, base string, seq int, id string, messages []json.RawMessage) *a2a.Message {
+	m := drawn(v.turn, task, "surface "+id, messages)
+	if len(messages) == 0 {
+		m.Parts = nil
+		m.Extensions = nil
+		v.addLinks(m, base, seq, "messages")
+	}
+	return m
+}
+
+// Keep one off-page result directly usable by an A2UI renderer.
+// For several, return a versioned list of files in creation order.
+func (v *turnView) resultSurfaces(task *a2a.Task, base string) *a2a.Message {
+	c := v.card
+	if c.SingleSurface != nil {
+		var item struct {
+			ID       string
+			Messages []json.RawMessage
+		}
+		_ = json.Unmarshal(c.SingleSurface, &item)
+		return v.surfaceMessage(task, base, c.LastSurfaceItem, item.ID, item.Messages)
+	}
+	link := base + "/messages?after=" + strconv.Itoa(c.NextItem) + "&revision=" + strconv.FormatInt(c.Revision, 10)
+	index := &a2a.Part{Content: a2a.URL(link), MediaType: "application/json", Filename: "surfaces.json"}
+	m := a2a.NewMessageForTask(a2a.MessageRoleAgent, task, index)
+	m.ID = uuid.NewSHA1(v.turn.ID, []byte(surfaceArtifact)).String()
+	return m
 }
 
 // acted checks the action that the message reports on a surface of an
@@ -172,24 +215,15 @@ func (h a2aHandler) acted(ctx context.Context, message *a2a.Message, session uui
 	case turn.SessionID != session || turn.EndedAt == nil:
 		return invalid("referenceTaskIds names an ended task of the message's context")
 	}
-	items, err := h.store.TurnItems(ctx, turn.ID)
+	asked, err := h.store.SurfaceAsked(ctx, turn.ID, surface)
+	if errors.Is(err, store.ErrNotFound) {
+		return invalid("the task drew no surface " + strconv.Quote(surface))
+	}
 	if err != nil {
 		return err
 	}
-	for _, encoded := range items {
-		var item struct {
-			Type, ID string
-			Asked    bool
-		}
-		// The items are the Supervisor's own records.
-		_ = json.Unmarshal(encoded, &item)
-		if item.Type != "surface" || item.ID != surface {
-			continue
-		}
-		if item.Asked {
-			return invalid("the task waited on the surface, which takes no answer once its task has ended")
-		}
-		return nil
+	if asked {
+		return invalid("the task waited on the surface, which takes no answer once its task has ended")
 	}
-	return invalid("the task drew no surface " + strconv.Quote(surface))
+	return nil
 }

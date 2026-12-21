@@ -212,6 +212,9 @@ func (d *Driver) Wake() {
 	poke(d.wake)
 }
 
+// SandboxAPI is the address covered by the sandbox gateway's credentials.
+func (d *Driver) SandboxAPI() string { return d.config.SandboxAPI }
+
 // MaxAgentDepth returns how many agents a chain of agents may hold below the
 // session that a client opened.
 func (d *Driver) MaxAgentDepth() int {

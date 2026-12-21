@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -139,10 +140,33 @@ func TestSandboxesCallOnlyAgents(t *testing.T) {
 		t.Errorf("a session opened from the deepest session: %v, want chain_too_deep", err)
 	}
 
+	reply := strings.Repeat("result", 2000)
+	deeper.Tell("message.delta", map[string]string{"text": reply})
+	deeper.Tell("finished", finished)
+	delegated := s.sandboxRemote(callee, token)
+	eventually(t, "delegated turn ends", func() bool { return task(t, delegated, opened.ID).Status.State == a2a.TaskStateCompleted })
+	link := sourceURL(t, task(t, delegated, opened.ID).Artifacts[0].Parts, "text/plain")
+	path, ok := strings.CutPrefix(link, sandboxURL)
+	if !ok || !strings.HasPrefix(path, "/a2a/agents/"+callee+"/") {
+		t.Fatal(link)
+	}
+	response, err := (&http.Client{Transport: fromSandbox{token, httpClient.Transport}}).Get(s.api + path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := io.ReadAll(response.Body)
+	response.Body.Close()
+	if err != nil || response.StatusCode != 200 || string(data) != reply {
+		t.Fatal(response.StatusCode, len(data), err)
+	}
+
 	// Once its turn has ended, the sandbox's token opens nothing.
 	given.Tell("finished", finished)
 	remote := s.remote(agent, a2a.TransportProtocolHTTPJSON)
 	eventually(t, "the task completes", func() bool { return task(t, remote, sent.ID).Status.State == a2a.TaskStateCompleted })
+	if code := s.sandboxRequest(http.StatusForbidden, token, "GET", path); code != "forbidden" {
+		t.Fatal(code)
+	}
 	if code := s.sandboxRequest(http.StatusForbidden, token, "GET", "/a2a/agents/"+agent+"/.well-known/agent-card.json"); code != "forbidden" {
 		t.Errorf("a request from a sandbox whose turn has ended: %s, want forbidden", code)
 	}

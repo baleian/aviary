@@ -813,9 +813,9 @@ func TestHistoryByteBudget(t *testing.T) {
 			got = append(got, turn.Seq)
 			if turn.Seq > 1 {
 				want := fmt.Sprintf(`{"type":"message","text":"가%d"}`, turn.Seq)
-				items := page.Items[turn.ID]
-				if len(page.Messages[turn.ID]) == 0 || len(items) != 1 || string(items[0]) != want {
-					t.Fatalf("turn %d: %s, %s", turn.Seq, page.Messages[turn.ID], items)
+				items := page.Cards[turn.ID].Items
+				if len(page.Cards[turn.ID].Message) == 0 || len(items) != 1 || string(items[0].Item) != want {
+					t.Fatalf("turn %d: %s, %v", turn.Seq, page.Cards[turn.ID].Message, items)
 				}
 			}
 		}
@@ -884,8 +884,7 @@ func TestHistoryRejectsPartialRead(t *testing.T) {
 	}
 	storetest.Exec(t, st.database, `delete from turn_segments where turn_id=$1 and seq=2`, id)
 
-	// The queued turn fits. The invalid continuation on the next turn
-	// must only be joined when that turn is actually selected.
+	// The queued turn fits. The next card has its own verified prefix.
 	queued := st.queue(session)
 	query := store.HistoryQuery{Limit: 100, Budget: 1, Items: true, Tasks: &store.TaskList{AgentID: agent.ID}}
 	page, err := st.History(ctx, session, query)
@@ -898,6 +897,10 @@ func TestHistoryRejectsPartialRead(t *testing.T) {
 		t.Fatalf("oversized turn read before admission: %v", err)
 	}
 	query.RequireFit = false
+	if page, err := st.History(ctx, session, query); err != nil || len(page.Cards[id].Items) != len(batch) {
+		t.Fatal("display prefix read a segment", err)
+	}
+	storetest.Exec(t, st.database, `update turn_items set sources=jsonb_set(sources,'{text,head}','"eA=="') where turn_id=$1 and seq=2`, id)
 	if _, err := st.History(ctx, session, query); !errors.Is(err, turnrecord.ErrConflict) {
 		t.Fatalf("selected gap: %v", err)
 	}

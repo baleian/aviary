@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"time"
 
 	"github.com/a2aproject/a2a-go/v2/a2a"
@@ -25,7 +26,8 @@ func (h a2aHandler) until(ctx context.Context, turn store.Turn, asks bool) (stor
 		if err != nil {
 			return turn, err
 		}
-		current, err := h.store.Turn(ctx, turn.ID)
+		state, err := h.store.TaskStatus(ctx, turn.ID)
+		current := state.Turn
 		release()
 		if err != nil || current.EndedAt != nil || current.Quarantined ||
 			asks && canAnswer(current) && current.WaitingSince != nil {
@@ -45,9 +47,11 @@ func (h a2aHandler) until(ctx context.Context, turn store.Turn, asks bool) (stor
 type taskStream struct {
 	a2aHandler
 	*turnView
-	task           *a2a.Task
-	said, activity bool
-	yield          func(a2a.Event, error) bool
+	task                     *a2a.Task
+	said, surfaces, activity bool
+	surfacesChanged          bool
+	bytes                    int
+	yield                    func(a2a.Event, error) bool
 }
 
 func (h a2aHandler) stream(ctx context.Context, turn store.Turn, history *int, again *a2a.TaskStatus, yield func(a2a.Event, error) bool) {
@@ -59,7 +63,14 @@ func (h a2aHandler) stream(ctx context.Context, turn store.Turn, history *int, a
 	}
 	ctx, cancel := h.untilStopping(ctx)
 	defer cancel()
-	if err := s.follow(ctx, changed, keepalive); err != nil && ctx.Err() == nil && !errors.Is(err, errClientGone) {
+	err := errSnapshot
+	if s.record != nil {
+		err = s.follow(ctx, changed, keepalive)
+	}
+	if errors.Is(err, errSnapshot) {
+		err = s.snapshots(ctx, changed)
+	}
+	if err != nil && ctx.Err() == nil && !errors.Is(err, errClientGone) {
 		yield(nil, err)
 	}
 }
@@ -81,7 +92,11 @@ func (s *taskStream) begin(ctx context.Context, turn store.Turn, history *int, a
 	retryStatus(task, again)
 	// The live suffix needs the record's indexes and last message
 	// boundary, not the history, artifact or activity just sent.
+	for _, item := range view.items {
+		s.bytes += len(item)
+	}
 	view.items = nil
+	view.card = nil
 	if view.record != nil {
 		view.record.MarkSaved()
 		view.record.ReleaseSavedText()
@@ -93,8 +108,89 @@ func (s *taskStream) begin(ctx context.Context, turn store.Turn, history *int, a
 	}
 	s.turnView = view
 	s.task = &a2a.Task{ID: task.ID, ContextID: task.ContextID}
-	s.said = len(task.Artifacts) > 0
+	s.surfaces = hasSurfaceArtifact(task)
+	s.said = len(task.Artifacts) > 0 && task.Artifacts[0].ID == responseArtifact
 	return true
+}
+
+func streamEnds(t store.Turn) bool {
+	return t.EndedAt != nil || canAnswer(t) && t.WaitingSince != nil
+}
+
+func hasSurfaceArtifact(task *a2a.Task) bool {
+	return slices.ContainsFunc(task.Artifacts, func(a *a2a.Artifact) bool { return a.ID == surfaceArtifact })
+}
+
+// Once the live prefix no longer fits, follow the committed record.
+// Replacing the artifact is safe even when a publication was missed;
+// appending to a preview would silently corrupt the answer.
+var errSnapshot = errors.New("read committed snapshots")
+
+func (s *taskStream) snapshots(ctx context.Context, changed <-chan struct{}) error {
+	// A subscriber that began with a saved preview already has this
+	// snapshot. Only a switch from live events needs an immediate read.
+	readNow := s.record != nil
+	s.record = nil
+	tick := time.NewTicker(keepalive)
+	defer tick.Stop()
+	for {
+		if !readNow {
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-tick.C:
+			case <-changed:
+			}
+		}
+		readNow = false
+		release, err := s.observe(ctx, s.turn.ID, false)
+		if err != nil {
+			return err
+		}
+		page, err := s.savedPage(ctx, s.turn.SessionID, store.HistoryQuery{Before: s.turn.Seq + 1, Limit: 1, Budget: historyBytes, Items: true, Details: s.activity})
+		release()
+		if err != nil {
+			return err
+		}
+		if len(page.Turns) != 1 || page.Turns[0].ID != s.turn.ID {
+			return errNoTask
+		}
+		t := page.Turns[0]
+		if t.EndedAt != nil && t.LastOutputSeq < s.output {
+			return events.ErrGap
+		}
+		done := streamEnds(t)
+		if t.LastOutputSeq >= s.output && (done || t.LastOutputSeq > s.output || executionOf(t) != executionOf(s.turn)) {
+			task, err := page.task(ctx, page.view(t), true, new(int))
+			if err != nil {
+				return err
+			}
+			// When the last result becomes a question, replace the old drawings
+			// with an empty A2UI list. Artifact updates require at least one part.
+			hasSurfaces := hasSurfaceArtifact(task)
+			if s.surfaces && !hasSurfaces {
+				task.Artifacts = append(task.Artifacts, &a2a.Artifact{ID: surfaceArtifact, Name: surfaceArtifact, Parts: a2a.ContentParts{drawing(nil)}})
+			}
+			s.surfaces = hasSurfaces
+			for _, artifact := range task.Artifacts {
+				update := a2a.NewArtifactUpdateEvent(s.task, artifact.ID, artifact.Parts...)
+				update.Artifact.Name = artifact.Name
+				update.Append = false
+				update.LastChunk = t.EndedAt != nil
+				if !s.yield(update, nil) {
+					return nil
+				}
+			}
+			event := &a2a.TaskStatusUpdateEvent{TaskID: task.ID, ContextID: task.ContextID, Status: task.Status}
+			if s.activity {
+				event.Metadata = map[string]any{activityExtension: map[string]any{"type": "turn.snapshot", "data": task.Metadata[activityExtension]}}
+			}
+			if !s.yield(event, nil) || done {
+				return nil
+			}
+			s.turn, s.output = t, t.LastOutputSeq
+		}
+	}
 }
 
 var errClientGone = errors.New("subscriber stopped reading")
@@ -177,10 +273,14 @@ func (s *taskStream) reconcile(ctx context.Context) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	current, err := s.store.Turn(ctx, s.turn.ID)
+	state, err := s.store.TaskStatus(ctx, s.turn.ID)
+	current := state.Turn
 	release()
 	if err != nil {
 		return false, err
+	}
+	if len(state.Excerpts) > 0 {
+		return false, errSnapshot
 	}
 	if current.EndedAt != nil && current.LastOutputSeq < s.output {
 		return false, events.ErrGap
@@ -195,7 +295,17 @@ func (s *taskStream) reconcile(ctx context.Context) (bool, error) {
 			current.DispatchedAt != nil && current.DispatchedAt.After(s.turn.StatusChangedAt) {
 			s.turn.StatusChangedAt = current.DispatchedAt.Truncate(time.Millisecond)
 		}
+		if len(event.Data) > store.InlineBytes {
+			return errSnapshot
+		}
 		if requesting(event) {
+			if s.surfaces && event.Type == turnrecord.SurfaceWaiting {
+				return errSnapshot
+			}
+			s.bytes += len(event.Data)
+			if s.bytes > store.CardBytes {
+				return errSnapshot
+			}
 			pending[requestOf(event)] = len(questions)
 			questions = append(questions, event)
 			_, err := s.record.Add(event.Type, event.Data)
@@ -217,6 +327,11 @@ func (s *taskStream) reconcile(ctx context.Context) (bool, error) {
 		return false, err
 	}
 	s.output = max(s.output, current.LastOutputSeq)
+	// Live drawings update the status only. Replace a previously sent
+	// artifact once, before the stream ends or asks for input.
+	if s.surfacesChanged && streamEnds(current) {
+		return false, errSnapshot
+	}
 	if len(questions) > 0 {
 		done, err := s.questions(ctx, current, questions)
 		if done || err != nil {
@@ -224,6 +339,10 @@ func (s *taskStream) reconcile(ctx context.Context) (bool, error) {
 		}
 	}
 	if current.EndedAt != nil {
+		// Many small deltas can cross the inline boundary too.
+		if s.bytes > store.InlineBytes {
+			return false, errSnapshot
+		}
 		last := statusEvent(current, s.task, nil)
 		if s.activity {
 			names, err := s.namesOf(ctx, current)
@@ -306,6 +425,10 @@ func (s *taskStream) history(event events.Event) error {
 }
 
 func (s *taskStream) tell(event events.Event) error {
+	s.bytes += len(event.Data)
+	if len(event.Data) > store.InlineBytes || s.bytes > store.CardBytes {
+		return errSnapshot
+	}
 	delta, err := s.record.Add(event.Type, event.Data)
 	if err != nil {
 		return err
@@ -320,6 +443,7 @@ func (s *taskStream) tell(event events.Event) error {
 		s.turn.State = store.TurnRunning
 		told = statusEvent(s.turn, s.task, nil)
 	case turnrecord.SurfaceUpdate:
+		s.surfacesChanged = s.surfaces
 		var update struct {
 			Message json.RawMessage `json:"message"`
 		}

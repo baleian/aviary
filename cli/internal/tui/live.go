@@ -51,6 +51,7 @@ type question struct {
 	request *structuredinput.Request
 	// what is what the harness is about to do.
 	what    string
+	call    toolCall
 	options []option
 }
 
@@ -98,6 +99,9 @@ func blockOfTask(task *a2a.Task) *turnBlock {
 	for _, m := range task.History {
 		if initial != "" && m.ID == initial && m.Role == a2a.MessageRoleUser {
 			b.said, b.others = textOf(m)
+			if slices.ContainsFunc(b.excerpts, func(r v1.Excerpt) bool { return r.Item == 0 && r.Field == "message" }) && len(m.Parts) > 0 {
+				b.said, b.others = m.Parts[0].Text(), nil
+			}
 			break
 		}
 	}
@@ -274,11 +278,29 @@ func questionOf(turn *turnBlock, task a2a.TaskInfoProvider, status a2a.TaskStatu
 	if turn.execution != "" || status.State != a2a.TaskStateInputRequired || status.Message == nil {
 		return nil
 	}
+	if chat.LinkedQuestion(status.Message) {
+		return nil
+	}
 	request, err := structuredinput.ParseRequest(status.Message)
 	if err != nil || request == nil || request.Schema == nil {
 		return nil
 	}
-	q := &question{turn: turn, task: task, request: request, what: request.Schema.Title}
+	// The status pairs its tool call with the request to answer. The
+	// current page can end on another approval or omit this one entirely.
+	var call *toolCall
+	for _, part := range status.Message.Parts {
+		data, _ := part.Data().(map[string]any)
+		if raw, ok := data["toolCall"]; ok {
+			encoded, err := json.Marshal(raw)
+			if call != nil || err != nil || json.Unmarshal(encoded, &call) != nil || call == nil {
+				return nil
+			}
+		}
+	}
+	if call == nil {
+		return nil
+	}
+	q := &question{turn: turn, task: task, request: request, what: request.Schema.Title, call: *call}
 	if chosen := request.Schema.Properties["option"]; chosen != nil {
 		for _, each := range chosen.OneOf {
 			if each.Const == nil {
@@ -488,7 +510,20 @@ func (s *chatScreen) apply(st *stream, event a2a.Event) tea.Cmd {
 		}
 		eventType, data := activityOf(event.Metadata)
 		wasEnded := ended(b.state)
-		if title := b.apply(eventType, data); title != "" {
+		if eventType == "turn.snapshot" {
+			var saved v1.Turn
+			if json.Unmarshal(data, &saved) != nil || saved.ID != b.id {
+				return nil
+			}
+			next := blockOf(saved)
+			next.by, next.seen, next.said, next.others = st, b.seen, b.said, b.others
+			for _, ref := range b.excerpts {
+				if ref.Item == 0 && ref.Field == "message" {
+					next.excerpts = append(next.excerpts, ref)
+				}
+			}
+			*b = *next
+		} else if title := b.apply(eventType, data); title != "" {
 			// The screen takes the title that the harness gives.
 			cmds = append(cmds, s.retitle(title))
 		}

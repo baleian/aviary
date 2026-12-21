@@ -15,7 +15,7 @@ import (
 
 const (
 	segmentBytes = 64 << 10
-	previewBytes = 4 << 10
+	InlineBytes  = 4 << 10
 )
 
 type fieldVersion struct {
@@ -42,7 +42,7 @@ type fieldHash struct {
 // Keep small values intact. Only plain text has a useful prefix when
 // the value is too large to show inline.
 func previewLength(format string, end int64) int64 {
-	if end <= previewBytes {
+	if end <= InlineBytes {
 		return end
 	}
 	if format == turnrecord.UTF8 {

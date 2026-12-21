@@ -501,9 +501,18 @@ function turnOf(
     ({ role, messageId }) =>
       role === Role.ROLE_USER && messageId === initial_message_id,
   );
+  const preview = turn.excerpts?.some(
+    (ref) => ref.item === 0 && ref.field === "message",
+  );
   return {
     turn: {
       ...turn,
+      ...(sent &&
+        preview && {
+          excerpts: turn.excerpts?.filter(
+            (ref) => ref.item !== 0 || ref.field !== "message",
+          ),
+        }),
       // The record lists the requests that wait for a person.
       ...(!turn.execution &&
         (approvals?.length || turn.surface_requests?.length) && {
@@ -512,7 +521,10 @@ function turnOf(
       message: sent ?? {
         messageId: began?.messageId ?? "",
         role: "ROLE_USER",
-        parts: (began?.parts ?? []).map(partOf),
+        // A linked original is not a user attachment.
+        parts:
+          (preview ? began?.parts.slice(0, 1) : began?.parts)?.map(partOf) ??
+          [],
         ...(began?.metadata && { metadata: began.metadata }),
         ...(began?.referenceTaskIds.length && {
           referenceTaskIds: began.referenceTaskIds,
