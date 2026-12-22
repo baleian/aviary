@@ -164,6 +164,7 @@ const (
 	Busy              Rejection = "busy"
 	ExecutionAborted  Rejection = "aborted"
 	NotActive         Rejection = "not_active"
+	CancelUnsupported Rejection = "cancel_unsupported"
 	ReplayGap         Rejection = "replay_gap"
 	ReplayAhead       Rejection = "replay_ahead"
 )
@@ -210,7 +211,7 @@ func readRejection(status int, body []byte) error {
 			return errInvalidControl
 		}
 	case SessionMismatch, StaleTurn, TurnConflict, StaleControl, AdoptRequired,
-		ExecutionMismatch, InputConflict, ExecutionAborted, NotActive, ReplayGap, ReplayAhead:
+		ExecutionMismatch, InputConflict, ExecutionAborted, NotActive, CancelUnsupported, ReplayGap, ReplayAhead:
 	default:
 		return errInvalidControl
 	}

@@ -6,6 +6,8 @@
 //	say <text>     replies with the text
 //	drawl <text>   replies with the text slowly, a word every half second,
 //	               which leaves time to stop the turn in the middle of it
+//	background <instruction> [| <instruction> ...]
+//	               starts Claude Code agents in parallel through the Messages API
 //	run <command>  runs the command with the harness's shell tool, then
 //	               replies with the tool's output
 //	read <path>    reads the file with the harness's tool that reads files,
@@ -611,7 +613,7 @@ func (c conversation) describe(rest string) answer {
 func instruction(message string) (word, rest string, found bool) {
 	word, rest, _ = strings.Cut(strings.TrimSpace(message), " ")
 	switch word {
-	case "say", "drawl", "run", "read", "use", "describe", "attached", "pictures", "recall", "find", "chain", "fail", "flaky", "whose":
+	case "say", "drawl", "background", "run", "read", "use", "describe", "attached", "pictures", "recall", "find", "chain", "fail", "flaky", "whose":
 		return word, strings.TrimSpace(rest), true
 	}
 	return "", "", false
@@ -1179,6 +1181,19 @@ func (m *mock) messages(w http.ResponseWriter, r *http.Request) {
 	}
 	c.tools, c.shell = tools, findShell(tools)
 	next := m.next(c)
+	var calls []*call
+	if word, rest, _ := c.instructed(); word == "background" && c.toolOutput == nil {
+		for i, prompt := range strings.Split(rest, "|") {
+			input, _ := json.Marshal(map[string]any{
+				"prompt": strings.TrimSpace(prompt), "description": fmt.Sprintf("Child %d", i+1),
+				"subagent_type": "general-purpose", "run_in_background": true,
+			})
+			calls = append(calls, &call{name: "Agent", arguments: string(input)})
+		}
+		next = answer{call: calls[0]}
+	} else if next.call != nil {
+		calls = []*call{next.call}
+	}
 	slog.Info("answered", "api", "messages", "model", request.Model, "probe", r.Header.Get("X-Probe"),
 		"said", len(c.said), "call", next.called(), "text", next.text, "failure", next.failure)
 	if next.status != 0 {
@@ -1215,15 +1230,16 @@ func (m *mock) messages(w http.ResponseWriter, r *http.Request) {
 		send("content_block_stop", map[string]any{"index": index})
 		index++
 	}
-	if next.call != nil {
+	for _, called := range calls {
 		stop = "tool_use"
 		send("content_block_start", map[string]any{"index": index, "content_block": map[string]any{
-			"type": "tool_use", "id": newID("toolu_"), "name": next.call.name, "input": map[string]any{},
+			"type": "tool_use", "id": newID("toolu_"), "name": called.name, "input": map[string]any{},
 		}})
 		send("content_block_delta", map[string]any{"index": index, "delta": map[string]any{
-			"type": "input_json_delta", "partial_json": next.call.arguments,
+			"type": "input_json_delta", "partial_json": called.arguments,
 		}})
 		send("content_block_stop", map[string]any{"index": index})
+		index++
 	}
 	// The usage of a message_delta event is the total so far.
 	send("message_delta", map[string]any{

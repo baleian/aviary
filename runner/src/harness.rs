@@ -11,8 +11,8 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::str::FromStr;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
 
 use agent_client_protocol::schema::ProtocolVersion;
 use agent_client_protocol::v1::ConnectionTo;
@@ -20,10 +20,10 @@ use agent_client_protocol::v1::schema::{
     CancelNotification, ClientCapabilities, ClientSessionCapabilities, ContentBlock,
     InitializeRequest, McpServer, McpServerStdio, NewSessionRequest, NoticeCapabilities,
     PromptRequest, PromptResponse, RequestPermissionRequest, ResumeSessionRequest, SessionId,
-    SessionNotification, SessionUpdate, TextContent,
+    SessionNotification, SessionUpdate, SubagentCapabilities, TextContent,
 };
 use agent_client_protocol::{AcpAgent, Agent, ByteStreams, Client};
-use futures::channel::mpsc;
+use futures::channel::{mpsc, oneshot};
 use futures::{FutureExt, StreamExt};
 use serde_json::{Value, json};
 use tokio::process::{Child, Command};
@@ -36,7 +36,7 @@ use crate::event;
 use crate::mcp::Titles;
 use crate::show;
 use crate::surfaces;
-use crate::turn::{FAILED, FINISHED, Order, Runner, STARTED, Start, Told};
+use crate::turn::{FAILED, FINISHED, Order, Origin, Runner, STARTED, Start, Told};
 
 const HARNESS_COMMAND: &str = "AVIARY_HARNESS_COMMAND";
 const INSTRUCTIONS_FILE: &str = "AVIARY_INSTRUCTIONS_FILE";
@@ -100,7 +100,7 @@ impl Failure {
     pub(crate) fn limit() -> Self {
         Self::new(
             "output_limit",
-            "The turn exceeded its output limit. Ask for less output or split the work.",
+            "Output limit exceeded. Ask for less output or split the work.",
         )
     }
 
@@ -136,11 +136,17 @@ pub async fn run_turns(runner: &Arc<Runner>, mut orders: mpsc::UnboundedReceiver
                 None => return,
             },
         };
-        match run_harness(runner, order, &mut orders, &mut session).await {
+        let mut assigned = true;
+        let result = run_harness(runner, order, &mut orders, &mut session, &mut assigned).await;
+        runner.detach();
+        match result {
             Ok(next) => left = next,
             Err(failure) => {
                 eprintln!("{failure}");
-                runner.emit(FAILED, &failure.to_json());
+                // A new order can be queued while an idle harness disconnects.
+                if assigned {
+                    runner.emit(FAILED, failure.to_json());
+                }
             }
         }
     }
@@ -156,12 +162,15 @@ async fn run_harness(
     mut first: Order,
     orders: &mut mpsc::UnboundedReceiver<Order>,
     session: &mut Option<SessionId>,
+    assigned: &mut bool,
 ) -> Result<Option<Order>, Failure> {
     // The harness session of an earlier runner, if any.
     if session.is_none() {
         *session = remembered()?;
     }
     instruct(&first.start.instructions)?;
+    let session_events = first.start.session_events;
+    let limit = session_events.then(|| runner.attach()).transpose()?;
     let surfaces = first.start.surfaces;
     let drawing = drawing(surfaces)?;
     // Spawned here rather than by AcpAgent, to notice a harness that exits
@@ -184,6 +193,9 @@ async fn run_harness(
             &mcp_servers,
             surfaces,
         ),
+        parent: OnceLock::new(),
+        in_prompt: AtomicBool::new(false),
+        session_events,
         context_told: AtomicBool::new(false),
     });
     // The turn that needs a new harness.
@@ -191,14 +203,13 @@ async fn run_harness(
     // The runner's own failure, if it ends the connection.
     let unready = Cell::new(None);
 
-    Client
+    let connection = Client
         .v1()
         .on_receive_notification(
             {
                 let report = report.clone();
                 async move |notification: SessionNotification, _| {
-                    report.update(notification.update);
-                    Ok(())
+                    dispatch(report.update(notification)).await
                 }
             },
             agent_client_protocol::on_receive_notification!(),
@@ -207,9 +218,11 @@ async fn run_harness(
             {
                 let report = report.clone();
                 async move |request: RequestPermissionRequest, responder, _| {
-                    report
-                        .runner
-                        .request_approval(request, responder, &report.titles)
+                    let origin = report.origin(&request.session_id);
+                    let accepted = report.runner.request_approval(
+                        request, responder, &report.titles, origin,
+                    )?;
+                    dispatch(accepted).await
                 }
             },
             agent_client_protocol::on_receive_request!(),
@@ -219,7 +232,7 @@ async fn run_harness(
             // must also interrupt a harness stuck in initialize, new or resume.
             let mut cancelled = false;
             let ready = tokio::select! {
-                result = open_session(&harness, session.clone(), cwd, drawing, &mcp_servers) => result,
+                result = open_session(&harness, session.clone(), cwd, drawing, &mcp_servers, &report) => result,
                 _ = async {
                     while let Some(command) = first.told.next().await {
                         match command {
@@ -234,6 +247,9 @@ async fn run_harness(
                 unready.set(Some(failure));
                 agent_client_protocol::Error::internal_error()
             })?;
+            if session_events {
+                runner.connected(harness.clone());
+            }
             let mut next = Some(first);
             *session = Some(session_id.clone());
             loop {
@@ -261,11 +277,19 @@ async fn run_harness(
                         },
                     },
                 };
+                *assigned = true;
                 if start.environment != environment
                     || start.instructions != instructions
                     || start.mcp_servers != mcp_servers
                     || start.surfaces != surfaces
+                    || start.session_events != session_events
                 {
+                    if runner.has_activity() {
+                        let failure = Failure::new("harness_busy", "Cannot replace a harness with active work.");
+                        runner.emit(FAILED, failure.to_json());
+                        *assigned = false;
+                        continue;
+                    }
                     left = Some(Order {
                         start,
                         told,
@@ -282,10 +306,10 @@ async fn run_harness(
                 if let Some(before) = &before {
                     started["before"] = json!(before);
                 }
-                runner.emit(STARTED, &started);
+                runner.emit(STARTED, started);
                 // Every turn of the harness goes without them, and says so.
                 if !unsupported.is_empty() {
-                    runner.emit(UNSUPPORTED, &json!({"servers": unsupported}));
+                    runner.emit(UNSUPPORTED, json!({"servers": unsupported}));
                 }
                 // A turn cancelled before its prompt is sent is never sent: a
                 // harness may fail if it is cancelled just as it receives the
@@ -294,7 +318,8 @@ async fn run_harness(
                     cancelled |= matches!(told, Told::Stop | Told::Exhausted);
                 }
                 if std::mem::take(&mut cancelled) {
-                    runner.emit(FINISHED, &json!({"stop_reason": "cancelled"}));
+                    runner.emit(FINISHED, json!({"stop_reason": "cancelled"}));
+                    *assigned = false;
                     continue;
                 }
                 report.context_told.store(false, Ordering::Relaxed);
@@ -308,21 +333,27 @@ async fn run_harness(
                         .count();
                     prompt.insert(text, ContentBlock::Text(TextContent::new(action.told())));
                 }
-                let outcome = run_turn(&harness, &session_id, prompt, &mut told, runner)
+                let outcome = run_turn(&harness, &session_id, prompt, &mut told, &report)
                     .await
                     .map_err(|failure| {
                         unready.set(Some(failure));
                         agent_client_protocol::Error::internal_error()
                     })?;
                 let context_told = report.context_told.load(Ordering::Relaxed);
-                runner.emit(FINISHED, &event::finished(outcome, context_told));
+                runner.emit(FINISHED, event::finished(outcome, context_told));
+                *assigned = false;
             }
-        })
-        .await
-        .map_err(|error| match unready.take() {
-            Some(failure) => failure,
-            None => Failure::answered(error),
-        })?;
+        });
+    match limit {
+        Some(limit) => futures::future::Abortable::new(connection, limit)
+            .await
+            .map_err(|_| Failure::limit())?,
+        None => connection.await,
+    }
+    .map_err(|error| match unready.take() {
+        Some(failure) => failure,
+        None => Failure::answered(error),
+    })?;
     Ok(left)
 }
 
@@ -332,15 +363,17 @@ async fn open_session(
     cwd: PathBuf,
     drawing: Option<McpServer>,
     mcp_servers: &[crate::mcp::Server],
+    report: &Arc<Report>,
 ) -> Result<(SessionId, Vec<Value>), Failure> {
     // A harness that cannot send notices may put them in the agent's
     // messages instead.
     let notices = ClientSessionCapabilities::new().notices(NoticeCapabilities::new());
+    let mut capabilities = ClientCapabilities::new().session(notices);
+    if report.session_events {
+        capabilities = capabilities.subagents(SubagentCapabilities::new());
+    }
     let initialized = harness
-        .send_request(
-            InitializeRequest::new(ProtocolVersion::V1)
-                .client_capabilities(ClientCapabilities::new().session(notices)),
-        )
+        .send_request(InitializeRequest::new(ProtocolVersion::V1).client_capabilities(capabilities))
         .block_task()
         .await
         .map_err(Failure::answered)?;
@@ -363,6 +396,7 @@ async fn open_session(
     }
     let session_id = match session {
         Some(session_id) => {
+            let _ = report.parent.set(session_id.clone());
             harness
                 .send_request(
                     ResumeSessionRequest::new(session_id.clone(), cwd).mcp_servers(servers),
@@ -373,10 +407,21 @@ async fn open_session(
             session_id
         }
         None => {
-            let session_id = harness
-                .send_request(NewSessionRequest::new(cwd).mcp_servers(servers))
-                .block_task()
+            let (send, recv) = oneshot::channel();
+            let report = Arc::clone(report);
+            harness
+                .prepare_request(NewSessionRequest::new(cwd).mcp_servers(servers))
+                .on_receiving_result(async move |result| {
+                    if let Ok(opened) = &result {
+                        let _ = report.parent.set(opened.session_id.clone());
+                    }
+                    let _ = send.send(result);
+                    Ok(())
+                })
+                .map_err(Failure::answered)?;
+            let session_id = recv
                 .await
+                .map_err(Failure::harness)?
                 .map_err(Failure::answered)?
                 .session_id;
             remember(&session_id)?;
@@ -390,18 +435,28 @@ async fn open_session(
 async fn run_turn(
     harness: &ConnectionTo<Agent>,
     session: &SessionId,
-    prompt: Vec<ContentBlock>,
+    prompt_blocks: Vec<ContentBlock>,
     told: &mut mpsc::UnboundedReceiver<Told>,
-    runner: &Runner,
+    report: &Arc<Report>,
 ) -> Result<PromptResponse, Failure> {
-    let prompt = harness
-        .send_request(PromptRequest::new(session.clone(), prompt))
-        .block_task()
-        .fuse();
-    futures::pin_mut!(prompt);
+    let runner = &report.runner;
+    let (send, prompt) = oneshot::channel();
+    let report = Arc::clone(report);
+    report.in_prompt.store(true, Ordering::Release);
+    // Close the prompt in ACP dispatch order. A block_task waiter can wake
+    // after the first autonomous notification has already been delivered.
+    harness
+        .prepare_request(PromptRequest::new(session.clone(), prompt_blocks))
+        .on_receiving_result(async move |result| {
+            report.in_prompt.store(false, Ordering::Release);
+            let _ = send.send(result);
+            Ok(())
+        })
+        .map_err(Failure::answered)?;
+    let mut prompt = prompt.fuse();
     loop {
-        futures::select! {
-            outcome = prompt => return outcome.map_err(Failure::answered),
+        futures::select_biased! {
+            outcome = prompt => return outcome.map_err(Failure::harness)?.map_err(Failure::answered),
             told = told.select_next_some() => match told {
                 // Drop this harness even if it ignores cancellation or is
                 // blocked writing to stdout. The turn owns the failure.
@@ -418,16 +473,45 @@ async fn run_turn(
     }
 }
 
-/// Reports what a harness does as events of the running turn.
+// A callback error alone does not stop dispatch. At the session limit
+// the connection has been aborted. Do not let any later messages through.
+async fn dispatch(accepted: bool) -> Result<(), agent_client_protocol::Error> {
+    if accepted {
+        Ok(())
+    } else {
+        std::future::pending().await
+    }
+}
+
+/// One connection, including the intervals between prompts.
 struct Report {
     runner: Arc<Runner>,
     titles: Titles,
+    parent: OnceLock<SessionId>,
+    in_prompt: AtomicBool,
+    session_events: bool,
     /// Whether the harness has told how full its context is in the turn.
     context_told: AtomicBool,
 }
 
 impl Report {
-    fn update(&self, update: SessionUpdate) {
+    fn origin(&self, session: &SessionId) -> Origin {
+        let parent = self.parent.get() == Some(session);
+        if parent && self.in_prompt.load(Ordering::Acquire) {
+            Origin::Prompt
+        } else if !self.session_events {
+            Origin::Untracked
+        } else if parent {
+            Origin::Parent
+        } else {
+            Origin::Child
+        }
+    }
+
+    fn update(&self, notification: SessionNotification) -> bool {
+        let SessionNotification {
+            session_id, update, ..
+        } = notification;
         // Live information from the harness, such as a warning about the
         // model. It is not something the agent does in the turn.
         if let SessionUpdate::Notice(notice) = update {
@@ -440,18 +524,62 @@ impl Report {
                 event::name(&notice.severity),
                 notice.title
             );
-            return;
+            return true;
         }
-        if matches!(update, SessionUpdate::UsageUpdate(_)) {
+        let origin = self.origin(&session_id);
+        if origin == Origin::Untracked {
+            return true;
+        }
+        let foreground = origin == Origin::Prompt;
+        match update {
+            SessionUpdate::SubagentUpdate(child) => {
+                if !self.session_events
+                    || child.session_id == session_id
+                    || self
+                        .parent
+                        .get()
+                        .is_none_or(|root| root == &child.session_id)
+                {
+                    return true;
+                }
+                return self.runner.subagent(&session_id, child, foreground);
+            }
+            // Both transcripts carry the message, even inside a prompt.
+            SessionUpdate::SessionMessage(message) => {
+                return !self.session_events
+                    || self
+                        .runner
+                        .session_update(&session_id, "session.message", json!(message));
+            }
+            SessionUpdate::SessionMessageChunk(chunk) => {
+                return !self.session_events
+                    || self.runner.session_update(
+                        &session_id,
+                        "session.message_chunk",
+                        json!(chunk),
+                    );
+            }
+            _ => {}
+        }
+        if foreground && matches!(update, SessionUpdate::UsageUpdate(_)) {
             self.context_told.store(true, Ordering::Relaxed);
         }
-        if let Some((name, data)) = event::of(update) {
-            if name == "tool.call" || name == "tool.update" {
-                self.runner.tool(&self.titles, name, data);
-            } else {
-                self.runner.emit(name, &data);
+        let Some((name, mut data)) = event::of(update) else {
+            return true;
+        };
+        let tool = matches!(name, "tool.call" | "tool.update");
+        if !foreground {
+            if tool {
+                self.titles.mark(&mut data);
             }
+            return self.runner.session_update(&session_id, name, data);
         }
+        if tool {
+            self.runner.tool(&self.titles, name, data);
+        } else {
+            self.runner.emit(name, data);
+        }
+        true
     }
 }
 

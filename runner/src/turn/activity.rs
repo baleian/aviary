@@ -1,0 +1,513 @@
+//! Output that outlives a prompt. One cursor per running session, independent
+//! of the per-turn logs. The caller confirms only a durably stored prefix.
+
+use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::sync::Arc;
+
+use agent_client_protocol::Agent;
+use agent_client_protocol::v1::ConnectionTo;
+use agent_client_protocol::v1::schema::{
+    CancelNotification, PermissionOptionId, RequestPermissionOutcome, RequestPermissionResponse,
+    SelectedPermissionOutcome, SessionId, StateUpdate, SubagentUpdate,
+};
+use futures::future::{AbortHandle, AbortRegistration};
+use serde::Serialize;
+use serde_json::{Value, json};
+use tokio::sync::watch;
+use uuid::{NonNilUuid, Uuid};
+
+use super::{Approval, Event, REQUESTED, RESOLVED, Runner, SessionWriter, generation::Limit};
+use crate::control::Rejection;
+use crate::event;
+
+#[derive(Clone, Copy, Serialize)]
+struct Work {
+    // The first event distinguishes successive runs of the same child session.
+    start: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    turn_id: Option<NonNilUuid>,
+}
+
+// Capabilities belong to the association, even while the child is idle.
+struct Child {
+    parent: SessionId,
+    cancel: bool,
+    work: Option<Work>,
+    // A permission request can be answered before the first state arrives.
+    asked_before_state: bool,
+    stopping: bool,
+}
+
+struct Question {
+    session: SessionId,
+    approval: Approval,
+    reserved: usize,
+}
+
+pub(super) struct Activity {
+    writer: SessionWriter,
+    changed: watch::Sender<()>,
+    harness_id: NonNilUuid,
+    after: usize,
+    events: VecDeque<Event>,
+    bytes: usize,
+    limit: Limit,
+    harness: Option<ConnectionTo<Agent>>,
+    children: HashMap<SessionId, Child>,
+    questions: BTreeMap<usize, Question>,
+    stop: AbortHandle,
+}
+
+fn identifier() -> NonNilUuid {
+    Uuid::new_v4().try_into().expect("non-nil v4 UUID")
+}
+
+impl Activity {
+    fn new(session_id: NonNilUuid, stop: AbortHandle) -> Self {
+        Self {
+            writer: SessionWriter {
+                session_id,
+                stream_id: identifier(),
+                control_seq: 0,
+            },
+            changed: watch::Sender::new(()),
+            harness_id: identifier(),
+            after: 0,
+            events: VecDeque::new(),
+            bytes: 0,
+            limit: Limit::default(),
+            children: HashMap::new(),
+            harness: None,
+            questions: BTreeMap::new(),
+            stop,
+        }
+    }
+
+    pub(super) fn position(&self) -> Value {
+        json!({
+            "id": self.writer.stream_id,
+            "harness_id": self.harness_id,
+            "through": self.through(),
+        })
+    }
+
+    fn through(&self) -> usize {
+        self.after + self.events.len()
+    }
+
+    pub(super) fn authorize(&self, writer: SessionWriter) -> Result<(), Rejection> {
+        if writer.session_id != self.writer.session_id {
+            return Err(Rejection::SessionMismatch);
+        }
+        if writer.stream_id != self.writer.stream_id {
+            return Err(Rejection::ExecutionMismatch);
+        }
+        if writer.control_seq < self.writer.control_seq {
+            return Err(Rejection::StaleControl);
+        }
+        if writer.control_seq > self.writer.control_seq {
+            return Err(Rejection::AdoptRequired);
+        }
+        Ok(())
+    }
+
+    pub(super) fn follow(
+        &mut self,
+        writer: SessionWriter,
+        after: usize,
+    ) -> Result<watch::Receiver<()>, Rejection> {
+        match self.authorize(writer) {
+            Ok(()) | Err(Rejection::AdoptRequired) => {}
+            Err(reason) => return Err(reason),
+        }
+        if after < self.after {
+            return Err(Rejection::ReplayGap);
+        }
+        if after > self.through() {
+            return Err(Rejection::ReplayAhead);
+        }
+        if self.writer != writer {
+            self.writer = writer;
+            self.changed.send_replace(());
+        }
+        Ok(self.changed.subscribe())
+    }
+
+    pub(super) fn confirm(&mut self, through: usize) -> Result<(), Rejection> {
+        if through > self.through() {
+            return Err(Rejection::ReplayAhead);
+        }
+        while self.after < through {
+            let event = self.events.pop_front().expect("confirmed event");
+            self.bytes -= event.name.len() + event.data.len();
+            self.after += 1;
+        }
+        Ok(())
+    }
+
+    pub(super) fn next(&self, after: usize) -> Result<Option<&Event>, Rejection> {
+        let index = after.checked_sub(self.after).ok_or(Rejection::ReplayGap)?;
+        Ok(self.events.get(index))
+    }
+
+    fn append(&mut self, name: &'static str, data: String) {
+        self.bytes += name.len() + data.len();
+        self.events.push_back(Event {
+            name,
+            data: Arc::from(data),
+        });
+        self.changed.send_replace(());
+    }
+
+    fn active(&self) -> bool {
+        !self.questions.is_empty() || self.children.values().any(|c| c.work.is_some())
+    }
+
+    fn forget_children(&mut self) {
+        for (id, child) in self.children.drain() {
+            self.bytes -= id.0.len() + child.parent.0.len();
+        }
+    }
+
+    fn end(&mut self, reason: &str) {
+        if self.stop.is_aborted() {
+            return;
+        }
+        self.forget_children();
+        for (_, question) in std::mem::take(&mut self.questions) {
+            self.bytes -= question.reserved;
+            let _ = question.approval.cancel();
+        }
+        self.append(
+            "harness.ended",
+            json!({"harness_id":self.harness_id,"reason":reason}).to_string(),
+        );
+    }
+
+    fn record(
+        &mut self,
+        from: &SessionId,
+        work: Option<Work>,
+        name: &'static str,
+        data: Value,
+    ) -> bool {
+        if self.stop.is_aborted() {
+            return false;
+        }
+        #[derive(Serialize)]
+        struct Entry<'a> {
+            harness_id: NonNilUuid,
+            session_id: &'a SessionId,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            work: Option<Work>,
+            data: Value,
+        }
+
+        let body = serde_json::to_string(&Entry {
+            harness_id: self.harness_id,
+            session_id: from,
+            work,
+            data,
+        })
+        .expect("encode session event");
+        // Outstanding approvals reserve a resolution even after confirmation.
+        // One loss record closes the generation if the consumer falls behind.
+        if self.bytes + name.len() + body.len() + 256 > self.limit.bytes as usize
+            || self.events.len() + self.children.len() + self.questions.len() + 2
+                > self.limit.events
+        {
+            self.end("output_limit");
+            self.stop.abort();
+            return false;
+        }
+        self.append(name, body);
+        true
+    }
+
+    pub(super) fn output(&mut self, from: &SessionId, name: &'static str, data: Value) -> bool {
+        self.record(
+            from,
+            self.children.get(from).and_then(|c| c.work),
+            name,
+            data,
+        )
+    }
+
+    fn child(
+        &mut self,
+        from: &SessionId,
+        update: SubagentUpdate,
+        origin: Option<NonNilUuid>,
+    ) -> bool {
+        if self.stop.is_aborted() {
+            return false;
+        }
+        let id = &update.session_id;
+        let start = self.through() + 1;
+        let turn_id = origin.or_else(|| self.children.get(from)?.work?.turn_id);
+        let child = self.children.entry(id.clone()).or_insert_with(|| {
+            self.bytes += id.0.len() + from.0.len();
+            Child {
+                parent: from.clone(),
+                cancel: false,
+                work: None,
+                asked_before_state: false,
+                stopping: false,
+            }
+        });
+        if child.parent != *from {
+            return true;
+        }
+        if let Some(capabilities) = update.capabilities.as_opt_ref() {
+            child.cancel = capabilities.is_some_and(|c| c.cancel.is_some());
+        }
+        let idle = matches!(update.state.value(), Some(StateUpdate::Idle(_)));
+        if child.work.is_none()
+            && matches!(
+                update.state.value(),
+                Some(StateUpdate::Running(_) | StateUpdate::RequiresAction(_))
+            )
+        {
+            child.work = Some(Work {
+                start,
+                turn_id: turn_id.filter(|_| !child.asked_before_state),
+            });
+        }
+        let work = child.work;
+        if idle {
+            self.cancel_questions(id);
+            if let Some(child) = self.children.get_mut(id) {
+                child.work = None;
+                child.asked_before_state = false;
+                child.stopping = false;
+            }
+        }
+        self.record(from, work, "subagent.update", json!(update))
+    }
+
+    fn cancel_questions(&mut self, session: &SessionId) {
+        let requests: Vec<_> = self
+            .questions
+            .iter()
+            .filter(|(_, q)| q.session == *session)
+            .map(|(&id, _)| id)
+            .collect();
+        for id in requests {
+            self.resolve(id, None);
+        }
+    }
+
+    pub(super) fn accepts_requests(&self, from: &SessionId) -> bool {
+        self.children.get(from).is_some_and(|c| !c.stopping)
+    }
+
+    pub(super) fn cancel(&mut self, start: usize) -> Result<(), Rejection> {
+        let (id, child) = self
+            .children
+            .iter_mut()
+            .find(|(_, c)| c.work.is_some_and(|w| w.start == start))
+            .ok_or(Rejection::NotActive)?;
+        if child.stopping {
+            return Ok(());
+        }
+        if !child.cancel {
+            return Err(Rejection::CancelUnsupported);
+        }
+        let id = id.clone();
+        self.harness
+            .as_ref()
+            .ok_or(Rejection::NotActive)?
+            .send_notification(CancelNotification::new(id.clone()))
+            .map_err(|_| Rejection::NotActive)?;
+        child.stopping = true;
+        self.cancel_questions(&id);
+        Ok(())
+    }
+
+    pub(super) fn request(
+        &mut self,
+        session: SessionId,
+        mut data: Value,
+        approval: Approval,
+    ) -> bool {
+        if self.stop.is_aborted() {
+            let _ = approval.cancel();
+            return false;
+        }
+        if let Some(child) = self.children.get_mut(&session)
+            && child.work.is_none()
+        {
+            child.asked_before_state = true;
+        }
+        let id = self.through() + 1;
+        data["id"] = json!(id.to_string());
+        // Even after confirmation the responder retains its options and
+        // needs room for its eventual resolution.
+        let reserved = 256
+            + serde_json::to_string(&(&session, &approval.options))
+                .expect("encode approval choices")
+                .len();
+        self.bytes += reserved;
+        self.questions.insert(
+            id,
+            Question {
+                session: session.clone(),
+                approval,
+                reserved,
+            },
+        );
+        self.output(&session, REQUESTED, data)
+    }
+
+    pub(super) fn resolve(&mut self, id: usize, option: Option<&str>) {
+        let Some(question) = self.questions.get(&id) else {
+            return;
+        };
+        let choice = option.map(PermissionOptionId::new);
+        if choice
+            .as_ref()
+            .is_some_and(|c| !question.approval.options.contains(c))
+        {
+            return;
+        }
+        let question = self.questions.remove(&id).expect("pending question");
+        self.bytes -= question.reserved;
+        let outcome = match choice {
+            Some(choice) => {
+                RequestPermissionOutcome::Selected(SelectedPermissionOutcome::new(choice))
+            }
+            None => RequestPermissionOutcome::Cancelled,
+        };
+        let sent = question
+            .approval
+            .responder
+            .respond(RequestPermissionResponse::new(outcome));
+        let data = event::resolved(&id.to_string(), option.filter(|_| sent.is_ok()));
+        self.output(&question.session, RESOLVED, data);
+    }
+}
+
+impl Runner {
+    pub fn has_activity(&self) -> bool {
+        self.session
+            .lock()
+            .expect("session lock poisoned")
+            .activity
+            .as_ref()
+            .is_some_and(Activity::active)
+    }
+
+    pub fn attach(&self) -> Result<AbortRegistration, crate::harness::Failure> {
+        let mut session = self.session.lock().expect("session lock poisoned");
+        let id = session
+            .current
+            .as_ref()
+            .expect("activated order")
+            .execution
+            .owner
+            .session_id;
+        let (stop, registration) = AbortHandle::new_pair();
+        if let Some(activity) = &mut session.activity {
+            if activity.stop.is_aborted() && !activity.events.is_empty() {
+                return Err(crate::harness::Failure::limit());
+            }
+            activity.harness_id = identifier();
+            activity.stop = stop;
+        } else {
+            session.activity = Some(Activity::new(id, stop));
+        }
+        Ok(registration)
+    }
+
+    pub fn connected(&self, harness: ConnectionTo<Agent>) {
+        let mut session = self.session.lock().expect("session lock poisoned");
+        session.activity.as_mut().expect("attached harness").harness = Some(harness);
+    }
+
+    pub fn detach(&self) {
+        let mut session = self.session.lock().expect("session lock poisoned");
+        if let Some(activity) = &mut session.activity {
+            activity.harness = None;
+            if activity.active() {
+                activity.end("disconnected");
+            } else {
+                activity.forget_children();
+            }
+        }
+    }
+
+    pub fn session_update(&self, from: &SessionId, name: &'static str, data: Value) -> bool {
+        let mut session = self.session.lock().expect("session lock poisoned");
+        let Some(activity) = session.activity.as_mut() else {
+            return true;
+        };
+        activity.output(from, name, data)
+    }
+
+    pub fn subagent(&self, from: &SessionId, update: SubagentUpdate, foreground: bool) -> bool {
+        let mut session = self.session.lock().expect("session lock poisoned");
+        let origin = session
+            .current
+            .as_ref()
+            .filter(|_| foreground)
+            .map(|turn| turn.execution.owner.turn_id);
+        let Some(activity) = session.activity.as_mut() else {
+            return true;
+        };
+        activity.child(from, update, origin)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::turn::{FAILED, generation::FAILURE_BYTES};
+
+    #[test]
+    fn terminal_failure_fits_with_the_largest_cursor() {
+        let (stop, _) = AbortHandle::new_pair();
+        let mut a = Activity::new(identifier(), stop);
+        a.after = usize::MAX;
+        let mut failure = crate::harness::Failure::limit().to_json();
+        failure["session_stream"] = a.position();
+        assert!(FAILED.len() + failure.to_string().len() <= FAILURE_BYTES as usize);
+    }
+
+    #[test]
+    fn a_slow_writer_gets_a_bounded_prefix_and_one_loss_record() {
+        let parent = SessionId::new("parent");
+        for limit in [
+            Limit {
+                events: 3,
+                bytes: 4096,
+            },
+            Limit {
+                events: 100,
+                bytes: 640,
+            },
+        ] {
+            let (stop, _) = AbortHandle::new_pair();
+            let mut a = Activity::new(identifier(), stop);
+            a.limit = limit;
+            assert!(a.output(&parent, "message.delta", json!({"text":"one"})));
+            a.confirm(1).unwrap();
+            assert_eq!(a.bytes, 0);
+            assert!(a.output(&parent, "message.delta", json!({"text":"two"})));
+            assert!(a.output(&parent, "message.delta", json!({"text":"three"})));
+            assert!(!a.output(&parent, "message.delta", json!({"text":"four".repeat(100)})));
+            assert!(a.stop.is_aborted());
+            assert!(!a.output(&parent, "message.delta", json!({})));
+            assert_eq!(a.through(), 4);
+            assert!(a.bytes <= limit.bytes as usize);
+            let last = a.next(3).unwrap().unwrap();
+            assert_eq!(last.name, "harness.ended");
+            assert_eq!(
+                serde_json::from_str::<Value>(&last.data).unwrap()["reason"],
+                "output_limit"
+            );
+            assert_eq!(a.confirm(5), Err(Rejection::ReplayAhead));
+            a.confirm(4).unwrap();
+            assert_eq!(a.bytes, 0);
+        }
+    }
+}

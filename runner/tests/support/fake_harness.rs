@@ -4,6 +4,8 @@
 //!   say <text>         says the text, a word at a time
 //!   drawl <text>       says the text slowly, leaving time to cancel the turn
 //!   think <text>       sends the text as a thought
+//!   on <id> <command>  sends the update or question on another ACP session
+//!   after <commands>   runs the remaining commands after the prompt response
 //!   notice <text>      sends the text as a notice, or says it if the client
 //!                      does not take notices
 //!   update <json>      sends a session update as given
@@ -91,6 +93,8 @@ fn main() {
         calls: 0,
         leaving: false,
         notices: false,
+        subagents: false,
+        parent: String::new(),
         instructed: instructions(),
         mcp: Vec::new(),
         own: None,
@@ -116,6 +120,8 @@ struct Harness {
     leaving: bool,
     /// Whether the client takes notices.
     notices: bool,
+    subagents: bool,
+    parent: String,
     /// The instructions when the process started, as `instructions` says them.
     instructed: String,
     /// The MCP servers of the session, as `mcp` says them.
@@ -344,6 +350,7 @@ impl Harness {
         match message["method"].as_str() {
             Some("initialize") => {
                 thread::sleep(pause("FAKE_HARNESS_START_MS"));
+                self.subagents = params["clientCapabilities"]["subagents"].is_object();
                 self.notices = params["clientCapabilities"]["session"]["notices"].is_object();
                 let takes = env::var("FAKE_HARNESS_MCP").unwrap_or_default();
                 let takes = |transport: &str| takes.split(',').any(|taken| taken == transport);
@@ -383,6 +390,7 @@ impl Harness {
             }
             Some("session/prompt") => {
                 let session = params["sessionId"].as_str().unwrap_or_default().to_owned();
+                self.parent.clone_from(&session);
                 let text = params["prompt"][0]["text"].as_str().unwrap_or_default();
                 self.blocks = blocks(&params["prompt"]);
                 self.texts = params["prompt"]
@@ -392,7 +400,10 @@ impl Harness {
                     .filter_map(|block| block["text"].as_str())
                     .map(str::to_owned)
                     .collect();
-                match self.turn(&session, text) {
+                let (script, after) = text.split_once(" ; after ").unwrap_or((text, ""));
+                // Another prompt can arrive while a child waits on a permission.
+                let previous = (self.cancels, self.deaf);
+                match self.turn(&session, script) {
                     Ending::Stopped(reason) => answer(
                         id,
                         json!({
@@ -402,11 +413,23 @@ impl Harness {
                     ),
                     Ending::Failed(message) => refuse(id, &message),
                 }
+                if !after.is_empty() {
+                    self.turn(&session, after);
+                }
+                (self.cancels, self.deaf) = previous;
                 if self.leaving {
                     process::exit(0);
                 }
             }
-            Some("session/cancel") => self.cancels += 1,
+            Some("session/cancel") => {
+                let target = params["sessionId"].as_str().unwrap();
+                if target == self.parent {
+                    self.cancels += 1;
+                } else {
+                    // Receipt is observable before the script reports idle.
+                    self.say(target, "cancel received");
+                }
+            }
             Some(_) if !id.is_null() => send(json!({
                 "jsonrpc": "2.0", "id": id, "error": {"code": -32601, "message": "method not found"},
             })),
@@ -572,6 +595,10 @@ impl Harness {
         // Cancellations of an earlier turn do not apply.
         self.cancels = 0;
         for instruction in text.split(" ; ") {
+            let (session, instruction) = instruction
+                .strip_prefix("on ")
+                .and_then(|cmd| cmd.split_once(' '))
+                .unwrap_or((session, instruction));
             let (word, rest) = instruction
                 .trim()
                 .split_once(' ')
@@ -595,6 +622,7 @@ impl Harness {
                     session,
                     json!({"sessionUpdate": "agent_thought_chunk", "content": {"type": "text", "text": rest}}),
                 ),
+                "subagents" => self.say(session, if self.subagents {"yes"} else {"no"}),
                 "notice" if self.notices => self.update(
                     session,
                     json!({"sessionUpdate": "notice", "severity": "warning", "title": rest}),

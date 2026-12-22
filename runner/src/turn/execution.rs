@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use uuid::Uuid;
 
-use super::{Events, Phase, Runner, Session, Start, Told, Turn};
+use super::{Events, Phase, Runner, Session, Source, Start, Told, Turn, request_number};
 use crate::control::{Command, Execution, Input, Owner, Rejection, State, Status};
 
 pub enum Outcome {
@@ -237,6 +237,53 @@ impl Runner {
         let mut session = self.session.lock().expect("session lock poisoned");
         let blocked = session.blocked.is_some();
         let status = match command {
+            Command::SessionEvents { writer, after } => {
+                let activity = session
+                    .activity
+                    .as_mut()
+                    .ok_or(Rejection::ExecutionMissing)?;
+                let changed = activity.follow(writer, after)?;
+                return Ok(Outcome::Events(Events {
+                    runner: Arc::clone(self),
+                    source: Source::Session(writer),
+                    changed,
+                    after,
+                }));
+            }
+            Command::ConfirmSession { writer, through } => {
+                let activity = session
+                    .activity
+                    .as_mut()
+                    .ok_or(Rejection::ExecutionMissing)?;
+                activity.authorize(writer)?;
+                activity.confirm(through)?;
+                return Ok(Outcome::Accepted);
+            }
+            Command::StopWork { writer, work } => {
+                let activity = session
+                    .activity
+                    .as_mut()
+                    .ok_or(Rejection::ExecutionMissing)?;
+                activity.authorize(writer)?;
+                activity.cancel(work)?;
+                return Ok(Outcome::Accepted);
+            }
+            Command::AnswerSessionApproval {
+                writer,
+                request,
+                option_id,
+            } => {
+                let activity = session
+                    .activity
+                    .as_mut()
+                    .ok_or(Rejection::ExecutionMissing)?;
+                activity.authorize(writer)?;
+                let id = request_number(&request)
+                    .and_then(|n| usize::try_from(n).ok())
+                    .ok_or(Rejection::InvalidRequest)?;
+                activity.resolve(id, Some(&option_id));
+                return Ok(Outcome::Accepted);
+            }
             Command::Prepare { owner, input } => session.prepare(owner, *input)?,
             Command::Activate(execution) => match session.target(execution, false)? {
                 Target::Current(turn) => turn.status(),

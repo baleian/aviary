@@ -58,6 +58,50 @@ inspect, answer or stop it. A targeted stop during this cleanup preserves
 the interrupted turn's oldest open request for the next `started` event.
 Adopting an execution closes the previous writer's event stream.
 
+## Session events
+
+Set `input.session_events` only when consuming the session stream. This
+allows the Runner to advertise ACP subagents. The turn's `started` and
+terminal events carry `session_stream` with the stream `id`, the current
+`harness_id` and the session position `through`. A new harness gets a
+new ID even when it resumes the same ACP session. Restarting the Runner
+from files changes the stream ID.
+
+The `sessionCommands` examples use a separate writer sequence for the
+session. Opening `session_events` with a newer writer takes over after
+validating the stream ID and cursor. It closes the previous reader and
+does not change the writer of a prompt. Use the last committed session
+position as `after`. Send `confirm_session` only after committing a
+contiguous prefix. This releases that prefix and is safe to repeat.
+
+Each event carries the harness ID, the outer ACP `session_id` and `data`.
+A child's `work.start` identifies its activity by the first session event
+of that run. Its `turn_id` is present only for a known origin. A parent
+message outside a prompt can have no work or turn.
+
+Keep ACP message updates as patches. In each outer session,
+`session.message` updates the message with that `messageId` and
+`session.message_chunk` appends a content block. Follow the sender
+and recipient IDs to link both transcripts of a delegation. Neither
+side is a new user turn.
+
+A registered child can ask for permission before reporting its state.
+Until then the request has a session ID but no confirmed work.
+A later state report for that work leaves the originating turn unknown,
+even if the request was answered while no prompt was running.
+Answer a session approval by its session event number with
+`answer_session_approval`.
+A 204 response acknowledges the command. Wait for `approval.resolved`.
+A `harness.ended` event closes any outstanding work and requests for that
+harness with an unknown outcome. Never replay the commands that started them.
+
+Use `stop_work` with `work.start` to cancel one activity. A 204 response
+means the Runner sent the cancellation or already requested it. For an
+ACP child, wait for the parent's `subagent.update` with `idle` and
+`stopReason` of `cancelled`. A normal completion can win the race.
+A child session can run again with a different start position. Never
+substitute a parent cancellation for an unsupported child cancellation.
+
 ## Status
 
 The response echoes the owner and execution ID. Check both against the
@@ -100,6 +144,7 @@ Never infer permission to prepare or activate from a refusal.
 | 409 | `input_conflict` | The same owner supplied different input. |
 | 409 | `busy` | Another execution blocks the command. Only this refusal includes `current`. Leave it running. The Supervisor must verify its identity and prior completion in the database before targeting it for cleanup. |
 | 409 | `aborted`, `not_active` | Activation of a revoked reservation, or an operation requiring a started execution. |
+| 409 | `cancel_unsupported` | The harness does not offer cancellation of this work. |
 | 409 | `replay_gap`, `replay_ahead` | The cursor precedes the retained range or exceeds its upper bound. |
 
 ## Restore checks

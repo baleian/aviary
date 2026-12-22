@@ -1,4 +1,22 @@
 {
+  "sessionCommands": [
+    {"session_events": {
+      "writer": {"session_id":"11111111-1111-4111-8111-111111111111","stream_id":"44444444-4444-4444-8444-444444444444","control_seq":9007199254740993},
+      "after": 8
+    }},
+    {"confirm_session": {
+      "writer": {"session_id":"11111111-1111-4111-8111-111111111111","stream_id":"44444444-4444-4444-8444-444444444444","control_seq":9007199254740993},
+      "through": 12
+    }},
+    {"answer_session_approval": {
+      "writer": {"session_id":"11111111-1111-4111-8111-111111111111","stream_id":"44444444-4444-4444-8444-444444444444","control_seq":9007199254740993},
+      "request": "11", "option_id": "once"
+    }},
+    {"stop_work": {
+      "writer": {"session_id":"11111111-1111-4111-8111-111111111111","stream_id":"44444444-4444-4444-8444-444444444444","control_seq":9007199254740993},
+      "work": 9
+    }}
+  ],
   "commands": [
     {"prepare": {
       "owner": {"session_id":"11111111-1111-4111-8111-111111111111","turn_seq":7,"turn_id":"22222222-2222-4222-8222-222222222222","control_seq":9007199254740993},
@@ -100,6 +118,7 @@
     }}},
     {"status":409, "body":{"reason":"aborted"}},
     {"status":409, "body":{"reason":"not_active"}},
+    {"status":409, "body":{"reason":"cancel_unsupported"}},
     {"status":409, "body":{"reason":"replay_gap"}},
     {"status":409, "body":{"reason":"replay_ahead"}}
   ],

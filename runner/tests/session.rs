@@ -1,0 +1,567 @@
+//! Prompt and session streams on the same ACP connection.
+
+mod support;
+
+use reqwest::StatusCode;
+use serde_json::{Value, json};
+use support::{
+    Event, Following, Home, Session, ending, names, owner, prompt, refused, runner, said, start,
+    status,
+};
+
+const REGISTER: &str = r#"update {"sessionUpdate":"subagent_update","sessionId":"worker"}"#;
+const RUN: &str = r#"update {"sessionUpdate":"subagent_update","sessionId":"worker","state":{"state":"running"}}"#;
+const IDLE: &str = r#"update {"sessionUpdate":"subagent_update","sessionId":"worker","state":{"state":"idle","stopReason":"end_turn"}}"#;
+
+async fn submit(session: &Session, seq: u64, script: &str) -> Value {
+    session
+        .turn_with(seq, json!({"prompt":prompt(script),"session_events":true}))
+        .await
+}
+
+fn writer(started: &Event, rev: i64) -> Value {
+    let stream = &started.data["session_stream"];
+    assert!(stream["harness_id"].is_string());
+    json!({"session_id":owner(1,1)["session_id"],"stream_id":stream["id"],"control_seq":rev})
+}
+
+fn read(writer: &Value, after: u64) -> Value {
+    json!({"session_events":{"writer":writer,"after":after}})
+}
+
+async fn follow(session: &Session, writer: &Value, after: u64) -> Following {
+    let response = session.control(read(writer, after)).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    Following::new(response)
+}
+
+async fn next(events: &mut Following, seq: u64, name: &str) -> Value {
+    let event = events.next().await.expect("session event");
+    assert_eq!(event.seq, seq);
+    assert_eq!(event.name, name, "{event:?}");
+    event.data
+}
+
+#[tokio::test]
+async fn only_the_parent_prompt_updates_the_turn() {
+    let home = Home::new();
+    let runner = start(runner(&home)).await;
+    let script =
+        "subagents ; on foreign say wrong ; on foreign context 77 90 ; on foreign ask ; say done";
+    let log = runner.run(1, script).await;
+    assert_eq!(said(&log), "nodone");
+    assert_eq!(ending(&log).data["context"]["used"], 18);
+    assert!(log[0].data.get("session_stream").is_none());
+    assert!(!names(&log).contains(&"approval.requested"));
+}
+
+#[tokio::test]
+async fn child_outlives_its_prompt_and_a_session_writer() {
+    let home = Home::new();
+    let runner = start(runner(&home)).await;
+    let first = submit(
+        &runner,
+        1,
+        &format!("{RUN} ; subagents ; after on worker say one ; say follow-up"),
+    )
+    .await;
+    let log = runner.events(&first).await;
+    assert_eq!(names(&log), ["started", "message.delta", "finished"]);
+    assert_eq!(said(&log), "yes");
+    let parent = &log[0].data["harness_session_id"];
+    let old = writer(&log[0], 1);
+    let mut source = follow(&runner, &old, 0).await;
+    let work = json!({"start":1,"turn_id":first["owner"]["turn_id"]});
+    let child = next(&mut source, 1, "subagent.update").await;
+    assert_eq!(child["work"], work);
+    assert_eq!(child["session_id"], *parent);
+    assert_eq!(child["data"]["sessionId"], "worker");
+    let one = next(&mut source, 2, "message.delta").await;
+    assert_eq!(one["work"], work);
+    assert_eq!(one["session_id"], "worker");
+    assert_eq!(one["data"]["text"], "one");
+    let extra = next(&mut source, 3, "message.delta").await;
+    assert_eq!(extra["session_id"], *parent);
+    assert_eq!(extra["data"]["text"], "follow-up");
+    assert!(extra.get("work").is_none());
+    assert_eq!(runner.events(&first).await, log);
+
+    let new = writer(&log[0], 2);
+    refused(&runner, read(&new, 4), "replay_ahead").await;
+    let confirm = |writer: &Value, n: u64| json!({"confirm_session":{"writer":writer,"through":n}});
+    refused(&runner, confirm(&new, 2), "adopt_required").await;
+    for n in [2, 1, 2] {
+        assert_eq!(
+            runner.control(confirm(&old, n)).await.status(),
+            StatusCode::NO_CONTENT
+        );
+    }
+    refused(&runner, read(&new, 1), "replay_gap").await;
+    let mut current = follow(&runner, &new, 2).await;
+    assert!(source.next().await.is_none());
+    refused(&runner, read(&old, 2), "stale_control").await;
+    refused(&runner, confirm(&old, 3), "stale_control").await;
+    assert_eq!(next(&mut current, 3, "message.delta").await, extra);
+    let second = submit(
+        &runner,
+        2,
+        &format!("on worker say two ; on worker context 10 20 ; say answer ; {IDLE}"),
+    )
+    .await;
+    let log = runner.events(&second).await;
+    assert_eq!(said(&log), "answer");
+    assert_eq!(ending(&log).data["context"]["used"], 18);
+    let two = next(&mut current, 4, "message.delta").await;
+    assert_eq!(two["work"], work);
+    assert_eq!(two["data"]["text"], "two");
+    assert_eq!(next(&mut current, 5, "context.update").await["work"], work);
+    assert_eq!(next(&mut current, 6, "subagent.update").await["work"], work);
+
+    let third = submit(&runner, 3, &format!("{RUN} ; {RUN} ; {IDLE}")).await;
+    runner.events(&third).await;
+    for seq in 7..=9 {
+        let again = next(&mut current, seq, "subagent.update").await;
+        assert_eq!(
+            again["work"],
+            json!({"start":7,"turn_id":third["owner"]["turn_id"]})
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_child_approval_survives_foreground_cancel_and_handoff() {
+    let home = Home::new();
+    let runner = start(runner(&home)).await;
+    let first = submit(
+        &runner,
+        1,
+        &format!("{RUN} ; after on worker ask-for build ; {IDLE}"),
+    )
+    .await;
+    let log = runner.events(&first).await;
+    let old = writer(&log[0], 1);
+    let mut stream = follow(&runner, &old, 0).await;
+    let question = stream.until("approval.requested").await;
+    assert_eq!(question.data["data"]["id"], "2");
+    assert_eq!(question.data["data"]["tool_call"]["title"], "build");
+    let second = submit(&runner, 2, "say next ; sleep 60000").await;
+    let mut foreground = runner.replay(&second, 0).await;
+    foreground.until("message.delta").await;
+    runner.cancel(&second).await;
+    let tail = foreground.rest().await;
+    assert_eq!(ending(&tail).data["stop_reason"], "cancelled");
+    assert_eq!(ending(&tail).data["session_stream"]["through"], 2);
+    let new = writer(&log[0], 2);
+    let mut current = follow(&runner, &new, 1).await;
+    assert_eq!(current.next().await.unwrap(), question);
+    let answer = |writer: &Value, choice: &str| {
+        json!({
+            "answer_session_approval":{"writer":writer,"request":"2","option_id":choice}
+        })
+    };
+    refused(&runner, answer(&old, "always"), "stale_control").await;
+    for choice in ["unknown", "once", "always"] {
+        assert_eq!(
+            runner.control(answer(&new, choice)).await.status(),
+            StatusCode::NO_CONTENT
+        );
+    }
+    let resolved = next(&mut current, 3, "approval.resolved").await;
+    assert_eq!(resolved["data"]["option_id"], "once");
+    assert_eq!(resolved["work"], question.data["work"]);
+    assert_eq!(
+        next(&mut current, 4, "message.delta").await["data"]["text"],
+        "once"
+    );
+    next(&mut current, 5, "subagent.update").await;
+    assert_eq!(
+        status(&runner, json!({"inspect":second})).await["waiting"],
+        json!([])
+    );
+}
+
+#[tokio::test]
+async fn child_idle_settles_only_its_unanswered_requests() {
+    let home = Home::new();
+    let runner = start(runner(&home)).await;
+    let first = submit(
+        &runner,
+        1,
+        &format!("{RUN} ; after on worker ask-any 2 ; {IDLE}"),
+    )
+    .await;
+    let log = runner.events(&first).await;
+    let writer = writer(&log[0], 1);
+    let mut stream = follow(&runner, &writer, 0).await;
+    let child = next(&mut stream, 1, "subagent.update").await;
+    for id in 2..=3 {
+        let q = next(&mut stream, id, "approval.requested").await;
+        assert_eq!(q["work"], child["work"]);
+    }
+    let confirmed = runner
+        .control(json!({"confirm_session":{"writer":writer,"through":3}}))
+        .await;
+    assert_eq!(confirmed.status(), StatusCode::NO_CONTENT);
+    let answer =
+        json!({"answer_session_approval":{"writer":writer,"request":"3","option_id":"never"}});
+    assert_eq!(
+        runner.control(answer).await.status(),
+        StatusCode::NO_CONTENT
+    );
+    let chosen = next(&mut stream, 4, "approval.resolved").await;
+    assert_eq!(chosen["data"]["id"], "3");
+    assert_eq!(chosen["data"]["option_id"], "never");
+    next(&mut stream, 5, "message.delta").await;
+    let cancelled = next(&mut stream, 6, "approval.resolved").await;
+    assert_eq!(cancelled["data"], json!({"id":"2","outcome":"cancelled"}));
+    next(&mut stream, 7, "subagent.update").await;
+    let fresh = runner.run(2, "say replaced").await;
+    assert_eq!(said(&fresh), "replaced");
+}
+
+#[tokio::test]
+async fn active_work_protects_the_process_and_its_loss_is_replayable() {
+    let home = Home::new();
+    let running = start(runner(&home)).await;
+    let first = submit(&running, 1, RUN).await;
+    let log = running.events(&first).await;
+    assert_eq!(ending(&log).data["session_stream"]["through"], 1);
+    let original = writer(&log[0], 1);
+    let mut invalid = original.clone();
+    invalid["session_id"] = owner(93, 1)["turn_id"].clone();
+    refused(&running, read(&invalid, 0), "session_mismatch").await;
+    invalid = original.clone();
+    invalid["control_seq"] = json!(0);
+    refused(&running, read(&invalid, 0), "invalid_request").await;
+    let blocked = running.run(2, "say discarded").await;
+    assert_eq!(ending(&blocked).data["reason"], "harness_busy");
+    let die = submit(&running, 3, "on worker say progress ; die").await;
+    assert_eq!(ending(&running.events(&die).await).name, "failed");
+    let fresh = submit(&running, 4, RUN).await;
+    let restarted = running.events(&fresh).await;
+    assert_eq!(
+        log[0].data["harness_session_id"],
+        restarted[0].data["harness_session_id"]
+    );
+    assert_eq!(writer(&restarted[0], 1), original);
+    let mut stream = follow(&running, &original, 0).await;
+    let old = next(&mut stream, 1, "subagent.update").await;
+    assert_eq!(
+        next(&mut stream, 2, "message.delta").await["work"],
+        old["work"]
+    );
+    let lost = next(&mut stream, 3, "harness.ended").await;
+    assert_eq!(lost["harness_id"], old["harness_id"]);
+    assert_eq!(lost["reason"], "disconnected");
+    let current = next(&mut stream, 4, "subagent.update").await;
+    assert_ne!(current["harness_id"], old["harness_id"]);
+    assert_eq!(current["work"]["start"], 4);
+    drop(running);
+    let restored = start(runner(&home)).await;
+    let task = submit(&restored, 5, RUN).await;
+    let resumed = restored.events(&task).await;
+    assert_ne!(writer(&resumed[0], 1), original);
+    refused(&restored, read(&original, 0), "execution_mismatch").await;
+}
+
+#[tokio::test]
+async fn a_question_after_the_prompt_uses_the_session_writer() {
+    let home = Home::new();
+    let runner = start(runner(&home)).await;
+    let first = submit(&runner, 1, "say done ; after ask-for continuation").await;
+    let log = runner.events(&first).await;
+    let writer = writer(&log[0], 1);
+    let mut stream = follow(&runner, &writer, 0).await;
+    let question = next(&mut stream, 1, "approval.requested").await;
+    assert_eq!(question["session_id"], log[0].data["harness_session_id"]);
+    assert!(question.get("work").is_none());
+    runner.answer(&first, "1", "always").await;
+    let answer =
+        json!({"answer_session_approval":{"writer":writer,"request":"1","option_id":"once"}});
+    assert_eq!(
+        runner.control(answer).await.status(),
+        StatusCode::NO_CONTENT
+    );
+    next(&mut stream, 2, "approval.resolved").await;
+    assert_eq!(
+        next(&mut stream, 3, "message.delta").await["data"]["text"],
+        "once"
+    );
+    assert_eq!(runner.events(&first).await, log);
+}
+
+const A: &str = r#"update {"sessionUpdate":"subagent_update","sessionId":"A","title":"Build","capabilities":{"cancel":{}},"state":{"state":"running"}}"#;
+const B: &str = r#"update {"sessionUpdate":"subagent_update","sessionId":"B","title":"Index","capabilities":{"cancel":{}},"state":{"state":"running"}}"#;
+const CANCELLED: &str = r#"update {"sessionUpdate":"subagent_update","sessionId":"A","state":{"state":"idle","stopReason":"cancelled"}}"#;
+
+fn stop(writer: &Value, work: u64) -> Value {
+    json!({"stop_work":{"writer":writer,"work":work}})
+}
+
+#[tokio::test]
+async fn cancelling_one_child_leaves_its_sibling_and_the_next_prompt_running() {
+    let home = Home::new();
+    let runner = start(runner(&home)).await;
+    let first = submit(&runner, 1, &format!("{A} ; {B} ; say first")).await;
+    let log = runner.events(&first).await;
+    assert_eq!(said(&log), "first");
+    let old = writer(&log[0], 1);
+    let mut stream = follow(&runner, &old, 0).await;
+    for (n, title) in [(1, "Build"), (2, "Index")] {
+        let item = next(&mut stream, n, "subagent.update").await;
+        assert_eq!(item["data"]["title"], title);
+        assert_eq!(item["work"]["start"], n);
+    }
+    let script = format!(
+        "on A say building ; on B say indexing ; ask-for parent ; \
+         on A ask-for late ; {CANCELLED} ; on B say continuing ; say second"
+    );
+    let second = submit(&runner, 2, &script).await;
+    let mut prompt = runner.replay(&second, 0).await;
+    prompt.until("approval.requested").await;
+    for n in [1, 2] {
+        let item = next(&mut stream, n + 2, "message.delta").await;
+        assert_eq!(item["work"]["start"], n);
+        assert_eq!(item["work"]["turn_id"], first["owner"]["turn_id"]);
+    }
+    let current = writer(&log[0], 2);
+    let mut receipts = follow(&runner, &current, 4).await;
+    refused(&runner, stop(&old, 1), "stale_control").await;
+    for _ in 0..2 {
+        assert_eq!(
+            runner.control(stop(&current, 1)).await.status(),
+            StatusCode::NO_CONTENT
+        );
+    }
+    let notice = next(&mut receipts, 5, "message.delta").await;
+    assert_eq!(notice["session_id"], "A");
+    assert_eq!(notice["data"]["text"], "cancel received");
+    assert_eq!(
+        status(&runner, json!({"inspect":second})).await["waiting"],
+        json!(["1"])
+    );
+    runner.answer(&second, "1", "once").await;
+    let late = next(&mut receipts, 6, "message.delta").await;
+    assert_eq!(late["session_id"], "A");
+    assert_eq!(late["data"]["text"], "cancelled");
+    let idle = next(&mut receipts, 7, "subagent.update").await;
+    assert_eq!(idle["work"]["start"], 1);
+    assert_eq!(idle["data"]["state"]["stopReason"], "cancelled");
+    let sibling = next(&mut receipts, 8, "message.delta").await;
+    assert_eq!(sibling["session_id"], "B");
+    assert_eq!(sibling["work"]["start"], 2);
+    assert_eq!(sibling["data"]["text"], "continuing");
+    let tail = prompt.rest().await;
+    assert_eq!(said(&tail), "oncesecond");
+    assert_eq!(ending(&tail).data["stop_reason"], "end_turn");
+    refused(&runner, stop(&current, 1), "not_active").await;
+}
+
+#[tokio::test]
+async fn work_reuse_and_capability_changes_fence_cancellation() {
+    let home = Home::new();
+    let runner = start(runner(&home)).await;
+    let first = submit(&runner, 1, &format!("{A} ; {CANCELLED}")).await;
+    let log = runner.events(&first).await;
+    let writer = writer(&log[0], 1);
+    let mut events = follow(&runner, &writer, 2).await;
+    let again =
+        r#"update {"sessionUpdate":"subagent_update","sessionId":"A","state":{"state":"running"}}"#;
+    let second = submit(
+        &runner,
+        2,
+        &format!("{again} ; on A ask-for child ; {CANCELLED}"),
+    )
+    .await;
+    next(&mut events, 3, "subagent.update").await;
+    let question = next(&mut events, 4, "approval.requested").await;
+    assert_eq!(question["work"]["start"], 3);
+    refused(&runner, stop(&writer, 1), "not_active").await;
+    assert_eq!(
+        runner.control(stop(&writer, 3)).await.status(),
+        StatusCode::NO_CONTENT
+    );
+    let cancelled = next(&mut events, 5, "approval.resolved").await;
+    assert_eq!(cancelled["data"], json!({"id":"4","outcome":"cancelled"}));
+    assert_eq!(cancelled["work"], question["work"]);
+    events.until("subagent.update").await;
+    assert_eq!(ending(&runner.events(&second).await).name, "finished");
+    let clear = r#"update {"sessionUpdate":"subagent_update","sessionId":"A","capabilities":null}"#;
+    let third = submit(&runner, 3, &format!("{again} ; {clear} ; {RUN}")).await;
+    runner.events(&third).await;
+    let active = events.until("subagent.update").await;
+    let cleared = events.until("subagent.update").await;
+    assert_eq!(active.data["work"], cleared.data["work"]);
+    let unsupported = events.until("subagent.update").await;
+    for id in [active.seq, unsupported.seq] {
+        refused(&runner, stop(&writer, id), "cancel_unsupported").await;
+    }
+}
+
+#[tokio::test]
+async fn delegation_messages_are_replayable_on_both_sides_of_the_prompt() {
+    let home = Home::new();
+    let runner = start(runner(&home)).await;
+    let sent = json!({
+        "sessionUpdate":"session_message", "messageId":"send", "senderSessionId":"parent",
+        "recipientSessionId":"worker", "recipientMessageId":"receive",
+        "content":[{"type":"text","text":"build"}]
+    });
+    let received = json!({
+        "sessionUpdate":"session_message", "messageId":"receive", "senderSessionId":"parent",
+        "recipientSessionId":"worker", "senderMessageId":"send"
+    });
+    let chunk = json!({
+        "sessionUpdate":"session_message_chunk", "messageId":"receive",
+        "content":{"type":"text","text":"build"}
+    });
+    let patch = json!({
+        "sessionUpdate":"session_message", "messageId":"send", "recipientMessageId":null
+    });
+    let script = format!(
+        "{RUN} ; update {sent} ; on worker update {received} ; say ok ; after on worker update {chunk} ; update {patch} ; {IDLE}"
+    );
+    let task = submit(&runner, 1, &script).await;
+    let log = runner.events(&task).await;
+    assert_eq!(said(&log), "ok");
+    let parent = &log[0].data["harness_session_id"];
+    let mut events = follow(&runner, &writer(&log[0], 1), 1).await;
+    for (i, (session, name, mut payload)) in [
+        (parent.clone(), "session.message", sent),
+        (json!("worker"), "session.message", received),
+        (json!("worker"), "session.message_chunk", chunk),
+        (parent.clone(), "session.message", patch),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        if i == 2 {
+            events = follow(&runner, &writer(&log[0], 2), 3).await;
+        }
+        let event = next(&mut events, i as u64 + 2, name).await;
+        payload.as_object_mut().unwrap().remove("sessionUpdate");
+        assert_eq!(event["data"], payload);
+        assert_eq!(event["session_id"], session);
+        assert_eq!(
+            event["work"]["start"].as_u64(),
+            (session == "worker").then_some(1)
+        );
+    }
+    next(&mut events, 6, "subagent.update").await;
+    assert_eq!(runner.events(&task).await, log);
+}
+
+#[tokio::test]
+async fn exhausted_turn_keeps_the_session_cursor_after_the_harness_ends() {
+    for (events, bytes) in [(2, 4096), (100, 1024)] {
+        let home = Home::new();
+        let runner = start(runner(&home)).await;
+        let script = format!("{RUN} ; big 4096 ; sleep 60000");
+        let input = json!({
+            "prompt":prompt(&script), "session_events":true,
+            "output_limit":{"events":events,"bytes":bytes},
+        });
+        let task = runner.turn_with(1, input).await;
+        let log = runner.events(&task).await;
+        assert_eq!(log[0].name, "started");
+        assert_eq!(ending(&log).name, "failed");
+        assert!(log.len() <= events);
+        let failure = &ending(&log).data;
+        assert_eq!(failure["reason"], "output_limit");
+        let mut expected = log[0].data["session_stream"].clone();
+        expected["through"] = json!(2);
+        assert_eq!(failure["session_stream"], expected);
+        let mut stream = follow(&runner, &writer(&log[0], 1), 1).await;
+        let lost = next(&mut stream, 2, "harness.ended").await;
+        assert_eq!(lost["harness_id"], expected["harness_id"]);
+        let seen = status(&runner, json!({"inspect":task})).await;
+        assert!(seen["generation"]["bytes"].as_u64().unwrap() <= bytes);
+        assert_eq!(runner.events(&task).await, log);
+    }
+}
+
+#[tokio::test]
+async fn registered_child_can_ask_before_reporting_its_state() {
+    let home = Home::new();
+    let runner = start(runner(&home)).await;
+    let script =
+        format!("{REGISTER} ; after on stray ask-for unknown ; on worker ask-for child ; {IDLE}");
+    let first = submit(&runner, 1, &script).await;
+    let log = runner.events(&first).await;
+    let mut stream = follow(&runner, &writer(&log[0], 1), 1).await;
+    let stray = next(&mut stream, 2, "message.delta").await;
+    assert_eq!(stray["data"]["text"], "cancelled");
+    let q = next(&mut stream, 3, "approval.requested").await;
+    assert_eq!(q["session_id"], "worker");
+    assert!(q.get("work").is_none());
+    let blocked = r#"update {"sessionUpdate":"subagent_update","sessionId":"worker","state":{"state":"requires_action"}}"#;
+    let second = submit(&runner, 2, blocked).await;
+    assert_eq!(ending(&runner.events(&second).await).name, "finished");
+    let writer = writer(&log[0], 2);
+    let mut stream = follow(&runner, &writer, 3).await;
+    let state = next(&mut stream, 4, "subagent.update").await;
+    assert!(state["work"].get("turn_id").is_none());
+    let answer =
+        json!({"answer_session_approval":{"writer":writer,"request":"3","option_id":"once"}});
+    assert_eq!(
+        runner.control(answer).await.status(),
+        StatusCode::NO_CONTENT
+    );
+    let result = next(&mut stream, 5, "approval.resolved").await;
+    assert_eq!(result["data"]["option_id"], "once");
+    assert_eq!(
+        next(&mut stream, 6, "message.delta").await["data"]["text"],
+        "once"
+    );
+    next(&mut stream, 7, "subagent.update").await;
+}
+
+#[tokio::test]
+async fn answering_before_the_first_state_does_not_move_work_to_the_next_turn() {
+    let home = Home::new();
+    let runner = start(runner(&home)).await;
+    let script = format!("{REGISTER} ; after on worker ask-for child");
+    let first = submit(&runner, 1, &script).await;
+    let log = runner.events(&first).await;
+    let old = writer(&log[0], 1);
+    let mut stream = follow(&runner, &old, 1).await;
+    next(&mut stream, 2, "approval.requested").await;
+    let answer = json!({"answer_session_approval":{"writer":old,"request":"2","option_id":"once"}});
+    assert_eq!(
+        runner.control(answer).await.status(),
+        StatusCode::NO_CONTENT
+    );
+    next(&mut stream, 3, "approval.resolved").await;
+    let receipt = next(&mut stream, 4, "message.delta").await;
+    assert_eq!(receipt["data"]["text"], "once");
+    let confirm = json!({"confirm_session":{"writer":old,"through":4}});
+    assert_eq!(
+        runner.control(confirm).await.status(),
+        StatusCode::NO_CONTENT
+    );
+
+    let second = submit(
+        &runner,
+        2,
+        &format!("{RUN} ; on worker say building ; {IDLE}"),
+    )
+    .await;
+    let second_log = runner.events(&second).await;
+    let state = next(&mut stream, 5, "subagent.update").await;
+    let output = next(&mut stream, 6, "message.delta").await;
+    let mut replay = follow(&runner, &writer(&second_log[0], 2), 4).await;
+    assert_eq!(next(&mut replay, 5, "subagent.update").await, state);
+    assert_eq!(next(&mut replay, 6, "message.delta").await, output);
+    let idle = next(&mut replay, 7, "subagent.update").await;
+    assert_eq!(output["work"], state["work"]);
+    assert_eq!(idle["work"], state["work"]);
+    assert_eq!(state["work"], json!({"start":5}));
+
+    let third = submit(&runner, 3, RUN).await;
+    runner.events(&third).await;
+    let new = next(&mut replay, 8, "subagent.update").await;
+    assert_eq!(
+        new["work"],
+        json!({"start":8,"turn_id":third["owner"]["turn_id"]})
+    );
+}

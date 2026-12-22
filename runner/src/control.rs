@@ -25,9 +25,36 @@ pub struct Execution {
     pub execution_id: NonNilUuid,
 }
 
+/// Independent of the prompt writer. The stream survives prompt changes,
+/// but a new Runner (including a files-only restore) has a different ID.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct SessionWriter {
+    pub session_id: NonNilUuid,
+    pub stream_id: NonNilUuid,
+    pub control_seq: i64,
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum Command {
+    SessionEvents {
+        writer: SessionWriter,
+        after: usize,
+    },
+    ConfirmSession {
+        writer: SessionWriter,
+        through: usize,
+    },
+    StopWork {
+        writer: SessionWriter,
+        work: usize,
+    },
+    AnswerSessionApproval {
+        writer: SessionWriter,
+        request: String,
+        option_id: String,
+    },
     Prepare {
         owner: Owner,
         input: Box<Input>,
@@ -56,6 +83,22 @@ impl Command {
     pub fn parse(body: &[u8]) -> Result<Self, Rejection> {
         let command: Self = serde_json::from_slice(body).map_err(|_| Rejection::InvalidRequest)?;
         let owner = match &command {
+            Self::AnswerSessionApproval {
+                request, option_id, ..
+            } if request_number(request).is_none() || option_id.is_empty() => {
+                return Err(Rejection::InvalidRequest);
+            }
+            Self::StopWork { work: 0, .. } => return Err(Rejection::InvalidRequest),
+            Self::StopWork { writer, .. }
+            | Self::SessionEvents { writer, .. }
+            | Self::ConfirmSession { writer, .. }
+            | Self::AnswerSessionApproval { writer, .. } => {
+                return if writer.control_seq > 0 {
+                    Ok(command)
+                } else {
+                    Err(Rejection::InvalidRequest)
+                };
+            }
             Self::Prepare { owner, .. } => owner,
             Self::AnswerApproval {
                 request, option_id, ..
@@ -185,6 +228,7 @@ pub enum Rejection {
     Busy { current: Execution },
     Aborted,
     NotActive,
+    CancelUnsupported,
     ReplayGap,
     ReplayAhead,
 }

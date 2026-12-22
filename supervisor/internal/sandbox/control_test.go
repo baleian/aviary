@@ -190,7 +190,7 @@ func TestControlRejections(t *testing.T) {
 	reasons := []Rejection{
 		InvalidRequest, ExecutionMissing, SessionMismatch, StaleTurn, TurnConflict, StaleControl,
 		AdoptRequired, ExecutionMismatch, InputConflict, Busy, ExecutionAborted, NotActive,
-		ReplayGap, ReplayAhead,
+		CancelUnsupported, ReplayGap, ReplayAhead,
 	}
 	if len(reasons) != len(cases.Rejections) {
 		t.Fatal("rejection examples are incomplete")

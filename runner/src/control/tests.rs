@@ -41,6 +41,10 @@ fn commands_target_one_execution_across_handoff() {
     assert_eq!(commands.len(), 8);
     for body in commands {
         match Command::parse(body.to_string().as_bytes()).unwrap() {
+            Command::StopWork { .. }
+            | Command::SessionEvents { .. }
+            | Command::ConfirmSession { .. }
+            | Command::AnswerSessionApproval { .. } => panic!("expected a turn command"),
             Command::Prepare { owner, input } => {
                 assert_eq!(owner, first.owner);
                 assert!(input.start.surfaces);
@@ -218,9 +222,41 @@ fn every_refusal_has_a_status_and_a_reason() {
         Busy { current },
         Aborted,
         NotActive,
+        CancelUnsupported,
         ReplayGap,
         ReplayAhead,
     ]
     .map(|error| json!({"status":error.status().as_u16(), "body":error}));
     assert_eq!(json!(rejections), examples()["rejections"]);
+}
+
+#[test]
+fn session_commands_share_one_writer() {
+    let target = SessionWriter {
+        session_id: execution(FIRST).owner.session_id,
+        stream_id: uuid("44444444-4444-4444-8444-444444444444"),
+        control_seq: FIRST,
+    };
+    let cases = &examples()["sessionCommands"];
+    let parse = |i: usize| Command::parse(cases[i].to_string().as_bytes()).unwrap();
+    assert!(matches!(parse(0), Command::SessionEvents { writer, after: 8 } if writer == target));
+    assert!(
+        matches!(parse(1), Command::ConfirmSession { writer, through: 12 } if writer == target)
+    );
+    assert!(
+        matches!(parse(2), Command::AnswerSessionApproval { writer, request, option_id }
+        if writer == target && request == "11" && option_id == "once")
+    );
+    assert!(matches!(parse(3),Command::StopWork {writer,work:9} if writer==target));
+    for invalid in [
+        json!({"stop_work":{"writer":target,"work":0}}),
+        json!({"session_events":{"writer":target,"after":-1}}),
+        json!({"confirm_session":{"writer":target,"through":1,"turn_id":1}}),
+        json!({"answer_session_approval":{"writer":target,"request":"01","option_id":"once"}}),
+    ] {
+        assert!(matches!(
+            Command::parse(invalid.to_string().as_bytes()),
+            Err(Rejection::InvalidRequest)
+        ));
+    }
 }

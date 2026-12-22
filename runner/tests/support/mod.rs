@@ -418,7 +418,7 @@ pub struct Following {
 }
 
 impl Following {
-    fn new(answer: reqwest::Response) -> Self {
+    pub fn new(answer: reqwest::Response) -> Self {
         Following {
             bytes: Box::pin(
                 answer
