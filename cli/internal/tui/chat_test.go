@@ -590,6 +590,18 @@ func TestAnEndedSession(t *testing.T) {
 	}
 }
 
+func TestSessionOwnerAcrossSignInChanges(t *testing.T) {
+	anonymous := v1.Me{Kind: "anyone", Admin: true}
+	signed := v1.Me{Kind: "person", Issuer: "issuer", Subject: "alice", Admin: true}
+	owned := v1.Session{Owner: &v1.Sender{Issuer: signed.Issuer, Subject: signed.Subject}}
+	if !actsOn(anonymous, v1.Session{}) || !actsOn(signed, owned) {
+		t.Fatal("cannot use own session")
+	}
+	if actsOn(anonymous, owned) || actsOn(signed, v1.Session{}) || !manages(anonymous, owned) || !manages(signed, v1.Session{}) {
+		t.Fatal("changing sign-in should leave only administrator controls")
+	}
+}
+
 // A session of someone else is read, not written to: the input gives way to a
 // line that says who writes, and an approval request waits for its owner.
 func TestASessionOfSomeoneElse(t *testing.T) {

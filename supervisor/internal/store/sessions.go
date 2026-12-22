@@ -39,6 +39,8 @@ type Listing struct {
 	Search string
 	// Statuses, if given, lists open sessions in any of these states.
 	Statuses []string
+	// Ownerless restricts a status listing to sessions opened without sign-in.
+	Ownerless bool
 	// Active lists the sessions by ActiveAt, the latest active first, rather
 	// than by their IDs, which increase with creation time.
 	Active bool
@@ -85,7 +87,7 @@ func (s *Store) Sessions(ctx context.Context, agents []uuid.UUID, listing Listin
 		})
 	case len(listing.Statuses) > 0:
 		rows, err = s.queries.ListSessionsByStatus(ctx, db.ListSessionsByStatusParams{
-			AgentIds: agents, OwnerSubject: subject, OwnerIssuer: issuer, Statuses: listing.Statuses, Search: listing.Search,
+			AgentIds: agents, OwnerSubject: subject, OwnerIssuer: issuer, Statuses: listing.Statuses, Ownerless: listing.Ownerless, Search: listing.Search,
 			Active: listing.Active, ActiveBefore: activeBefore, Before: before, Count: count,
 		})
 	case listing.Ended != nil && !*listing.Ended && listing.Active:
@@ -136,7 +138,7 @@ func (s *Store) Sessions(ctx context.Context, agents []uuid.UUID, listing Listin
 }
 
 // StatsScope restricts the counts to the selected agents and, with Mine,
-// the caller's sessions. Without sign-in every waiting session needs a response.
+// the caller's sessions.
 type StatsScope struct {
 	Caller       Person
 	Mine         bool
@@ -148,7 +150,7 @@ type RecentSession db.RecentSessionsRow
 
 func (s *Store) RecentSessions(ctx context.Context, agents []uuid.UUID, scope StatsScope, perAgent int) ([]RecentSession, error) {
 	rows, err := s.queries.RecentSessions(ctx, db.RecentSessionsParams{
-		AgentIds: agents, Mine: scope.Mine, AllAnswers: scope.Caller.IsZero(),
+		AgentIds: agents, Mine: scope.Mine,
 		Issuer: scope.Caller.Issuer, Subject: scope.Caller.Subject, PerAgent: int32(perAgent),
 	})
 	if err != nil {
@@ -166,7 +168,7 @@ type AgentStats db.SessionStatsRow
 
 func (s *Store) SessionStats(ctx context.Context, agents []uuid.UUID, scope StatsScope) ([]AgentStats, error) {
 	rows, err := s.queries.SessionStats(ctx, db.SessionStatsParams{
-		AgentIds: agents, Mine: scope.Mine, AllAnswers: scope.Caller.IsZero(),
+		AgentIds: agents, Mine: scope.Mine,
 		Issuer: scope.Caller.Issuer, Subject: scope.Caller.Subject,
 		Since: scope.Since, Until: scope.Until,
 	})
@@ -535,9 +537,7 @@ func sessionFrom(row db.Session) Session {
 		session.Root = *row.RootID
 	}
 	session.Depth = int(row.Depth)
-	if row.OwnerIssuer != nil && row.OwnerSubject != nil {
-		session.Owner = Person{Issuer: *row.OwnerIssuer, Subject: *row.OwnerSubject}
-	}
+	session.Owner = storedPerson(row.OwnerIssuer, row.OwnerSubject)
 	return session
 }
 

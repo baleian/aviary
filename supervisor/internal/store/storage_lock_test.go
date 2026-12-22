@@ -73,7 +73,7 @@ func TestStorageRequestAndAdmission(t *testing.T) {
 			saved := st.record(turn.ID)
 			change := func(live context.Context) error {
 				if op == "answer" {
-					accepted, _, err := st.AnswerTurnRequest(live, turn.ID, "1", choice("once"))
+					accepted, _, err := st.AnswerTurnRequest(live, turn.ID, "1", namedChoice("once"))
 					if err == nil && accepted != "1" {
 						return fmt.Errorf("answered %s", accepted)
 					}
@@ -113,7 +113,7 @@ func TestStorageRequestAndAdmission(t *testing.T) {
 			if op == "answer" {
 				const usage = "select actions, written, records from storage_accounts"
 				before := rows(t, st.database, usage)
-				if accepted, wait, err := other.AnswerTurnRequest(ctx, turn.ID, "1", choice("once")); err != nil || accepted != "1" || wait != 0 {
+				if accepted, wait, err := other.AnswerTurnRequest(ctx, turn.ID, "1", namedChoice("once")); err != nil || accepted != "1" || wait != 0 {
 					t.Fatalf("answer retry = %q %v %v", accepted, wait, err)
 				}
 				if after := rows(t, st.database, usage); !slices.Equal(before, after) {

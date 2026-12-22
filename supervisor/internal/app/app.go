@@ -564,7 +564,11 @@ func serveOn(ctx context.Context, stop context.CancelCauseFunc, on ports, st *st
 		options = append(options, grpc.Creds(grpccredentials.NewTLS(secured)))
 	}
 	gatewayServer := grpc.NewServer(options...)
-	answers := gateway.New(st, atespace, config.Localhost, gateway.Sources{Keys: keys, Tokens: ev, Stores: stores})
+	sources := gateway.Sources{Keys: keys, Stores: stores}
+	if callers.People != nil {
+		sources.Tokens = ev
+	}
+	answers := gateway.New(st, atespace, config.Localhost, sources)
 	credprovider.RegisterCredentialProviderServer(gatewayServer, answers)
 	extprocv3.RegisterExternalProcessorServer(gatewayServer, answers)
 	// Metrics have a port of their own, so that they are not exposed with the

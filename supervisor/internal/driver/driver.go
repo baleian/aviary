@@ -224,8 +224,8 @@ func (d *Driver) Accept(ctx context.Context, in store.Submission) (store.Turn, e
 	}
 	d.metrics.Accepted(queued)
 	told := events.SessionTold{Turn: id, Seq: turn.Seq, SenderName: in.Name}
-	if !in.Sender.IsZero() {
-		told.Sender = &in.Sender
+	if !turn.Sender.IsZero() {
+		told.Sender = &turn.Sender
 	}
 	// The turn runs without it: a client that follows the session misses it.
 	if err := d.events.TellSession(ctx, turn.SessionID, told); err != nil {

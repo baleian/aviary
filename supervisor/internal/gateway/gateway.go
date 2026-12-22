@@ -141,14 +141,13 @@ type Sources struct {
 	// Keys open the sealed values, or are nil if the installation has no
 	// encryption key.
 	Keys *secret.Keys
-	// Tokens tells the tokens of the turns' senders.
+	// Tokens supplies session owners' tokens while sign-in is enabled.
 	Tokens Tokens
 	// Stores reads the values in the spaces' secret stores.
 	Stores *vault.Stores
 }
 
-// Tokens tells the sealed tokens of the turns' senders, which the endpoints of
-// store.AuthUserToken get. It is implemented by *events.Streams.
+// Tokens reads sealed credentials for endpoints using store.AuthUserToken.
 type Tokens interface {
 	Token(ctx context.Context, person store.Person) ([]byte, bool, error)
 }
@@ -159,21 +158,19 @@ func New(st *store.Store, atespace, localhost string, sources Sources) *Service 
 	return &Service{store: st, atespace: atespace, localhost: localhost, Sources: sources}
 }
 
-// userToken returns the token of the turn's sender, for an endpoint that
-// takes it. Its errors are gRPC statuses: PermissionDenied refuses the
-// request, and Unavailable means that it may succeed later.
+// userToken opens the session owner's token for an authorized request.
 func (s *Service) userToken(ctx context.Context, origin store.Origin) (string, error) {
-	if origin.Sender.IsZero() || s.Tokens == nil || s.Keys == nil {
+	if origin.Owner.IsZero() || s.Tokens == nil || s.Keys == nil {
 		return "", status.Error(codes.PermissionDenied, "the turn has no sender whose token the request may carry")
 	}
-	sealed, found, err := s.Tokens.Token(ctx, origin.Sender)
+	sealed, found, err := s.Tokens.Token(ctx, origin.Owner)
 	switch {
 	case err != nil:
 		return "", failed(ctx, "read the token of a turn's sender", err)
 	case !found:
 		return "", status.Error(codes.PermissionDenied, "the token of the turn's sender has expired: the sender's next message brings a new one")
 	}
-	token, err := s.Keys.Open(sealed, origin.Sender.TokenPlace())
+	token, err := s.Keys.Open(sealed, origin.Owner.TokenPlace())
 	if err != nil {
 		return "", failed(ctx, "open the token of a turn's sender", err)
 	}
@@ -345,8 +342,8 @@ func (s *Service) mcpHeaders(ctx context.Context, id string, sessionID, serverID
 // logger returns a logger that names the turn, and its sender if it has one.
 func logger(origin store.Origin) *slog.Logger {
 	log := slog.With("turn", origin.TurnID, "session", origin.SessionID, "agent", origin.AgentID, "space", origin.Space)
-	if !origin.Sender.IsZero() {
-		log = log.With("user", origin.Sender.Subject, "issuer", origin.Sender.Issuer)
+	if !origin.Owner.IsZero() {
+		log = log.With("user", origin.Owner.Subject, "issuer", origin.Owner.Issuer)
 	}
 	return log
 }

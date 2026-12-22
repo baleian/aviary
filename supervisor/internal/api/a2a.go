@@ -141,6 +141,8 @@ func coded(kind error, message, code string) *a2a.Error {
 // that the request failed.
 func refused(err error) error {
 	switch {
+	case errors.Is(err, store.ErrNotOwner):
+		return errNotOwnContext
 	case errors.Is(err, store.ErrSessionEnded):
 		return coded(a2a.ErrUnsupportedOperation, "the context has ended", errSessionOver.body.Code)
 	case errors.Is(err, store.ErrAgentDeleted):

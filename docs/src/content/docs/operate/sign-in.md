@@ -93,6 +93,11 @@ Space members and editors can read and follow all sessions in the space.
 This includes files and output that an agent fetched with the owner's
 token. A turn's record identifies who answered or cancelled it.
 
+Changing sign-in settings leaves session ownership intact. If you enable
+sign-in, start new sessions for work that began without it. If you disable
+sign-in, callers can read and administer existing sessions but cannot act
+as their owners. The gateway stops forwarding user tokens.
+
 ## Users' tokens
 
 A model provider or an MCP server can use the token of the turn's sender in

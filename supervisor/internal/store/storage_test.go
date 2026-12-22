@@ -259,7 +259,8 @@ func TestStorageExpiredUpload(t *testing.T) {
 func TestStorageAccountDoesNotBlockQueue(t *testing.T) {
 	t.Parallel()
 	st := open(t)
-	first, second := st.session(), st.session()
+	bob := store.Person{Issuer: "issuer", Subject: "bob"}
+	first, second := st.session(), st.sessionAs(bob)
 	tx := st.hold("select * from storage_accounts where issuer='' and subject='' for update")
 	_, blocked := blockedBy(t, tx, tx.Conn().PgConn().PID(), func() error {
 		_, _, err := st.CreateTurn(t.Context(), uuid.New(), first, nil, store.Person{}, "", 1)
@@ -267,7 +268,6 @@ func TestStorageAccountDoesNotBlockQueue(t *testing.T) {
 	})
 	live, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	bob := store.Person{Issuer: "issuer", Subject: "bob"}
 	if _, n, err := st.CreateTurn(live, uuid.New(), second, nil, bob, "", 1); err != nil || n != 1 {
 		t.Fatalf("other sender: queued %d, %v", n, err)
 	}

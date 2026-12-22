@@ -24,6 +24,7 @@ var (
 	ErrSessionEnded    = errors.New("session has ended")
 	ErrSessionOpen     = errors.New("session has not ended")
 	ErrQueueFull       = errors.New("turn queue is full")
+	ErrNotOwner        = errors.New("only the session owner may do this")
 	ErrSenderQueueFull = errors.New("sender has too many turns queued")
 	ErrTurnEnded       = errors.New("turn has ended")
 	ErrAgentDeleted    = errors.New("agent is deleted")
@@ -269,6 +270,13 @@ type Person struct {
 	Issuer, Subject string
 }
 
+func storedPerson(issuer, subject *string) Person {
+	if issuer == nil || subject == nil {
+		return Person{}
+	}
+	return Person{Issuer: *issuer, Subject: *subject}
+}
+
 // IsZero reports whether the person is no one.
 func (p Person) IsZero() bool {
 	return p.Subject == ""
@@ -337,8 +345,7 @@ type Turn struct {
 	StopReason *string
 	Failure    *Failure
 	Usage      *Usage
-	// Sender is the person or service that sent the turn's message, where
-	// callers sign in.
+	// Sender copies the session owner for history and queue ordering.
 	Sender Person
 	// CancelledBy is the person or service that first asked the turn to
 	// stop, where callers sign in. It is zero if no one did.

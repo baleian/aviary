@@ -956,22 +956,20 @@ with queued as (
     insert into turns (id, session_id, seq, state, sender_issuer, sender_subject, parent_turn_id, root_turn_id)
     select $1::uuid, sessions.id,
            (select coalesce(max(seq), 0) + 1 from turns where session_id = sessions.id),
-           'queued', $2::text, $3::text,
-           $4::uuid, $5::uuid
-    from sessions where sessions.id = $6 and sessions.ended_at is null
+           'queued', sessions.owner_issuer, sessions.owner_subject,
+           $2::uuid, $3::uuid
+    from sessions where sessions.id = $4 and sessions.ended_at is null
     returning id, session_id, seq, sender_issuer, sender_subject, parent_turn_id, root_turn_id, state, status_changed_at, created_at, dispatched_at, started_at, ended_at, waiting_since, waited, execution_id, dispatched_awake, cancel_requested_at, cancelled_by_issuer, cancelled_by_subject, control_deadline, stop_control_seq, writer_id, record_revision, recorded_seq, last_output_seq, generated_bytes, record_digest, record_incomplete, replay_through, replay_finished, outcome_unknown, stop_reason, failure_reason, failure_message, failure_data, forgotten_at, forgotten_after, total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens
 ), sent as (
     insert into turn_messages (turn_id, message, submission_key)
-    select id, $7::jsonb::json, $8::bytea
-    from queued where $7::jsonb is not null
+    select id, $5::jsonb::json, $6::bytea
+    from queued where $5::jsonb is not null
 )
 select id, session_id, seq, sender_issuer, sender_subject, parent_turn_id, root_turn_id, state, status_changed_at, created_at, dispatched_at, started_at, ended_at, waiting_since, waited, execution_id, dispatched_awake, cancel_requested_at, cancelled_by_issuer, cancelled_by_subject, control_deadline, stop_control_seq, writer_id, record_revision, recorded_seq, last_output_seq, generated_bytes, record_digest, record_incomplete, replay_through, replay_finished, outcome_unknown, stop_reason, failure_reason, failure_message, failure_data, forgotten_at, forgotten_after, total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens from queued
 `
 
 type CreateTurnParams struct {
 	ID            uuid.UUID
-	SenderIssuer  *string
-	SenderSubject *string
 	ParentTurnID  *uuid.UUID
 	RootTurnID    *uuid.UUID
 	SessionID     uuid.UUID
@@ -1030,8 +1028,6 @@ type CreateTurnRow struct {
 func (q *Queries) CreateTurn(ctx context.Context, arg CreateTurnParams) (CreateTurnRow, error) {
 	row := q.db.QueryRow(ctx, createTurn,
 		arg.ID,
-		arg.SenderIssuer,
-		arg.SenderSubject,
 		arg.ParentTurnID,
 		arg.RootTurnID,
 		arg.SessionID,
@@ -3763,29 +3759,31 @@ select s.id, s.agent_id, s.owner_issuer, s.owner_subject, s.title, s.created_at,
     cross join lateral (
         select st.session_id, st.active_at from session_status st
         where st.agent_id = agent.id and st.status = wanted.status
-          and ($3::text is null
-               or (st.owner_subject = $3 and st.owner_issuer = $4))
+          and (not $3::boolean or st.owner_subject is null)
+          and ($4::text is null
+               or (st.owner_subject = $4 and st.owner_issuer = $5))
           -- With a status selected, search just that part of the open list.
-          and ($5::text = '' or st.session_id in (
+          and ($6::text = '' or st.session_id in (
               select s.id from sessions s
               where s.id = st.session_id and (
-                  strpos(lower(s.title), lower($5)) > 0
-                  or right(s.id::text, length($5)) = lower($5)
-                  or s.agent_id in (select id from agents where strpos(lower(name), lower($5)) > 0)
+                  strpos(lower(s.title), lower($6)) > 0
+                  or right(s.id::text, length($6)) = lower($6)
+                  or s.agent_id in (select id from agents where strpos(lower(name), lower($6)) > 0)
                   or (s.owner_issuer, s.owner_subject) in
-                     (select issuer, subject from people where strpos(lower(name), lower($5)) > 0))))
-          and (case when $6::boolean then (st.active_at, st.session_id) < ($7::timestamptz, $8::uuid)
-                    else st.session_id < $8 end)
-        order by case when $6::boolean then st.active_at end desc, st.session_id desc limit $9
+                     (select issuer, subject from people where strpos(lower(name), lower($6)) > 0))))
+          and (case when $7::boolean then (st.active_at, st.session_id) < ($8::timestamptz, $9::uuid)
+                    else st.session_id < $9 end)
+        order by case when $7::boolean then st.active_at end desc, st.session_id desc limit $10
     ) part
-    order by case when $6::boolean then part.active_at end desc, part.session_id desc limit $9
+    order by case when $7::boolean then part.active_at end desc, part.session_id desc limit $10
 ) page join sessions s on s.id = page.session_id
-order by case when $6::boolean then page.active_at end desc, page.session_id desc
+order by case when $7::boolean then page.active_at end desc, page.session_id desc
 `
 
 type ListSessionsByStatusParams struct {
 	AgentIds     []uuid.UUID
 	Statuses     []string
+	Ownerless    bool
 	OwnerSubject *string
 	OwnerIssuer  *string
 	Search       string
@@ -3801,6 +3799,7 @@ func (q *Queries) ListSessionsByStatus(ctx context.Context, arg ListSessionsBySt
 	rows, err := q.db.Query(ctx, listSessionsByStatus,
 		arg.AgentIds,
 		arg.Statuses,
+		arg.Ownerless,
 		arg.OwnerSubject,
 		arg.OwnerIssuer,
 		arg.Search,
@@ -4345,17 +4344,24 @@ func (q *Queries) LockSession(ctx context.Context, id uuid.UUID) (Session, error
 }
 
 const lockTurnForAnswer = `-- name: LockTurnForAnswer :one
-select record_revision from turns
-where id = $1 and state = 'running' and ended_at is null and cancel_requested_at is null and failure_reason is null
-for update
+select t.record_revision, s.owner_issuer, s.owner_subject
+from turns t join sessions s on s.id = t.session_id
+where t.id = $1 and t.state = 'running' and t.ended_at is null and t.cancel_requested_at is null and t.failure_reason is null
+for update of t
 `
 
+type LockTurnForAnswerRow struct {
+	RecordRevision int64
+	OwnerIssuer    *string
+	OwnerSubject   *string
+}
+
 // Serialize acceptance with checkpoints before reading the latest requests.
-func (q *Queries) LockTurnForAnswer(ctx context.Context, id uuid.UUID) (int64, error) {
+func (q *Queries) LockTurnForAnswer(ctx context.Context, id uuid.UUID) (LockTurnForAnswerRow, error) {
 	row := q.db.QueryRow(ctx, lockTurnForAnswer, id)
-	var record_revision int64
-	err := row.Scan(&record_revision)
-	return record_revision, err
+	var i LockTurnForAnswerRow
+	err := row.Scan(&i.RecordRevision, &i.OwnerIssuer, &i.OwnerSubject)
+	return i, err
 }
 
 const lockWorkerPlaces = `-- name: LockWorkerPlaces :exec
@@ -4581,25 +4587,24 @@ func (q *Queries) QueueLateSandbox(ctx context.Context, arg QueueLateSandboxPara
 const recentSessions = `-- name: RecentSessions :many
 select recent.id, recent.agent_id, recent.title, recent.active_at,
        (case when recent.ended_at is not null then 'ended' else coalesce(st.status, 'unknown') end)::text as status,
-       coalesce(st.status = 'waiting' and ($1::boolean or
-           (st.owner_issuer = $2::text and st.owner_subject = $3::text)), false)::boolean as needs_response
-from unnest($4::uuid[]) as agent(id)
+       coalesce(st.status = 'waiting' and coalesce(st.owner_subject, '') = $1::text
+           and coalesce(st.owner_issuer, '') = $2::text, false)::boolean as needs_response
+from unnest($3::uuid[]) as agent(id)
 cross join lateral (
     select s.id, s.agent_id, s.title, s.active_at, s.ended_at from sessions s
-    where s.agent_id = agent.id and (not $5::boolean or (s.owner_issuer = $2::text and s.owner_subject = $3::text))
-    order by s.active_at desc, s.id desc limit $6
+    where s.agent_id = agent.id and (not $4::boolean or (s.owner_issuer = $2::text and s.owner_subject = $1::text))
+    order by s.active_at desc, s.id desc limit $5
 ) recent
 left join session_status st on st.session_id = recent.id
 order by recent.agent_id, recent.active_at desc, recent.id desc
 `
 
 type RecentSessionsParams struct {
-	AllAnswers bool
-	Issuer     string
-	Subject    string
-	AgentIds   []uuid.UUID
-	Mine       bool
-	PerAgent   int32
+	Subject  string
+	Issuer   string
+	AgentIds []uuid.UUID
+	Mine     bool
+	PerAgent int32
 }
 
 type RecentSessionsRow struct {
@@ -4615,9 +4620,8 @@ type RecentSessionsRow struct {
 // for rows in the preview. A quiet agent still gets its entire preview.
 func (q *Queries) RecentSessions(ctx context.Context, arg RecentSessionsParams) ([]RecentSessionsRow, error) {
 	rows, err := q.db.Query(ctx, recentSessions,
-		arg.AllAnswers,
-		arg.Issuer,
 		arg.Subject,
+		arg.Issuer,
 		arg.AgentIds,
 		arg.Mine,
 		arg.PerAgent,
@@ -4922,9 +4926,13 @@ func (q *Queries) RequestStop(ctx context.Context, arg RequestStopParams) (int64
 
 const reserveDelegation = `-- name: ReserveDelegation :execrows
 with caller as (
-    select id, session_id from turns where id = $8::uuid
-      and coalesce(root_turn_id, id) = $1::uuid
-      and state = 'running' and failure_reason is null and cancel_requested_at is null
+    select t.id, t.session_id from turns t
+    join sessions source on source.id = t.session_id
+    join sessions target on target.id = $2::uuid
+    where t.id = $8::uuid and coalesce(t.root_turn_id, t.id) = $1::uuid
+      and t.state = 'running' and t.failure_reason is null and t.cancel_requested_at is null
+      and source.owner_issuer is not distinct from target.owner_issuer
+      and source.owner_subject is not distinct from target.owner_subject
 ), active as (
     select t.id from turns t join caller c on t.id = c.id
     where c.session_id <> $2::uuid and t.state = 'running'
@@ -5115,7 +5123,7 @@ func (q *Queries) RootGeneration(ctx context.Context, root uuid.UUID) (RootGener
 
 const runningMcpServer = `-- name: RunningMcpServer :one
 select turns.id as turn_id, sessions.agent_id, coalesce(sessions.sandbox, '')::text as sandbox, spaces.name as space,
-       coalesce(turns.sender_issuer, '')::text as sender_issuer, coalesce(turns.sender_subject, '')::text as sender_subject,
+       sessions.owner_issuer, sessions.owner_subject,
        mcp_servers.id, mcp_servers.space_id, mcp_servers.name, mcp_servers.transport, mcp_servers.url, mcp_servers.headers, mcp_servers.auth, mcp_servers.command, mcp_servers.args, mcp_servers.env, mcp_servers.created_at, mcp_servers.updated_at
 from turns
 join sessions on sessions.id = turns.session_id
@@ -5138,17 +5146,17 @@ type RunningMcpServerParams struct {
 }
 
 type RunningMcpServerRow struct {
-	TurnID        uuid.UUID
-	AgentID       uuid.UUID
-	Sandbox       string
-	Space         string
-	SenderIssuer  string
-	SenderSubject string
-	McpServer     McpServer
+	TurnID       uuid.UUID
+	AgentID      uuid.UUID
+	Sandbox      string
+	Space        string
+	OwnerIssuer  *string
+	OwnerSubject *string
+	McpServer    McpServer
 }
 
 // Returns the session's running turn, its agent and the agent's space, the
-// turn's sender, and the MCP server, if the server is on in the session: if
+// session owner, and the MCP server, if the server is on in the session: if
 // the agent uses it and the session did not turn it off, or the session
 // turned it on.
 func (q *Queries) RunningMcpServer(ctx context.Context, arg RunningMcpServerParams) (RunningMcpServerRow, error) {
@@ -5159,8 +5167,8 @@ func (q *Queries) RunningMcpServer(ctx context.Context, arg RunningMcpServerPara
 		&i.AgentID,
 		&i.Sandbox,
 		&i.Space,
-		&i.SenderIssuer,
-		&i.SenderSubject,
+		&i.OwnerIssuer,
+		&i.OwnerSubject,
 		&i.McpServer.ID,
 		&i.McpServer.SpaceID,
 		&i.McpServer.Name,
@@ -5179,7 +5187,7 @@ func (q *Queries) RunningMcpServer(ctx context.Context, arg RunningMcpServerPara
 
 const runningProvider = `-- name: RunningProvider :one
 select turns.id as turn_id, sessions.agent_id, coalesce(sessions.sandbox, '')::text as sandbox, spaces.name as space,
-       coalesce(turns.sender_issuer, '')::text as sender_issuer, coalesce(turns.sender_subject, '')::text as sender_subject,
+       sessions.owner_issuer, sessions.owner_subject,
        providers.id, providers.space_id, providers.name, providers.url, providers.headers, providers.auth, providers.api_key, providers.api_key_sealed, providers.api_key_ref, providers.created_at, providers.updated_at
 from turns
 join sessions on sessions.id = turns.session_id
@@ -5191,17 +5199,17 @@ where turns.session_id = $1 and turns.ended_at is null and turns.state = 'runnin
 `
 
 type RunningProviderRow struct {
-	TurnID        uuid.UUID
-	AgentID       uuid.UUID
-	Sandbox       string
-	Space         string
-	SenderIssuer  string
-	SenderSubject string
-	Provider      Provider
+	TurnID       uuid.UUID
+	AgentID      uuid.UUID
+	Sandbox      string
+	Space        string
+	OwnerIssuer  *string
+	OwnerSubject *string
+	Provider     Provider
 }
 
 // Returns the session's running turn, its agent and the agent's space, the
-// turn's sender, and the provider of the agent's model. An index of the
+// session owner, and the provider of the agent's model. An index of the
 // turns that have not ended serves it.
 func (q *Queries) RunningProvider(ctx context.Context, sessionID uuid.UUID) (RunningProviderRow, error) {
 	row := q.db.QueryRow(ctx, runningProvider, sessionID)
@@ -5211,8 +5219,8 @@ func (q *Queries) RunningProvider(ctx context.Context, sessionID uuid.UUID) (Run
 		&i.AgentID,
 		&i.Sandbox,
 		&i.Space,
-		&i.SenderIssuer,
-		&i.SenderSubject,
+		&i.OwnerIssuer,
+		&i.OwnerSubject,
 		&i.Provider.ID,
 		&i.Provider.SpaceID,
 		&i.Provider.Name,
@@ -5306,7 +5314,7 @@ select coalesce(sessions.sandbox, '')::text as sandbox, sessions.agent_id, space
        exists (select 1 from worker_places p where p.session_id = sessions.id
                and p.workspace_uid = sessions.sandbox_uid and p.expires_at > now()) as held,
        turns.id as turn_id,
-       coalesce(turns.sender_issuer, '')::text as sender_issuer, coalesce(turns.sender_subject, '')::text as sender_subject
+       sessions.owner_issuer, sessions.owner_subject
 from sessions
 join agents on agents.id = sessions.agent_id
 join spaces on spaces.id = agents.space_id
@@ -5315,18 +5323,18 @@ where sessions.id = $1
 `
 
 type SandboxOriginRow struct {
-	Sandbox       string
-	AgentID       uuid.UUID
-	Space         string
-	Held          bool
-	TurnID        *uuid.UUID
-	SenderIssuer  string
-	SenderSubject string
+	Sandbox      string
+	AgentID      uuid.UUID
+	Space        string
+	Held         bool
+	TurnID       *uuid.UUID
+	OwnerIssuer  *string
+	OwnerSubject *string
 }
 
 // Returns the session's sandbox, its agent and the agent's space, whether a
 // person's command uses the sandbox, and the session's turn that has left the
-// queue and has not ended, if there is one, with its sender. The unique index
+// queue and has not ended, if there is one, with the session owner. The unique index
 // of such turns serves the join.
 func (q *Queries) SandboxOrigin(ctx context.Context, sessionID uuid.UUID) (SandboxOriginRow, error) {
 	row := q.db.QueryRow(ctx, sandboxOrigin, sessionID)
@@ -5337,8 +5345,8 @@ func (q *Queries) SandboxOrigin(ctx context.Context, sessionID uuid.UUID) (Sandb
 		&i.Space,
 		&i.Held,
 		&i.TurnID,
-		&i.SenderIssuer,
-		&i.SenderSubject,
+		&i.OwnerIssuer,
+		&i.OwnerSubject,
 	)
 	return i, err
 }
@@ -5519,8 +5527,8 @@ const sessionStats = `-- name: SessionStats :many
 with live as (
     select st.agent_id, count(*) as opened,
            count(*) filter (where st.status = 'waiting') as waiting,
-           count(*) filter (where st.status = 'waiting' and ($5::boolean or
-               (st.owner_issuer = $2::text and st.owner_subject = $3::text))) as needs_response,
+           count(*) filter (where st.status = 'waiting' and coalesce(st.owner_subject, '') = $3::text
+               and coalesce(st.owner_issuer, '') = $2::text) as needs_response,
            count(*) filter (where st.status = 'running') as running,
            count(*) filter (where st.status = 'queued') as queued,
            count(*) filter (where st.status = 'failed') as failed,
@@ -5531,8 +5539,8 @@ with live as (
     group by st.agent_id
 ), ended as (
     select s.agent_id, count(*) as ended_sessions from sessions s
-    where s.agent_id = any($4::uuid[]) and s.ended_at >= $6::timestamptz
-      and s.ended_at < coalesce($7::timestamptz, statement_timestamp())
+    where s.agent_id = any($4::uuid[]) and s.ended_at >= $5::timestamptz
+      and s.ended_at < coalesce($6::timestamptz, statement_timestamp())
       and (not $1::boolean or (s.owner_issuer = $2::text and s.owner_subject = $3::text))
     group by s.agent_id
 ), received as (
@@ -5545,8 +5553,8 @@ with live as (
            sum(t.input_tokens) filter (where t.ended_at is not null and t.total_tokens is not null) as inputs,
            sum(t.output_tokens) filter (where t.ended_at is not null and t.total_tokens is not null) as outputs
     from turns t join sessions s on s.id = t.session_id
-    where s.agent_id = any($4::uuid[]) and t.created_at >= $6
-      and t.created_at < coalesce($7, statement_timestamp())
+    where s.agent_id = any($4::uuid[]) and t.created_at >= $5
+      and t.created_at < coalesce($6, statement_timestamp())
       and (not $1::boolean or (s.owner_issuer = $2::text and s.owner_subject = $3::text))
     group by s.agent_id
 )
@@ -5571,13 +5579,12 @@ order by agent.id
 `
 
 type SessionStatsParams struct {
-	Mine       bool
-	Issuer     string
-	Subject    string
-	AgentIds   []uuid.UUID
-	AllAnswers bool
-	Since      *time.Time
-	Until      *time.Time
+	Mine     bool
+	Issuer   string
+	Subject  string
+	AgentIds []uuid.UUID
+	Since    *time.Time
+	Until    *time.Time
 }
 
 type SessionStatsRow struct {
@@ -5610,7 +5617,6 @@ func (q *Queries) SessionStats(ctx context.Context, arg SessionStatsParams) ([]S
 		arg.Issuer,
 		arg.Subject,
 		arg.AgentIds,
-		arg.AllAnswers,
 		arg.Since,
 		arg.Until,
 	)
@@ -5738,20 +5744,25 @@ func (q *Queries) SetSandboxState(ctx context.Context, arg SetSandboxStateParams
 	return err
 }
 
-const setSessionActive = `-- name: SetSessionActive :execrows
+const setSessionActive = `-- name: SetSessionActive :one
 update sessions set active_at = greatest(active_at, now())
 from pg_advisory_xact_lock(hashtextextended('aviary:session:' || ($1::uuid)::text, 0))
 where id = $1
+returning owner_issuer, owner_subject
 `
+
+type SetSessionActiveRow struct {
+	OwnerIssuer  *string
+	OwnerSubject *string
+}
 
 // Queue concurrent submissions on a stable session key. Waiting on the
 // row alone can make a writer wait again for each new version of the row.
-func (q *Queries) SetSessionActive(ctx context.Context, id uuid.UUID) (int64, error) {
-	result, err := q.db.Exec(ctx, setSessionActive, id)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
+func (q *Queries) SetSessionActive(ctx context.Context, id uuid.UUID) (SetSessionActiveRow, error) {
+	row := q.db.QueryRow(ctx, setSessionActive, id)
+	var i SetSessionActiveRow
+	err := row.Scan(&i.OwnerIssuer, &i.OwnerSubject)
+	return i, err
 }
 
 const setSessionMcpServer = `-- name: SetSessionMcpServer :exec

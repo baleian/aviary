@@ -19,8 +19,13 @@ import (
 
 func recordingTurn(t *testing.T) (*installation, *Driver, *run, *sandbox.Runner) {
 	t.Helper()
+	return recordingAs(t, store.Person{})
+}
+
+func recordingAs(t *testing.T, owner store.Person) (*installation, *Driver, *run, *sandbox.Runner) {
+	t.Helper()
 	i := install(t, func(c *Config) { c.Sweep = time.Minute })
-	d, r := i.follow(i.log)
+	d, r := i.followAs(i.log, owner)
 	runner := d.sandboxes.Runner(r.turn.Sandbox)
 	if _, err := runner.Activate(ctx, r.execution()); err != nil {
 		t.Fatal(err)
@@ -203,7 +208,7 @@ func TestRecordingSilence(t *testing.T) {
 }
 
 func TestRecordingAnswerRace(t *testing.T) {
-	i, d, r, runner := recordingTurn(t)
+	i, d, r, runner := recordingAs(t, store.Person{Issuer: "issuer", Subject: "ada"})
 	c := openRecording(t, d, r, runner, time.Minute)
 	applyPacket(t, c, packet(1, "started", "{}"))
 	applyPacket(t, c, packet(2, "approval.requested", `{"id":"1","options":[{"id":"once"}]}`))

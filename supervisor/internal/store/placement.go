@@ -55,6 +55,9 @@ func (s *Store) reservePlace(ctx context.Context, sender Person, session uuid.UU
 	if err != nil || row.EndedAt != nil {
 		return uuid.Nil, err
 	}
+	if uid == "" && storedPerson(row.OwnerIssuer, row.OwnerSubject) != sender {
+		return uuid.Nil, ErrNotOwner
+	}
 	// Count in a new statement after the previous holder commits. No
 	// database lock or connection is held while waiting for a worker.
 	if !sender.IsZero() {

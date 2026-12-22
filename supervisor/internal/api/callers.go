@@ -28,8 +28,8 @@ type Callers struct {
 	// if they sign in. Admins match the administrators of the installation,
 	// and DefaultSpace the editors and members of the default space. Spaces
 	// tells the roles of the other spaces by their names, or is nil if the
-	// installation has only the default space. Without People, anyone may do
-	// everything.
+	// installation has only the default space. Without People, callers administer
+	// the installation and share sessions opened without sign-in.
 	People       *auth.People
 	Admins       []auth.Rule
 	DefaultSpace auth.Roles
@@ -100,12 +100,8 @@ func callingSession(ctx context.Context) (store.Session, bool) {
 var (
 	errNoToken = refusal(http.StatusUnauthorized, "unauthenticated",
 		"the request needs a bearer token of one of the installation's identity providers")
-	errForbidden = refusal(http.StatusForbidden, "forbidden", "the caller may not do this")
-	// errNoOneToActFor refuses an agent whose turn has no sender, for whom it
-	// would call, where callers sign in.
-	errNoOneToActFor = refusal(http.StatusForbidden, "forbidden", "the agent works for no one: its turn has no sender")
-	// errSenderTokenGone refuses an agent for whose turn's sender the
-	// Supervisors keep no token that is still valid.
+	errForbidden       = refusal(http.StatusForbidden, "forbidden", "the caller may not do this")
+	errNoOneToActFor   = refusal(http.StatusForbidden, "forbidden", "the session owner does not match the installation's sign-in settings")
 	errSenderTokenGone = refusal(http.StatusForbidden, "forbidden",
 		"the token of the person for whom the agent works has expired: their next message brings a new one")
 )
@@ -178,11 +174,8 @@ func (r *recorder) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 	return http.NewResponseController(r.ResponseWriter).Hijack()
 }
 
-// identify finds out who sends each request. A sandbox's request is an
-// agent's, which may call agents over A2A and nothing else, and where
-// callers sign in does so as the sender of the turn that runs in its
-// session. Any other request but GET /v1/auth needs a token of one of the
-// issuers there, and its handler checks what the caller may do.
+// A sandbox can only call agents over A2A during a running turn.
+// When sign-in is enabled it acts for the session owner.
 func (a *api) identify(next http.Handler) http.Handler {
 	return handler(func(w http.ResponseWriter, r *http.Request) error {
 		who := callerOf(r.Context())
@@ -200,12 +193,14 @@ func (a *api) identify(next http.Handler) http.Handler {
 			if !strings.HasPrefix(r.URL.Path, "/a2a/") {
 				return errOnlyA2A
 			}
-			if a.callers.People != nil {
-				person, err := a.onBehalfOf(r.Context(), running)
+			if a.signingIn() {
+				person, err := a.onBehalfOf(r.Context(), session)
 				if err != nil {
 					return err
 				}
 				who.person, who.admin = &person, person.Matches(a.callers.Admins)
+			} else if !session.Owner.IsZero() {
+				return errNoOneToActFor
 			}
 			next.ServeHTTP(w, r)
 			return nil
@@ -264,16 +259,13 @@ func bearer(r *http.Request) string {
 	return ""
 }
 
-// onBehalfOf returns the person or service for whom an agent works: the
-// sender of the turn that runs in its session, by the sender's latest token
-// while it lasts. The agent has the sender's roles, and the turns that it
-// sends have the same sender.
-func (a *api) onBehalfOf(ctx context.Context, turn store.Turn) (auth.Caller, error) {
-	sender := turn.Sender
-	switch {
-	case sender.IsZero():
+// A running turn authorizes the call. The session owner supplies the identity.
+func (a *api) onBehalfOf(ctx context.Context, session store.Session) (auth.Caller, error) {
+	sender := session.Owner
+	if sender.IsZero() {
 		return auth.Caller{}, errNoOneToActFor
-	case a.secrets.Keys == nil:
+	}
+	if a.secrets.Keys == nil {
 		return auth.Caller{}, errSenderTokenGone
 	}
 	sealed, found, err := a.events.Token(ctx, sender)
@@ -289,7 +281,7 @@ func (a *api) onBehalfOf(ctx context.Context, turn store.Turn) (auth.Caller, err
 	}
 	person, err := a.callers.People.Caller(ctx, token)
 	if err != nil || person.Issuer != sender.Issuer || person.Subject != sender.Subject {
-		slog.InfoContext(ctx, "the token of the sender of an agent's turn refused", "turn", turn.ID, "error", err)
+		slog.InfoContext(ctx, "session owner token refused", "session", session.ID, "error", err)
 		return auth.Caller{}, errSenderTokenGone
 	}
 	return person, nil

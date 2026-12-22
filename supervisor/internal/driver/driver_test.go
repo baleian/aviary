@@ -116,8 +116,13 @@ func (i *installation) session(agent store.Agent) *store.Session {
 // turn: its first message was cancelled in the queue.
 func (i *installation) idle() *store.Session {
 	i.t.Helper()
+	return i.idleAs(store.Person{})
+}
+
+func (i *installation) idleAs(owner store.Person) *store.Session {
+	i.t.Helper()
 	session := i.session(store.Agent{})
-	begun, turn, _, err := i.store.CreateSession(ctx, session.AgentID, uuid.New(), nil, 0, nil, store.Person{}, "")
+	begun, turn, _, err := i.store.CreateSession(ctx, session.AgentID, uuid.New(), nil, 0, nil, owner, "")
 	if err != nil {
 		i.t.Fatal(err)
 	}
@@ -146,7 +151,7 @@ func sent(text string) json.RawMessage {
 // of a session that has not begun.
 func (i *installation) send(driver *Driver, session *store.Session, text string) store.Turn {
 	i.t.Helper()
-	turn, err := driver.Accept(ctx, store.Submission{AgentID: session.AgentID, SessionID: session.ID, Message: sent(text), Sender: store.Person{}})
+	turn, err := driver.Accept(ctx, store.Submission{AgentID: session.AgentID, SessionID: session.ID, Message: sent(text), Sender: session.Owner})
 	if err != nil {
 		i.t.Fatal(err)
 	}
@@ -1266,11 +1271,16 @@ func (i *installation) claim(d *Driver, id uuid.UUID) *run {
 // follow lets a test interleave runner events and reads of the same turn.
 func (i *installation) follow(log events.Log) (*Driver, *run) {
 	i.t.Helper()
+	return i.followAs(log, store.Person{})
+}
+
+func (i *installation) followAs(log events.Log, owner store.Person) (*Driver, *run) {
+	i.t.Helper()
 	d := New(i.config, i.service, i.store, events.New(log, time.Hour), metrics.New(nil))
-	turn := i.send(d, i.session(store.Agent{}), "hello")
-	if _, err := i.store.DispatchTurn(ctx, turn.ID); err != nil {
-		i.t.Fatal(err)
-	}
+	session := i.session(store.Agent{})
+	session.Owner = owner
+	turn := i.send(d, session, "hello")
+	storetest.Dispatch(i.t, i.store)
 	r := i.claim(d, turn.ID)
 	i.grant(d, r)
 	return d, r
@@ -1280,6 +1290,9 @@ func (i *installation) answer(id uuid.UUID, request string, reply json.RawMessag
 	i.t.Helper()
 	message, _ := json.Marshal(map[string]string{"messageId": uuid.NewString()})
 	answer := turnrecord.Answer{Reply: reply, Message: message}
+	if sender := i.turn(id).Sender; !sender.IsZero() {
+		answer.By = &turnrecord.Person{Issuer: sender.Issuer, Subject: sender.Subject}
+	}
 	if reply == nil {
 		answer.OptionID = "once"
 	}

@@ -126,7 +126,10 @@ func (a *api) nameOf(ctx context.Context) string {
 }
 
 func (a *api) owns(ctx context.Context, session store.Session) bool {
-	return !a.signingIn() || (!session.Owner.IsZero() && session.Owner == personOf(ctx))
+	if session.Owner.IsZero() {
+		return !a.signingIn()
+	}
+	return session.Owner == personOf(ctx)
 }
 
 // An agent calling on behalf of an administrator cannot stop other owners' work.

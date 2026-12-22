@@ -84,7 +84,7 @@ func TestWorkerPlaceFencesAndRotation(t *testing.T) {
 	if at, err := st.DispatchReserved(ctx, first.TurnID, false, &stale); err != nil || !at.IsZero() {
 		t.Fatal("stale dispatch", at, err)
 	}
-	next := st.session()
+	next := st.sessionAs(alice)
 	checkFull := func() {
 		t.Helper()
 		if token, err := st.ReserveWorkerPlace(ctx, alice, next, nil, 1, time.Minute); token != uuid.Nil || !errors.Is(err, store.ErrWorkerLimit) {
@@ -114,7 +114,7 @@ func TestConcurrentWorkerReservations(t *testing.T) {
 	sender := store.Person{Issuer: "issuer", Subject: "same"}
 	sessions := make([]uuid.UUID, len(peers))
 	for i := range sessions {
-		sessions[i] = st.session()
+		sessions[i] = st.sessionAs(sender)
 	}
 	var won atomic.Int32
 	atOnce(len(peers), func(i int) {
@@ -129,7 +129,7 @@ func TestConcurrentWorkerReservations(t *testing.T) {
 		t.Errorf("reserved %d, want 3", won.Load())
 	}
 	sender.Issuer = "other"
-	if token, err := st.ReserveWorkerPlace(ctx, sender, st.session(), nil, 3, time.Minute); err != nil || token == uuid.Nil {
+	if token, err := st.ReserveWorkerPlace(ctx, sender, st.sessionAs(sender), nil, 3, time.Minute); err != nil || token == uuid.Nil {
 		t.Fatal(token, err)
 	}
 }
@@ -147,7 +147,10 @@ func TestWorkerPlaceRequiresOpenSession(t *testing.T) {
 		return token
 	}
 	reserve(uuid.New(), false)
-	id := st.session()
+	if token, err := st.ReserveWorkerPlace(ctx, sender, st.session(), nil, 1, time.Minute); token != uuid.Nil || !errors.Is(err, store.ErrNotOwner) {
+		t.Fatal("reserved another session", token, err)
+	}
+	id := st.sessionAs(sender)
 	token := reserve(id, true)
 	if _, err := st.EndSession(ctx, id, ""); err != nil {
 		t.Fatal(err)
@@ -160,7 +163,7 @@ func TestWorkerPlaceRequiresOpenSession(t *testing.T) {
 	if renewed, err := st.RenewWorkerPlace(ctx, token, time.Minute); err != nil || renewed {
 		t.Fatal("renewed a deleted session", renewed, err)
 	}
-	reserve(st.session(), true)
+	reserve(st.sessionAs(sender), true)
 	if err := st.ReleaseWorkerPlace(ctx, token); err != nil {
 		t.Fatal(err)
 	}

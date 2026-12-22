@@ -25,9 +25,14 @@ func (s afterSandboxRead) Sandbox(ctx context.Context, name string) (sandbox.San
 
 func runningSandbox(t *testing.T) (*installation, *Driver, store.Session) {
 	t.Helper()
+	return runningSandboxAs(t, store.Person{})
+}
+
+func runningSandboxAs(t *testing.T, owner store.Person) (*installation, *Driver, store.Session) {
+	t.Helper()
 	i := install(t)
 	d := i.driverWithLog(i.log)
-	session := i.idle()
+	session := i.idleAs(owner)
 	name, _, err := d.create(ctx, session.ID, "", "opencode", sandbox.Egress{})
 	if err != nil {
 		t.Fatal(err)

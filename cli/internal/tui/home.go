@@ -226,7 +226,10 @@ func ownsSession(me v1.Me, session v1.Session) bool {
 }
 
 func actsOn(me v1.Me, session v1.Session) bool {
-	return me.Kind != "person" || ownsSession(me, session)
+	if session.Owner == nil {
+		return me.Kind != "person"
+	}
+	return ownsSession(me, session)
 }
 
 func manages(me v1.Me, session v1.Session) bool {

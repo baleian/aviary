@@ -53,7 +53,7 @@ Both lists apply these filters together before taking a page.
 | --- | --- |
 | `q` | The title, agent name or owner's display name contains the text, or the session ID ends with it. A full ID works too. The search ignores case and surrounding whitespace, treats `%` and `_` literally and leaves messages and tool output out of the search. |
 | `status` | Open sessions with this status. Repeat the parameter to include any of the named statuses. With `ended=true` the list is empty. |
-| `needs_response=true` | Open sessions waiting for the caller to answer. With sign-in enabled, this includes only sessions the caller owns. |
+| `needs_response=true` | Open sessions waiting for an answer that the caller can give. |
 
 A session is `waiting` while a turn waits for an answer, even if another
 message has since joined the queue. Otherwise the newest turn gives the

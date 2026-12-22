@@ -13,7 +13,7 @@ export function owns(me: Me, session: Session): boolean {
 }
 
 export function actsIn(me: Me, session: Session): boolean {
-  return me.kind === "anyone" || owns(me, session);
+  return session.owner ? owns(me, session) : me.kind === "anyone";
 }
 
 export function manages(me: Me, session: Session): boolean {

@@ -82,17 +82,39 @@ func (s supervisor) begin(harness string) (uuid.UUID, store.Turn) {
 // was cancelled in the queue.
 func (s supervisor) session() uuid.UUID {
 	s.t.Helper()
-	session, turn := s.begin("opencode")
+	return s.sessionOf(s.agentOf("opencode").ID)
+}
+
+func (s supervisor) sessionOf(agent uuid.UUID) uuid.UUID {
+	s.t.Helper()
+	return s.ownedSession(agent, store.Person{})
+}
+
+func (s supervisor) sessionAs(owner store.Person) uuid.UUID {
+	s.t.Helper()
+	return s.ownedSession(s.agentOf("opencode").ID, owner)
+}
+
+func (s supervisor) ownedSession(agent uuid.UUID, owner store.Person) uuid.UUID {
+	s.t.Helper()
+	session, turn, _, err := s.CreateSession(ctx, agent, uuid.New(), nil, 0, nil, owner, "")
+	if err != nil {
+		s.t.Fatal(err)
+	}
 	if _, _, err := s.CancelTurn(ctx, turn.ID, store.Person{}, ""); err != nil {
 		s.t.Fatal(err)
 	}
-	return session
+	return session.ID
 }
 
 // queue queues the session's next turn.
 func (s supervisor) queue(session uuid.UUID) store.Turn {
 	s.t.Helper()
-	turn, _, err := s.CreateTurn(ctx, uuid.New(), session, nil, store.Person{}, "", 0)
+	current, err := s.Session(ctx, session)
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	turn, _, err := s.CreateTurn(ctx, uuid.New(), session, nil, current.Owner, "", 0)
 	if err != nil {
 		s.t.Fatal(err)
 	}

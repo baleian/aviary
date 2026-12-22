@@ -204,8 +204,8 @@ func (s *Service) origin(ctx context.Context, id string, sessionID uuid.UUID) (*
 	fields := map[string]any{"session": sessionID.String(), "agent": origin.AgentID.String(), "space": origin.Space}
 	if origin.TurnID != uuid.Nil && !held {
 		fields["turn"] = origin.TurnID.String()
-		if !origin.Sender.IsZero() {
-			fields["user"], fields["issuer"] = origin.Sender.Subject, origin.Sender.Issuer
+		if !origin.Owner.IsZero() {
+			fields["user"], fields["issuer"] = origin.Owner.Subject, origin.Owner.Issuer
 		}
 	}
 	values, err := structpb.NewStruct(fields)

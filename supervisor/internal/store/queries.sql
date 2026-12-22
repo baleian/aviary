@@ -333,6 +333,7 @@ select s.* from (
     cross join lateral (
         select st.session_id, st.active_at from session_status st
         where st.agent_id = agent.id and st.status = wanted.status
+          and (not @ownerless::boolean or st.owner_subject is null)
           and (sqlc.narg(owner_subject)::text is null
                or (st.owner_subject = sqlc.narg(owner_subject) and st.owner_issuer = sqlc.narg(owner_issuer)))
           -- With a status selected, search just that part of the open list.
@@ -398,8 +399,8 @@ order by case when @active::boolean then page.active_at end desc, page.id desc;
 -- for rows in the preview. A quiet agent still gets its entire preview.
 select recent.id, recent.agent_id, recent.title, recent.active_at,
        (case when recent.ended_at is not null then 'ended' else coalesce(st.status, 'unknown') end)::text as status,
-       coalesce(st.status = 'waiting' and (@all_answers::boolean or
-           (st.owner_issuer = @issuer::text and st.owner_subject = @subject::text)), false)::boolean as needs_response
+       coalesce(st.status = 'waiting' and coalesce(st.owner_subject, '') = @subject::text
+           and coalesce(st.owner_issuer, '') = @issuer::text, false)::boolean as needs_response
 from unnest(@agent_ids::uuid[]) as agent(id)
 cross join lateral (
     select s.id, s.agent_id, s.title, s.active_at, s.ended_at from sessions s
@@ -415,8 +416,8 @@ order by recent.agent_id, recent.active_at desc, recent.id desc;
 with live as (
     select st.agent_id, count(*) as opened,
            count(*) filter (where st.status = 'waiting') as waiting,
-           count(*) filter (where st.status = 'waiting' and (@all_answers::boolean or
-               (st.owner_issuer = @issuer::text and st.owner_subject = @subject::text))) as needs_response,
+           count(*) filter (where st.status = 'waiting' and coalesce(st.owner_subject, '') = @subject::text
+               and coalesce(st.owner_issuer, '') = @issuer::text) as needs_response,
            count(*) filter (where st.status = 'running') as running,
            count(*) filter (where st.status = 'queued') as queued,
            count(*) filter (where st.status = 'failed') as failed,
@@ -528,12 +529,13 @@ with done as (
 )
 delete from file_storage using done where file_storage.file_id = done.file_id;
 
--- name: SetSessionActive :execrows
+-- name: SetSessionActive :one
 -- Queue concurrent submissions on a stable session key. Waiting on the
 -- row alone can make a writer wait again for each new version of the row.
 update sessions set active_at = greatest(active_at, now())
 from pg_advisory_xact_lock(hashtextextended('aviary:session:' || (@id::uuid)::text, 0))
-where id = @id;
+where id = @id
+returning owner_issuer, owner_subject;
 
 -- name: SessionInactiveBefore :one
 -- active_at already includes this turn and may include turns queued after it.
@@ -549,7 +551,7 @@ with queued as (
     insert into turns (id, session_id, seq, state, sender_issuer, sender_subject, parent_turn_id, root_turn_id)
     select @id::uuid, sessions.id,
            (select coalesce(max(seq), 0) + 1 from turns where session_id = sessions.id),
-           'queued', sqlc.narg(sender_issuer)::text, sqlc.narg(sender_subject)::text,
+           'queued', sessions.owner_issuer, sessions.owner_subject,
            sqlc.narg(parent_turn_id)::uuid, sqlc.narg(root_turn_id)::uuid
     from sessions where sessions.id = @session_id and sessions.ended_at is null
     returning *
@@ -565,9 +567,13 @@ select * from queued;
 -- in its session. For a call back into the same session SetSessionActive
 -- already excludes EndTurn, so avoid locking a turn after its status.
 with caller as (
-    select id, session_id from turns where id = @parent_id::uuid
-      and coalesce(root_turn_id, id) = @root_id::uuid
-      and state = 'running' and failure_reason is null and cancel_requested_at is null
+    select t.id, t.session_id from turns t
+    join sessions source on source.id = t.session_id
+    join sessions target on target.id = @target_id::uuid
+    where t.id = @parent_id::uuid and coalesce(t.root_turn_id, t.id) = @root_id::uuid
+      and t.state = 'running' and t.failure_reason is null and t.cancel_requested_at is null
+      and source.owner_issuer is not distinct from target.owner_issuer
+      and source.owner_subject is not distinct from target.owner_subject
 ), active as (
     select t.id from turns t join caller c on t.id = c.id
     where c.session_id <> @target_id::uuid and t.state = 'running'
@@ -808,9 +814,10 @@ where turn_id = @turn_id and request_id = @request_id and item_seq = @item_seq
 
 -- name: LockTurnForAnswer :one
 -- Serialize acceptance with checkpoints before reading the latest requests.
-select record_revision from turns
-where id = @id and state = 'running' and ended_at is null and cancel_requested_at is null and failure_reason is null
-for update;
+select t.record_revision, s.owner_issuer, s.owner_subject
+from turns t join sessions s on s.id = t.session_id
+where t.id = @id and t.state = 'running' and t.ended_at is null and t.cancel_requested_at is null and t.failure_reason is null
+for update of t;
 
 -- name: GetTurnAnswer :one
 select request_id, answer_hash from turn_requests
@@ -1264,10 +1271,10 @@ where session_id = @session_id and ended_at is null and state = 'running' and ca
 
 -- name: RunningProvider :one
 -- Returns the session's running turn, its agent and the agent's space, the
--- turn's sender, and the provider of the agent's model. An index of the
+-- session owner, and the provider of the agent's model. An index of the
 -- turns that have not ended serves it.
 select turns.id as turn_id, sessions.agent_id, coalesce(sessions.sandbox, '')::text as sandbox, spaces.name as space,
-       coalesce(turns.sender_issuer, '')::text as sender_issuer, coalesce(turns.sender_subject, '')::text as sender_subject,
+       sessions.owner_issuer, sessions.owner_subject,
        sqlc.embed(providers)
 from turns
 join sessions on sessions.id = turns.session_id
@@ -1279,11 +1286,11 @@ where turns.session_id = @session_id and turns.ended_at is null and turns.state 
 
 -- name: RunningMcpServer :one
 -- Returns the session's running turn, its agent and the agent's space, the
--- turn's sender, and the MCP server, if the server is on in the session: if
+-- session owner, and the MCP server, if the server is on in the session: if
 -- the agent uses it and the session did not turn it off, or the session
 -- turned it on.
 select turns.id as turn_id, sessions.agent_id, coalesce(sessions.sandbox, '')::text as sandbox, spaces.name as space,
-       coalesce(turns.sender_issuer, '')::text as sender_issuer, coalesce(turns.sender_subject, '')::text as sender_subject,
+       sessions.owner_issuer, sessions.owner_subject,
        sqlc.embed(mcp_servers)
 from turns
 join sessions on sessions.id = turns.session_id
@@ -1302,13 +1309,13 @@ where turns.session_id = @session_id and turns.ended_at is null and turns.state 
 -- name: SandboxOrigin :one
 -- Returns the session's sandbox, its agent and the agent's space, whether a
 -- person's command uses the sandbox, and the session's turn that has left the
--- queue and has not ended, if there is one, with its sender. The unique index
+-- queue and has not ended, if there is one, with the session owner. The unique index
 -- of such turns serves the join.
 select coalesce(sessions.sandbox, '')::text as sandbox, sessions.agent_id, spaces.name as space,
        exists (select 1 from worker_places p where p.session_id = sessions.id
                and p.workspace_uid = sessions.sandbox_uid and p.expires_at > now()) as held,
        turns.id as turn_id,
-       coalesce(turns.sender_issuer, '')::text as sender_issuer, coalesce(turns.sender_subject, '')::text as sender_subject
+       sessions.owner_issuer, sessions.owner_subject
 from sessions
 join agents on agents.id = sessions.agent_id
 join spaces on spaces.id = agents.space_id

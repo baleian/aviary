@@ -790,6 +790,106 @@ func TestUserTokensNeedSignInAndAKey(t *testing.T) {
 	}
 }
 
+func TestSessionOwnerAcrossSignInChanges(t *testing.T) {
+	t.Parallel()
+	i, issuer := signingIn(t)
+	actors := authtest.New(t)
+	i.tokens = auth.NewSandboxes(actors.URL, actors.Keys, sandboxURL, actors.Client())
+	i.config.SandboxAPI, i.config.MaxAgentDepth = sandboxURL, 2
+	host := sandbox.Host{TLS: true, Name: "gateway.example.com", Port: 443}
+	i.userTokenHosts = []sandbox.Host{host}
+	people := i.people
+	admin := issuer.TokenWith(t, map[string]any{"sub": "alice", "groups": []string{"aviary-admins"}})
+	s := i.supervisor()
+	var provider v1.Provider
+	var agent v1.Agent
+	s.requestAs(admin, "POST", "/v1/providers", `{"name":"models","url":"https://gateway.example.com/v1","auth":"user_token"}`, &provider)
+	s.requestAs(admin, "POST", "/v1/agents", `{"name":"caller","harness":"opencode","model":"a-model","provider":"`+provider.ID+`"}`, &agent)
+	key := gateway.ProviderKey(uuid.MustParse(provider.ID), host)
+	for _, signedIn := range []bool{true, false} {
+		token := admin
+		if !signedIn {
+			token = ""
+		}
+		client := s.remoteAs(agent.ID, token)
+		sent := tell(t, client, saying("", "wait"))
+		given := s.service.TurnWith(t, string(sent.ID))
+		given.Tell("started", started)
+		given.Tell("approval.requested", asks)
+		var asked *a2a.Task
+		eventually(t, "waiting for user", func() bool {
+			asked = task(t, client, sent.ID)
+			return asked.Status.State == a2a.TaskStateInputRequired
+		})
+		fetch := func() (string, error) {
+			answer, err := s.gateway.FetchSecret(t.Context(), &credprovider.FetchSecretRequest{Uri: key, ActorSpiffeId: "spiffe://substrate-actor.local/actor/" + atespace + "/" + given.Sandbox})
+			return string(answer.GetOpaqueBytes()), err
+		}
+		if signedIn {
+			if value, err := fetch(); err != nil || value != admin {
+				t.Fatal("owner token unavailable", err)
+			}
+		}
+		s.stop()
+		if signedIn {
+			i.people = nil
+			token = ""
+		} else {
+			i.people = people
+			token = admin
+		}
+		s = i.supervisor()
+		t.Log("sign-in now enabled:", !signedIn)
+		if got := task(t, s.remoteAs(agent.ID, token), sent.ID); got.Status.State != a2a.TaskStateInputRequired {
+			t.Fatal(got.Status)
+		}
+		if value, err := fetch(); value != "" || status.Code(err) != codes.PermissionDenied {
+			t.Errorf("provider received token after switch: %t, %v", value != "", err)
+		}
+		actor := actors.Token(t, "actor/"+atespace+"/"+given.Sandbox, sandboxURL)
+		s.sandboxRequest(http.StatusForbidden, actor, "GET", "/a2a/agents/"+agent.ID+"/.well-known/agent-card.json")
+		delegate := s.sandboxRemote(agent.ID, actor)
+		if _, err := delegate.SendMessage(t.Context(), &a2a.SendMessageRequest{Message: saying("", "child"), Config: &a2a.SendMessageConfig{ReturnImmediately: true}}); !errors.Is(err, a2a.ErrUnauthorized) {
+			t.Errorf("delegated after switch: %v", err)
+		}
+		for _, m := range []*a2a.Message{saying(sent.ContextID, "next"), answering(t, asked, "1", "once")} {
+			if _, err := s.sendAs(token, agent.ID, m); !errors.Is(err, a2a.ErrUnauthorized) {
+				t.Errorf("cross-owner send: %v", err)
+			}
+		}
+		var listed v1.Sessions
+		if code, _ := s.requestAs(token, "GET", "/v1/spaces/default/sessions?needs_response=true", "", &listed); code != http.StatusOK || len(listed.Sessions) != 0 {
+			t.Errorf("actionable sessions: %d, %d", code, len(listed.Sessions))
+		}
+		var stats v1.SessionStats
+		if code, _ := s.requestAs(token, "GET", "/v1/spaces/default/sessions/stats", "", &stats); code != http.StatusOK || stats.Total.NeedsResponse != 0 || stats.Total.Waiting != 1 {
+			t.Errorf("waiting stats: %d %+v", code, stats.Total)
+		}
+		if given.AnswerCount() != 0 {
+			t.Fatal("answer reached runner")
+		}
+		cancelled := make(chan error, 1)
+		manager := s.remoteAs(agent.ID, token)
+		go func() {
+			_, err := manager.CancelTask(t.Context(), &a2a.CancelTaskRequest{ID: sent.ID})
+			cancelled <- err
+		}()
+		given.Stopped(t)
+		given.Tell("approval.resolved", map[string]string{"id": "1", "outcome": "cancelled"})
+		given.Tell("finished", map[string]string{"stop_reason": "cancelled"})
+		if err := <-cancelled; err != nil {
+			t.Fatal(err)
+		}
+		path := "/v1/sessions/" + sent.ContextID
+		if code, _ := s.requestAs(token, "DELETE", path, "", nil); code != http.StatusOK {
+			t.Fatalf("ending the session: %d", code)
+		}
+		if code, _ := s.requestAs(token, "DELETE", path+"/record", "", nil); code != http.StatusNoContent {
+			t.Fatalf("deleting history: %d", code)
+		}
+	}
+}
+
 func TestTaskQuarantineScope(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithTimeout(t.Context(), patience)

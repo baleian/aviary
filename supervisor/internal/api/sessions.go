@@ -280,6 +280,7 @@ func (a *api) respondSessions(w http.ResponseWriter, r *http.Request, agents []u
 			return nil
 		}
 		listing.Statuses = []string{"waiting"}
+		listing.Ownerless = !a.signingIn()
 	}
 	sessions, err := a.store.Sessions(r.Context(), agents, listing)
 	if err != nil {

@@ -151,6 +151,9 @@ func (h a2aHandler) answer(ctx context.Context, message *a2a.Message) (store.Tur
 }
 
 func answerError(err error) error {
+	if errors.Is(err, store.ErrNotOwner) {
+		return errNotOwnContext
+	}
 	if errors.Is(err, store.ErrChanged) {
 		return a2a.NewError(a2a.ErrUnsupportedOperation, "the answer conflicts with an earlier message or a closed request")
 	}

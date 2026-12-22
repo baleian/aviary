@@ -44,7 +44,8 @@ func TestStopDeadlineQuarantinesOnlyOneSession(t *testing.T) {
 
 func checkQuarantine(t *testing.T, overLimit bool) {
 	i := install(t, func(c *Config) { c.CancelGrace = 400 * time.Millisecond })
-	session := i.idle()
+	sender := store.Person{Issuer: "test", Subject: "alice"}
+	session := i.idleAs(sender)
 	name := sandbox.ID("", session.ID)
 	target := i.service.Runners.Runner(name)
 	var stops, probes, commands atomic.Int32
@@ -81,7 +82,6 @@ func checkQuarantine(t *testing.T, overLimit bool) {
 	first := makeDriver()
 	i.events = first.events
 	leave := i.start(first)
-	sender := store.Person{Issuer: "test", Subject: "alice"}
 	turn, err := first.Accept(ctx, store.Submission{AgentID: session.AgentID, SessionID: session.ID, Message: sent("one"), Sender: sender})
 	if err != nil {
 		t.Fatal(err)
@@ -120,13 +120,13 @@ func checkQuarantine(t *testing.T, overLimit bool) {
 		blocked.EndedAt != nil || i.turn(queued.ID).State != store.TurnQueued {
 		t.Fatalf("unconfirmed stop: %+v %v", blocked, err)
 	}
-	if token, err := i.store.ReserveWorkerPlace(ctx, sender, other.SessionID, nil, 1, time.Minute); token != uuid.Nil || !errors.Is(err, store.ErrWorkerLimit) {
-		t.Fatalf("quarantine released the worker place: %v %v", token, err)
+	if room, err := i.store.HasWorkerRoom(ctx, sender, other.SessionID, 1); err != nil || room {
+		t.Fatalf("quarantine released the worker place: %v %v", room, err)
 	}
 	if _, err := first.Workspace(ctx, session.ID, sender); !errors.Is(err, store.ErrSessionBusy) {
 		t.Fatalf("workspace during quarantine: %v", err)
 	}
-	answer := turnrecord.Answer{OptionID: "once", Message: json.RawMessage(`{"messageId":"late"}`)}
+	answer := turnrecord.Answer{OptionID: "once", By: &turnrecord.Person{Issuer: sender.Issuer, Subject: sender.Subject}, Message: json.RawMessage(`{"messageId":"late"}`)}
 	if _, _, err := i.store.AnswerTurnRequest(ctx, turn.ID, "1", answer); !errors.Is(err, store.ErrChanged) {
 		t.Fatalf("answer during quarantine: %v", err)
 	}

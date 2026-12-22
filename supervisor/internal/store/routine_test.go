@@ -24,7 +24,8 @@ func routine(t *testing.T, st supervisor, session uuid.UUID) {
 			t.Fatalf("%s: %v", what, err)
 		}
 	}
-	_, first, _, err := st.CreateSession(ctx, st.agentOf("opencode").ID, uuid.New(), nil, 500, nil, store.Person{}, "")
+	ada := store.Person{Issuer: "https://idp.example.com", Subject: "ada"}
+	_, first, _, err := st.CreateSession(ctx, st.agentOf("opencode").ID, uuid.New(), nil, 500, nil, ada, "Ada")
 	must("CreateSession", err)
 	_, _, err = st.CancelTurn(ctx, first.ID, store.Person{}, "")
 	must("CancelTurn", err)
@@ -50,10 +51,7 @@ func routine(t *testing.T, st supervisor, session uuid.UUID) {
 	must("Turns", err)
 	_, _, err = st.StartTurnRecord(ctx, writer, granted, progress(1, 1, nil), &store.Remembered{Turn: before[0].ID, Left: true, Waiting: "1"})
 	must("StartTurnRecord", err)
-	// A message while the turn runs waits behind it, from someone who signed
-	// in.
-	ada := store.Person{Issuer: "https://idp.example.com", Subject: "ada"}
-	behind, _, err := st.CreateTurn(ctx, uuid.New(), session, nil, ada, "Ada", 500)
+	behind, _, err := st.CreateTurn(ctx, uuid.New(), session, nil, store.Person{}, "", 500)
 	must("CreateTurn", err)
 	_, err = st.NextTurns(ctx, 10)
 	must("NextTurns", err)

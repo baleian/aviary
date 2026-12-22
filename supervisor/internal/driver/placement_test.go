@@ -282,12 +282,13 @@ func TestSleepingTurnReacquiresWorkerOnHandoff(t *testing.T) {
 }
 
 func TestPlacementDoesNotHoldLocksAcrossCreate(t *testing.T) {
-	i, first, awake := runningSandbox(t)
+	bob := store.Person{Issuer: "test", Subject: "bob"}
+	i, first, awake := runningSandboxAs(t, bob)
 	i.service.Room(2)
 	blocked := blockedCreation{i.service, make(chan uuid.UUID, 1), make(chan struct{})}
 	first.sandboxes = blocked
 	alice := store.Person{Issuer: "test", Subject: "alice"}
-	bob := store.Person{Issuer: "test", Subject: "bob"}
+	spare := i.idleAs(alice)
 	cold, err := first.Accept(ctx, store.Submission{AgentID: awake.AgentID, SessionID: uuid.Nil, Message: sent("cold"), Sender: alice})
 	if err != nil {
 		t.Fatal(err)
@@ -302,7 +303,7 @@ func TestPlacementDoesNotHoldLocksAcrossCreate(t *testing.T) {
 	other := New(i.config, i.service, storetest.Open(t, i.database), i.events, metrics.New(nil))
 	timed, cancel := context.WithTimeout(ctx, placing/2)
 	defer cancel()
-	if token, err := other.store.ReserveWorkerPlace(timed, alice, awake.ID, nil, 1, time.Minute); token != uuid.Nil || !errors.Is(err, store.ErrWorkerLimit) {
+	if token, err := other.store.ReserveWorkerPlace(timed, alice, spare.ID, nil, 1, time.Minute); token != uuid.Nil || !errors.Is(err, store.ErrWorkerLimit) {
 		t.Fatal("reservation during create", token, err)
 	}
 	if _, err := other.Accept(timed, store.Submission{AgentID: awake.AgentID, SessionID: cold.SessionID, Message: sent("next"), Sender: alice}); err != nil {

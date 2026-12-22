@@ -140,12 +140,14 @@ func (in *installation) run() {
 	}
 }
 
-// next runs another turn of the session, which the person sent, once the
-// session's turn has ended.
-func (in *installation) next(sender store.Person) {
+func (in *installation) next() {
 	in.t.Helper()
+	session, err := in.store.Session(ctx, in.session)
+	if err != nil {
+		in.t.Fatal(err)
+	}
 	in.turn = uuid.New()
-	if _, _, err := in.store.CreateTurn(ctx, in.turn, in.session, nil, sender, "", 0); err != nil {
+	if _, _, err := in.store.CreateTurn(ctx, in.turn, in.session, nil, session.Owner, "", 0); err != nil {
 		in.t.Fatal(err)
 	}
 	in.run()
@@ -370,10 +372,10 @@ func TestOriginOfAConnection(t *testing.T) {
 	if answer, err = in.process(connect); err != nil || !maps.Equal(origin(answer), session) {
 		t.Errorf("origin after the turn ended = %v, %v, want %v", origin(answer), err, session)
 	}
-	// Each turn is its sender's.
-	in.next(store.Person{Issuer: "https://idp.example.com", Subject: "bob"})
-	if answer, err = in.process(connect); err != nil || origin(answer)["user"] != "bob" || origin(answer)["turn"] != in.turn.String() {
-		t.Errorf("origin of a turn that bob sent = %v, %v, want bob", origin(answer), err)
+	in.next()
+	want["turn"] = in.turn.String()
+	if answer, err = in.process(connect); err != nil || !maps.Equal(origin(answer), want) {
+		t.Errorf("next turn = %v, %v, want %v", origin(answer), err, want)
 	}
 	if held, err := in.store.UseSandbox(ctx, in.session, "uid", time.Hour); err != nil || !held {
 		t.Fatal(err)
@@ -545,10 +547,11 @@ func TestUserTokens(t *testing.T) {
 	if _, err := in.store.ReplaceMcpServer(ctx, server); err != nil {
 		t.Fatal(err)
 	}
-	answer, err := in.process(request{
+	mcp := request{
 		actor: in.actor(), chain: mitmChain, host: "mcp.example.com", port: "443",
 		headers: map[string]string{ServerHeader: server.ID.String(), "authorization": Placeholder},
-	})
+	}
+	answer, err := in.process(mcp)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -560,17 +563,26 @@ func TestUserTokens(t *testing.T) {
 		t.Errorf("the headers of the MCP server = %v, want the user's token and x-org", set)
 	}
 
+	in.Tokens = nil
+	if _, err := in.fetch(key); status.Code(err) != codes.PermissionDenied {
+		t.Errorf("provider with sign-in disabled: %v", err)
+	}
+	if denied, err := in.process(mcp); err != nil || denied.GetImmediateResponse().GetStatus().GetCode() != typev3.StatusCode_Forbidden {
+		t.Errorf("MCP with sign-in disabled: %v, %v", denied, err)
+	}
+	in.Tokens = in.tokens
+
 	// A token opens only for the person for whom it was sealed.
 	in.tokens[alice] = secrettest.Sealed(t, in.keys, "bobs-token", bob.TokenPlace()).Sealed
 	if _, err := in.fetch(key); status.Code(err) != codes.Unavailable {
 		t.Errorf("a token that was sealed for another person: %v, want Unavailable", err)
 	}
 
-	// bob's turn in alice's session gets bob's token.
 	in.finish(store.Outcome{StopReason: "end_turn"})
 	in.tokens[bob] = secrettest.Sealed(t, in.keys, "bobs-token", bob.TokenPlace()).Sealed
-	in.next(bob)
-	if value, err := in.fetch(key); err != nil || value != "bobs-token" {
-		t.Errorf("the user's token in a turn that bob sent = %q, %v, want bob's", value, err)
+	in.tokens[alice] = secrettest.Sealed(t, in.keys, "refreshed", alice.TokenPlace()).Sealed
+	in.next()
+	if value, err := in.fetch(key); err != nil || value != "refreshed" {
+		t.Errorf("owner's next turn = %q, %v", value, err)
 	}
 }
