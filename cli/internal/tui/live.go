@@ -183,15 +183,6 @@ func (b *turnBlock) apply(eventType string, data json.RawMessage) (title string)
 		default:
 			b.items = append(b.items, item{Type: kind, Text: piece.Text})
 		}
-	case "tool.call":
-		b.add("tool_call", data)
-	case "tool.update":
-		if i := b.find("tool_call", data); i >= 0 {
-			// Only the fields that the update has change.
-			_ = json.Unmarshal(data, &b.items[i])
-		} else {
-			b.add("tool_call", data)
-		}
 	case "plan.update":
 		if i := b.find("plan", nil); i >= 0 {
 			_ = json.Unmarshal(data, &b.items[i])
@@ -206,6 +197,13 @@ func (b *turnBlock) apply(eventType string, data json.RawMessage) (title string)
 		if i := b.find("approval", data); i >= 0 {
 			_ = json.Unmarshal(data, &b.items[i])
 		}
+	case "surface.update":
+		// Source positions also count surfaces and answers the TUI doesn't draw.
+		if b.find("surface", data) < 0 {
+			b.add("surface", data)
+		}
+	case "surface.answered":
+		b.items = append(b.items, item{Type: "answer"})
 	case "session.update":
 		var session struct {
 			Title string `json:"title"`
@@ -249,7 +247,49 @@ func (b *turnBlock) apply(eventType string, data json.RawMessage) (title string)
 	return ""
 }
 
-// add adds an item of the kind with the fields of data.
+func (b *turnBlock) tool(data json.RawMessage, metadata map[string]any) {
+	b.changed = true
+	i := b.find("tool_call", data)
+	if i < 0 {
+		i = len(b.items)
+		b.items = append(b.items, item{Type: "tool_call"})
+	}
+	it := &b.items[i]
+	told, _ := metadata[chat.Activity].(map[string]any)
+	var added []v1.Excerpt
+	if refs := told["excerpts"]; refs != nil {
+		raw, _ := json.Marshal(refs)
+		_ = json.Unmarshal(raw, &added)
+	}
+	if len(b.excerpts) > 0 || len(added) > 0 {
+		fields := make(map[string]json.RawMessage)
+		if json.Unmarshal(data, &fields) != nil || fields == nil {
+			return
+		}
+		for _, ref := range added {
+			fields[ref.Field] = nil
+			switch ref.Field {
+			case "input":
+				it.Input = nil
+			case "output":
+				it.Output = nil
+			case "content":
+				it.Content = nil
+			}
+		}
+		b.excerpts = slices.DeleteFunc(b.excerpts, func(ref v1.Excerpt) bool {
+			name := ref.Field
+			if name == "content.data" {
+				name = "content"
+			}
+			_, changed := fields[name]
+			return ref.Item == i+1 && changed
+		})
+		b.excerpts = append(b.excerpts, added...)
+	}
+	_ = json.Unmarshal(data, it)
+}
+
 func (b *turnBlock) add(kind string, data json.RawMessage) {
 	var it item
 	_ = json.Unmarshal(data, &it)
@@ -523,6 +563,8 @@ func (s *chatScreen) apply(st *stream, event a2a.Event) tea.Cmd {
 				}
 			}
 			*b = *next
+		} else if eventType == "tool.call" || eventType == "tool.update" {
+			b.tool(data, event.Metadata)
 		} else if title := b.apply(eventType, data); title != "" {
 			// The screen takes the title that the harness gives.
 			cmds = append(cmds, s.retitle(title))

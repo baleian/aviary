@@ -35,24 +35,40 @@ const (
 	Binary = "binary"
 )
 
-// NoDiff reports whether a reader can skip this field when collecting file changes.
-func (f Field) NoDiff() bool {
+// BlockHints describes a tool result without reading its body again.
+func (f Field) BlockHints() (noDiff, media bool, preview string) {
 	if f.Format != Blocks {
-		return false
+		return false, false, ""
 	}
+	noDiff = true
 	for line := range bytes.Lines(f.Data) {
-		// Only a literal or Unicode-escaped "diff" can name an edit.
-		if !bytes.Contains(line, []byte("diff")) && !bytes.Contains(line, []byte(`\u`)) {
-			continue
-		}
 		var block struct {
 			Type string `json:"type"`
+			Text string `json:"text"`
 		}
-		if jsonv2.Unmarshal(line, &block) != nil || block.Type == "" || block.Type == "diff" {
-			return false
+		if jsonv2.Unmarshal(line, &block) != nil || block.Type == "" {
+			noDiff = false
+			continue
+		}
+		switch block.Type {
+		case "diff":
+			noDiff = false
+		case "resource", "image", "audio":
+			media = true
+		case "text":
+			if preview == "" {
+				head := block.Text[:min(1024, len(block.Text))]
+				for len(head) > 0 && !utf8.ValidString(head) {
+					head = head[:len(head)-1]
+				}
+				preview = strings.Clone(head)
+			}
 		}
 	}
-	return true
+	if media {
+		preview = ""
+	}
+	return noDiff, media, preview
 }
 
 // Validate checks the body shape and returns the kind of appendable item.

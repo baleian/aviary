@@ -140,7 +140,7 @@ func TestCardInputAndFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	c := cards[0]
-	if len(c.Excerpts) != 3 || len(c.Message) > 3000 || !bytes.Contains(c.Message, []byte(text[:512*4])) || c.Failure == nil || c.Failure.Message != text[:512*4] || len(c.Failure.Data) > 0 {
+	if len(c.Excerpts) != 3 || c.Excerpts[0].Media || len(c.Message) > 3000 || !bytes.Contains(c.Message, []byte(text[:512*4])) || c.Failure == nil || c.Failure.Message != text[:512*4] || len(c.Failure.Data) > 0 {
 		t.Fatal("incomplete previews", c.Excerpts)
 	}
 	for _, ref := range c.Excerpts {
@@ -312,5 +312,29 @@ func TestHistoryLargeReceipt(t *testing.T) {
 	page, err := st.History(ctx, session, query)
 	if err != nil || page.Active[id] != nil || page.Cards[id] == nil || len(page.Cards[id].Waiting) != 1 || page.Cards[id].Waiting[0].ID != "2" {
 		t.Fatal("large receipt must leave the next question on the snapshot", err)
+	}
+}
+
+func TestFilesBehindPreviews(t *testing.T) {
+	t.Parallel()
+	st := open(t)
+	session := st.session()
+	turn := st.running(session)
+	long := strings.Repeat("x", 9000)
+	msg := `{"parts":[{"text":"` + long + `"},{"url":"/v1/files/a","mediaType":"image/png"}]}`
+	storetest.Exec(t, st.database, `insert into turn_messages(turn_id,message) values ($1,$2::json)`, turn.ID, msg)
+	st.request(turn.ID, st.writer, "tool.call", `{"id":"log","content":[{"type":"text","text":"`+long+`"}]}`,
+		"tool.call", `{"id":"file","content":[{"type":"resource","resource":{"blob":"`+long+`"}}]}`,
+		turnrecord.ApprovalRequested, `{"id":"1","options":[{"id":"yes"}],"tool_call":{"id":"log"}}`)
+	cards, err := st.Cards(ctx, session, 10, 1, nil)
+	if err != nil || len(cards) != 1 {
+		t.Fatal(err)
+	}
+	refs := cards[0].Excerpts
+	if len(refs) != 3 || !refs[0].Media || refs[1].Media || !refs[2].Media || bytes.Contains(cards[0].Message, []byte(long)) {
+		t.Fatalf("unexpected previews %v", refs)
+	}
+	if sample := refs[1].Preview; !refs[1].NoDiff || sample == "" || len(sample) > 1024 || !strings.HasPrefix(long, sample) || !utf8.ValidString(sample) {
+		t.Fatalf("unexpected log preview %q", sample)
 	}
 }

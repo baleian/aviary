@@ -25,9 +25,11 @@ func (s Source) CanRead(available Source, start, end int64) bool {
 // Excerpt identifies a field that isn't fully present in a turn page.
 type Excerpt struct {
 	Source
-	Format string `json:"format"`
-	SHA256 string `json:"sha256,omitempty"`
-	NoDiff bool   `json:"no_diff,omitempty"` // Tool content known to contain no file changes.
+	Format  string `json:"format"`
+	SHA256  string `json:"sha256,omitempty"`
+	Preview string `json:"preview,omitempty"`
+	Media   bool   `json:"media,omitempty"`
+	NoDiff  bool   `json:"no_diff,omitempty"` // Tool content known to contain no file changes.
 }
 
 // ItemPage continues the items of a single turn at the requested revision.

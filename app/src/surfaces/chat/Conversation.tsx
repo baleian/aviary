@@ -75,7 +75,7 @@ export function Conversation() {
   const agents = useSuspenseQuery(agentsQuery(api, space)).data;
   const agent = agents.find((other) => other.id === session.agent_id);
   const talk = useTalk();
-  const { turns, read, shown, followed } = useTurns(id);
+  const { turns, read, shown, followed, retries } = useTurns(id);
   const waiting = waitingTurn(session);
   // A long queue can push the request off the first page of history.
   // Show it above the gap until the history reaches it.
@@ -483,6 +483,14 @@ export function Conversation() {
                 <TurnView
                   session={id}
                   turn={turn}
+                  retryItems={retries.get(turn.id)}
+                  restoreInput={
+                    ended(turn) &&
+                    !!turn.message.referenceTaskIds?.some((id) =>
+                      missingEdits.has(id),
+                    ) &&
+                    !known.models.has(turn.id)
+                  }
                   mine={!turn.sender || turn.sender.subject === me.subject}
                   agent={agent?.name ?? "the agent"}
                   left={left.get(turn.id)}

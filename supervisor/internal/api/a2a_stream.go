@@ -50,6 +50,7 @@ type taskStream struct {
 	task                     *a2a.Task
 	said, surfaces, activity bool
 	surfacesChanged          bool
+	linkedTool               bool
 	bytes                    int
 	yield                    func(a2a.Event, error) bool
 }
@@ -62,11 +63,13 @@ func (h a2aHandler) stream(ctx context.Context, turn store.Turn, history *int, a
 		return
 	}
 	err := errSnapshot
-	if s.record != nil {
+	live := s.record != nil || s.turn.State == store.TurnQueued
+	s.record = nil
+	if live {
 		err = s.follow(ctx, changed, keepalive)
 	}
 	if errors.Is(err, errSnapshot) {
-		err = s.snapshots(ctx, changed)
+		err = s.snapshots(ctx, changed, live)
 	}
 	if err != nil && ctx.Err() == nil && !errors.Is(err, errClientGone) {
 		yield(nil, err)
@@ -87,19 +90,11 @@ func (s *taskStream) begin(ctx context.Context, turn store.Turn, history *int, a
 		return false
 	}
 	retryStatus(task, again)
-	// The live suffix needs the record's indexes and last message
-	// boundary, not the history, artifact or activity just sent.
 	for _, item := range view.items {
 		s.bytes += len(item)
 	}
 	view.items = nil
 	view.card = nil
-	if view.record != nil {
-		view.record.MarkSaved()
-		view.record.ReleaseSavedText()
-	} else if view.turn.State == store.TurnQueued {
-		view.record = turnrecord.New()
-	}
 	if !s.yield(task, nil) || again != nil || view.turn.EndedAt != nil || task.Status.State == a2a.TaskStateInputRequired {
 		return false
 	}
@@ -118,25 +113,50 @@ func hasSurfaceArtifact(task *a2a.Task) bool {
 	return slices.ContainsFunc(task.Artifacts, func(a *a2a.Artifact) bool { return a.ID == surfaceArtifact })
 }
 
-// Once the live prefix no longer fits, follow the committed record.
+// When a single event cannot be sent inline, use the committed record.
 // Replacing the artifact is safe even when a publication was missed;
 // appending to a preview would silently corrupt the answer.
 var errSnapshot = errors.New("read committed snapshots")
 
-func (s *taskStream) snapshots(ctx context.Context, changed <-chan struct{}) error {
+// Use the log to wake a reader following committed snapshots.
+// A delta can precede its checkpoint. Coalesce updates while waiting for
+// that position instead of reading the same (possibly large) event again.
+func (s *taskStream) waitForSnapshot(ctx context.Context, changed <-chan struct{}, pending uint64) (uint64, error) {
+	delay := 250 * time.Millisecond
+	if pending <= s.output {
+		batch, err := s.next(ctx, changed, keepalive)
+		switch {
+		case err != nil:
+			delay = keepalive
+		case len(batch) == 0:
+			return 0, ctx.Err()
+		default:
+			tail, err := events.ParseTail(batch[len(batch)-1].ID)
+			if err != nil {
+				return 0, nil
+			} // A final notice needs the committed outcome now.
+			pending = tail.Through
+		}
+	}
+	select {
+	case <-ctx.Done():
+		return 0, ctx.Err()
+	case <-changed:
+	case <-time.After(delay):
+	}
+	return pending, nil
+}
+
+func (s *taskStream) snapshots(ctx context.Context, changed <-chan struct{}, readNow bool) error {
 	// A subscriber that began with a saved preview already has this
 	// snapshot. Only a switch from live events needs an immediate read.
-	readNow := s.record != nil
-	s.record = nil
-	tick := time.NewTicker(keepalive)
-	defer tick.Stop()
+	var pending uint64
 	for {
 		if !readNow {
-			select {
-			case <-ctx.Done():
-				return ctx.Err()
-			case <-tick.C:
-			case <-changed:
+			var err error
+			pending, err = s.waitForSnapshot(ctx, changed, pending)
+			if err != nil {
+				return err
 			}
 		}
 		readNow = false
@@ -285,6 +305,7 @@ func (s *taskStream) reconcile(ctx context.Context) (bool, error) {
 	// Hold questions until the whole committed prefix is accounted for.
 	// An answer to the first may arrive while we are sending the rest.
 	var questions []events.Event
+	var pendingBytes int
 	pending := make(map[string]int)
 	if err := s.through(ctx, current.ID, s.output, events.Tail{Through: current.LastOutputSeq}, settle, func(event events.Event) error {
 		// The same read can already contain a later question or completion.
@@ -292,21 +313,18 @@ func (s *taskStream) reconcile(ctx context.Context) (bool, error) {
 			current.DispatchedAt != nil && current.DispatchedAt.After(s.turn.StatusChangedAt) {
 			s.turn.StatusChangedAt = current.DispatchedAt.Truncate(time.Millisecond)
 		}
-		if len(event.Data) > store.InlineBytes {
-			return errSnapshot
-		}
 		if requesting(event) {
+			pendingBytes += len(event.Data)
+			if len(event.Data) > store.InlineBytes || pendingBytes > maxLiveBytes {
+				return errSnapshot
+			}
 			if s.surfaces && event.Type == turnrecord.SurfaceWaiting {
 				return errSnapshot
 			}
 			s.bytes += len(event.Data)
-			if s.bytes > maxLiveBytes {
-				return errSnapshot
-			}
 			pending[requestOf(event)] = len(questions)
 			questions = append(questions, event)
-			_, err := s.record.Add(event.Type, event.Data)
-			return err
+			return nil
 		}
 		switch event.Type {
 		case turnrecord.ApprovalResolved, turnrecord.SurfaceAnswered, turnrecord.SurfaceCancelled:
@@ -318,6 +336,11 @@ func (s *taskStream) reconcile(ctx context.Context) (bool, error) {
 				delete(pending, id)
 				questions[i] = events.Event{}
 			}
+		}
+		// A deferred question must not move past subsequent items.
+		// Source references use the positions in the committed record.
+		if s.activity && len(pending) != 0 && event.Type != "session.update" {
+			return errSnapshot
 		}
 		return s.tell(event)
 	}); err != nil {
@@ -337,7 +360,7 @@ func (s *taskStream) reconcile(ctx context.Context) (bool, error) {
 	}
 	if current.EndedAt != nil {
 		// Many small deltas can cross the inline boundary too.
-		if s.bytes > store.InlineBytes {
+		if s.linkedTool || s.bytes > store.InlineBytes {
 			return false, errSnapshot
 		}
 		last := statusEvent(current, s.task, nil)
@@ -423,16 +446,48 @@ func (s *taskStream) history(event events.Event) error {
 
 func (s *taskStream) tell(event events.Event) error {
 	s.bytes += len(event.Data)
-	if len(event.Data) > store.InlineBytes || s.bytes > maxLiveBytes {
+	if event.Type == events.ToolPreview {
+		s.linkedTool = true
+		if !s.activity {
+			return nil
+		}
+		var patch map[string]any
+		if len(event.Data) > maxLiveBytes || json.Unmarshal(toolNumbers(json.RawMessage(event.Data)), &patch) != nil {
+			return errSnapshot
+		}
+		fields, ok := patch["data"].(map[string]any)
+		if !ok || (patch["type"] != "tool.call" && patch["type"] != "tool.update") {
+			return errSnapshot
+		}
+		delete(fields, "type")
+		update := statusEvent(s.turn, s.task, nil)
+		update.Metadata = map[string]any{activityExtension: patch}
+		if !s.yield(update, nil) {
+			return errClientGone
+		}
+		return nil
+	}
+	// Subscribers only need the current piece. The writer already knows
+	// whether it continues the last message, even across tool updates.
+	if len(event.Data) > maxLiveBytes || (!s.activity && len(event.Data) > store.InlineBytes) {
 		return errSnapshot
 	}
-	delta, err := s.record.Add(event.Type, event.Data)
-	if err != nil {
-		return err
-	}
-	if delta.Text != "" || delta.Block != nil {
-		s.record.MarkSaved()
-		s.record.ReleaseSavedText()
+	var delta turnrecord.Delta
+	if event.Type == "message.delta" || event.Type == "thought.delta" {
+		var piece struct {
+			Text    string          `json:"text"`
+			Content json.RawMessage `json:"content"`
+		}
+		if err := json.Unmarshal([]byte(event.Data), &piece); err != nil {
+			return err
+		}
+		delta = turnrecord.Delta{Text: piece.Text, Block: piece.Content, Thought: event.Type == "thought.delta", Begins: event.Begins}
+		if string(delta.Block) == "null" {
+			delta.Block = nil
+		}
+		if delta.Text == "" && delta.Block == nil {
+			return nil
+		}
 	}
 	told := responseChunk(s.task, delta, &s.said)
 	switch event.Type {

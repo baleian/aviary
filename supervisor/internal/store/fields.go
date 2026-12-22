@@ -24,6 +24,8 @@ type fieldVersion struct {
 	Format     string `json:"format"`
 	End        int64  `json:"end"`
 	Digest     []byte `json:"digest"`
+	Preview    string `json:"preview,omitempty"`
+	Media      bool   `json:"media,omitempty"`
 	NoDiff     bool   `json:"no_diff,omitempty"`
 }
 
@@ -150,7 +152,7 @@ func (c *TurnCheckpoint) addItem(items *db.UpsertTurnItemsParams, change turnrec
 			return err
 		}
 		if kind == "" && len(field.Data) > InlineBytes {
-			version.NoDiff = field.NoDiff()
+			version.NoDiff, version.Media, version.Preview = field.BlockHints()
 		}
 		versions[name] = version
 		for start := 0; start < len(field.Data); start += segmentBytes {

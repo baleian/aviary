@@ -18,6 +18,7 @@ import (
 var publish = valkey.NewLuaScript(`
 local ttl, kind, data = ARGV[1], ARGV[2], ARGV[3]
 local writer, id, prev, saved = ARGV[4], ARGV[5], ARGV[6], ARGV[7]
+local begins = ARGV[8]
 local stream = KEYS[1]
 if KEYS[2] and redis.call('GET', KEYS[2]) ~= writer then return -1 end
 local t = redis.call('TYPE', stream).ok
@@ -37,7 +38,7 @@ if KEYS[2] and not canAppend() then
     local prior = redis.call('XRANGE', stream, id, id)[1]
     if not prior then return -2 end
     local fields = prior[2]
-    if fields[2] ~= kind or fields[4] ~= data or fields[6] ~= prev then return -3 end
+    if fields[2] ~= kind or fields[4] ~= data or fields[6] ~= prev or (fields[8] or '0') ~= begins then return -3 end
     return 0
 end
 
@@ -46,7 +47,11 @@ if redis.acl_check_cmd and not redis.acl_check_cmd('PEXPIRE', stream, ttl) then
     return redis.error_reply('cannot expire stream')
 end
 if KEYS[2] then
-    redis.call('XADD', stream, id, 'type', kind, 'data', data, 'prev', prev)
+    if begins == '1' then
+        redis.call('XADD', stream, id, 'type', kind, 'data', data, 'prev', prev, 'begins', begins)
+    else
+        redis.call('XADD', stream, id, 'type', kind, 'data', data, 'prev', prev)
+    end
 else
     redis.call('XADD', stream, '*', 'type', kind, 'data', data)
 end
@@ -65,7 +70,11 @@ func (l *log) Publish(ctx context.Context, turnID, follower uuid.UUID, output ev
 	if output.PrevSaved {
 		saved = "1"
 	}
-	return l.write(ctx, []string{key(turnID), followerKey(turnID)}, ttl, e.Type, e.Data, follower.String(), e.ID, e.Prev, saved)
+	begins := "0"
+	if e.Begins {
+		begins = "1"
+	}
+	return l.write(ctx, []string{key(turnID), followerKey(turnID)}, ttl, e.Type, e.Data, follower.String(), e.ID, e.Prev, saved, begins)
 }
 
 func (l *log) AppendSession(ctx context.Context, id uuid.UUID, eventType, data string, ttl time.Duration) error {

@@ -511,9 +511,9 @@ func TestRecordTellsWhatTheAgentSays(t *testing.T) {
 	}{
 		{messageDelta, `{"text": "Hel", "message_id": "m1"}`, Delta{Text: "Hel", Begins: true}},
 		{messageDelta, `{"text": "lo", "message_id": "m1"}`, Delta{Text: "lo"}},
-		{toolCall, `{"id": "t1", "title": "ls"}`, Delta{ToolBoundary: true}},
+		{toolCall, `{"id": "t1", "title": "ls"}`, Delta{ToolBoundary: true, ToolItem: 2, ToolID: "t1"}},
 		{messageDelta, `{"text": "Two", "message_id": "m1"}`, Delta{Text: "Two", Begins: true}},
-		{toolUpdate, `{"id": "t1", "status": "completed"}`, Delta{ToolBoundary: true}},
+		{toolUpdate, `{"id": "t1", "status": "completed"}`, Delta{ToolBoundary: true, ToolItem: 2, ToolID: "t1"}},
 		{messageDelta, `{"text": " files", "message_id": "m1"}`, Delta{Text: " files"}},
 		{messageDelta, `{"text": "Next", "message_id": "m2"}`, Delta{Text: "Next", Begins: true}},
 		{thoughtDelta, `{"text": "h"}`, Delta{Text: "h", Begins: true, Thought: true}},

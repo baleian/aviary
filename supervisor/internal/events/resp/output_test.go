@@ -118,7 +118,7 @@ func TestOutputTails(t *testing.T) {
 			}
 			for _, out := range []events.Output{
 				{Seq: 2, Type: events.TurnStarted},
-				{Seq: 5, Prev: 2, Type: "message.delta", Data: "abc"},
+				{Seq: 5, Prev: 2, Type: "message.delta", Data: "abc", Begins: true},
 				{Seq: 9, Prev: 5, Type: "message.delta", Data: "def"},
 			} {
 				if err := streams.Publish(ctx, id, writer, out); err != nil {
@@ -131,7 +131,7 @@ func TestOutputTails(t *testing.T) {
 				t.Fatal(tails, err)
 			}
 			got := tails[id]
-			if got.Through != 9 || len(got.Events) != 2 || got.Events[0].Data != "abc" || got.Events[1].Data != "def" {
+			if got.Through != 9 || len(got.Events) != 2 || !got.Events[0].Begins || got.Events[1].Begins || got.Events[0].Data != "abc" || got.Events[1].Data != "def" {
 				t.Fatal(got)
 			}
 			if tails, err := streams.ReadTails(ctx, after, 5); err != nil || tails[id].Through != 9 || len(tails[id].Events) != 0 {

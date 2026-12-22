@@ -17,10 +17,11 @@ var ErrGap = errors.New("previous message is not recorded")
 // Event is an event of a turn. IDs order the events of a turn, and a reader
 // resumes after an ID.
 type Event struct {
-	ID   string
-	Prev string // Previous public sequence in decimal. Empty for automatic IDs.
-	Type string
-	Data string // JSON
+	ID     string
+	Prev   string // Previous public sequence in decimal. Empty for automatic IDs.
+	Type   string
+	Data   string // JSON
+	Begins bool   // The writer started a new message or thought.
 }
 
 // Log keeps the events of turns while clients read them, and carries

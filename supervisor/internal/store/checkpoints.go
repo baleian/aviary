@@ -2,14 +2,17 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	v1 "aviary/api/v1"
 	"aviary/supervisor/internal/store/internal/db"
 	"aviary/supervisor/internal/turnrecord"
 )
@@ -170,8 +173,45 @@ func saveTurnCheckpoint(ctx context.Context, queries *db.Queries, writer uuid.UU
 	if err != nil {
 		return TurnCheckpoint{}, err
 	}
+	return writeCheckpoint(ctx, queries, from, next, progress, items, resolving)
+}
+
+// ToolPatch projects the fields changed by one checkpoint.
+type ToolPatch struct {
+	Data     json.RawMessage
+	Excerpts []v1.Excerpt
+}
+
+// SaveToolCheckpoint returns only the requested patches, from the same
+// manifests that pin their generations. Identical reports have no patch.
+func (s *Store) SaveToolCheckpoint(ctx context.Context, writer uuid.UUID, from TurnCheckpoint, progress TurnProgress, wanted []int) (TurnCheckpoint, []ToolPatch, error) {
+	next, items, err := from.prepare(writer, &progress)
+	if err != nil {
+		return TurnCheckpoint{}, nil, err
+	}
+	patches := make([]ToolPatch, len(wanted))
+	for n, item := range wanted {
+		i, ok := slices.BinarySearch(items.Seqs, int32(item))
+		if !ok {
+			continue
+		}
+		var card Card
+		card.ID = from.turnID
+		if err := card.append(item, "", items.Items[i], items.Manifests[i]); err != nil {
+			return TurnCheckpoint{}, nil, err
+		}
+		patches[n] = ToolPatch{Data: card.Items[0].Item, Excerpts: card.Excerpts}
+	}
+	saved, err := writeCheckpoint(ctx, s.queries, from, next, progress, items, "")
+	if err != nil {
+		return TurnCheckpoint{}, nil, err
+	}
+	return saved, patches, nil
+}
+
+func writeCheckpoint(ctx context.Context, queries *db.Queries, from, next TurnCheckpoint, progress TurnProgress, items db.UpsertTurnItemsParams, resolving string) (TurnCheckpoint, error) {
 	return next.advanced(queries.SaveTurnCheckpoint(ctx, db.SaveTurnCheckpointParams{
-		ID: from.turnID, Writer: writer, Revision: from.revision, PreviousSeq: int64(from.RecordedSeq),
+		ID: from.turnID, Writer: from.WriterID, Revision: from.revision, PreviousSeq: int64(from.RecordedSeq),
 		Through: int64(next.RecordedSeq), GeneratedBytes: next.GeneratedBytes,
 		LastOutput: int64(next.LastOutputSeq), Digest: next.Digest[:],
 		RecoveryDeadline: progress.RecoveryDeadline, Resolving: resolving, RunnerStopping: progress.RunnerStopping,

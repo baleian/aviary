@@ -1,7 +1,7 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { expect, test, vi } from "vitest";
+import { expect, onTestFinished, test, vi } from "vitest";
 import type { A2A } from "../../../client/a2a.ts";
 import { after } from "../../../client/turn.ts";
 import { Talk } from "../../../client/talk.ts";
@@ -9,6 +9,7 @@ import { Api, type Excerpt, type Turn } from "../../../client/api.ts";
 import { TurnView } from "./TurnView.tsx";
 import { TurnIndex } from "../TurnIndex.tsx";
 import { Ask } from "./Ask.tsx";
+import { remainingItems } from "../queries.ts";
 import { Details } from "./Details.tsx";
 
 const send = vi.fn<typeof fetch>();
@@ -50,9 +51,16 @@ test("continue at the first unread byte when a range splits a character", async 
       },
     });
   });
-  render(<Details session="s" turn={turn} after={0} show={vi.fn()} />);
+  render(
+    <Details
+      session="s"
+      source={{ ...ref, field: "output" }}
+      expanded={false}
+      show={vi.fn()}
+    />,
+  );
   expect(send).not.toHaveBeenCalled();
-  await user.click(screen.getByRole("button", { name: "Read" }));
+  await user.click(screen.getByRole("button", { name: "Read output" }));
   await user.click(
     await screen.findByRole("button", { name: "Continue reading" }),
   );
@@ -60,7 +68,7 @@ test("continue at the first unread byte when a range splits a character", async 
   expect(send).toHaveBeenCalledTimes(2);
 });
 
-test("jump to a waiting item, then open its exact generation before answering", async () => {
+test("join a waiting item, then open its exact generation before answering", async () => {
   const user = userEvent.setup();
   const show = vi.fn();
   const text =
@@ -82,33 +90,33 @@ test("jump to a waiting item, then open its exact generation before answering", 
     .mockReset()
     .mockResolvedValueOnce(Response.json(page))
     .mockResolvedValueOnce(new Response(text));
-  const { rerender } = render(
-    <Details
-      session="s"
-      turn={{ ...turn, next_item: 1, waiting_item: 41 }}
-      after={0}
-      show={show}
-    />,
+  const first = {
+    ...turn,
+    state: "running" as const,
+    waiting: true,
+    items: Array(40).fill({ type: "message", text: "before" }),
+    excerpts: [],
+    next_item: 40,
+    waiting_item: 41,
+  };
+  const next = await remainingItems(
+    api,
+    "s",
+    first,
+    new AbortController().signal,
   );
-  await user.click(
-    screen.getByRole("button", { name: "Show pending request" }),
-  );
-  await waitFor(() => expect(show).toHaveBeenCalledTimes(1));
   expect(String(send.mock.calls[0]![0])).toContain(
     "/turns/t/items?revision=3&after=40",
   );
-  const [next, after] = show.mock.calls[0]!;
   expect(next.next_item).toBeUndefined();
-  expect(after).toBe(40);
-  rerender(<Details session="s" turn={next} after={after} show={show} />);
+  expect(next.items).toHaveLength(41);
+  render(<TurnView {...props} turn={{ ...first, ...next }} onAnswer={show} />);
+  expect(screen.queryByText(/9007199254740993/)).toBeNull();
   await user.click(screen.getByRole("button", { name: "Load full approval" }));
-  await waitFor(() => expect(show).toHaveBeenCalledTimes(2));
+  await screen.findByText(/9007199254740993/);
   expect(String(send.mock.calls[1]![0])).toContain(
     "/turns/t/source?item=41&field=tool_call&generation=8",
   );
-  expect(show.mock.calls[1]![0].items[0].tool_call).toEqual(JSON.parse(text));
-  expect(show.mock.calls[1]![0].excerpts).toEqual([]);
-  rerender(<Ask request={show.mock.calls[1]![0].items[0]} />);
   expect(screen.getByText(/9007199254740993/)).toBeTruthy();
   expect(screen.queryByText(/9007199254740992/)).toBeNull();
 });
@@ -120,11 +128,8 @@ test("a short response never enables reuse of an input preview", async () => {
   render(
     <Details
       session="s"
-      turn={{
-        ...turn,
-        excerpts: [{ ...ref, item: 0, field: "message", format: "json" }],
-      }}
-      after={0}
+      source={{ ...ref, item: 0, field: "message", format: "json" }}
+      expanded={false}
       show={show}
     />,
   );
@@ -188,22 +193,24 @@ test.each([
           ? Response.json({ revision: 3, items: tail })
           : new Response(messages),
       );
-    render(<TurnView {...props} turn={record} onAnswer={onAnswer} />);
-    if (paged)
-      await user.click(screen.getByRole("button", { name: "Next items" }));
-    expect(await screen.findByText("Previous answer")).toBeTruthy();
+    const joined = paged
+      ? {
+          ...record,
+          ...(await remainingItems(
+            api,
+            "s",
+            record,
+            new AbortController().signal,
+          )),
+        }
+      : record;
+    render(<TurnView {...props} turn={joined} onAnswer={onAnswer} />);
+    await screen.findByText("Loaded surface");
     const label = waiting ? "Allow once" : "Final reply";
-    expect(screen.getByText(label).closest("details")).toBeNull();
-    if (!paged) {
-      await user.click(
-        screen.getByRole("button", { name: "Load full surface" }),
-      );
-      await screen.findByText("Loaded surface");
-      if (!waiting) {
-        expect(screen.getByText(label).closest("details")).toBeTruthy();
-        await user.click(screen.getByText("1 answer"));
-        expect(screen.getByText("Previous answer")).toBeTruthy();
-      }
+    if (!waiting) {
+      expect(screen.getByText(label).closest("details")).toBeTruthy();
+      await user.click(screen.getByText("1 answer"));
+      expect(screen.getByText("Previous answer")).toBeTruthy();
     }
     if (waiting) {
       await user.click(screen.getByRole("button", { name: label }));
@@ -284,40 +291,47 @@ test.each([false, true])(
     finish();
     await end;
     expect(talk.turns("s")).toHaveLength(0);
-    live.rerender(view());
     for (const page of [live, null]) {
-      const shown = page ?? render(view());
-      send
-        .mockReset()
-        .mockResolvedValueOnce(
-          Response.json({
-            revision: 3,
-            items: [{ ...final, text: text.slice(0, 1024) }],
-            excerpts: long ? [{ ...ref, item: 2049, end: text.length }] : [],
-          }),
-        )
-        .mockResolvedValueOnce(
-          long
-            ? new Response(text)
-            : Response.json({ revision: 3, items: record.items, next_item: 1 }),
-        );
-      await user.click(
-        screen.getByRole("button", { name: "Show last message" }),
+      send.mockReset().mockImplementation(async (input) => {
+        const url = new URL(String(input));
+        if (url.pathname.endsWith("source")) return new Response(text);
+        const offset = Number(url.searchParams.get("after"));
+        const count = Math.min(32, 2049 - offset);
+        const more = offset + count < 2049;
+        const items = Array.from({ length: count }, (_, i) => ({
+          type: "tool_call",
+          id: String(offset + i),
+        }));
+        return Response.json({
+          revision: 3,
+          items: more
+            ? items
+            : [...items.slice(0, -1), { ...final, text: text.slice(0, 1024) }],
+          next_item: more ? offset + count : undefined,
+          excerpts:
+            !more && long ? [{ ...ref, item: 2049, end: text.length }] : [],
+        });
+      });
+      const joined = await remainingItems(
+        api,
+        "s",
+        record,
+        new AbortController().signal,
       );
-      expect(String(send.mock.calls[0]![0])).toContain("revision=3&after=2048");
+      const full = <TurnView {...props} turn={{ ...record, ...joined }} />;
+      const shown = page ?? render(full);
+      if (page) page.rerender(full);
+      expect(send).toHaveBeenCalledTimes(64);
+      expect(screen.getByText("Introduction")).toBeTruthy();
+      expect(screen.getByText("2047 steps")).toBeTruthy();
       expect(screen.getAllByText(/^Final reply/)).toHaveLength(1);
-      expect(screen.queryByText("Introduction")).toBeNull();
       expect(screen.queryByText("Next items")).toBeNull();
       if (long) {
-        await user.click(screen.getByRole("button", { name: "Read" }));
+        await user.click(screen.getByRole("button", { name: "Show more" }));
         expect(await screen.findByText(text)).toBeTruthy();
-        send.mockResolvedValueOnce(
-          Response.json({ revision: 3, items: record.items, next_item: 1 }),
-        );
+        await user.click(screen.getByRole("button", { name: "Show less" }));
+        expect(screen.queryByText(text)).toBeNull();
       }
-      await user.click(screen.getByRole("button", { name: "First items" }));
-      expect(await screen.findByText("Introduction")).toBeTruthy();
-      expect(screen.queryByText(/^Final reply/)).toBeNull();
       shown.unmount();
     }
   },
@@ -466,3 +480,139 @@ test("a saved snapshot replaces live items while keeping the input and exact app
     after(saved, { type: "turn.snapshot", data: { id: "other" } }, ""),
   ).toBe(saved);
 });
+
+test("while watching a snapshot read only the growing text suffix, then start with previews on re-entry", async () => {
+  const user = userEvent.setup();
+  const first = "first " + "x".repeat(5000);
+  const suffix = " 김";
+  const total = first.length + 4;
+  const ranges: (string | null)[] = [];
+  send.mockReset().mockImplementation(async (_, options) => {
+    const range = new Headers(options?.headers).get("Range");
+    ranges.push(range);
+    if (range)
+      return new Response(suffix, {
+        status: 206,
+        headers: {
+          "Content-Range": `bytes ${first.length}-${total - 1}/${total}`,
+        },
+      });
+    return new Response(ranges.length === 1 ? first : first + suffix);
+  });
+  const saved = {
+    ...turn,
+    items: [
+      { type: "message" as const, text: "first" },
+      { type: "message" as const, text: "Still here" },
+    ],
+    excerpts: [{ ...ref, end: total }],
+  };
+  const active = render(
+    <TurnView
+      {...props}
+      turn={{
+        ...saved,
+        state: "running",
+        excerpts: [{ ...ref, end: first.length }],
+      }}
+    />,
+  );
+  expect(await screen.findByText(first)).toBeTruthy();
+  active.rerender(<TurnView {...props} turn={saved} />);
+  expect(await screen.findByText(first + suffix)).toBeTruthy();
+  expect(ranges).toEqual([null, `bytes=${first.length}-${total - 1}`]);
+  active.unmount();
+  render(<TurnView {...props} turn={saved} />);
+  expect(screen.getByText("first")).toBeTruthy();
+  expect(screen.getByText("Still here")).toBeTruthy();
+  expect(ranges).toHaveLength(2);
+  await user.click(screen.getByText("Show more"));
+  expect(await screen.findByText(first + suffix)).toBeTruthy();
+  await user.click(screen.getByText("Show less"));
+  expect(screen.getByText("first")).toBeTruthy();
+});
+
+test("a live tool result can expand independently of the text that follows it", async () => {
+  const user = userEvent.setup();
+  const text = "Tool start " + "a".repeat(5200) + " Tool end";
+  const items: Turn["items"] = [
+    {
+      type: "tool_call",
+      id: "check",
+      title: "Long log",
+      content: [{ type: "text", text }],
+    },
+    { type: "message", text: "message " + "m".repeat(5500) + " complete" },
+  ];
+  send.mockReset();
+  render(
+    <TurnView
+      {...props}
+      turn={{ ...turn, state: "running", items, excerpts: [] }}
+    />,
+  );
+  await user.click(screen.getByText("Long log"));
+  expect(screen.getByText(/truncated.*bytes/)).toBeTruthy();
+  expect(screen.queryByText(/Tool end/)).toBeNull();
+  expect(screen.getByText(/ complete$/)).toBeTruthy();
+  await user.click(screen.getByText("Show full result"));
+  expect(screen.getByText(text)).toBeTruthy();
+  expect(send).not.toHaveBeenCalled();
+});
+
+test.each(["input", "meta", "output"])(
+  "the %s excerpt keeps the tool error visible exactly once",
+  async (field) => {
+    const errors = vi.spyOn(console, "error");
+    onTestFinished(() => errors.mockRestore());
+    const user = userEvent.setup();
+    const call = {
+      type: "tool_call" as const,
+      id: "run",
+      title: "Run check",
+      status: "failed" as const,
+      output: "ERROR-1234",
+    };
+    const full = call.output + " " + "x".repeat(5000);
+    const data = JSON.stringify(full);
+    send.mockReset().mockResolvedValueOnce(new Response(data));
+    const excerpts = [
+      { ...ref, field, format: "json" as const, end: data.length },
+    ];
+    const view = render(
+      <TurnView
+        {...props}
+        turn={{ ...turn, state: "running", items: [call], excerpts }}
+      />,
+      { reactStrictMode: true },
+    );
+    await user.click(screen.getByText("Run check"));
+    expect(screen.getAllByText("ERROR-1234")).toHaveLength(1);
+    if (field === "output") {
+      await user.click(screen.getByText("Show full output"));
+      expect(await screen.findByText(full)).toBeTruthy();
+      expect(screen.queryByText(call.output)).toBeNull();
+      await user.click(screen.getByText("Show less"));
+      expect(screen.getAllByText(call.output)).toHaveLength(1);
+    } else {
+      expect(screen.getByText("Read " + field)).toBeTruthy();
+      view.rerender(
+        <TurnView
+          {...props}
+          turn={{
+            ...turn,
+            state: "running",
+            items: [
+              { ...call, content: [{ type: "text", text: "actual result" }] },
+            ],
+            excerpts,
+          }}
+        />,
+      );
+      expect(screen.getByText("actual result")).toBeTruthy();
+      expect(screen.queryByText("ERROR-1234")).toBeNull();
+      expect(screen.getByText("Read " + field)).toBeTruthy();
+    }
+    expect(errors).not.toHaveBeenCalled();
+  },
+);

@@ -8,6 +8,8 @@ import {
 import {
   type Api,
   type Me,
+  type Turn,
+  type ItemPage,
   pageSize,
   type Session,
   type SessionFilters,
@@ -122,11 +124,48 @@ export function listedSessions(
   );
 }
 
+// Item pages are a transport detail. Keep one revision, including the
+// first page's absolute item positions, while reading the rest of a turn.
+export async function remainingItems(
+  api: Api,
+  session: string,
+  turn: Turn,
+  signal: AbortSignal,
+): Promise<ItemPage> {
+  const items = [...(turn.items ?? [])];
+  const sources = [...(turn.sources ?? [])];
+  const excerpts = (turn.excerpts ?? []).filter(
+    (ref) => ref.item <= items.length,
+  );
+  const requests = new Map(turn.surface_requests?.map((q) => [q.request, q]));
+  let next = turn.next_item;
+  while (next !== undefined) {
+    const page = await api.items(session, turn, next, signal);
+    items.push(...(page.items ?? []));
+    sources.push(...(page.sources ?? []));
+    excerpts.push(...(page.excerpts ?? []));
+    for (const q of page.surface_requests ?? []) requests.set(q.request, q);
+    next = page.next_item;
+  }
+  return {
+    items,
+    sources,
+    excerpts,
+    surface_requests: [...requests.values()],
+    next_item: undefined,
+  };
+}
+
 export const requestQuery = (api: Api, session: Session) => {
   const id = waitingTurn(session);
   return queryOptions({
     queryKey: ["waiting", session.id, id],
-    queryFn: ({ signal }) => (id ? api.waiting(session.id, id, signal) : null),
+    queryFn: async ({ signal }) => {
+      const turn = id ? await api.waiting(session.id, id, signal) : null;
+      return turn?.next_item
+        ? { ...turn, ...(await remainingItems(api, session.id, turn, signal)) }
+        : turn;
+    },
     enabled: !!id,
   });
 };

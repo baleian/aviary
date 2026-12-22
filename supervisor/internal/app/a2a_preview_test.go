@@ -10,11 +10,15 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/a2aproject/a2a-go/v2/a2a"
 	"github.com/a2aproject/a2a-go/v2/a2aevent"
 	"github.com/a2aproject/a2a-go/v2/a2aext/structuredinput"
 	"github.com/google/uuid"
+
+	v1 "aviary/api/v1"
+	"aviary/supervisor/internal/events"
 )
 
 func sourceURL(t *testing.T, parts []*a2a.Part, kind string) string {
@@ -666,7 +670,8 @@ func TestSurfaceBecomesQuestion(t *testing.T) {
 					break
 				}
 			}
-			given.Tell("tool.call", map[string]string{"id": "big", "title": strings.Repeat("x", 6000), "status": "completed"})
+			// Force snapshot delivery without changing the visible result.
+			given.Tell("thought.delta", map[string]string{"text": strings.Repeat("x", 6000)})
 			for {
 				if e, ok := stream.next().(*a2a.TaskArtifactUpdateEvent); ok && e.Artifact.ID == "surfaces" {
 					if e.Append || !drawsIn(&a2a.Message{Parts: e.Artifact.Parts}, created) {
@@ -809,5 +814,317 @@ func TestLiveSurfaceResult(t *testing.T) {
 				})
 			}
 		})
+	}
+}
+
+// A large tool response and a long thought must not cut off the answer.
+// Wait for each part while the runner is still active.
+func TestContinuousActivity(t *testing.T) {
+	for _, binding := range bindings {
+		t.Run(string(binding), func(t *testing.T) {
+			t.Parallel()
+			s := install(t).supervisor()
+			remote := s.remote(s.agent(), binding, activity)
+			ctx, cancel := context.WithTimeout(t.Context(), patience)
+			defer cancel()
+			stream := receiving(t, remote.SendStreamingMessage(ctx, &a2a.SendMessageRequest{Message: saying("", "work")}))
+			first := expect[*a2a.Task](stream)
+			runner := s.service.TurnWith(t, string(first.ID))
+			runner.Tell("started", started)
+			for i := range 100 {
+				runner.Tell("tool.call", map[string]string{"id": fmt.Sprint(i), "status": "completed", "title": "read", "output": strings.Repeat("x", 740)})
+			}
+			runner.Tell("tool.update", map[string]string{"id": "3", "output": strings.Repeat("log", 3000)})
+			for range 10 {
+				runner.Tell("thought.delta", map[string]string{"text": strings.Repeat("t", 7200)})
+			}
+			calls, thoughts := 0, 0
+			for i := range 12 {
+				text := strings.Repeat("한", 2100) + fmt.Sprint(i)
+				runner.Tell("message.delta", map[string]string{"text": text, "message_id": fmt.Sprint(i / 6)})
+				for {
+					switch event := stream.next().(type) {
+					case *a2a.TaskStatusUpdateEvent:
+						switch toldIn(t, event.Metadata) {
+						case "tool.call":
+							calls++
+						case "thought.delta":
+							thoughts++
+						case "turn.snapshot":
+							t.Fatal("lost the live stream while producing an answer")
+						}
+					case *a2a.TaskArtifactUpdateEvent:
+						if i == 6 {
+							text = "\n\n" + text
+						}
+						if event.Artifact.Parts[0].Text() != text || event.Append != (i != 0) {
+							t.Fatalf("wrong delta %d", i)
+						}
+						data := event.Metadata[activity].(map[string]any)["data"].(map[string]any)
+						if (data["begins"] == true) != (i%6 == 0) {
+							t.Fatalf("wrong boundary at %d", i)
+						}
+						goto next
+					}
+				}
+			next:
+			}
+			if calls != 100 || thoughts != 10 {
+				t.Fatalf("got %d calls and %d thoughts", calls, thoughts)
+			}
+			runner.Tell("finished", finished)
+			for {
+				if last, ok := stream.next().(*a2a.TaskStatusUpdateEvent); ok && last.Status.State == a2a.TaskStateCompleted {
+					break
+				}
+			}
+			stream.ended()
+		})
+	}
+}
+
+func TestActivityAfterOversizedImage(t *testing.T) {
+	for _, binding := range bindings {
+		t.Run(string(binding), func(t *testing.T) {
+			t.Parallel()
+			s := install(t).supervisor()
+			agent := s.agent()
+			client := s.remote(agent, binding, activity)
+			ctx, cancel := context.WithTimeout(t.Context(), patience)
+			defer cancel()
+			stream := receiving(t, client.SendStreamingMessage(ctx, &a2a.SendMessageRequest{Message: saying("", "draw")}))
+			first := expect[*a2a.Task](stream)
+			standard := s.remote(agent, binding)
+			plain := receiving(t, standard.SubscribeToTask(ctx, &a2a.SubscribeToTaskRequest{ID: first.ID}))
+			expect[*a2a.Task](plain)
+			runner := s.service.TurnWith(t, string(first.ID))
+			runner.Tell("started", started)
+			next := func(kind string) map[string]any {
+				t.Helper()
+				for {
+					update := expect[*a2a.TaskStatusUpdateEvent](stream)
+					name := toldIn(t, update.Metadata)
+					if name == "turn.started" || name == "turn.status" {
+						continue
+					}
+					if name != kind {
+						t.Fatalf("got %s, want %s", name, kind)
+					}
+					return update.Metadata[activity].(map[string]any)
+				}
+			}
+			image := func(kind, pattern string) map[string]any {
+				runner.Tell(kind, map[string]any{"id": "draw", "content": []any{map[string]string{"type": "image", "mimeType": "image/png", "data": strings.Repeat(pattern, 20000)}}})
+				return next(kind)
+			}
+			source := func(patch map[string]any) string {
+				t.Helper()
+				raw, _ := json.Marshal(patch)
+				var update struct{ Excerpts []v1.Excerpt }
+				if len(raw) > 2048 || json.Unmarshal(raw, &update) != nil || len(update.Excerpts) != 2 || update.Excerpts[0].Field != "content" {
+					t.Fatalf("invalid preview (%d bytes)", len(raw))
+				}
+				ref := update.Excerpts[1]
+				if ref.Field != "content.data" || ref.Item != 1 || ref.TurnID != string(first.ID) || ref.End != 60000 {
+					t.Fatal(ref)
+				}
+				return fmt.Sprintf("%s/v1/sessions/%s/turns/%s/source?item=1&field=content.data&generation=%d&end=%d", s.api, first.ContextID, first.ID, ref.Generation, ref.End)
+			}
+			// Empty pieces advance the log but cannot occupy a source position.
+			runner.Tell("message.delta", map[string]any{"text": "", "content": nil})
+			runner.Tell("thought.delta", map[string]string{"text": ""})
+			old := source(image("tool.call", "AQID"))
+			checkSource(t, old, strings.Repeat("\x01\x02\x03", 20000), 200)
+			runner.Tell("thought.delta", map[string]string{"text": " "})
+			if data := next("thought.delta")["data"].(map[string]any); data["begins"] != true || data["text"] != " " {
+				t.Fatal(data)
+			}
+			runner.Tell("thought.delta", map[string]any{"text": "", "content": map[string]string{"type": "image", "mimeType": "image/png", "data": "AQID"}})
+			if data := next("thought.delta")["data"].(map[string]any); data["begins"] != true || data["content"] == nil {
+				t.Fatal(data)
+			}
+			runner.Tell("tool.call", map[string]string{"id": "next", "title": "read"})
+			if next("tool.call")["data"].(map[string]any)["id"] != "next" {
+				t.Fatal("lost next tool")
+			}
+			for _, text := range []string{"still", " working"} {
+				runner.Tell("message.delta", map[string]string{"text": text})
+				for _, subscriber := range []*updates{stream, plain} {
+					for {
+						switch event := subscriber.next().(type) {
+						case *a2a.TaskStatusUpdateEvent:
+							if subscriber == stream {
+								t.Fatalf("unexpected %s", toldIn(t, event.Metadata))
+							}
+						case *a2a.TaskArtifactUpdateEvent:
+							if event.Artifact.Parts[0].Text() != text || (subscriber == stream && toldIn(t, event.Metadata) != "message.delta") {
+								t.Fatal("lost live piece")
+							}
+							goto received
+						}
+					}
+				received:
+				}
+			}
+			if image("tool.update", "AQID")["excerpts"] != nil {
+				t.Fatal("rewrote identical image")
+			}
+			checkSource(t, old, "", 200)
+			latest := source(image("tool.update", "BAUG"))
+			checkSource(t, old, "", 410)
+			checkSource(t, latest, strings.Repeat("\x04\x05\x06", 20000), 200)
+			runner.Tell("tool.update", map[string]any{"id": "draw", "status": "completed", "content": []any{map[string]string{"type": "text", "text": "done"}}})
+			next("tool.update")
+			checkSource(t, latest, "", 410)
+			runner.Tell("finished", finished)
+			for _, subscriber := range []*updates{stream, plain} {
+				for {
+					if e, ok := subscriber.next().(*a2a.TaskStatusUpdateEvent); ok && e.Status.State == a2a.TaskStateCompleted {
+						if subscriber == stream && toldIn(t, e.Metadata) != "turn.snapshot" {
+							t.Fatal("missing final snapshot")
+						}
+						break
+					}
+				}
+				subscriber.ended()
+			}
+		})
+	}
+}
+
+func TestActivityAfterOversizedMessage(t *testing.T) {
+	for _, binding := range bindings {
+		t.Run(string(binding), func(t *testing.T) {
+			t.Parallel()
+			s := install(t).supervisor()
+			client := s.remote(s.agent(), binding, activity)
+			ctx, cancel := context.WithTimeout(t.Context(), patience)
+			defer cancel()
+			stream := receiving(t, client.SendStreamingMessage(ctx, &a2a.SendMessageRequest{Message: saying("", "draw")}))
+			first := expect[*a2a.Task](stream)
+			runner := s.service.TurnWith(t, string(first.ID))
+			runner.Tell("started", started)
+			for i := 1; i <= 3; i++ {
+				runner.Tell("thought.delta", map[string]string{"message_id": fmt.Sprint(i), "text": strings.Repeat("x", 80000)})
+				for {
+					update, ok := stream.next().(*a2a.TaskStatusUpdateEvent)
+					if !ok || toldIn(t, update.Metadata) != "turn.snapshot" {
+						continue
+					}
+					record := update.Metadata[activity].(map[string]any)["data"].(map[string]any)
+					if len(record["items"].([]any)) == i {
+						break
+					}
+				}
+			}
+			runner.Tell("message.delta", map[string]string{"text": "still working"})
+			for {
+				if e, ok := stream.next().(*a2a.TaskArtifactUpdateEvent); ok && e.Artifact.Parts[0].Text() == "still working" {
+					break
+				}
+			}
+			runner.Tell("finished", finished)
+			for {
+				if e, ok := stream.next().(*a2a.TaskStatusUpdateEvent); ok && e.Status.State == a2a.TaskStateCompleted {
+					break
+				}
+			}
+			stream.ended()
+		})
+	}
+}
+
+// Hold the reader after turn.started so the question and tools belong to
+// the same committed prefix, even if a database notification wakes it.
+type heldActivity struct {
+	events.Log
+	reading, resume chan struct{}
+}
+
+func (l heldActivity) Read(ctx context.Context, id uuid.UUID, after string, wait time.Duration) ([]events.Event, error) {
+	if after == events.OutputID(1) && wait > 0 {
+		select {
+		case l.reading <- struct{}{}:
+		default:
+		}
+		select {
+		case <-l.resume:
+		case <-time.After(patience):
+			return nil, context.DeadlineExceeded
+		}
+	}
+	return l.Log.Read(ctx, id, after, wait)
+}
+
+func TestActivityApprovalBeforeTool(t *testing.T) {
+	for _, binding := range bindings {
+		for _, imageAt := range []string{"tool.call", "tool.update"} {
+			t.Run(string(binding)+"/"+imageAt, func(t *testing.T) {
+				t.Parallel()
+				i := install(t)
+				held := heldActivity{i.log, make(chan struct{}, 1), make(chan struct{})}
+				i.log = held
+				s := i.supervisor()
+				client := s.remote(s.agent(), binding, activity)
+				ctx, cancel := context.WithTimeout(t.Context(), patience)
+				defer cancel()
+				stream := receiving(t, client.SendStreamingMessage(ctx, &a2a.SendMessageRequest{Message: saying("", "draw")}))
+				first := expect[*a2a.Task](stream)
+				runner := s.service.TurnWith(t, string(first.ID))
+				runner.Tell("started", started)
+				select {
+				case <-held.reading:
+				case <-ctx.Done():
+					t.Fatal(ctx.Err())
+				}
+				runner.Tell("approval.requested", asks)
+				draw := map[string]any{"id": "draw", "content": []any{map[string]string{"type": "image", "mimeType": "image/png", "data": strings.Repeat("AQID", 20000)}}}
+				if imageAt == "tool.call" {
+					runner.Tell("tool.call", draw)
+				} else {
+					runner.Tell("tool.call", map[string]string{"id": "draw", "title": "draw"})
+				}
+				runner.Tell("tool.call", map[string]any{"id": "other", "content": []any{map[string]string{"type": "text", "text": "separate"}}})
+				last := uint64(4)
+				if imageAt == "tool.update" {
+					runner.Tell("tool.update", draw)
+					last++
+				}
+				eventually(t, "both tools are published", func() bool {
+					tail, _ := held.Tail(ctx, uuid.MustParse(string(first.ID)))
+					return tail == events.OutputID(last)
+				})
+				close(held.resume)
+				for {
+					update := expect[*a2a.TaskStatusUpdateEvent](stream)
+					switch kind := toldIn(t, update.Metadata); kind {
+					case "turn.started", "turn.status":
+						continue
+					case "turn.snapshot":
+						raw, _ := json.Marshal(update.Metadata[activity].(map[string]any)["data"])
+						var record struct {
+							Items    []struct{ Type, ID string }
+							Excerpts []v1.Excerpt
+						}
+						if err := json.Unmarshal(raw, &record); err != nil {
+							t.Fatal(err)
+						}
+						if update.Status.State != a2a.TaskStateInputRequired || len(record.Items) != 3 || record.Items[0].Type != "approval" || record.Items[0].ID != "1" || record.Items[1].ID != "draw" || record.Items[2].ID != "other" || len(record.Excerpts) != 2 {
+							t.Fatalf("status %v, items %v, excerpts %v", update.Status.State, record.Items, record.Excerpts)
+						}
+						ref := record.Excerpts[1]
+						if record.Excerpts[0].Item != 2 || ref.Item != 2 || ref.Field != "content.data" {
+							t.Fatal(record.Excerpts)
+						}
+						link := fmt.Sprintf("%s/v1/sessions/%s/turns/%s/source?item=2&field=content.data&generation=%d&end=%d", s.api, first.ContextID, first.ID, ref.Generation, ref.End)
+						checkSource(t, link, strings.Repeat("\x01\x02\x03", 20000), 200)
+						stream.ended()
+						return
+					default:
+						t.Fatalf("%s arrived before the approval", kind)
+					}
+				}
+			})
+		}
 	}
 }

@@ -181,7 +181,7 @@ func (a *api) liveSuffix(ctx context.Context, id uuid.UUID, after uint64, tail e
 	left := maxLiveBytes
 	return a.through(ctx, id, after, tail, 0, func(event events.Event) error {
 		left -= len(event.Data)
-		if left < 0 || committedEvent(event) {
+		if left < 0 || event.Type == events.ToolPreview || committedEvent(event) {
 			return events.ErrGap
 		}
 		return apply(event.Type, event.Data)

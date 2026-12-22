@@ -302,6 +302,8 @@ export interface Excerpt extends Source {
   format: "utf8" | "json" | "blocks" | "binary";
   sha256?: string;
   no_diff?: boolean;
+  preview?: string;
+  media?: boolean;
 }
 export interface ItemPage {
   surface_requests?: SurfaceRequest[];
@@ -521,6 +523,7 @@ export interface ToolCall {
   status?: string;
   // What the tool was given.
   input?: unknown;
+  output?: unknown;
   // What the call shows: texts, and the changes of files.
   content?: ToolContent[];
   // The files that the call is about.
@@ -533,6 +536,7 @@ export interface ToolCall {
 // picture or a sound with its bytes, in base64, what a file is named and
 // where it is, or a file with its text or its bytes.
 export interface Block {
+  bytes?: Blob;
   // image, audio, resource_link, or resource.
   type: string;
   data?: string;

@@ -187,6 +187,47 @@ func checkTurnRead(t *testing.T, backend events.Log) {
 	check(prefix+"BCDE", 13, len(prefix)+4)
 }
 
+func TestToolPreviewDuringHistoryRead(t *testing.T) {
+	ctx, st, turn, cp := newRecordedTurn(t)
+	log := &observedLog{Log: memory.New()}
+	h := api{store: st, events: events.New(log, time.Minute)}
+	if ok, err := h.events.Follow(ctx, turn.ID, cp.WriterID, time.Minute); err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+	cards, err := st.Cards(ctx, turn.SessionID, 2, 1, nil)
+	if err != nil || len(cards) != 1 {
+		t.Fatal("initial card", err)
+	}
+
+	// The page has been read, but its live suffix has not.
+	log.beforeTail = func() {
+		log.beforeTail = nil
+		progress := store.TurnProgress{Through: 2, LastOutput: 2, GeneratedBytes: 10000, Items: []turnrecord.Change{{
+			Seq: 1, Header: json.RawMessage(`{"id":"draw","type":"tool_call"}`),
+			Fields: map[string]turnrecord.Field{"output": {Format: turnrecord.UTF8, Data: []byte(strings.Repeat("x", 9000))}},
+		}}}
+		_, patches, err := st.SaveToolCheckpoint(ctx, cp.WriterID, cp, progress, []int{1})
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, _ := json.Marshal(map[string]any{"type": "tool.call", "data": patches[0].Data, "excerpts": patches[0].Excerpts})
+		if err := h.events.Publish(ctx, turn.ID, cp.WriterID, events.Output{Seq: 2, Type: events.ToolPreview, Data: string(data)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	page, err := h.readHistory(ctx, turn.SessionID, store.HistoryQuery{Before: 2, Limit: 1, Items: true, Details: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := page.Cards[turn.ID]
+	if c == nil || c.LastOutputSeq != 2 || len(c.Items) != 1 || len(c.Excerpts) != 1 || c.Excerpts[0].End != 9000 {
+		t.Fatal("task did not refresh the committed preview")
+	}
+	if h.liveCard(ctx, &cards[0]) {
+		t.Fatal("applied a tool preview as an original runner event")
+	}
+}
+
 func TestTurnReadSubscription(t *testing.T) {
 	for _, missing := range []bool{false, true} {
 		t.Run(map[bool]string{false: "missed final notice", true: "missing suffix"}[missing], func(t *testing.T) {
@@ -559,9 +600,9 @@ func TestTurnReadAnswerWhileStreaming(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	push(1, "approval.requested", `{"id":"1","options":[{"id":"once"}]}`)
-	push(2, "approval.requested", `{"id":"2","options":[{"id":"once"}]}`)
-	push(3, "message.delta", `{"text":"still working"}`)
+	push(1, "message.delta", `{"text":"still working"}`)
+	push(2, "approval.requested", `{"id":"1","options":[{"id":"once"}]}`)
+	push(3, "approval.requested", `{"id":"2","options":[{"id":"once"}]}`)
 	var prompts []string
 	stream := taskStream{a2aHandler: h, turnView: view, task: task, activity: true, yield: func(event a2a.Event, err error) bool {
 		switch update := event.(type) {
@@ -586,8 +627,9 @@ func TestTurnReadAnswerWhileStreaming(t *testing.T) {
 	}}
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	if err := stream.follow(ctx, nil, 10*time.Millisecond); err != nil {
-		t.Fatal(err)
+	// Answer while sending the prefix, after reading its original waiting state.
+	if done, err := stream.reconcile(ctx); err != nil || !done {
+		t.Fatal(done, err)
 	}
 	if len(prompts) != 1 || prompts[0] != "2" {
 		t.Fatal(prompts)

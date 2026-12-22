@@ -291,6 +291,8 @@ When a preview names an earlier task in `referenceTaskIds`, the full
 message carries edits to that task's surfaces. Read the message before
 showing those surfaces again. Apply edits in turn order.
 
+An excerpt can include a text `preview`. If it has `media: true` or names
+a `content.data` field, read the corresponding fields to display the files.
 When a tool's `content` excerpt has `no_diff: true`, you can skip that
 field when listing file changes. Otherwise, check the full content.
 

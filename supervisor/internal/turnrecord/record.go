@@ -103,6 +103,8 @@ type Delta struct {
 	Thought bool
 	// ToolBoundary marks a call or a terminal status, including edits to old calls.
 	ToolBoundary bool
+	ToolItem     int
+	ToolID       string
 	// Request is set when the runner opens or resolves a request.
 	Request *Request
 }
@@ -179,8 +181,9 @@ func (r *Record) Add(eventType, data string) (Delta, error) {
 		}
 		r.merge(call, fields)
 		status := fields["status"]
-		return Delta{ToolBoundary: eventType == toolCall || sameValue(status, json.RawMessage(`"completed"`)) ||
-			sameValue(status, json.RawMessage(`"failed"`))}, nil
+		boundary := eventType == toolCall || sameValue(status, json.RawMessage(`"completed"`)) ||
+			sameValue(status, json.RawMessage(`"failed"`))
+		return Delta{ToolItem: call.seq, ToolID: id, ToolBoundary: boundary}, nil
 	case itemPlan:
 		if r.plan == nil {
 			r.plan = r.begin(itemPlan)

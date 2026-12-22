@@ -132,6 +132,7 @@ func cardsFrom(rows []db.ListTurnCardsRow) []Card {
 			}
 			c.Message, _ = json.Marshal(preview)
 			c.detail("message", turnrecord.JSON, row.MessageBytes, 1)
+			c.Excerpts[len(c.Excerpts)-1].Media = row.PreviewFiles
 		}
 		if row.FailureBytes > int32(len(row.FailureMessage)) {
 			c.detail("failure.message", turnrecord.UTF8, row.FailureBytes, failureGeneration(c.EndedAt != nil))
@@ -298,7 +299,7 @@ func (c *Card) append(seq int, message string, header, manifest []byte) error {
 			c.Sources = append(c.Sources, ref)
 		}
 		if v.End > InlineBytes || blocks && (name == "content" || name == "content.data") {
-			c.Excerpts = append(c.Excerpts, v1.Excerpt{Source: ref, Format: v.Format, SHA256: hex.EncodeToString(v.Digest), NoDiff: v.NoDiff})
+			c.Excerpts = append(c.Excerpts, v1.Excerpt{Source: ref, Format: v.Format, SHA256: hex.EncodeToString(v.Digest), NoDiff: v.NoDiff, Media: v.Media, Preview: v.Preview})
 			if v.Format == turnrecord.UTF8 {
 				head := v.Head
 				for i := 0; i < utf8.UTFMax-1 && !utf8.Valid(head); i++ {

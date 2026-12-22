@@ -4443,6 +4443,7 @@ select t.id, t.session_id, t.seq, t.state, t.created_at, t.status_changed_at, t.
              order by i.seq desc limit 2)::int[] as result_surfaces,
        case when octet_length(m.message::text) <= 8192 then m.message end::json as message,
        coalesce(octet_length(m.message::text),0)::int as message_bytes, coalesce(m.preview,'')::text as preview,
+       coalesce(m.preview_files, false)::boolean as preview_files,
        coalesce(m.surface_task,'')::text as surface_task,
        case when $3 then coalesce(m.preview_message_id,'') else '' end::text as preview_message_id,
        -- Rebuilding a live record needs every request, including resolved
@@ -4531,6 +4532,7 @@ type ListTurnCardsRow struct {
 	Message            []byte
 	MessageBytes       int32
 	Preview            string
+	PreviewFiles       bool
 	SurfaceTask        string
 	PreviewMessageID   string
 	PartialRequests    bool
@@ -4608,6 +4610,7 @@ func (q *Queries) ListTurnCards(ctx context.Context, arg ListTurnCardsParams) ([
 			&i.Message,
 			&i.MessageBytes,
 			&i.Preview,
+			&i.PreviewFiles,
 			&i.SurfaceTask,
 			&i.PreviewMessageID,
 			&i.PartialRequests,

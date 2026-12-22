@@ -834,3 +834,41 @@ func TestApprovalPreviewTarget(t *testing.T) {
 		})
 	}
 }
+
+func TestFollowingSurfaceToolSources(t *testing.T) {
+	responses := installation()
+	sessions(responses)
+	responses["GET /v1/sessions/s1/events"] = sse("id: 1-0\nevent: task\n" + `data: {"task":"t3","seq":3}` + "\n\n")
+	event := func(kind string, data map[string]any) *a2a.TaskStatusUpdateEvent {
+		return statusOf("t3", "s1", a2a.TaskStateWorking, kind, data)
+	}
+	surface := event("surface.update", map[string]any{"id": "chart", "message": map[string]any{"createSurface": map[string]any{"surfaceId": "chart"}}})
+	draw := event("tool.call", map[string]any{"id": "draw", "title": "Draw"})
+	refs := []v1.Excerpt{
+		{Source: v1.Source{TurnID: "t3", Item: 2, Field: "content", Generation: 1, End: 100}},
+		{Source: v1.Source{TurnID: "t3", Item: 2, Field: "content.data", Generation: 1, End: 80000}},
+	}
+	draw.Metadata[chat.Activity].(map[string]any)["excerpts"] = refs
+	inline := func(kind, id string) *a2a.TaskStatusUpdateEvent {
+		return event(kind, map[string]any{"id": id, "content": []any{map[string]string{"type": "text", "text": "small"}}})
+	}
+	agent := newFakeAgent(map[string][]a2a.Event{
+		"follow t3": {taskOf("t3", "s1", 3, a2a.TaskStateWorking, "Show chart", "mia"), surface, draw, inline("tool.call", "other"), nil},
+	})
+	_, a := atReviewer(t, responses, agent)
+	press(t, a, "enter")
+	s := a.top().(*chatScreen)
+	b := s.block("t3")
+	if b == nil || b.by == nil || b.find("tool_call", []byte(`{"id":"other"}`)) < 0 {
+		t.Fatal("did not follow the second tool")
+	}
+	press(t, a, "ctrl+r")
+	if details, ok := a.top().(*sourceScreen); !ok || len(details.choices) != 2 || details.choices[0].ref != refs[0] || details.choices[1].ref != refs[1] {
+		t.Fatalf("another tool changed the available sources: %+v", b.excerpts)
+	}
+	press(t, a, "esc")
+	s.apply(b.by, inline("tool.update", "draw"))
+	if len(b.excerpts) != 0 {
+		t.Fatalf("replaced tool kept old sources: %+v", b.excerpts)
+	}
+}

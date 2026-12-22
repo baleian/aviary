@@ -52,15 +52,17 @@ export function given(
 ): Shown | undefined {
   const { resource } = block;
   const bytes =
-    block.data !== undefined
-      ? decoded(block.data, block.mimeType)
-      : resource?.blob !== undefined
-        ? decoded(resource.blob, resource.mimeType)
-        : resource?.text !== undefined
-          ? new Blob([resource.text], {
-              type: resource.mimeType ?? "text/plain",
-            })
-          : undefined;
+    block.bytes instanceof Blob
+      ? block.bytes
+      : block.data !== undefined
+        ? decoded(block.data, block.mimeType)
+        : resource?.blob !== undefined
+          ? decoded(resource.blob, resource.mimeType)
+          : resource?.text !== undefined
+            ? new Blob([resource.text], {
+                type: resource.mimeType ?? "text/plain",
+              })
+            : undefined;
   if (!bytes) return undefined;
   // Named as it is, or by the end of where it is, or by what it is.
   const name =

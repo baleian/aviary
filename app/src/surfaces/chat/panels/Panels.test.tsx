@@ -677,7 +677,7 @@ test.each([false, true])(
       },
     });
     await screen.findByText("Review my edits");
-    expect(requests).toEqual([]);
+    await waitFor(() => expect(requests).toEqual(["items:2:9"]));
     await user.click(await screen.findByRole("button", { name: "Changes" }));
     const panel = within(
       await screen.findByRole("region", { name: "Changes" }),
@@ -696,7 +696,7 @@ test.each([false, true])(
       expect(panel.getByText(/original/)).toBeTruthy();
       expect(panel.getByText(/final/)).toBeTruthy();
       expect(panel.queryByText(/intermediate/)).toBeNull();
-      expect(requests).toEqual(["content:7", "items:2:9"]);
+      expect(requests).toEqual(["items:2:9", "content:7"]);
     }
     expect(panel.queryByText("No changes")).toBeNull();
   },

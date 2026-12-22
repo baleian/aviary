@@ -1118,6 +1118,7 @@ select t.id, t.session_id, t.seq, t.state, t.created_at, t.status_changed_at, t.
              order by i.seq desc limit 2)::int[] as result_surfaces,
        case when octet_length(m.message::text) <= 8192 then m.message end::json as message,
        coalesce(octet_length(m.message::text),0)::int as message_bytes, coalesce(m.preview,'')::text as preview,
+       coalesce(m.preview_files, false)::boolean as preview_files,
        coalesce(m.surface_task,'')::text as surface_task,
        case when sqlc.arg(tasks) then coalesce(m.preview_message_id,'') else '' end::text as preview_message_id,
        -- Rebuilding a live record needs every request, including resolved

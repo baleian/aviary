@@ -2,6 +2,7 @@ import type {
   Approval,
   AnswerItem,
   Block,
+  Excerpt,
   Item,
   SurfaceItem,
   Turn,
@@ -11,6 +12,7 @@ import type {
 export interface TurnEvent {
   type: string;
   waiting?: boolean;
+  excerpts?: Excerpt[];
   data: Record<string, unknown>;
 }
 
@@ -34,7 +36,7 @@ export function blocked(turn: Turn): boolean {
 // gives the conversation, which is the session's to take.
 export function after(
   turn: Turn,
-  { type, data, waiting }: TurnEvent,
+  { type, data, waiting, excerpts }: TurnEvent,
   at: string,
 ): Turn {
   if (type === "turn.snapshot") {
@@ -111,24 +113,38 @@ export function after(
       };
     }
     case "tool.call":
+    case "tool.update": {
+      const index = items.findLastIndex(
+        (item) => item.type === "tool_call" && item.id === data.id,
+      );
+      const position = index < 0 ? items.length : index;
+      const next = items.slice();
+      const patch: Record<string, unknown> = {
+        ...items[position],
+        ...data,
+        type: "tool_call",
+      };
+      // An omitted field with a new source replaces any old inline value.
+      for (const ref of excerpts ?? []) {
+        if (!Object.hasOwn(data, ref.field)) delete patch[ref.field];
+      }
+      next[position] = patch as unknown as Item;
+      if (!excerpts?.length && !turn.excerpts?.length)
+        return { ...turn, items: next };
+      const kept = turn.excerpts?.filter((ref) => {
+        if (ref.item !== position + 1) return true;
+        const field = ref.field === "content.data" ? "content" : ref.field;
+        return (
+          !Object.hasOwn(data, field) &&
+          !excerpts?.some((e) => e.field === field)
+        );
+      });
       return {
         ...turn,
-        items: [...items, { ...data, type: "tool_call" } as Item],
+        items: next,
+        excerpts: [...(kept ?? []), ...(excerpts ?? [])],
       };
-    case "tool.update":
-      // A call that was not told before is told now.
-      return {
-        ...turn,
-        items: items.some(
-          (item) => item.type === "tool_call" && item.id === data.id,
-        )
-          ? items.map((item) =>
-              item.type === "tool_call" && item.id === data.id
-                ? { ...item, ...data, type: "tool_call" }
-                : item,
-            )
-          : [...items, { ...data, type: "tool_call" } as Item],
-      };
+    }
     case "mcp.unsupported":
       return {
         ...turn,
