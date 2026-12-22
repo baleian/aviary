@@ -159,7 +159,7 @@ impl Activity {
         self.changed.send_replace(());
     }
 
-    fn active(&self) -> bool {
+    pub(super) fn active(&self) -> bool {
         !self.questions.is_empty() || self.children.values().any(|c| c.work.is_some())
     }
 

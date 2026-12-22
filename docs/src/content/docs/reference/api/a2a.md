@@ -144,6 +144,8 @@ Its status message explains the block. The
 reports the turn's [execution status](./sessions.md#execution).
 
 - **`artifacts`** includes the agent's reply in the `response` artifact.
+  If the parent agent starts reporting the result of earlier background
+  work during this turn, `response` can include that result.
   Text messages are separated by a blank line. Other parts carry bytes
   (`raw`), links (`url`) or structured content (`data`). A list of tasks
   includes artifacts only when requested with `includeArtifacts`.

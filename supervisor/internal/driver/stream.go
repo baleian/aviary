@@ -127,7 +127,7 @@ func (d *Driver) apply(ctx context.Context, c *connection) (*store.Turn, error) 
 	}
 	switch event.Name {
 	case "started":
-		if d.config.SessionEvents {
+		if change.listening {
 			select {
 			case d.receive <- turn.SessionID:
 			default: // The periodic scan also discovers committed starts.

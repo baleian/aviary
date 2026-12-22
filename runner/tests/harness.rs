@@ -59,7 +59,9 @@ fn forwarder_image() -> String {
 fn images() -> Vec<String> {
     let images = std::env::var("AVIARY_HARNESS_IMAGES")
         .expect("AVIARY_HARNESS_IMAGES is not set: it lists the harness images to test");
-    images.split_whitespace().map(str::to_owned).collect()
+    let names: Vec<_> = images.split_whitespace().map(str::to_owned).collect();
+    assert!(!names.is_empty(), "AVIARY_HARNESS_IMAGES is empty");
+    names
 }
 
 /// The image of mock-llm, if AVIARY_MODEL_IMAGE does not name another.
@@ -124,7 +126,6 @@ struct Message<'a> {
     model: &'a str,
     /// Whether the agent draws surfaces in the turn.
     surfaces: bool,
-    session_events: bool,
     /// The press of a button on a surface of an earlier turn that the
     /// message reports.
     action: Option<&'a Value>,
@@ -416,7 +417,8 @@ impl Sitting {
             "http_proxy": PROXY, "https_proxy": PROXY, "no_proxy": "localhost,127.0.0.1,::1,model",
             "NODE_USE_ENV_PROXY": "1",
         });
-        let mut input = json!({
+        let input = json!({
+            "session_events":true,
             "prompt": message.prompt.unwrap_or_else(|| json!([{"type": "text", "text": message.text}])),
             "instructions": message.instructions,
             "environment": environment,
@@ -424,9 +426,6 @@ impl Sitting {
             "surfaces": message.surfaces,
             "action": message.action,
         });
-        if message.session_events {
-            input["session_events"] = json!(true);
-        }
         let execution = reserve(
             &self.runner,
             json!({"prepare":{"owner":owner, "input":input}}),
@@ -1824,20 +1823,123 @@ async fn a_wait_on_a_surface_ends_with_its_turn() {
     .await;
 }
 
+impl Sitting {
+    async fn activity(&self, first: &Ended) -> (Value, Following) {
+        let writer = json!({
+            "session_id": self.session_id,
+            "stream_id": first.events[0].data["session_stream"]["id"],
+            "control_seq": 1,
+        });
+        let response = self
+            .runner
+            .control(json!({"session_events":{"writer":writer,"after":0}}))
+            .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        (writer, Following::new(response))
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs the harness images"]
-async fn claude_background_agents() {
-    for image in images()
-        .into_iter()
-        .filter(|name| name.contains("claude-code"))
-    {
-        let bench = Bench::new(&image).await;
+async fn background_work_follows_the_image_contract() {
+    each(|bench| async move {
         let session = bench.session().await;
-        // The lock lasts as long as the command, even if ACP reports idle first.
-        session
-            .write(
-                "/home/workspace/wait.sh",
-                br#"set -e
+        let declared = docker(&[
+            "exec",
+            &session.harness,
+            "sh",
+            "-c",
+            r#"echo "$AVIARY_ACP_SUBAGENTS""#,
+        ])
+        .await;
+        let probe = session
+            .run(Message {
+                text: "say ready",
+                ..Message::default()
+            })
+            .await;
+        probe.completed().says("ready");
+        let enabled = declared == "1";
+        for event in [&probe.events[0], probe.events.last().unwrap()] {
+            assert_eq!(
+                event.data.get("session_stream").is_some(),
+                enabled,
+                "{}",
+                session.image
+            );
+        }
+        if !enabled {
+            return;
+        }
+        // The mock model offers different delegation tools on the two APIs.
+        let requests = bench.logged().await;
+        match requests.iter().find_map(|line| line["api"].as_str()) {
+            Some("responses") => cancel_streaming_child(&session).await,
+            Some("messages") => cancel_one_of_two_children(&session).await,
+            other => panic!("no background scenario for {other:?}"),
+        }
+    })
+    .await;
+}
+
+async fn cancel_streaming_child(session: &Sitting) {
+    let first = session
+        .run(Message {
+            text: &format!("background drawl child-output {}", "word ".repeat(80)),
+            ..Message::default()
+        })
+        .await;
+    first.completed();
+    let (writer, mut stream) = session.activity(&first).await;
+    // The registration, running state and cancellation capability
+    // arrive in separate updates.
+    let work = loop {
+        let event = stream.until("subagent.update").await;
+        if event.data["data"]["capabilities"]["cancel"].is_object() {
+            break event.data["work"].clone();
+        }
+    };
+    assert!(work["start"].is_number());
+    loop {
+        let event = stream.until("message.delta").await;
+        if event.data["data"]["text"]
+            .as_str()
+            .is_some_and(|s| s.contains("child-output"))
+        {
+            assert_eq!(event.data["work"], work);
+            break;
+        }
+    }
+    let stop = json!({"stop_work":{"writer":writer,"work":work["start"]}});
+    assert_eq!(
+        session.runner.control(stop).await.status(),
+        StatusCode::NO_CONTENT
+    );
+    loop {
+        let event = stream.until("subagent.update").await;
+        let state = &event.data["data"]["state"];
+        if state["state"] == "idle" {
+            assert_eq!(state["stopReason"], "cancelled");
+            assert_eq!(event.data["work"], work);
+            break;
+        }
+    }
+    session
+        .run(Message {
+            text: "say continued",
+            ..Message::default()
+        })
+        .await
+        .completed()
+        .says("continued");
+}
+
+async fn cancel_one_of_two_children(session: &Sitting) {
+    // The lock lasts as long as the command, even if ACP reports idle first.
+    session
+        .write(
+            "/home/workspace/wait.sh",
+            br#"set -e
 exec 9>"$1.lock"
 flock 9
 touch "$1.started"
@@ -1845,112 +1947,98 @@ until test -e "$2"; do sleep 0.1; done
 touch "$1.done"
 echo "$1-done"
 "#,
-            )
-            .await;
-        let first = session
-            .run(Message {
-                session_events: true,
-                text: "background run bash wait.sh first ready | run bash wait.sh sibling ready",
-                ..Message::default()
-            })
-            .await;
-        first.completed();
-        let parent = first.session();
-        let writer = json!({
-            "session_id":session.session_id,
-            "stream_id":first.events[0].data["session_stream"]["id"],
-            "control_seq":1,
-        });
-        let response = session
-            .runner
-            .control(json!({"session_events":{"writer":writer,"after":0}}))
-            .await;
-        assert_eq!(response.status(), StatusCode::OK);
-        let mut stream = Following::new(response);
-
-        let mut children = std::collections::HashMap::new();
-        while children.len() < 2 {
-            let event = stream.until("subagent.update").await;
-            let data = &event.data["data"];
-            if data["state"]["state"] == "running" {
-                children.insert(data["title"].as_str().unwrap().to_owned(), event.data);
-            }
-        }
-        let first_child = &children["Child 1"];
-        let a = &first_child["data"]["sessionId"];
-        let b = &children["Child 2"]["data"]["sessionId"];
-
-        let mut turn = session
-            .start(Message {
-                session_events: true,
-                text: "run bash wait.sh prompt continue",
-                ..Message::default()
-            })
-            .await;
-        turn.until("second prompt", |log| find(log, "tool.call").is_some())
-            .await;
-        let workspace = async |check: &str| {
-            docker(&[
-                "exec",
-                "--workdir",
-                "/home/workspace",
-                &session.harness,
-                "timeout",
-                "20",
-                "sh",
-                "-ec",
-                check,
-            ])
-            .await;
-        };
-        workspace(
-            "until test -e first.started && test -e sibling.started && test -e prompt.started; \
-                   do sleep 0.1; done; ! flock -n first.lock true",
         )
         .await;
-        let stop = json!({"stop_work":{"writer":writer,"work":first_child["work"]["start"]}});
-        assert_eq!(
-            session.runner.control(stop).await.status(),
-            StatusCode::NO_CONTENT
-        );
-        loop {
-            let event = stream.until("subagent.update").await;
-            let child = &event.data["data"];
-            if child["state"]["state"] == "idle" {
-                assert_eq!(child["sessionId"], *a);
-                assert_eq!(child["state"]["stopReason"], "cancelled");
-                assert_eq!(event.data["work"], first_child["work"]);
-                break;
-            }
+    let first = session
+        .run(Message {
+            text: "background run bash wait.sh first ready | run bash wait.sh sibling ready",
+            ..Message::default()
+        })
+        .await;
+    first.completed();
+    let parent = first.session();
+    let (writer, mut stream) = session.activity(&first).await;
+    let mut children = std::collections::HashMap::new();
+    while children.len() < 2 {
+        let event = stream.until("subagent.update").await;
+        let data = &event.data["data"];
+        if data["state"]["state"] == "running" {
+            children.insert(data["title"].as_str().unwrap().to_owned(), event.data);
         }
-        // A pending tool call alone does not show that its shell ever ran.
-        // The first shell must let go before either wait is released.
-        workspace("flock first.lock true").await;
-        session.write("/home/workspace/continue", b"ok").await;
-        let second = turn.end().await;
-        second.completed().says("prompt-done");
-        session.write("/home/workspace/ready", b"ok").await;
-        let mut sibling = String::new();
-        loop {
-            let event = stream.next().await.expect("sibling finishing");
-            let data = &event.data["data"];
-            if event.name == "message.delta" && event.data["session_id"] == *b {
-                assert_eq!(event.data["work"], children["Child 2"]["work"]);
-                sibling.push_str(data["text"].as_str().unwrap());
-            }
-            if event.name == "subagent.update"
-                && data["sessionId"] == *b
-                && data["state"]["state"] == "idle"
-            {
-                assert_eq!(data["state"]["stopReason"], "end_turn");
-                break;
-            }
-        }
-        assert!(sibling.contains("sibling-done"), "{sibling}");
-        let reply = stream.until("message.delta").await;
-        assert_eq!(reply.data["session_id"], parent);
-        assert!(reply.data.get("work").is_none());
-        assert!(!said(&second.events).contains("sibling-done"));
-        workspace("test -e sibling.done && test -e prompt.done && test ! -e first.done").await;
     }
+    let first_child = &children["Child 1"];
+    let a = &first_child["data"]["sessionId"];
+    let b = &children["Child 2"]["data"]["sessionId"];
+
+    let mut turn = session
+        .start(Message {
+            text: "run bash wait.sh prompt continue",
+            ..Message::default()
+        })
+        .await;
+    turn.until("second prompt", |log| find(log, "tool.call").is_some())
+        .await;
+    let workspace = async |check: &str| {
+        docker(&[
+            "exec",
+            "--workdir",
+            "/home/workspace",
+            &session.harness,
+            "timeout",
+            "20",
+            "sh",
+            "-ec",
+            check,
+        ])
+        .await;
+    };
+    workspace(
+        "until test -e first.started && test -e sibling.started && test -e prompt.started; \
+                   do sleep 0.1; done; ! flock -n first.lock true",
+    )
+    .await;
+    let stop = json!({"stop_work":{"writer":writer,"work":first_child["work"]["start"]}});
+    assert_eq!(
+        session.runner.control(stop).await.status(),
+        StatusCode::NO_CONTENT
+    );
+    loop {
+        let event = stream.until("subagent.update").await;
+        let child = &event.data["data"];
+        if child["state"]["state"] == "idle" {
+            assert_eq!(child["sessionId"], *a);
+            assert_eq!(child["state"]["stopReason"], "cancelled");
+            assert_eq!(event.data["work"], first_child["work"]);
+            break;
+        }
+    }
+    // A pending tool call alone does not show that its shell ever ran.
+    // The first shell must let go before either wait is released.
+    workspace("flock first.lock true").await;
+    session.write("/home/workspace/continue", b"ok").await;
+    let second = turn.end().await;
+    second.completed().says("prompt-done");
+    session.write("/home/workspace/ready", b"ok").await;
+    let mut sibling = String::new();
+    loop {
+        let event = stream.next().await.expect("sibling finishing");
+        let data = &event.data["data"];
+        if event.name == "message.delta" && event.data["session_id"] == *b {
+            assert_eq!(event.data["work"], children["Child 2"]["work"]);
+            sibling.push_str(data["text"].as_str().unwrap());
+        }
+        if event.name == "subagent.update"
+            && data["sessionId"] == *b
+            && data["state"]["state"] == "idle"
+        {
+            assert_eq!(data["state"]["stopReason"], "end_turn");
+            break;
+        }
+    }
+    assert!(sibling.contains("sibling-done"), "{sibling}");
+    let reply = stream.until("message.delta").await;
+    assert_eq!(reply.data["session_id"], parent);
+    assert!(reply.data.get("work").is_none());
+    assert!(!said(&second.events).contains("sibling-done"));
+    workspace("test -e sibling.done && test -e prompt.done && test ! -e first.done").await;
 }

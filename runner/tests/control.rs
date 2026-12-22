@@ -409,7 +409,9 @@ async fn concurrent_stop_and_activate_either_revoke_or_cancel_once() {
     let home = Home::new();
     let runner = start(runner(&home)).await;
     for seq in 1..=6 {
-        let execution = reserve(&runner, prepare(seq, 1, "ask")).await;
+        // Denying a late approval can finish "ask" before session/cancel
+        // arrives. Keep the prompt alive until the harness sees the stop.
+        let execution = reserve(&runner, prepare(seq, 1, "ask ; sleep 5000")).await;
         let activate = json!({"activate":execution});
         let (start, stop) = tokio::join!(
             runner.control(activate.clone()),

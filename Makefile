@@ -579,7 +579,7 @@ e2e-run:
 e2e-restore:
 	mkdir -p $(E2E_OUT)/restore
 	$(call GO,--env CGO_ENABLED=0) test -c -o $(E2E_OUT)/restore/sandbox.test ./supervisor/internal/sandbox
-	bash test/turn-control/restore.sh $(CLUSTER) $(E2E_OUT)/restore
+	bash test/turn-control/restore.sh $(CLUSTER) $(E2E_OUT)/restore "$(firstword $(E2E_HARNESSES))"
 
 e2e-down: cluster-down
 	rm -f $(E2E_KUBECONFIG) $(E2E_OUT)/kubeconfig

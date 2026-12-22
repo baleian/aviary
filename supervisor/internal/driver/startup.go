@@ -65,7 +65,7 @@ func (d *Driver) attempt(ctx context.Context, r *run) (*attachment, error) {
 		}
 	}
 	seen, err := d.actor(ctx, r)
-	if d.config.SessionEvents && !running && err == nil && (seen.State == sandbox.Running || seen.State == sandbox.Asleep) {
+	if !running && err == nil && (seen.State == sandbox.Running || seen.State == sandbox.Asleep) {
 		setup, err := json.Marshal([]any{turn.Instructions, set.environment, set.servers, set.surfaces})
 		if err != nil {
 			return nil, err
@@ -215,7 +215,7 @@ func (d *Driver) attempt(ctx context.Context, r *run) (*attachment, error) {
 		return nil, fmt.Errorf("write the files of the turn's message: %w", err)
 	}
 	return d.prepare(ctx, r, runner, seen.LastAssignedGeneration, sandbox.Turn{
-		SessionEvents: d.config.SessionEvents, Prompt: prompt, Instructions: turn.Instructions, Environment: set.environment, McpServers: set.servers,
+		SessionEvents: true, Prompt: prompt, Instructions: turn.Instructions, Environment: set.environment, McpServers: set.servers,
 		OutputLimit:       sandbox.OutputLimit{Events: store.MaxTurnEvents, Bytes: store.MaxTurnBytes},
 		BatchMilliseconds: d.config.Batch.Milliseconds(), ResourcesMilliseconds: reporting.Milliseconds(),
 		Surfaces: set.surfaces, Action: actionOf(turn.Message),

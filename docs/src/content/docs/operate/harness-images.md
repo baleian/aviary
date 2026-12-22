@@ -50,21 +50,34 @@ drives it over the [Agent Client Protocol](https://agentclientprotocol.com)
   `/home/.attachments` before the turn, and the prompt links them. The
   harness stays for the next turn. It is started again, and resumes, when
   it has exited or failed a turn, or when the turn's model, instructions or
-  MCP servers, or whether it draws surfaces, differ from those it started
-  with.
+  MCP servers or surface support change. A turn that
+  needs a different setup waits for active children to finish.
 - **Events.** From `session/update`, the runner reports message and thought
   chunks, tool calls and their updates, plans, the session's title, and how
   full the context is (`usage_update`). It records the token usage that
   `session/prompt` returns. Notices go to the runner's log, not to the turn.
-- **Cancellation.** The runner sends `session/cancel`, and answers the
-  harness's open permission requests as cancelled.
-- **Approval.** The runner passes each `session/request_permission` on to a
-  person with the harness's options, and answers with the option that the
-  person picks.
+- **Subagents.** With `AVIARY_ACP_SUBAGENTS=1` the runner advertises
+  [ACP v1 subagents](https://agentclientprotocol.com/protocol/v1/subagents)
+  and keeps receiving child updates after the prompt returns. The sandbox
+  stays awake until all children report `idle`. While a child is active,
+  `show` cannot identify its caller and refuses new calls. A shell command
+  without a child session has no separate lifecycle here.
+- **Parent replies.** Report each child's output under its own `sessionId`.
+  Keep the same `messageId` across chunks so a parent message that starts
+  between prompts stays in the session even if a new prompt arrives.
+  ACP v1 does not identify which prompt triggered a parent message.
+  If the parent starts reporting a child's result during a later prompt,
+  the message appears in that turn's stream, history and A2A `response` artifact.
+- **Cancellation.** The runner sends `session/cancel` to the selected
+  session and cancels its open permission requests. A child must advertise
+  `capabilities.cancel` to accept a separate cancellation.
+- **Approval.** The runner passes a prompt's `session/request_permission`
+  on to a person with the harness's options and answers with the option
+  that the person picks. Use subagents only for work that can run without
+  interactive approval. Child requests stay separate from the prompt.
 - **Waiting.** A call of `show` may wait for a person's answer on a
-  surface. The sandbox sleeps while the call waits, as it does while a
-  permission request waits, and its clocks stop with it: a harness's
-  timeout for tool calls counts only the time that it is awake.
+  surface. The sandbox can sleep while the call or a permission request
+  waits if no background work needs it. Its clocks stop while it sleeps.
 
 ## What the image must provide
 
@@ -98,7 +111,11 @@ drives it over the [Agent Client Protocol](https://agentclientprotocol.com)
    surfaces, the runner writes the skill `aviary-a2ui` there, and removes it
    for one that does not. Without it, the harness learns of the skill from
    the description of `show`.
-9. **A shell and `tar`**, for people's commands in the sandbox:
+9. **`AVIARY_ACP_SUBAGENTS=1`**, optionally, for a harness that reports
+   child sessions, their output and their state through ACP v1. Leave it
+   unset to disable tracking. The harness decides whether to allow
+   delegation independently of this setting.
+10. **A shell and `tar`**, for people's commands in the sandbox:
    `aviary shell` opens a login shell, bash if the image has it, and
    `aviary cp` runs `tar`.
 

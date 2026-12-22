@@ -60,7 +60,7 @@ pub const SURFACE_CANCELLED: &str = "surface.cancelled";
 pub struct Start {
     /// The user's message: what the harness is given, in order.
     pub prompt: Vec<ContentBlock>,
-    /// Advertise subagents only to a Supervisor that consumes session events.
+    /// The Supervisor is ready to consume the session stream.
     #[serde(default)]
     pub session_events: bool,
     #[serde(default)]
@@ -451,7 +451,11 @@ impl Runner {
             Some(turn) => Some(turn.before()),
             None => kept(),
         };
-        let Input { start, fingerprint } = input;
+        let Input {
+            mut start,
+            fingerprint,
+        } = input;
+        start.session_events &= env::var("AVIARY_ACP_SUBAGENTS").as_deref() == Ok("1");
         keep(&Before {
             turn: id.clone(),
             left: true,
@@ -704,6 +708,16 @@ impl Runner {
     /// no call, also from a command that finds the runner's socket.
     pub fn show(&self, show: Show) -> Result<Shown, String> {
         let mut session = self.session.lock().expect("session lock poisoned");
+        // The shared MCP socket carries no ACP session ID.
+        if session
+            .activity
+            .as_ref()
+            .is_some_and(activity::Activity::active)
+        {
+            return Err(
+                "Cannot identify the caller of show while background work is active.".to_owned(),
+            );
+        }
         let Some(turn) = session
             .current
             .as_mut()

@@ -407,6 +407,15 @@ func TestSessionPrefixAcrossHandoff(t *testing.T) {
 		t.Fatal(accepted, err)
 	}
 	other.saveActivity(next, activity(pos, 3, 1, first.ID, "subagent.update", `{"sessionId":"A","state":{"state":"idle","stopReason":"end_turn"}}`))
+	// The parent may still follow up after the last child reports idle.
+	storetest.Exec(t, s.database, "update session_receivers set tail_until = now() + interval '1 minute'")
+	if accepted, err := s.PrepareSession(ctx, id, s.writer, first.SandboxUID, []byte("new setup")); err != nil || accepted {
+		t.Fatal("replaced a harness before its follow-up", accepted, err)
+	}
+	if accepted, err := s.PrepareSession(ctx, id, s.writer, first.SandboxUID, []byte("same")); err != nil || !accepted {
+		t.Fatal("blocked a compatible prompt", accepted, err)
+	}
+	storetest.Exec(t, s.database, "update session_receivers set tail_until = now()")
 	if accepted, err := s.PrepareSession(ctx, id, s.writer, first.SandboxUID, []byte("new setup")); err != nil || !accepted {
 		t.Fatal(accepted, err)
 	}
@@ -464,6 +473,70 @@ func TestSessionLossDuringStartup(t *testing.T) {
 				t.Fatal("receiver replaced on the same sandbox", err)
 			}
 		})
+	}
+}
+
+func TestChildPatches(t *testing.T) {
+	t.Parallel()
+	s := open(t)
+	session := s.session()
+	pos := store.SessionPosition{ID: uuid.New(), Harness: uuid.New()}
+	turn := s.startActivity(session, pos)
+	r := s.claimActivity(session)
+	patch := func(data, want string) {
+		t.Helper()
+		r = s.saveActivity(r, activity(pos, r.Through+1, 1, turn.ID, "subagent.update", data))
+		got := rows(t, s.database, `select concat_ws('/', coalesce(title,'-'),state,cancellable::text) from session_work`)
+		if len(got) != 1 || got[0] != want {
+			t.Errorf("%s: got %v, want %s", data, got, want)
+		}
+	}
+	patch(`{"sessionId":"A","title":"Build","state":{"state":"running"},"capabilities":{"cancel":{}}}`, "Build/running/true")
+	patch(`{"sessionId":"A","title":null}`, "-/running/true")
+	patch(`{"sessionId":"A","state":null}`, "-/unknown/true")
+	if !r.Busy {
+		t.Fatal("cleared state ended the work")
+	}
+	patch(`{"sessionId":"A","title":"Test","capabilities":null}`, "Test/unknown/false")
+	patch(`{"sessionId":"A","state":{"state":"idle"}}`, "Test/idle/false")
+	if r.Busy {
+		t.Fatal("idle child still active")
+	}
+}
+
+func TestPromptPreservesFollowUpWindow(t *testing.T) {
+	t.Parallel()
+	s := open(t)
+	alice := store.Person{Issuer: "local", Subject: "alice"}
+	session := s.sessionAs(alice)
+	pos := store.SessionPosition{ID: uuid.New(), Harness: uuid.New()}
+	first := s.startActivity(session, pos)
+	r := s.saveActivity(s.claimActivity(session), activity(pos, 1, 1, first.ID, "subagent.update", `{"sessionId":"child","state":{"state":"running"}}`))
+	if err := s.finishActivity(first, r.SessionPosition); err != nil {
+		t.Fatal(err)
+	}
+	r = s.saveActivity(r, activity(pos, 2, 1, first.ID, "subagent.update", `{"sessionId":"child","state":{"state":"idle"}}`))
+	deadline := func() string { return rows(t, s.database, "select tail_until from session_receivers")[0] }
+	before := deadline()
+	second := s.startActivity(session, r.SessionPosition)
+	if got := deadline(); got != before {
+		t.Errorf("changed follow-up deadline from %s to %s", before, got)
+	}
+	if caller, err := s.SandboxCaller(ctx, session); err != nil || caller.Parent != uuid.Nil {
+		t.Error("attributed a possible follow-up to the new prompt", caller, err)
+	}
+	if err := s.finishActivity(second, r.SessionPosition); err != nil {
+		t.Fatal(err)
+	}
+	if room, err := s.HasWorkerRoom(ctx, alice, uuid.New(), 1); err != nil || room {
+		t.Error("worker released during follow-up", room, err)
+	}
+	if until, err := s.BeginSandboxSleep(ctx, session, second.SandboxUID, time.Minute); err != nil || !until.IsZero() {
+		t.Error("slept during follow-up", until, err)
+	}
+	storetest.Exec(t, s.database, "update session_receivers set tail_until=now()")
+	if retired, err := s.RetireReceiver(ctx, r); err != nil || !retired {
+		t.Fatal(retired, err)
 	}
 }
 

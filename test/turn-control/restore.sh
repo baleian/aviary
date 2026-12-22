@@ -27,7 +27,7 @@ kind load docker-image "$image" --name "$cluster"
 # The API network policy selects the Supervisor labels. A Job owns the
 # pod, and the unsatisfied readiness gate keeps it out of the Service.
 job=$("${k[@]}" get deployment aviary-supervisor -o json |
-    jq --arg image "$image" --arg model "localhost:5001/aviary-mock-llm@$digest" '
+    jq --arg image "$image" --arg harness "$3" --arg model "localhost:5001/aviary-mock-llm@$digest" '
     .spec.template as $template | $template.spec as $spec |
     $spec.containers[0] as $supervisor |
     {apiVersion:"batch/v1",kind:"Job",metadata:{generateName:"restore-"},
@@ -40,7 +40,7 @@ job=$("${k[@]}" get deployment aviary-supervisor -o json |
             name:"restore",image:$image,imagePullPolicy:"Never",
             securityContext:$supervisor.securityContext,
             env:([$supervisor.env[] | select(.name | test("^AVIARY_(HARNESSES|RUNNER_IMAGE|SANDBOX_POOL|SUBSTRATE_(API|AUTHORITY|TOKEN_FILE|CA_FILE|ROUTER|ROUTER_NAME|IDENTITY_FILE))$"))]
-                 + [{name:"AVIARY_TEST_RESTORE",value:$model}]),
+                 + [{name:"AVIARY_TEST_RESTORE",value:$model},{name:"AVIARY_TEST_HARNESS",value:$harness}]),
             volumeMounts:[$supervisor.volumeMounts[] | select(.mountPath | startswith("/var/run/substrate/"))]
         }],
         volumes:[$spec.volumes[] | select(.name=="substrate-token" or .name=="servicedns" or .name=="podidentity") |

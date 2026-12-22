@@ -354,10 +354,15 @@ impl Harness {
                 self.notices = params["clientCapabilities"]["session"]["notices"].is_object();
                 let takes = env::var("FAKE_HARNESS_MCP").unwrap_or_default();
                 let takes = |transport: &str| takes.split(',').any(|taken| taken == transport);
+                let version = if env::var_os("FAKE_HARNESS_V2").is_some() {
+                    json!(2)
+                } else {
+                    params["protocolVersion"].clone()
+                };
                 answer(
                     id,
                     json!({
-                        "protocolVersion": params["protocolVersion"],
+                        "protocolVersion": version,
                         "agentCapabilities": {
                             "mcpCapabilities": {"http": takes("http"), "sse": takes("sse")},
                         },

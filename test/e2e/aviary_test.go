@@ -46,6 +46,10 @@ func TestAviary(t *testing.T) {
 	t.Run("turns", func(t *testing.T) {
 		// Start the long waits first, so the other sessions can run during them.
 		for _, harness := range harnesses {
+			t.Run(harness+" background work outlives two turns", func(t *testing.T) {
+				t.Parallel()
+				background(t, harness)
+			})
 			t.Run(harness+" agent draws surfaces and waits on one", func(t *testing.T) {
 				t.Parallel()
 				surfaces(t, harness)
@@ -296,6 +300,47 @@ func files(t *testing.T) {
 	if body, err := io.ReadAll(downloaded.Body); downloaded.StatusCode != http.StatusOK || err != nil || string(body) != content {
 		t.Errorf("download: status %d, %q, %v; want the file", downloaded.StatusCode, body, err)
 	}
+}
+
+// A child needs both a live sandbox and access to its model after
+// the prompt has returned. An idle peer gives us a real sleep cycle.
+func background(t *testing.T, harness string) {
+	agent := agentOf(t, harness)
+	peer := talk(t, agent)
+	peer.run("say idle")
+	flag, status := execute(t, peer.session, false, "sh", "-ec", `test -n "$AVIARY_HARNESS_COMMAND"; echo "${AVIARY_ACP_SUBAGENTS:-0}"`)
+	if flag == "0\n" {
+		t.Skip("image does not declare ACP subagents")
+	}
+	if flag != "1\n" {
+		t.Fatalf("read image declaration: %q %s", flag, status)
+	}
+	c := talk(t, agent)
+	word := unique("child")
+	first := c.run("background run touch started; until test -e ready; do sleep 0.2; done; echo " + word)
+	if out, status := execute(t, c.session, false, "sh", "-c", "timeout 20 sh -c 'until test -e started; do sleep 0.2; done' && echo started"); out != "started\n" {
+		t.Fatalf("child did not start: %q %s", out, status)
+	}
+	eventually(t, 2*time.Minute, "idle peer did not sleep", func() bool {
+		return sessionOf(t, peer.session).Sandbox == "asleep"
+	})
+	if sessionOf(t, c.session).Sandbox != "awake" {
+		t.Fatal("the sandbox slept with an active child")
+	}
+	if next := c.run("say second"); next.Seq != first.Seq+1 || strings.TrimSpace(next.said()) != "second" {
+		t.Fatalf("unexpected overlapping reply: %+v", next)
+	}
+	if out, status := execute(t, c.session, false, "sh", "-c", "touch ready && echo ready"); out != "ready\n" {
+		t.Fatalf("release child: %q %s", out, status)
+	}
+	eventually(t, soon, "no model response to the child after the second turn", func() bool {
+		for _, line := range logOf(t, "aviary-e2e", "app.kubernetes.io/name=mock-llm", "mock-llm") {
+			if text, ok := line["text"].(string); ok && strings.HasSuffix(strings.TrimSpace(text), word) {
+				return true
+			}
+		}
+		return false
+	})
 }
 
 // A session whose sandbox has slept recalls its conversation when it wakes,
@@ -1029,8 +1074,7 @@ func secretStore(t *testing.T) {
 	}
 }
 
-// awake is longer than some harnesses wait for the result of a call while
-// they are awake: OpenCode waits a minute.
+// Some harnesses time out a tool call after a minute of awake time.
 const awake = 65 * time.Second
 
 // showing returns a message of the text whose sender shows the surfaces that

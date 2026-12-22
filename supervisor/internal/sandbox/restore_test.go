@@ -45,9 +45,10 @@ func TestSubstrateRestore(t *testing.T) {
 	check(json.Unmarshal([]byte(os.Getenv("AVIARY_HARNESSES")), &settings.Harnesses))
 	// Two of these cannot share one of the two 8-CPU workers. This lets
 	// the test force a cross-node resume without draining a worker.
-	h, ok := settings.Harnesses["opencode"]
+	name := os.Getenv("AVIARY_TEST_HARNESS")
+	h, ok := settings.Harnesses[name]
 	if !ok {
-		t.Fatal("the restore test needs the opencode harness")
+		t.Fatalf("no installed harness named %q", name)
 	}
 	h.Resources.Limits[corev1.ResourceCPU] = resource.MustParse("5")
 	settings.Harnesses = map[string]Harness{"memory": h, "files": h}
@@ -325,8 +326,10 @@ func testWaitingRestore(t *testing.T, c *Client) {
 	a.revert()
 	a.resume()
 	back := a.status(a.runner.Inspect(ctx, e))
+	// The last complete second depends on when Inspect runs, even with no new events.
+	waiting.Generation.LastSecond = back.Generation.LastSecond
 	if !reflect.DeepEqual(back, waiting) {
-		t.Fatal("expected a rewind to the previous writer and question")
+		t.Fatalf("expected a rewind to the previous writer and question, got %+v, want %+v", back, waiting)
 	}
 	expectRefusal(t, back.CheckReplay(end.Through), ReplayAhead)
 	expectRefusal(t, a.runner.Replay(ctx, e, end.Through, func(Event) error { return errors.New("unexpected event") }), ReplayAhead)

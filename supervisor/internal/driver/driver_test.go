@@ -38,8 +38,7 @@ type installation struct {
 	config   Config
 }
 
-// install returns an installation with the harness opencode, whose sandboxes
-// and event log are in memory.
+// install uses an in-memory sandbox service and event log.
 func install(t *testing.T, changes ...func(*Config)) *installation {
 	t.Helper()
 	log := memorylog.New()
@@ -284,6 +283,9 @@ func TestATurnRunsInTheSandboxOfItsSession(t *testing.T) {
 	given.Tell("message.delta", map[string]string{"text": "hi"})
 	given.Tell("finished", map[string]any{"stop_reason": "end_turn", "usage": map[string]int{"total_tokens": 7, "input_tokens": 5, "output_tokens": 2}})
 	ended := i.ended(turn.ID)
+	if _, err := i.store.Receiver(ctx, session.ID); err != store.ErrNotFound {
+		t.Fatalf("receiver without a session stream: %v", err)
+	}
 	if ended.State != store.TurnCompleted || ended.StopReason == nil || *ended.StopReason != "end_turn" ||
 		ended.Usage == nil || ended.Usage.TotalTokens != 7 || ended.StartedAt == nil {
 		t.Errorf("ended turn = %+v", ended)

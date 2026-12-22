@@ -63,8 +63,6 @@ type Sandboxes interface {
 }
 
 type Config struct {
-	// SessionEvents enables persistent ACP session activity for supported Runners.
-	SessionEvents bool
 	// Harnesses are the harnesses that agents can use, by name.
 	Harnesses map[string]sandbox.Harness
 	// Hosts are the hosts that sandboxes may reach, besides the host that
@@ -347,9 +345,8 @@ func (d *Driver) Run(ctx context.Context) {
 		})
 	})
 	loops.Go(func() { d.dispatching(ctx) })
-	if d.config.SessionEvents {
-		loops.Go(func() { d.receivers(ctx) })
-	}
+	// A previous configuration may still have work to hand over.
+	loops.Go(func() { d.receivers(ctx) })
 
 	// Neither a slow sandbox nor a scan of all dispatched turns may
 	// delay renewal of the turns this Supervisor already follows.
@@ -465,9 +462,7 @@ func (d *Driver) ended(ctx context.Context, turn store.Turn, writer uuid.UUID) {
 	slog.InfoContext(ctx, "turn ended", "turn", turn.ID, "state", turn.State)
 	// The next turn of the session, if one is queued, may leave the queue.
 	d.Wake()
-	if d.config.SessionEvents {
-		d.tell(turn.SessionID, func(f *follower) chan struct{} { return f.answers })
-	}
+	d.tell(turn.SessionID, func(f *follower) chan struct{} { return f.answers })
 	if turn.StartedAt == nil {
 		d.readied(ctx, turn.SessionID, turn.ID, events.SandboxEnded)
 	}

@@ -649,9 +649,6 @@ func apiAddress() (string, error) {
 	return strings.TrimSuffix(address, "/"), nil
 }
 
-// harnessSettings reads the harnesses, a JSON object such as {"opencode":
-// {"image": "registry.example.com/harness-opencode@sha256:...", "resources":
-// {"limits": {"cpu": "2", "memory": "4Gi"}}}}.
 func harnessSettings() (map[string]sandbox.Harness, error) {
 	encoded, err := env(harnesses)
 	if err != nil {

@@ -309,13 +309,14 @@ func (c *connection) appendTools(ctx context.Context, now time.Time) {
 }
 
 type recordChange struct {
-	output   *events.Output
-	previews map[uint64]string
-	replayed bool
-	startup  time.Duration
-	waited   time.Duration
-	report   json.RawMessage
-	ended    *store.Turn
+	output    *events.Output
+	previews  map[uint64]string
+	replayed  bool
+	listening bool
+	startup   time.Duration
+	waited    time.Duration
+	report    json.RawMessage
+	ended     *store.Turn
 }
 
 func (r *turnRecorder) flush(ctx context.Context) error {
@@ -450,6 +451,7 @@ func (r *turnRecorder) commit(ctx context.Context, b boundary) (recordChange, er
 			until := time.Now().Add(r.grace)
 			p.RecoveryDeadline = &until
 		}
+		result.listening = b.stream != nil
 		next, result.startup, err = r.db.StartTurnRecord(ctx, r.writer, r.saved, p, b.remembered)
 	case b.request != nil:
 		if b.request.Waiting() {

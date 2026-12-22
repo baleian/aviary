@@ -24,7 +24,7 @@ type sessionCommand struct {
 }
 
 func TestSessionActivityHandoff(t *testing.T) {
-	i := install(t, func(c *Config) { c.SessionEvents = true })
+	i := install(t)
 	i.service.KeepProcesses()
 	pos := store.SessionPosition{ID: uuid.New(), Harness: uuid.New()}
 	calls := make(chan sessionCommand, 128)
@@ -90,7 +90,7 @@ func TestSessionActivityHandoff(t *testing.T) {
 	turn := i.send(d, session, "start A and B")
 	given := i.service.Turn(t)
 	if !given.SessionEvents {
-		t.Fatal("missing opt-in")
+		t.Fatal("Supervisor did not announce support for session events")
 	}
 	given.Tell("started", map[string]any{"harness_session_id": "s", "session_stream": pos})
 	opening := next(1, func(c sessionCommand) bool { return c.After == 0 })
@@ -167,8 +167,108 @@ func (i *installation) holdSessionEvents() chan<- string {
 	return output
 }
 
+func TestShortPromptDuringSessionFollowUp(t *testing.T) {
+	i := install(t)
+	output := i.holdSessionEvents()
+	d, _ := i.supervisor()
+	session := i.session(store.Agent{})
+	pos := store.SessionPosition{ID: uuid.New(), Harness: uuid.New()}
+	first := i.send(d, session, "start child")
+	runner := i.service.Turn(t)
+	runner.Tell("started", map[string]any{"harness_session_id": "s", "session_stream": pos})
+	child := func(state string) {
+		pos.Through++
+		output <- fmt.Sprintf("id: %d\nevent: subagent.update\ndata: "+`{"harness_id":%q,"session_id":"s","work":{"start":1,"turn_id":%q},"data":{"sessionId":"child","state":{"state":%q}}}`+"\n\n", pos.Through, pos.Harness, first.ID, state)
+	}
+	child("running")
+	runner.Tell("finished", map[string]any{"stop_reason": "end_turn", "session_stream": pos})
+	if i.ended(first.ID).State != store.TurnCompleted {
+		t.Fatal("parent failed")
+	}
+	child("idle")
+	i.eventually("child idle", func() bool {
+		r, err := i.store.Receiver(ctx, session.ID)
+		return err == nil && !r.Busy && r.Through == 2
+	})
+
+	second := i.send(d, session, "quick question")
+	runner = i.service.Turn(t)
+	runner.Tell("started", map[string]any{"harness_session_id": "s", "session_stream": pos})
+	runner.Tell("finished", map[string]any{"stop_reason": "end_turn", "session_stream": pos})
+	if i.ended(second.ID).State != store.TurnCompleted {
+		t.Fatal("second prompt failed")
+	}
+	if r, err := i.store.Receiver(ctx, session.ID); err != nil || r.Retirable {
+		t.Error("receiver retired before the follow-up", r, err)
+	}
+	body := fmt.Sprintf(`{"harness_id":%q,"session_id":"s","data":{"text":"child finished"}}`, pos.Harness)
+	output <- "id: 3\nevent: message.delta\ndata: " + body + "\n\n"
+	id := store.ActivityID{Session: session.ID, Stream: pos.ID, Seq: 3}
+	i.eventually("parent follow-up persisted without another prompt", func() bool {
+		got, _, err := i.store.ActivityRange(ctx, id, 0, len(body))
+		return err == nil && string(got) == body
+	})
+}
+
+func TestSetupChangeDuringActivityHandoff(t *testing.T) {
+	i := install(t)
+	output := i.holdSessionEvents()
+	d, stop := i.supervisor()
+	session := i.session(store.Agent{})
+	first := i.send(d, session, "start a child")
+	runner := i.service.Turn(t)
+	pos := store.SessionPosition{ID: uuid.New(), Harness: uuid.New()}
+	runner.Tell("started", map[string]any{"harness_session_id": "s", "session_stream": pos})
+	child := func(seq int, state string) {
+		output <- fmt.Sprintf("id: %d\nevent: subagent.update\ndata: "+`{"harness_id":%q,"session_id":"s","work":{"start":1,"turn_id":%q},"data":{"sessionId":"child","state":%s}}`+"\n\n", seq, pos.Harness, first.ID, state)
+	}
+	child(1, `{"state":"running"}`)
+	pos.Through = 1
+	runner.Tell("finished", map[string]any{"stop_reason": "end_turn", "session_stream": pos})
+	if i.ended(first.ID).State != store.TurnCompleted {
+		t.Fatal("parent failed")
+	}
+	stop()
+
+	agent, err := i.store.Agent(ctx, session.AgentID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	agent.Instructions = "new instructions"
+	if _, err := i.store.ReplaceAgent(ctx, agent); err != nil {
+		t.Fatal(err)
+	}
+	d = i.driverWithLog(i.log)
+	next := i.send(d, session, "continue")
+	storetest.Dispatch(t, i.store)
+	r := i.claim(d, next.ID)
+	if attached, err := d.attempt(ctx, r); attached != nil || err == nil || r.givenUp != nil || i.service.Activations() != 1 {
+		t.Fatal("attempted to replace an active harness", attached, err)
+	}
+	if err := i.log.Leave(ctx, next.ID, r.follower.id); err != nil {
+		t.Fatal(err)
+	}
+	i.start(d)
+	i.eventually("receiver adopted despite changed instructions", func() bool {
+		got, err := i.store.Receiver(ctx, session.ID)
+		return err == nil && got.Control >= 2 && got.Busy
+	})
+	pos.Through = 2
+	child(2, `{"state":"idle","stopReason":"end_turn"}`)
+	resumed := i.service.Turn(t)
+	if resumed.Instructions != agent.Instructions {
+		t.Fatal("new instructions not applied")
+	}
+	pos.Harness = uuid.New()
+	resumed.Tell("started", map[string]any{"harness_session_id": "s", "session_stream": pos})
+	resumed.Tell("finished", map[string]any{"stop_reason": "end_turn", "session_stream": pos})
+	if i.ended(next.ID).State != store.TurnCompleted || i.service.Activations() != 2 {
+		t.Fatal("next prompt failed")
+	}
+}
+
 func TestMissingSessionPrefix(t *testing.T) {
-	i := install(t, func(c *Config) { c.SessionEvents = true; c.CancelGrace = 300 * time.Millisecond })
+	i := install(t, func(c *Config) { c.CancelGrace = 300 * time.Millisecond })
 	i.holdSessionEvents()
 	d, _ := i.supervisor()
 	session := i.session(store.Agent{})
@@ -201,7 +301,6 @@ func TestSessionPrefixAfterTurnTimeout(t *testing.T) {
 func timedOutParent(t *testing.T, delayed bool) {
 	t.Parallel()
 	i := install(t, func(c *Config) {
-		c.SessionEvents = true
 		c.MaxTurn = 400 * time.Millisecond
 		c.CancelGrace = 1500 * time.Millisecond
 	})
@@ -260,6 +359,7 @@ func timedOutParent(t *testing.T, delayed bool) {
 		if got := i.turn(next.ID); got.State != store.TurnQueued || i.service.Activations() != 1 {
 			t.Fatal("second session started alongside the recovered child", got.State)
 		}
+		pos.Through = 2
 		child(2, `{"state":"idle","stopReason":"end_turn"}`)
 	}
 	i.eventually("session receiver settled", func() bool {
@@ -309,7 +409,6 @@ func TestSessionReceiverDuringSleep(t *testing.T) {
 func sleepingReceiver(t *testing.T, surface bool) {
 	t.Parallel()
 	i := install(t, func(c *Config) {
-		c.SessionEvents = true
 		c.SurfaceAwake = time.Millisecond
 	})
 	i.service.KeepProcesses()
@@ -388,7 +487,7 @@ func sleepingReceiver(t *testing.T, surface bool) {
 
 func TestDispatchReusesBackgroundPlace(t *testing.T) {
 	t.Parallel()
-	i := install(t, func(c *Config) { c.SessionEvents = true })
+	i := install(t)
 	i.service.Room(2)
 	output := i.holdSessionEvents()
 	d, stop := i.supervisor()

@@ -209,12 +209,25 @@ func projectActivity(ctx context.Context, tx pgx.Tx, r Receiver, event ActivityE
 func updateChild(ctx context.Context, tx pgx.Tx, r Receiver, seq int64, e envelope, origin uuid.UUID) error {
 	var data struct {
 		Child        string `json:"sessionId"`
-		Title        *string
+		Title        json.RawMessage
 		Capabilities json.RawMessage
-		State        struct{ State, StopReason string }
+		State        json.RawMessage
 	}
 	if json.Unmarshal(e.Data, &data) != nil || data.Child == "" {
 		return ErrChanged
+	}
+	// Subagent updates are patches. Only an explicit null clears a field.
+	var title *string
+	if data.Title != nil && json.Unmarshal(data.Title, &title) != nil {
+		return ErrChanged
+	}
+	var status struct{ State, StopReason string }
+	if data.State != nil {
+		if string(data.State) == "null" {
+			status.State = "unknown"
+		} else if json.Unmarshal(data.State, &status) != nil {
+			return ErrChanged
+		}
 	}
 	var cancel *bool
 	if data.Capabilities != nil {
@@ -225,17 +238,16 @@ func updateChild(ctx context.Context, tx pgx.Tx, r Receiver, seq int64, e envelo
 		supported := caps.Cancel != nil
 		cancel = &supported
 	}
-	var title *string
 	var supported bool
 	err := tx.QueryRow(ctx, `insert into session_children as c(session_id, harness_id, child, title, cancellable)
 		values ($1, $2, $3, $4, coalesce($5, false))
 		on conflict (session_id, harness_id, md5(child)) do update
-		set title = coalesce($4, c.title), cancellable = coalesce($5, c.cancellable)
-		where c.child = $3 returning title, cancellable`, r.Session, r.Harness, data.Child, data.Title, cancel).Scan(&title, &supported)
+		set title = case when $6 then excluded.title else c.title end, cancellable = coalesce($5, c.cancellable)
+		where c.child = $3 returning title, cancellable`, r.Session, r.Harness, data.Child, title, cancel, data.Title != nil).Scan(&title, &supported)
 	if err != nil || e.Work == nil {
 		return err
 	}
-	state := data.State.State
+	state := status.State
 	if e.Work.Start == seq {
 		if state != "running" && state != "requires_action" {
 			return ErrChanged
@@ -247,7 +259,7 @@ func updateChild(ctx context.Context, tx pgx.Tx, r Receiver, seq int64, e envelo
 	tag, err := tx.Exec(ctx, `update session_work set title = $5, cancellable = $6, state = coalesce(nullif($7, ''), state),
 		stop_reason = nullif($8, ''), ended_at = case when $7 = 'idle' then now() end
 		where session_id = $1 and stream_id = $2 and start_seq = $3 and child = $4 and ended_at is null
-		and turn_id is not distinct from $9`, r.Session, r.ID, e.Work.Start, data.Child, title, supported, state, data.State.StopReason, optionalID(e.Work.Turn))
+		and turn_id is not distinct from $9`, r.Session, r.ID, e.Work.Start, data.Child, title, supported, state, status.StopReason, optionalID(e.Work.Turn))
 	if err != nil {
 		return err
 	}

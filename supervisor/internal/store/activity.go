@@ -40,7 +40,7 @@ func (s *Store) PrepareSession(ctx context.Context, turn, writer uuid.UUID, uid 
 		select t.session_id, t.id, $3, false, $4 from turns t
 		where t.id = $1 and t.writer_id = $2 and t.state = 'dispatching' and t.ended_at is null
 		on conflict (session_id) do update set setup = $3
-		where (r.setup = $3 or not r.busy)
+		where (r.setup = $3 or (not r.busy and (r.tail_until is null or r.tail_until <= now())))
 		and (not r.listening or r.through >= r.required_through)
 		returning lost_at is not null and sandbox_uid is not distinct from $4`, turn, writer, setup, uid).Scan(&lost)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -84,7 +84,8 @@ func startReceiver(ctx context.Context, tx pgx.Tx, session, turn uuid.UUID, pos 
 		on conflict (session_id) do update set sandbox_uid = excluded.sandbox_uid,
 		stream_id = $2, harness_id = $3, turn_id = $4, listening = true,
 		through = excluded.through, required_through = $5,
-		busy = r.harness_id = $3 and r.busy, tail_until = null,
+		busy = r.harness_id = $3 and r.busy,
+		tail_until = case when r.stream_id = $2 and r.harness_id = $3 then r.tail_until end,
 		lost_at = null, recover_by = least(excluded.recover_by, case when r.harness_id = $3 then r.recover_by end)
 		where r.lost_at is null or r.sandbox_uid is distinct from excluded.sandbox_uid`,
 		session, pos.ID, pos.Harness, turn, pos.Through, through, until)

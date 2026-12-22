@@ -277,7 +277,7 @@ func overlappingDelegation(t *testing.T, queued bool) {
 	} else {
 		i.service.Room(3)
 	}
-	i.config.SandboxAPI, i.config.MaxAgentDepth, i.config.SessionEvents = sandboxURL, 2, true
+	i.config.SandboxAPI, i.config.MaxAgentDepth = sandboxURL, 2
 	i.tokens = auth.NewSandboxes(actors.URL, actors.Keys, sandboxURL, actors.Client())
 	pos := store.SessionPosition{ID: uuid.New(), Harness: uuid.New()}
 	output := make(chan string, 1)

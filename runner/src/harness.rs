@@ -18,7 +18,7 @@ use agent_client_protocol::schema::ProtocolVersion;
 use agent_client_protocol::v1::ConnectionTo;
 use agent_client_protocol::v1::schema::{
     CancelNotification, ClientCapabilities, ClientSessionCapabilities, ContentBlock,
-    InitializeRequest, McpServer, McpServerStdio, NewSessionRequest, NoticeCapabilities,
+    InitializeRequest, McpServer, McpServerStdio, MessageId, NewSessionRequest, NoticeCapabilities,
     PromptRequest, PromptResponse, RequestPermissionRequest, ResumeSessionRequest, SessionId,
     SessionNotification, SessionUpdate, SubagentCapabilities, TextContent,
 };
@@ -208,8 +208,9 @@ async fn run_harness(
         .on_receive_notification(
             {
                 let report = report.clone();
+                let mut follow_up = None;
                 async move |notification: SessionNotification, _| {
-                    dispatch(report.update(notification)).await
+                    dispatch(report.update(notification, &mut follow_up)).await
                 }
             },
             agent_client_protocol::on_receive_notification!(),
@@ -377,6 +378,10 @@ async fn open_session(
         .block_task()
         .await
         .map_err(Failure::answered)?;
+    if initialized.protocol_version != ProtocolVersion::V1 {
+        // In v2 a prompt reply only acknowledges the input.
+        return Err(Failure::harness("The harness did not select ACP v1."));
+    }
     let takes = &initialized.agent_capabilities.mcp_capabilities;
     let mut servers: Vec<McpServer> = drawing.into_iter().collect();
     let mut unsupported = Vec::new();
@@ -508,7 +513,7 @@ impl Report {
         }
     }
 
-    fn update(&self, notification: SessionNotification) -> bool {
+    fn update(&self, notification: SessionNotification, follow_up: &mut Option<MessageId>) -> bool {
         let SessionNotification {
             session_id, update, ..
         } = notification;
@@ -530,8 +535,22 @@ impl Report {
         if origin == Origin::Untracked {
             return true;
         }
-        let foreground = origin == Origin::Prompt;
+        let mut foreground = origin == Origin::Prompt;
         match update {
+            // A new prompt can start between chunks of a parent's follow-up.
+            // Message IDs are local to a session.
+            SessionUpdate::AgentMessageChunk(ref chunk)
+            | SessionUpdate::AgentThoughtChunk(ref chunk) => {
+                if origin == Origin::Parent {
+                    *follow_up = chunk.message_id.clone().filter(|id| !id.0.is_empty());
+                } else if foreground && follow_up.is_some() {
+                    if chunk.message_id == *follow_up {
+                        foreground = false;
+                    } else {
+                        *follow_up = None;
+                    }
+                }
+            }
             SessionUpdate::SubagentUpdate(child) => {
                 if !self.session_events
                     || child.session_id == session_id

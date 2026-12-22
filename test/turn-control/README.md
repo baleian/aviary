@@ -60,8 +60,9 @@ Adopting an execution closes the previous writer's event stream.
 
 ## Session events
 
-Set `input.session_events` only when consuming the session stream. This
-allows the Runner to advertise ACP subagents. The turn's `started` and
+`input.session_events: true` means the Supervisor can consume the session
+stream. The Runner advertises ACP subagents only when the image also sets
+`AVIARY_ACP_SUBAGENTS=1`. In that case the turn's `started` and
 terminal events carry `session_stream` with the stream `id`, the current
 `harness_id` and the session position `through`. A new harness gets a
 new ID even when it resumes the same ACP session. Restarting the Runner
@@ -152,8 +153,9 @@ Never infer permission to prepare or activate from a refusal.
 Run `make e2e-restore` after `make e2e-up` and before `make e2e-down`,
 using the same dedicated `E2E_CLUSTER` throughout. Run it separately from
 other workloads because it reserves space on both workers to force a move.
-The Go client talks to the Runner through the Substrate router. OpenCode
-uses a mock model inside the actor. The test needs no Aviary session or DB.
+The Go client talks to the Runner through the Substrate router. The first
+harness in `E2E_HARNESSES` uses a mock model inside the actor. The test
+needs no Aviary session or DB.
 
 - **Reservation.** Capture the actor UID and generation before preparing.
   Suspending a prepared turn advances the generation. After resuming and
