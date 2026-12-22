@@ -1,22 +1,19 @@
 -- +goose Up
 set local lock_timeout = '5s';
 
--- An upload may outlast the retention period for unused files.
-alter table files add column upload_until timestamptz;
-
 -- The empty pair is the shared account of an installation without sign-in.
 -- Debt decays with database time. Reclaiming space never refunds writes.
 create table storage_accounts (
     issuer text not null,
     subject text not null,
-    primary key (issuer, subject),
     records bigint not null default 0 check (records >= 0),
     files bigint not null default 0 check (files >= 0),
     actions double precision not null default 0,
-    written double precision not null default 0,
     actions_at timestamptz not null default now(),
+    written double precision not null default 0,
     written_at timestamptz not null default now(),
-    write_rate bigint not null default 0
+    write_rate bigint not null default 0,
+    primary key (issuer, subject)
 );
 
 -- A copy belongs to the caller of fork, independent of the original
@@ -43,12 +40,12 @@ create index fork_storage_expiry on fork_storage (expires_at);
 
 create table file_storage (
     file_id uuid primary key,
+    space_id uuid not null,
+    fork_id uuid references fork_storage(id) on delete set null,
     issuer text not null,
     subject text not null,
     bytes bigint not null,
-    metadata bigint not null,
-    space_id uuid not null,
-    fork_id uuid references fork_storage(id) on delete set null
+    metadata bigint not null
 );
 create index file_storage_fork on file_storage (fork_id) where fork_id is not null;
 
@@ -262,7 +259,7 @@ create trigger stored_receipts after insert or update on turn_requests
     for each row execute function aviary_detail_size();
 create trigger stored_failure after update of failure_message, failure_data on turns
     for each row when (old.failure_message is distinct from new.failure_message
-        or old.failure_data is distinct from new.failure_data) execute function aviary_detail_size();
+        or old.failure_data::text is distinct from new.failure_data::text) execute function aviary_detail_size();
 
 -- Acquire several accounts in the same order, including when two
 -- Supervisors delete sessions with contributions from the same senders.
@@ -297,7 +294,22 @@ create trigger released_files after delete on file_storage referencing old table
 
 -- +goose Down
 set local lock_timeout = '5s';
-alter table files drop column upload_until;
+
+-- Each Down commits separately. Check for saved fields and outstanding
+-- cleanup before removing any part of the baseline.
+lock table turn_items, session_cleanup in access exclusive mode;
+-- +goose StatementBegin
+do $$
+begin
+    if exists (select from turn_items where sources <> '{}') then
+        raise exception 'cannot remove saved fields';
+    end if;
+    if exists (select from session_cleanup) then
+        raise exception 'finish pending session cleanup before downgrading';
+    end if;
+end $$;
+-- +goose StatementEnd
+
 drop trigger settle_output on turn_storage;
 drop function aviary_settle_output();
 drop trigger stored_failure on turns;

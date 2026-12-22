@@ -45,12 +45,13 @@ the older release's pods do not start, and the running ones stay.
 **Undoing a schema change:** `aviary-supervisor migrate <version>` migrates
 the schema to that version, forward or back. Migrating back drops what the
 newer migrations added, with its data. It needs the image of the newer
-release, which has those migrations. For example, to go back to version 2:
+release, which has those migrations. Use the last migration number of the
+target release.
 
 ```bash
 url=$(kubectl --namespace aviary-system get secret aviary-database --output jsonpath='{.data.aviary}' | base64 --decode)
 kubectl --namespace aviary-system run aviary-migrate --rm --attach --restart=Never \
-  --image=<image of the newer release> --env=AVIARY_DATABASE_URL="$url" -- migrate 2
+  --image=<image of the newer release> --env=AVIARY_DATABASE_URL="$url" -- migrate <target version>
 ```
 
 First stop the Supervisors that need a newer version than the target.

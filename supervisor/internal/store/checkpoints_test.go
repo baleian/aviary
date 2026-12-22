@@ -648,11 +648,9 @@ func TestTurnCheckpointContinuation(t *testing.T) {
 	if _, err := st.FinishTurnRecord(ctx, st.writer, next, &final, store.Outcome{StopReason: "end_turn"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.MigrateTo(ctx, st.database, 24); err == nil {
-		t.Fatal("downgrade discarded saved continuations")
+	if err := store.MigrateTo(ctx, st.database, 0); err == nil || !strings.Contains(err.Error(), "cannot remove saved fields") {
+		t.Fatalf("downgrade with saved continuations: %v", err)
 	}
-	// Simulate a pre-preview manifest, including the two continuations.
-	storetest.Exec(t, st.database, `update turn_items set sources=sources #- '{text,head}' where turn_id=$1`, turn.ID)
 	if err := store.Migrate(ctx, st.database); err != nil {
 		t.Fatal(err)
 	}

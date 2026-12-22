@@ -62,6 +62,20 @@ func schema(t *testing.T, database string) []string {
 	)
 }
 
+func appliedVersions(t *testing.T, database string) []int64 {
+	t.Helper()
+	conn, err := pgx.Connect(ctx, database)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close(ctx)
+	var versions []int64
+	if err := conn.QueryRow(ctx, "select array_agg(version_id order by version_id) from goose_db_version").Scan(&versions); err != nil {
+		t.Fatal(err)
+	}
+	return versions
+}
+
 func TestMigrate(t *testing.T) {
 	t.Parallel()
 	database := storetest.Empty(t)
@@ -85,9 +99,13 @@ func TestMigrate(t *testing.T) {
 
 	// Reapply each migration in isolation. Dropping a whole table later
 	// can otherwise hide a column or trigger left behind by a Down.
-	versions := rows(t, database, `select version_id from goose_db_version where version_id > 0 order by 1 desc`)
-	for version := int64(len(versions)); version > 0; version-- {
-		for _, target := range []int64{version - 1, version, version - 1} {
+	versions := appliedVersions(t, database)
+	if len(versions) < 2 || versions[0] != 0 {
+		t.Fatalf("missing migration history: %v", versions)
+	}
+	for i := len(versions) - 1; i > 0; i-- {
+		version, previous := versions[i], versions[i-1]
+		for _, target := range []int64{previous, version, previous} {
 			if err := store.MigrateTo(ctx, database, target); err != nil {
 				t.Fatalf("reapply migration %d at target %d: %v", version, target, err)
 			}
@@ -104,10 +122,51 @@ func TestMigrate(t *testing.T) {
 			strings.Join(again, "\n"), strings.Join(newest, "\n"))
 	}
 
-	for _, version := range []int64{-1, int64(len(versions)) + 1} {
+	for _, version := range []int64{-1, versions[1] - 1, slices.Max(versions) + 1} {
 		if err := store.MigrateTo(ctx, database, version); err == nil {
 			t.Errorf("MigrateTo(%d) succeeded, want an error", version)
 		}
+	}
+}
+
+func TestBaselineRollbackWithPendingCleanup(t *testing.T) {
+	t.Parallel()
+	database := storetest.Empty(t)
+	if err := store.MigrateTo(ctx, database, 49); err != nil {
+		t.Fatal(err)
+	}
+	if floor := rows(t, database, "select version from schema_floor"); !slices.Equal(floor, []string{"40"}) {
+		t.Fatalf("schema floor = %v, want 40", floor)
+	}
+	storetest.Exec(t, database, `insert into session_cleanup (session_id, space_id, fork_source)
+		values ($1, $2, 'fork')`, uuid.New(), uuid.New())
+	before := schema(t, database)
+	if err := store.MigrateTo(ctx, database, 0); err == nil || !strings.Contains(err.Error(), "finish pending session cleanup") {
+		t.Fatalf("downgrade with pending cleanup: %v", err)
+	}
+	if !slices.Equal(before, schema(t, database)) {
+		t.Fatal("downgrade removed part of the schema before checking for pending cleanup")
+	}
+}
+
+func TestSchemaBeforeBaseline(t *testing.T) {
+	t.Parallel()
+	database := storetest.Empty(t)
+	if err := store.MigrateTo(ctx, database, 0); err != nil {
+		t.Fatal(err)
+	}
+	storetest.Exec(t, database, "insert into goose_db_version (version_id, is_applied) values (39, true)")
+	if err := store.Migrate(ctx, database); err == nil || !strings.Contains(err.Error(), "empty Aviary schema") {
+		t.Fatalf("migrate a retired schema: %v", err)
+	}
+	if st, err := store.Open(ctx, database); err == nil {
+		st.Close()
+		t.Fatal("opened a retired schema")
+	} else if !strings.Contains(err.Error(), "empty Aviary schema") {
+		t.Fatal(err)
+	}
+	if got := appliedVersions(t, database); !slices.Equal(got, []int64{0, 39}) {
+		t.Fatalf("changed the retired schema: %v", got)
 	}
 }
 
@@ -116,7 +175,7 @@ func TestMigrate(t *testing.T) {
 func TestMigrateOnANewerSchema(t *testing.T) {
 	t.Parallel()
 	database := storetest.New(t)
-	latest := int64(len(rows(t, database, `select version_id from goose_db_version where version_id > 0`)))
+	latest := slices.Max(appliedVersions(t, database))
 	storetest.Exec(t, database, `insert into goose_db_version (version_id, is_applied) values ($1, true)`, latest+1)
 	newer := func() []string {
 		return slices.Concat(schema(t, database), rows(t, database, `select version_id from goose_db_version order by 1`))

@@ -1,20 +1,7 @@
 -- +goose Up
 set local lock_timeout = '5s';
 
--- The token usage that the harnesses reported for the turns of each session
--- that have ended, summed. A kind that only some harnesses report is null
--- until a turn reports it.
-alter table sessions
-    add column total_tokens bigint not null default 0,
-    add column input_tokens bigint not null default 0,
-    add column output_tokens bigint not null default 0,
-    add column thought_tokens bigint,
-    add column cached_read_tokens bigint,
-    add column cached_write_tokens bigint;
-
--- The same sums over the sessions of each agent that has had usage. They are
--- kept apart from the agents, so that a turn that ends neither changes nor
--- locks its agent.
+-- Keep totals separate so finishing a turn never locks its agent.
 create table agent_usage (
     agent_id uuid primary key references agents (id),
     total_tokens bigint not null,
@@ -64,10 +51,3 @@ set local lock_timeout = '5s';
 drop trigger turns_usage on turns;
 drop function aviary_add_usage();
 drop table agent_usage;
-alter table sessions
-    drop column total_tokens,
-    drop column input_tokens,
-    drop column output_tokens,
-    drop column thought_tokens,
-    drop column cached_read_tokens,
-    drop column cached_write_tokens;

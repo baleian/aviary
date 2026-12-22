@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
+	"slices"
 
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -29,29 +30,28 @@ const undefinedTable = "42P01"
 // schema is left as it is if this build can run on it, so that installing an
 // older release does not fail.
 func Migrate(ctx context.Context, address string) error {
-	latest, err := latestMigration()
-	if err != nil {
-		return err
-	}
-	return migrate(ctx, address, latest, false)
+	return migrate(ctx, address, nil)
 }
 
 // MigrateTo migrates the schema of the database at address to version, forward
 // or back. Migrating back drops what the newer migrations added, with its
 // data; rolling back a release does not need it.
 func MigrateTo(ctx context.Context, address string, version int64) error {
-	return migrate(ctx, address, version, true)
+	return migrate(ctx, address, &version)
 }
 
-// migrate migrates the schema to version, and back to it only if back is
-// true. Otherwise a newer schema is checked as Open checks it.
-func migrate(ctx context.Context, address string, version int64, back bool) error {
-	latest, err := latestMigration()
+// Only an explicit target permits a downgrade.
+func migrate(ctx context.Context, address string, target *int64) error {
+	versions, err := migrationVersions()
 	if err != nil {
 		return err
 	}
-	if version < 0 || version > latest {
-		return fmt.Errorf("schema version %d does not exist; latest is %d", version, latest)
+	version := slices.Max(versions)
+	if target != nil {
+		if *target != 0 && !slices.Contains(versions, *target) {
+			return fmt.Errorf("schema version %d does not exist; latest is %d", *target, version)
+		}
+		version = *target
 	}
 	pool, err := pgxpool.New(ctx, address)
 	if err != nil {
@@ -78,9 +78,12 @@ func migrate(ctx context.Context, address string, version int64, back bool) erro
 	if err != nil {
 		return err
 	}
+	if err := checkBaseline(current, versions); err != nil {
+		return err
+	}
 	move := provider.UpTo
-	if version < current {
-		if !back {
+	if version == 0 || version < current {
+		if target == nil {
 			return checkSchema(ctx, pool)
 		}
 		move = provider.DownTo
@@ -101,7 +104,7 @@ func migrate(ctx context.Context, address string, version int64, back bool) erro
 // or if its floor excludes this build. A newer schema is accepted otherwise,
 // since migrations only add to it until they raise the floor.
 func checkSchema(ctx context.Context, pool *pgxpool.Pool) error {
-	needed, err := latestMigration()
+	versions, err := migrationVersions()
 	if err != nil {
 		return err
 	}
@@ -114,6 +117,10 @@ func checkSchema(ctx context.Context, pool *pgxpool.Pool) error {
 	if err != nil {
 		return fmt.Errorf("read schema version: %w", err)
 	}
+	if err := checkBaseline(applied, versions); err != nil {
+		return err
+	}
+	needed := slices.Max(versions)
 	if applied < needed {
 		return fmt.Errorf("database schema is at version %d, but this Supervisor needs version %d: run `aviary-supervisor migrate` first", applied, needed)
 	}
@@ -130,19 +137,25 @@ func checkSchema(ctx context.Context, pool *pgxpool.Pool) error {
 	return nil
 }
 
-// latestMigration returns the version of the newest migration in this build.
-func latestMigration() (int64, error) {
+func checkBaseline(applied int64, versions []int64) error {
+	if applied > 0 && applied < slices.Min(versions) {
+		return fmt.Errorf("database schema version %d predates this build's migrations: start with an empty Aviary schema", applied)
+	}
+	return nil
+}
+
+func migrationVersions() ([]int64, error) {
 	entries, err := migrations.ReadDir("migrations")
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
-	var latest int64
-	for _, entry := range entries {
+	versions := make([]int64, len(entries))
+	for i, entry := range entries {
 		version, err := goose.NumericComponent(entry.Name())
 		if err != nil {
-			return 0, err
+			return nil, err
 		}
-		latest = max(latest, version)
+		versions[i] = version
 	}
-	return latest, nil
+	return versions, nil
 }

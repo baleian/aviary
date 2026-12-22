@@ -1,10 +1,8 @@
 -- +goose Up
 set local lock_timeout = '5s';
 
--- Tells the Supervisors, on the channel aviary_changes, what a row's change
--- changed, when its transaction commits: a JSON object with the kind of what
--- changed, its ID and its space, from the trigger's arguments, which name
--- the kind and the columns of the ID and of the space.
+-- PostgreSQL delivers the notice at commit. Trigger arguments name the
+-- kind of object, its ID column and, when available, its space column.
 -- +goose StatementBegin
 create function aviary_notify_change() returns trigger language plpgsql as $$
 declare
@@ -53,9 +51,28 @@ create trigger turns_changed after insert or delete or update of
 create trigger session_mcp_servers_changed after insert or update or delete on session_mcp_servers
     for each row execute function aviary_notify_change('session', 'session_id');
 
+-- The first question starts a wait and turns_changed announces it. Further
+-- requests and answers can change what a client should show without moving
+-- the wait clock. PostgreSQL folds identical notices in the same transaction.
+-- +goose StatementBegin
+create function aviary_notify_request() returns trigger language plpgsql as $$
+begin
+    perform pg_notify('aviary_changes', json_build_object(
+        'kind', 'session', 'id', session_id, 'space', null)::text)
+    from turns where id = new.turn_id and waiting_since is not null;
+    return null;
+end
+$$;
+-- +goose StatementEnd
+
+create trigger requests_changed after insert or update of answered_at, resolved_seq on turn_requests
+    for each row execute function aviary_notify_request();
+
 -- +goose Down
 set local lock_timeout = '5s';
 
+drop trigger requests_changed on turn_requests;
+drop function aviary_notify_request();
 drop trigger session_mcp_servers_changed on session_mcp_servers;
 drop trigger turns_changed on turns;
 drop trigger spaces_changed on spaces;
