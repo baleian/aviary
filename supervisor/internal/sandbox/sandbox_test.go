@@ -722,3 +722,88 @@ func TestSandboxSnapshotObservations(t *testing.T) {
 		t.Errorf("listed: %+v %v, want the observation without snapshot history", list, err)
 	}
 }
+
+type workerList struct {
+	ateapi.ControlClient
+	workers []*ateapi.Worker
+	calls   int
+	cancel  context.CancelFunc
+}
+
+func (l *workerList) ListWorkers(ctx context.Context, _ *ateapi.ListWorkersRequest, _ ...grpc.CallOption) (*ateapi.ListWorkersResponse, error) {
+	l.calls++
+	if l.cancel != nil {
+		l.cancel()
+		l.cancel = nil
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return &ateapi.ListWorkersResponse{Workers: l.workers}, nil
+}
+
+func TestWorkerPlacesAfterCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	list := &workerList{cancel: cancel}
+	c := &Client{control: list}
+	if _, err := c.WorkerPlaces(ctx, ""); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled worker lookup: %v", err)
+	}
+	if _, err := c.WorkerPlaces(t.Context(), ""); err != nil {
+		t.Fatalf("another caller inherited the cancellation: %v", err)
+	}
+}
+
+func TestWorkerPlaces(t *testing.T) {
+	const gib = 1 << 30
+	settings := Settings{Pool: map[string]string{"pool": "ours"}}
+	templates := map[string]*ateapi.ActorTemplate{
+		"small": {Resources: &ateapi.ResourceRequirements{Limits: &ateapi.Resources{CpuMillicores: 500, MemoryBytes: gib}}},
+		"large": {Resources: &ateapi.ResourceRequirements{Limits: &ateapi.Resources{CpuMillicores: 2000, MemoryBytes: 2 * gib}}},
+	}
+	cap := &ateapi.WorkerResources{Actors: 20, CpuMillicores: 8100, MemoryBytes: 16 * gib}
+	runtime := &ateapi.WorkerSandboxRuntime{}
+	status := &ateapi.WorkerStatus{State: ateapi.WorkerState_WORKER_STATE_ACTIVE, RegisteredEpoch: 1, Capacity: cap,
+		SandboxClasses: []*ateapi.WorkerSandboxClass{{SandboxClass: "gvisor", DefaultRuntime: runtime}}}
+	worker := &ateapi.Worker{Labels: map[string]string{"pool": "ours"}, Status: status}
+	check := func(total, large int, others ...*ateapi.Worker) {
+		t.Helper()
+		list := &workerList{workers: append([]*ateapi.Worker{worker}, others...)}
+		c := &Client{settings: settings, templates: templates, control: list}
+		for harness, want := range map[string]int{"": total, "small": total, "large": large} {
+			if n, err := c.WorkerPlaces(t.Context(), harness); err != nil || n != want {
+				t.Fatalf("places for %q = %d, %v, want %d", harness, n, err, want)
+			}
+		}
+		if list.calls != 1 {
+			t.Fatalf("got %d worker lookups, want one shared lookup", list.calls)
+		}
+	}
+	check(4, 4)
+	cap.MemoryBytes = 6 * gib
+	check(3, 3)
+	runtime.ActorOverhead = &ateapi.RuntimeOverhead{MemoryBytes: gib / 2, MemoryBytesPerGib: gib / 4}
+	check(2, 2)
+	cap.MemoryBytes = 2 * gib
+	check(1, 0)
+	smaller := proto.CloneOf(worker)
+	cap.MemoryBytes = 6 * gib
+	check(3, 3, smaller)
+	cap.CpuMillicores = 1500
+	check(3, 0)
+	cap.CpuMillicores = 8100
+	cap.Actors = 1
+	check(1, 1)
+	cap.MemoryBytes = gib
+	check(0, 0)
+	cap.MemoryBytes = 0
+	worker.Labels["pool"] = "other"
+	check(0, 0)
+	worker.Labels["pool"] = "ours"
+	status.RegisteredEpoch = 0
+	check(0, 0)
+	status.RegisteredEpoch = 2
+	status.State = ateapi.WorkerState_WORKER_STATE_DRAINING
+	check(0, 0)
+}

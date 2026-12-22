@@ -60,6 +60,8 @@ func (c *Agent) SubscribeToTask(ctx context.Context, request *a2a.SubscribeToTas
 	return c.stream(ctx, "/tasks/"+url.PathEscape(string(request.ID))+":subscribe", nil)
 }
 
+type httpRefusal struct{ error }
+
 func (c *Agent) stream(ctx context.Context, path string, message *a2a.SendMessageRequest) iter.Seq2[a2a.Event, error] {
 	return func(yield func(a2a.Event, error) bool) {
 		var body io.Reader
@@ -89,7 +91,11 @@ func (c *Agent) stream(ctx context.Context, path string, message *a2a.SendMessag
 		defer resp.Body.Close()
 		if resp.StatusCode != http.StatusOK {
 			data, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-			yield(nil, streamError(data, errors.New(resp.Status)))
+			var status error = errors.New(resp.Status)
+			if resp.StatusCode >= 400 && resp.StatusCode < 500 {
+				status = httpRefusal{status}
+			}
+			yield(nil, streamError(data, status))
 			return
 		}
 		reader := bufio.NewReader(resp.Body)

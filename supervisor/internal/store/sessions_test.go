@@ -587,7 +587,6 @@ func TestForkCleanupAfterLostCommitReply(t *testing.T) {
 	left := store.ForkCleanup{
 		SessionID: uuid.New(), SpaceID: uuid.New(), Tag: "fork-temp",
 		Sandbox: "child", SandboxUID: uuid.NewString(),
-		Files: []store.SessionFile{{ID: uuid.New(), SpaceID: uuid.New()}},
 	}
 	// The client lost the connection. PostgreSQL still holds the source
 	// lock and has yet to make the new session visible.
@@ -686,6 +685,12 @@ func TestForkSession(t *testing.T) {
 	if err != nil || len(turns) != 1 || turns[0].ID == first.ID || turns[0].Seq != 1 || turns[0].State != st.turn(first.ID).State ||
 		turns[0].Sender != ada || turns[0].EndedAt == nil || !turns[0].Granted || turns[0].ExecutionID != uuid.Nil || st.turn(first.ID).ExecutionID == uuid.Nil {
 		t.Fatalf("turns of the fork = %+v, %v; want a copy of the turn", turns, err)
+	}
+	if st.turn(first.ID).GeneratedBytes == 0 || turns[0].RecordedSeq != 0 || turns[0].GeneratedBytes != 0 {
+		t.Fatal("fork must leave generation on the original execution")
+	}
+	if !turns[0].StatusChangedAt.Equal(st.turn(first.ID).StatusChangedAt) {
+		t.Fatal("fork changed the original task status time")
 	}
 	if copiedMessage, err := st.TurnMessage(ctx, turns[0].ID); err != nil ||
 		!strings.Contains(string(copiedMessage), copied.String()) || strings.Contains(string(copiedMessage), file.String()) {

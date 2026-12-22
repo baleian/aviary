@@ -1,6 +1,6 @@
 import { ChevronRight } from "lucide-react";
 import { Fragment, memo, type MouseEvent, useMemo, useState } from "react";
-import type { Approval, Item, ToolCall } from "../../../client/api.ts";
+import type { Approval, Block, Item, ToolCall } from "../../../client/api.ts";
 import { Dot } from "../../../ui/Dot.tsx";
 import { Icon } from "../../../ui/Icon.tsx";
 import { Tick } from "../../../ui/Tick.tsx";
@@ -9,9 +9,11 @@ import { Pictures } from "../files/Pictures.tsx";
 import { given, type Shown } from "../files/shown.ts";
 import { Viewer } from "../files/Viewer.tsx";
 import { changeOf, shownBy } from "./change.ts";
+import { Expand } from "./Details.tsx";
 import { Counts, Diff } from "./Diff.tsx";
 import styles from "./Steps.module.css";
 import { about, type Call, textOf, verbOf } from "./tool.ts";
+import { detailNodes, type FieldDetails } from "./useDetails.tsx";
 
 // What the agent thought and did between two things that it said, folded
 // into a line that tells how much it was: under it, a line for each thing
@@ -24,6 +26,7 @@ import { about, type Call, textOf, verbOf } from "./tool.ts";
 // from those of other turns.
 export function Work({
   items,
+  fields,
   waiting,
   of,
   open,
@@ -31,8 +34,9 @@ export function Work({
   over,
 }: {
   items: Item[];
+  fields?: ReadonlyMap<Item, FieldDetails>;
   waiting: ReadonlyMap<string, Call>;
-  of: string;
+  of?: (pieces?: Block[]) => string;
   open: boolean;
   live: boolean;
   over: boolean;
@@ -47,9 +51,9 @@ export function Work({
   // by its key.
   const pictures = useMemo(
     () =>
-      items.flatMap((item, index) =>
+      items.flatMap((item) =>
         item.type === "tool_call"
-          ? filesOf(item, `${of}:${index}`).pictures
+          ? filesOf(item, of?.(item.content)).pictures
           : [],
       ),
     [items, of],
@@ -58,7 +62,14 @@ export function Work({
   const at = pictures.findIndex((file) => file.key === viewed);
   const [only] = items;
   if (items.length === 1 && only?.type === "thought") {
-    return <Thought text={only.text ?? ""} live={live} alone />;
+    return (
+      <Thought
+        text={only.text ?? ""}
+        live={live}
+        alone
+        details={fields?.get(only)}
+      />
+    );
   }
   const calls = items.filter((item) => item.type === "tool_call");
   const steps = calls.length;
@@ -120,19 +131,21 @@ export function Work({
             <Thought
               key={index}
               text={item.text ?? ""}
+              details={fields?.get(item)}
               live={live && index === items.length - 1}
             />
           ) : item.type === "tool_call" ? (
             <Fragment key={index}>
               <Step
                 call={item}
-                of={`${of}:${index}`}
+                details={fields?.get(item)}
+                of={of?.(item.content)}
                 over={over}
                 waiting={waiting.get(item.id)}
               />
               {shown && (
                 <Pictures
-                  files={filesOf(item, `${of}:${index}`).pictures}
+                  files={filesOf(item, of?.(item.content)).pictures}
                   className={styles.drawn}
                   onOpen={setViewed}
                 />
@@ -181,21 +194,29 @@ function breakdown(calls: ToolCall[]) {
   }).join(" · ");
 }
 
-// What a call shows that is not text, as files, with the pictures apart
-// from the rest. A call is read once: one that is as it was is the same.
-const read = new WeakMap<ToolCall, { pictures: Shown[]; others: Shown[] }>();
+// A status update keeps the content array. A replacement gets a new
+// file key even at the same position in a stream without a revision.
+const read = new WeakMap<
+  Block[],
+  { of?: string; pictures: Shown[]; others: Shown[] }
+>();
+const empty = { pictures: [], others: [] };
+let next = 0;
 
-function filesOf(call: ToolCall, of: string) {
-  let files = read.get(call);
-  if (!files) {
-    const all = (call.content ?? []).flatMap(
-      (piece, index) => given(piece, `${of}:${index}`) ?? [],
+function filesOf({ content }: ToolCall, of?: string) {
+  if (!content?.length) return empty;
+  let files = read.get(content);
+  if (!files || files.of !== of) {
+    const key = of ?? `live:${++next}`;
+    const all = content.flatMap(
+      (piece, index) => given(piece, `${key}:${index}`, of === undefined) ?? [],
     );
     files = {
+      of,
       pictures: all.filter((file) => file.kind.view === "image"),
       others: all.filter((file) => file.kind.view !== "image"),
     };
-    read.set(call, files);
+    read.set(content, files);
   }
   return files;
 }
@@ -214,10 +235,12 @@ const Thought = memo(function Thought({
   text,
   live,
   alone = false,
+  details,
 }: {
   text: string;
   live: boolean;
   alone?: boolean;
+  details?: FieldDetails;
 }) {
   const [open, setOpen] = useState(false);
   const lines = text.split("\n");
@@ -260,6 +283,7 @@ const Thought = memo(function Thought({
               // An empty line is as tall as one that has text.
               <div key={index}>{line || <br />}</div>
             ))}
+            {detailNodes(details)}
           </div>
         )}
       </details>
@@ -282,16 +306,22 @@ const Thought = memo(function Thought({
 // again, which a turn that goes on is for every piece that it is told.
 export const Step = memo(function Step({
   call,
+  details,
   of,
   over,
   waiting,
 }: {
   call: ToolCall;
+  details?: FieldDetails;
   waiting?: Call;
-  of: string;
+  of?: string;
   over: boolean;
 }) {
-  const shown = textOf(call);
+  const shown =
+    textOf(call) ||
+    (!details?.has("output") && typeof call.output === "string"
+      ? call.output
+      : "");
   // What the call shows that is not text, such as a file that a tool made.
   const files = filesOf(call, of).others;
   // The files that the call changed, each with its change.
@@ -308,6 +338,8 @@ export const Step = memo(function Step({
   // line if it would show anything else, including output or a file.
   if (
     waiting &&
+    !details &&
+    !shown &&
     !call.content?.length &&
     description &&
     description === about(waiting)
@@ -337,7 +369,7 @@ export const Step = memo(function Step({
       )}
     </>
   );
-  if (!shown && changes.length === 0 && files.length === 0) {
+  if (!details && !shown && changes.length === 0 && files.length === 0) {
     return <div className={styles.step}>{line}</div>;
   }
   return (
@@ -354,12 +386,45 @@ export const Step = memo(function Step({
             <Diff parts={parts} />
           </div>
         ))}
-        {shown && <pre className={styles.shown}>{shown}</pre>}
+        {shown && <ToolText text={shown} loaded={!!details?.has("content")} />}
         {files.length > 0 && <Carried files={files} side="start" />}
+        {detailNodes(details)}
       </div>
     </details>
   );
 });
+
+// Live activity can carry the result directly, before a saved excerpt exists.
+function ToolText({ text, loaded }: { text: string; loaded: boolean }) {
+  const [full, setFull] = useState(false);
+  const size = useMemo(
+    () =>
+      !loaded && text.length > 1024 ? new TextEncoder().encode(text).length : 0,
+    [text, loaded],
+  );
+  const large = size > 4096;
+  return (
+    <>
+      <pre
+        className={styles.shown}
+        data-preview={(large && !full) || undefined}
+      >
+        {large && !full
+          ? text.slice(0, 1024).replace(/[\uD800-\uDBFF]$/, "")
+          : text}
+      </pre>
+      {large && (
+        <Expand
+          label="Show full result"
+          full={full}
+          bytes={size}
+          onClick={() => setFull(!full)}
+          overlay
+        />
+      )}
+    </>
+  );
+}
 
 // How a call went, as a mark at the beginning of its line.
 function State({ status, over }: { status?: string; over: boolean }) {

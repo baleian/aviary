@@ -1,32 +1,33 @@
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, expect, test } from "vitest";
-import type { Approval, Message } from "../../client/api.ts";
+import { expect, test } from "vitest";
+import type { Approval, Message, Turn } from "../../client/api.ts";
 import { changed } from "../../example/events.ts";
 import { exampleFetch } from "../../example/fetch.ts";
 import { sessions, turns } from "../../example/sessions.ts";
 import { open } from "../../testing.tsx";
 
-const session = sessions.find((s) => s.title?.startsWith("웹훅 발송"))!;
-const turn = turns.get(session.id)!.at(-1)!;
-const items = turn.items!;
-const first = items.find((item) => item.type === "approval")!;
+const webhook = () => sessions.find((s) => s.title?.startsWith("웹훅 발송"))!;
 const second: Approval = {
   type: "approval",
   id: "2",
   tool_call: { id: "next", kind: "execute", title: "make deploy" },
   options: [{ id: "deploy", name: "Deploy", kind: "allow_once" }],
 };
-const chat = `/s/platform/chat/${session.id}`;
+const chat = `/s/platform/chat/${webhook().id}`;
 const prompt = "git push origin retry-backoff";
 
-afterEach(() => {
-  turn.items = items;
-});
+function addApproval() {
+  const session = webhook();
+  const turn = turns.get(session.id)!.at(-1)!;
+  const first = turn.items!.find((item) => item.type === "approval")!;
+  turn.items = [...turn.items!, second];
+  return { session, turn, first };
+}
 
 // Accept the addressed answer and return the task snapshot before the
 // runner has confirmed it.
-function accept(url: string, init: RequestInit, sent: string[]) {
+function accept(turn: Turn, url: string, init: RequestInit, sent: string[]) {
   const { message } = JSON.parse(String(init.body)) as {
     message: Message & {
       parts: { metadata: Record<string, { id: string }> }[];
@@ -49,13 +50,13 @@ test.each([chat, "/s/platform/overview"])(
   "keeps the next approval usable after an answer is accepted in %s",
   async (path) => {
     const user = userEvent.setup();
-    turn.items = [...items, second];
+    const { session, turn, first } = addApproval();
     const sent: string[] = [];
     open(path, {
       send: (input, init) => {
         if (!String(input).endsWith("/message:stream"))
           return exampleFetch(input, init);
-        const response = accept(String(input), init!, sent);
+        const response = accept(turn, String(input), init!, sent);
         changed(session);
         return response;
       },
@@ -75,10 +76,10 @@ test.each([chat, "/s/platform/overview"])(
 test("refreshes a waiting turn when the session summary is unchanged", async () => {
   open(chat);
   await screen.findByRole("button", { name: "Allow once" });
-  turn.items = [...items, second];
+  const { session, turn, first } = addApproval();
   changed(session);
   await screen.findByRole("button", { name: "Deploy" });
-  turn.items = turn.items.map((item) =>
+  turn.items = turn.items!.map((item) =>
     item === first ? { ...first, waiting: false } : item,
   );
   changed(session);
@@ -90,14 +91,14 @@ test("refreshes a waiting turn when the session summary is unchanged", async () 
 
 test("updates after the task stream closes while history is still loading", async () => {
   const user = userEvent.setup();
-  turn.items = [...items, second];
+  const { session, turn } = addApproval();
   const sent: string[] = [];
   let release: (() => void) | undefined;
   open(chat, {
     send: async (input, init) => {
       const url = String(input);
       if (url.endsWith("/message:stream")) {
-        return accept(url, init!, sent);
+        return accept(turn, url, init!, sent);
       }
       const res = await exampleFetch(input, init);
       if (sent.length && !release && url.includes("/turns?")) {

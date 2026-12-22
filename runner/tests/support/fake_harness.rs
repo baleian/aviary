@@ -6,6 +6,7 @@
 //!   think <text>       sends the text as a thought
 //!   notice <text>      sends the text as a notice, or says it if the client
 //!                      does not take notices
+//!   update <json>      sends a session update as given
 //!   tool <command>     calls a tool, then reports the call completed
 //!   big <bytes>        calls a tool that returns that many bytes
 //!   plan <entry>       sends a plan with the entry
@@ -599,6 +600,7 @@ impl Harness {
                     json!({"sessionUpdate": "notice", "severity": "warning", "title": rest}),
                 ),
                 "notice" => self.say(session, rest),
+                "update" => self.update(session, serde_json::from_str(rest).unwrap()),
                 "tool" | "big" => {
                     self.calls += 1;
                     let call = format!("call-{}", self.calls);

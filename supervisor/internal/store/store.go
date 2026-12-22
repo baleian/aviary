@@ -19,13 +19,14 @@ import (
 )
 
 var (
-	ErrNotFound     = errors.New("not found")
-	ErrSessionBusy  = errors.New("session has an unfinished turn")
-	ErrSessionEnded = errors.New("session has ended")
-	ErrSessionOpen  = errors.New("session has not ended")
-	ErrQueueFull    = errors.New("turn queue is full")
-	ErrTurnEnded    = errors.New("turn has ended")
-	ErrAgentDeleted = errors.New("agent is deleted")
+	ErrNotFound        = errors.New("not found")
+	ErrSessionBusy     = errors.New("session has an unfinished turn")
+	ErrSessionEnded    = errors.New("session has ended")
+	ErrSessionOpen     = errors.New("session has not ended")
+	ErrQueueFull       = errors.New("turn queue is full")
+	ErrSenderQueueFull = errors.New("sender has too many turns queued")
+	ErrTurnEnded       = errors.New("turn has ended")
+	ErrAgentDeleted    = errors.New("agent is deleted")
 	// ErrInUse means that a provider cannot be deleted because an agent uses
 	// it.
 	ErrInUse = errors.New("in use")
@@ -306,9 +307,16 @@ func (s Session) RootID() uuid.UUID {
 	return s.Root
 }
 
+// Delegation identifies the calling turn and the original request. Both
+// IDs are zero for a direct send or a copy in a fork.
+type Delegation struct {
+	Parent, Root uuid.UUID
+}
+
 // Turn is how a message to a session, and the work that the agent does in
 // reply, runs.
 type Turn struct {
+	Delegation Delegation
 	// ExecutionID identifies the granted reservation. Copies never inherit it.
 	ExecutionID uuid.UUID
 	// Granted includes grants of the original turn in a fork.
@@ -316,6 +324,9 @@ type Turn struct {
 	// Quarantined is true after the deadline to confirm a stop.
 	Quarantined   bool
 	LastOutputSeq uint64
+	// RecordedSeq includes hidden events. GeneratedBytes covers the same committed prefix.
+	RecordedSeq    uint64
+	GeneratedBytes int64
 	// OutcomeUnknown warns of possible external effects, even on cancellation.
 	OutcomeUnknown bool
 	ID             uuid.UUID
@@ -323,6 +334,9 @@ type Turn struct {
 	Seq            int
 	State          string
 	CreatedAt      time.Time
+	// StatusChangedAt tracks the visible task status, independently of the execution clock.
+	StatusChangedAt time.Time
+	DispatchedAt    *time.Time
 	// StartedAt is when the harness was ready for the message.
 	StartedAt         *time.Time
 	CancelRequestedAt *time.Time
@@ -347,6 +361,15 @@ type Turn struct {
 	// which the agent remembers it, if it remembers a part.
 	ForgottenAt    *time.Time
 	ForgottenAfter *string
+}
+
+// Delegate returns the origin of a new message sent by this turn.
+func (t Turn) Delegate() Delegation {
+	root := t.Delegation.Root
+	if root == uuid.Nil {
+		root = t.ID
+	}
+	return Delegation{Parent: t.ID, Root: root}
 }
 
 // Failure describes why a turn failed.
@@ -382,6 +405,8 @@ const (
 	// FailureMessageLost means that the store does not have the turn's
 	// message, so that the turn did not run: its sender sends it again.
 	FailureMessageLost = "message_lost"
+	// FailureOutputLimit means the turn exhausted its generation budget.
+	FailureOutputLimit = "output_limit"
 	// FailureRunner means that the runner failed in some other way.
 	FailureRunner = "runner_error"
 	// FailureHostNotAllowed means that the agent's model provider is at a
@@ -392,7 +417,7 @@ const (
 // FailureReasons are the failure reasons.
 var FailureReasons = []string{
 	FailureHarness, FailureStartup, FailureResume, FailureTimedOut, FailureSandboxLost,
-	FailureSessionExpired, FailureMessageLost, FailureRunner,
+	FailureSessionExpired, FailureMessageLost, FailureOutputLimit, FailureRunner,
 }
 
 // Usage is the token usage of a turn as reported by its harness. Harnesses
@@ -415,6 +440,8 @@ type Usage struct {
 // A lost commit reply leaves the caller uncertain. Read the record again
 // before retrying a write.
 type Store struct {
+	storage StorageLimits
+	access  access
 	pool    *pgxpool.Pool
 	queries *db.Queries
 }
@@ -431,7 +458,7 @@ func Open(ctx context.Context, address string) (*Store, error) {
 		pool.Close()
 		return nil, err
 	}
-	return &Store{pool: pool, queries: db.New(pool)}, nil
+	return &Store{pool: pool, queries: db.New(pool), access: newAccess(int64(pool.Config().MaxConns))}, nil
 }
 
 func (s *Store) Close() {

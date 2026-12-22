@@ -32,6 +32,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	"aviary/supervisor/internal/capacity"
 	"aviary/supervisor/internal/sandbox"
 	"aviary/supervisor/internal/secret"
 	"aviary/supervisor/internal/store"
@@ -249,7 +250,12 @@ func (s *Service) FetchSecret(ctx context.Context, request *credprovider.FetchSe
 	if err != nil {
 		return nil, status.Error(codes.NotFound, err.Error())
 	}
+	release, err := s.store.SandboxRequest(ctx, sessionID)
+	if err != nil {
+		return nil, failed(ctx, "admit gateway lookup", err)
+	}
 	origin, provider, err := s.store.RunningProvider(ctx, sessionID)
+	release()
 	switch {
 	case errors.Is(err, store.ErrNotFound):
 		return nil, status.Error(codes.PermissionDenied, "no turn runs in the session")
@@ -297,7 +303,12 @@ func (s *Service) FetchSecret(ctx context.Context, request *credprovider.FetchSe
 // statuses: PermissionDenied and NotFound refuse the request, and Unavailable
 // means that it may succeed later.
 func (s *Service) mcpHeaders(ctx context.Context, id string, sessionID, serverID uuid.UUID, to sandbox.Host) ([]store.Header, error) {
+	release, err := s.store.SandboxRequest(ctx, sessionID)
+	if err != nil {
+		return nil, failed(ctx, "admit gateway lookup", err)
+	}
 	origin, server, err := s.store.RunningMcpServer(ctx, sessionID, serverID)
+	release()
 	switch {
 	case errors.Is(err, store.ErrNotFound):
 		slog.InfoContext(ctx, "request to an MCP server sent without its headers, since no turn with the server on runs in the session",
@@ -344,6 +355,9 @@ func logger(origin store.Origin) *slog.Logger {
 func failed(ctx context.Context, doing string, err error) error {
 	if ctx.Err() != nil {
 		return status.FromContextError(ctx.Err()).Err()
+	}
+	if errors.Is(err, capacity.ErrBusy) {
+		return status.Error(codes.ResourceExhausted, "gateway busy, retry later")
 	}
 	slog.ErrorContext(ctx, doing, "error", err)
 	return status.Error(codes.Unavailable, "internal error")

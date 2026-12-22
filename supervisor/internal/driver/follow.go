@@ -85,6 +85,7 @@ type connection struct {
 	runner       *sandbox.Runner
 	stream       stream
 	parked       bool
+	sleepExpiry  time.Time
 	retry        time.Time
 	backoff      time.Duration
 	input        bool
@@ -98,6 +99,7 @@ func (c *connection) disconnect() {
 	c.recording = nil
 	c.runner = nil
 	c.parked = false
+	c.sleepExpiry = time.Time{}
 	c.next = sandbox.Event{}
 	c.outputs = nil
 }

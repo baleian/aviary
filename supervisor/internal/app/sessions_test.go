@@ -2,7 +2,10 @@ package app
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
@@ -20,7 +23,9 @@ import (
 	v1 "aviary/api/v1"
 	"aviary/supervisor/internal/gateway"
 	"aviary/supervisor/internal/sandbox"
+	"aviary/supervisor/internal/store"
 	"aviary/supervisor/internal/store/storetest"
+	"aviary/supervisor/internal/turnrecord"
 )
 
 // A queued message does not hide a request for an answer. Even if the
@@ -674,36 +679,159 @@ func TestTheGatewayAndMetricsAreServed(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		return strings.Contains(string(exposed), `aviary_turns_ended_total{harness="opencode",reason="",state="completed"} 1`)
+		const size = len(`started{"harness_session_id":"s-1"}finished{"stop_reason":"end_turn"}`)
+		report := string(exposed)
+		return strings.Contains(report, `aviary_turns_ended_total{harness="opencode",reason="",state="completed"} 1`) &&
+			strings.Contains(report, `aviary_turn_recorded_events_sum{harness="opencode",state="completed"} 2`+"\n") &&
+			strings.Contains(report, fmt.Sprintf(`aviary_turn_generated_bytes_sum{harness="opencode",state="completed"} %d`+"\n", size))
 	})
+}
+
+func TestLargeItemMetadata(t *testing.T) {
+	for _, binding := range bindings {
+		t.Run(string(binding), func(t *testing.T) {
+			t.Parallel()
+			s := install(t).supervisor()
+			remote := s.remote(s.agent(), binding, activity)
+			sent := tell(t, remote, saying("", "run"))
+			runner := s.service.TurnWith(t, string(sent.ID))
+			runner.Tell("started", started)
+			ids := []string{
+				strings.Repeat("a", 1<<10), strings.Repeat("b", 2<<10),
+				strings.Repeat("가<", 20<<10),
+				strings.Repeat("d", 3<<10), strings.Repeat("e", 5<<10),
+			}
+			for _, id := range ids {
+				runner.Tell("tool.call", map[string]string{"id": id, "title": "read"})
+			}
+			runner.Tell("tool.update", map[string]string{"id": ids[2], "status": "completed", "output": "ok"})
+			runner.Tell("approval.requested", asks)
+			eventually(t, "the approval follows the tools", func() bool {
+				return task(t, remote, sent.ID).Status.State == a2a.TaskStateInputRequired
+			})
+			sub := receiving(t, remote.SubscribeToTask(t.Context(), &a2a.SubscribeToTaskRequest{ID: sent.ID}))
+			asked := expect[*a2a.Task](sub)
+			sub.ended()
+			check := func(view *a2a.Task, count int) {
+				t.Helper()
+				record, _ := view.Metadata[activity].(map[string]any)
+				items, _ := record["items"].([]any)
+				if len(items) != count || record["next_item"] != nil || record["incomplete"] == true {
+					t.Fatal("unexpected activity page", len(items))
+				}
+				for n, id := range ids {
+					call, _ := items[n].(map[string]any)
+					if call["id"] != id || call["title"] != "read" || n == 2 && call["output"] != "ok" {
+						t.Fatal("missing or changed tool", n)
+					}
+				}
+			}
+			check(asked, 6)
+			finish := sending(t, remote, answering(t, asked, "1", "once"))
+			if id, choice := runner.Answered(t); id != "1" || choice != "once" {
+				t.Fatal("approval", id, choice)
+			}
+			runner.Tell("approval.resolved", map[string]string{"id": "1", "outcome": "selected", "option_id": "once"})
+			runner.Tell("message.delta", map[string]string{"text": "done"})
+			runner.Tell("finished", finished)
+			if finish().Status.State != a2a.TaskStateCompleted {
+				t.Fatal("turn did not complete")
+			}
+			check(task(t, remote, sent.ID), 7)
+			list, err := remote.ListTasks(t.Context(), &a2a.ListTasksRequest{ContextID: sent.ContextID, IncludeArtifacts: true})
+			if err != nil || len(list.Tasks) != 1 {
+				t.Fatal("task list", err)
+			}
+			check(list.Tasks[0], 7)
+			saved, _, err := s.store.RestoreTurn(t.Context(), uuid.MustParse(string(sent.ID)))
+			if err != nil || saved.Turn.RecordIncomplete || saved.Checkpoint.RecordedSeq != 11 || saved.Turn.State != store.TurnCompleted {
+				t.Fatal("restore", err)
+			}
+			next := tell(t, remote, saying(sent.ContextID, "again"))
+			given := s.service.TurnWith(t, string(next.ID))
+			given.Tell("started", started)
+			given.Tell("finished", finished)
+			eventually(t, "neighboring turn completes", func() bool { return task(t, remote, next.ID).Status.State == a2a.TaskStateCompleted })
+			var page v1.Turns
+			if s.request("GET", "/v1/sessions/"+sent.ContextID+"/turns", "", &page) != http.StatusOK ||
+				len(page.Turns) != 2 || page.Turns[0].ID != string(next.ID) || page.Turns[1].ID != string(sent.ID) ||
+				len(page.Turns[1].Items) != 7 || page.Turns[1].NextItem != 0 {
+				t.Fatal("session history")
+			}
+			var tool struct{ ID string }
+			if json.Unmarshal(page.Turns[1].Items[2], &tool) != nil || tool.ID != ids[2] {
+				t.Fatal("changed tool ID in session history")
+			}
+		})
+	}
 }
 
 func TestLargeHistoryPages(t *testing.T) {
 	t.Parallel()
 	s := install(t).supervisor()
 	agent, session := s.agent(), uuid.New()
+	s.stop()
 	storetest.Exec(t, s.database, "insert into sessions (id, agent_id) values ($1, $2)", session, uuid.MustParse(agent))
-	storetest.Exec(t, s.database, `insert into turns (id, session_id, seq, state, ended_at, record_incomplete)
-		select gen_random_uuid(), $1, n, 'completed', now(), n = 2 from generate_series(1, 3) n`, session)
-	storetest.Exec(t, s.database, `insert into turn_items (turn_id, seq, item)
-		select id, 1, json_build_object('type', 'message', 'text', seq::text) from turns where session_id = $1`, session)
 	const large = 11 << 20
-	storetest.Exec(t, s.database, `insert into turn_items (turn_id, seq, item)
-		select id, 2, json_build_object('type', 'thought', 'text', repeat('x', $2))
-		from turns where session_id = $1 and seq = 2`, session, large)
+	for seq := 1; seq <= 3; seq++ {
+		id, writer := uuid.New(), uuid.New()
+		storetest.Exec(t, s.database, `insert into turns (id,session_id,seq,state,execution_id,writer_id)
+            values ($1,$2,$3,'running',gen_random_uuid(),$4)`, id, session, seq, writer)
+		saved, _, err := s.store.RestoreTurn(t.Context(), id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		fields := func(text string) map[string]turnrecord.Field {
+			return map[string]turnrecord.Field{"text": {Format: turnrecord.UTF8, Data: []byte(text)}}
+		}
+		final := store.TurnProgress{Through: 3, LastOutput: 2, GeneratedBytes: 3, Items: []turnrecord.Change{
+			{Seq: 1, Header: json.RawMessage(`{"type":"message"}`), Fields: fields(strconv.Itoa(seq))},
+		}}
+		if seq == 2 {
+			final.Items = append(final.Items, turnrecord.Change{Seq: 2, Header: json.RawMessage(`{"type":"thought"}`), Fields: fields(strings.Repeat("x", large))})
+		}
+		if _, err := s.store.FinishTurnRecord(t.Context(), writer, saved.Checkpoint, &final, store.Outcome{StopReason: "end_turn", Incomplete: seq == 2}); err != nil {
+			t.Fatal(err)
+		}
+	}
 
+	s = s.installation.supervisor()
 	remote := s.remote(agent, a2a.TransportProtocolHTTPJSON)
 	req := &a2a.ListTasksRequest{ContextID: session.String(), Status: a2a.TaskStateCompleted}
 	path := "/v1/sessions/" + session.String() + "/turns"
+	var page v1.Turns
+	if s.request("GET", path, "", &page) != 200 || len(page.Turns) != 3 {
+		t.Fatalf("got %d turns", len(page.Turns))
+	}
+	// A private thought takes the same space on the task page regardless of its original size.
+	all, err := remote.ListTasks(t.Context(), req)
+	if err != nil || len(all.Tasks) != 3 || all.TotalSize != 3 || all.NextPageToken != "" {
+		t.Fatal("an omitted thought shortened the task page", err)
+	}
+	req.PageSize = 1
 	for seq := 3; seq > 0; seq-- {
-		var page v1.Turns
-		s.request("GET", path, "", &page)
-		if len(page.Turns) != 1 || page.Turns[0].Seq != seq {
-			t.Fatalf("before %d: got %d turns", seq+1, len(page.Turns))
+		turn := page.Turns[3-seq]
+		if turn.Seq != seq || string(all.Tasks[3-seq].ID) != turn.ID {
+			t.Fatal(turn.Seq)
 		}
-		turn := page.Turns[0]
-		if seq == 2 && (!turn.Incomplete || len(turn.Items) != 2 || len(turn.Items[1]) < large) {
-			t.Fatal("oversized turn lost its output or incomplete flag")
+		if seq == 2 {
+			if !turn.Incomplete || len(turn.Items) != 2 || len(turn.Items[1]) > 8192 || len(turn.Excerpts) != 1 || turn.Excerpts[0].End != large {
+				t.Fatal("large turn lost its preview, source or incomplete flag")
+			}
+			ref := turn.Excerpts[0]
+			target := path + "/" + turn.ID + "/source?item=2&field=thought&generation=1&end=" + strconv.Itoa(large)
+			s.refused(410, "GET", target, "")
+			target = strings.Replace(target, "field=thought", "field="+ref.Field, 1)
+			res, err := httpClient.Get(s.api + target)
+			if err != nil {
+				t.Fatal(err)
+			}
+			h := sha256.New()
+			n, err := io.Copy(h, res.Body)
+			res.Body.Close()
+			if err != nil || res.StatusCode != 200 || n != large || hex.EncodeToString(h.Sum(nil)) != ref.SHA256 {
+				t.Fatalf("source: %d %d %v", res.StatusCode, n, err)
+			}
 		}
 		listed, err := remote.ListTasks(t.Context(), req)
 		if err != nil {
@@ -714,11 +842,63 @@ func TestLargeHistoryPages(t *testing.T) {
 			t.Fatalf("at %d: got %d of %d tasks, token %q", seq, len(listed.Tasks), listed.TotalSize, listed.NextPageToken)
 		}
 		req.PageToken = listed.NextPageToken
-		path = "/v1/sessions/" + session.String() + "/turns?before=" + strconv.Itoa(turn.Seq)
 	}
+	req.PageSize = 0
 	req.HistoryLength = new(int)
 	listed, err := remote.ListTasks(t.Context(), req)
 	if err != nil || len(listed.Tasks) != 3 || listed.NextPageToken != "" {
 		t.Fatalf("status-only page: %+v, %v", listed, err)
+	}
+}
+
+func TestCardLastMessage(t *testing.T) {
+	t.Parallel()
+	s := install(t).supervisor()
+	agent, session, id, writer := s.agent(), uuid.New(), uuid.New(), uuid.New()
+	s.stop()
+	storetest.Exec(t, s.database, "insert into sessions (id,agent_id) values ($1,$2)", session, uuid.MustParse(agent))
+	storetest.Exec(t, s.database, `insert into turns(id,session_id,seq,state,execution_id,writer_id)
+		values($1,$2,1,'running',gen_random_uuid(),$3)`, id, session, writer)
+	turn, record, err := s.store.RestoreTurn(t.Context(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	add := func(kind, data string) {
+		t.Helper()
+		if _, err := record.Add(kind, data); err != nil {
+			t.Fatal(err)
+		}
+	}
+	add("message.delta", `{"text":"Starting"}`)
+	for i := 1; i <= 2048; i++ {
+		add("tool.call", fmt.Sprintf(`{"id":"%d","status":"completed"}`, i))
+	}
+	add("message.delta", `{"message_id":"final","text":"`+strings.Repeat("y", 6000)+`"}`)
+	add("tool.call", `{"id":"cleanup\u0000after"}`)
+	changes, err := record.ChangedItems()
+	if err != nil {
+		t.Fatal(err)
+	}
+	prog := store.TurnProgress{Through: 2052, LastOutput: 2051, GeneratedBytes: 2052, Items: changes}
+	if _, err := s.store.FinishTurnRecord(t.Context(), writer, turn.Checkpoint, &prog, store.Outcome{StopReason: "end_turn"}); err != nil {
+		t.Fatal(err)
+	}
+
+	s = s.installation.supervisor()
+	path := "/v1/sessions/" + session.String() + "/turns"
+	var listed v1.Turns
+	if s.request("GET", path, "", &listed) != 200 || len(listed.Turns) != 1 {
+		t.Fatal("missing turn")
+	}
+	card := listed.Turns[0]
+	if card.LastMessageItem != 2050 || card.NextItem != 32 || card.Revision == nil {
+		t.Fatal(card.LastMessageItem, card.NextItem, card.Revision)
+	}
+	var page v1.ItemPage
+	target := fmt.Sprintf("%s/%s/items?revision=%d&after=%d", path, card.ID, *card.Revision, card.LastMessageItem-1)
+	if s.request("GET", target, "", &page) != 200 || len(page.Items) != 2 || page.NextItem != 0 ||
+		len(page.Excerpts) != 1 || page.Excerpts[0].Item != 2050 || page.Excerpts[0].End != 6000 ||
+		!strings.Contains(string(page.Items[1]), "cleanup") {
+		t.Fatal("last message", len(page.Items), page.Excerpts)
 	}
 }

@@ -23,11 +23,13 @@ func (d *Driver) handleInput(ctx context.Context, r *run, c *connection) error {
 	}
 	read, done := context.WithTimeout(ctx, storeTimeout)
 	defer done()
+	readAt := time.Now()
 	input, err := d.store.ReadTurnInput(read, r.turn.Checkpoint, r.turn.ExecutionID)
 	if err != nil {
 		return err
 	}
 	r.turn.Clock, r.turn.Checkpoint = input.Clock, input.Checkpoint
+	c.sleepExpiry = time.Time{}
 	if r.cancelled() {
 		c.parked = false
 		return nil
@@ -41,6 +43,9 @@ func (d *Driver) handleInput(ctx context.Context, r *run, c *connection) error {
 		}
 		rec.saved = input.Checkpoint
 		rec.requestsChanged = false
+		if rec.stopping {
+			return d.boundRunnerWait(read, r, c)
+		}
 	}
 	asked := r.classify(input.Requests)
 	r.waitOnSurface(asked.surface, c.parked)
@@ -49,15 +54,16 @@ func (d *Driver) handleInput(ctx context.Context, r *run, c *connection) error {
 	}
 	// MaxTurn can be paused by a different question. Start the absolute
 	// confirmation deadline before even attempting to wake the sandbox.
-	if r.awaiting == awaitingRunner && input.Clock.Waiting != nil && input.Clock.Deadline == nil {
-		until := time.Now().Add(d.config.CancelGrace).Truncate(time.Microsecond)
-		next, err := d.store.SetRecoveryDeadline(read, input.Checkpoint, &until)
-		if err != nil {
+	if r.awaiting == awaitingRunner {
+		if err := d.boundRunnerWait(read, r, c); err != nil {
 			return err
 		}
-		r.turn.Checkpoint, r.turn.Clock.Deadline = next, &until
-		if rec != nil {
-			rec.saved = next
+		// Release signals an input check. If the reserving Supervisor
+		// disappears, recheck at expiry even when the stream stays open.
+		if input.SleepRemaining > 0 {
+			c.sleepExpiry = readAt.Add(input.SleepRemaining)
+			c.parked = c.runner == nil
+			return nil
 		}
 	}
 	if c.runner == nil || len(asked.pending) == 0 && !r.sleepDue(d.config) {
@@ -83,6 +89,26 @@ func (d *Driver) handleInput(ctx context.Context, r *run, c *connection) error {
 	return nil
 }
 
+func (d *Driver) boundRunnerWait(ctx context.Context, r *run, c *connection) error {
+	r.surface = time.Time{}
+	r.awaiting = awaitingRunner
+	if r.turn.Clock.Waiting == nil || r.turn.Clock.Deadline != nil {
+		return nil
+	}
+	until := time.Now().Add(d.config.CancelGrace).Truncate(time.Microsecond)
+	write, done := context.WithTimeout(ctx, storeTimeout)
+	defer done()
+	next, err := d.store.SetRecoveryDeadline(write, r.turn.Checkpoint, &until)
+	if err != nil {
+		return err
+	}
+	r.turn.Checkpoint, r.turn.Clock.Deadline = next, &until
+	if c.recording != nil {
+		c.recording.saved = next
+	}
+	return nil
+}
+
 // A resolution can already be queued on SSE. If Inspect sees a newer
 // position, verify it before delivering an answer or suspending the actor.
 func (d *Driver) checkRequests(ctx context.Context, r *run, c *connection, open []turnrecord.Request) (bool, error) {
@@ -99,13 +125,17 @@ func (d *Driver) checkRequests(ctx context.Context, r *run, c *connection, open 
 	if err := status.CheckReplay(int64(rec.current.through)); err != nil {
 		return false, err
 	}
-	if uint64(status.Through) > rec.current.through {
-		rec.target = store.ReplayTarget{Through: uint64(status.Through), Finished: status.State == sandbox.Finished}
+	rec.observe(status)
+	if rec.target.Through > rec.current.through {
 		rec.progressAt = time.Now()
 		c.input = true
 		write, done := context.WithTimeout(ctx, storeTimeout)
 		defer done()
 		return false, rec.beginReplay(write)
+	}
+	if rec.stopping {
+		// The Runner can exhaust its output before publishing the cancellations.
+		return false, d.boundRunnerWait(ctx, r, c)
 	}
 	if status.State != sandbox.Active || len(status.Waiting) != len(open) {
 		return false, fmt.Errorf("%w: inconsistent runner requests at event %d", turnrecord.ErrConflict, status.Through)

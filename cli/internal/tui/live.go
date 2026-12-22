@@ -51,6 +51,7 @@ type question struct {
 	request *structuredinput.Request
 	// what is what the harness is about to do.
 	what    string
+	call    toolCall
 	options []option
 }
 
@@ -81,7 +82,10 @@ func streamOf(seq iter.Seq2[a2a.Event, error], done <-chan struct{}) *stream {
 // in the task's metadata, with the message that began the turn.
 func blockOfTask(task *a2a.Task) *turnBlock {
 	var turn v1.Turn
+	var initial string
 	if record, found := task.Metadata[chat.Activity]; found {
+		fields, _ := record.(map[string]any)
+		initial, _ = fields["initial_message_id"].(string)
 		encoded, _ := json.Marshal(record)
 		// A record that cannot be read leaves the turn as the task has it.
 		_ = json.Unmarshal(encoded, &turn)
@@ -92,8 +96,14 @@ func blockOfTask(task *a2a.Task) *turnBlock {
 	}
 	turn.Waiting = task.Status.State == a2a.TaskStateInputRequired
 	b := blockOf(turn)
-	if len(task.History) > 0 && task.History[0].Role == a2a.MessageRoleUser {
-		b.said, b.others = textOf(task.History[0])
+	for _, m := range task.History {
+		if initial != "" && m.ID == initial && m.Role == a2a.MessageRoleUser {
+			b.said, b.others = textOf(m)
+			if slices.ContainsFunc(b.excerpts, func(r v1.Excerpt) bool { return r.Item == 0 && r.Field == "message" }) && len(m.Parts) > 0 {
+				b.said, b.others = m.Parts[0].Text(), nil
+			}
+			break
+		}
 	}
 	return b
 }
@@ -173,15 +183,6 @@ func (b *turnBlock) apply(eventType string, data json.RawMessage) (title string)
 		default:
 			b.items = append(b.items, item{Type: kind, Text: piece.Text})
 		}
-	case "tool.call":
-		b.add("tool_call", data)
-	case "tool.update":
-		if i := b.find("tool_call", data); i >= 0 {
-			// Only the fields that the update has change.
-			_ = json.Unmarshal(data, &b.items[i])
-		} else {
-			b.add("tool_call", data)
-		}
 	case "plan.update":
 		if i := b.find("plan", nil); i >= 0 {
 			_ = json.Unmarshal(data, &b.items[i])
@@ -196,6 +197,13 @@ func (b *turnBlock) apply(eventType string, data json.RawMessage) (title string)
 		if i := b.find("approval", data); i >= 0 {
 			_ = json.Unmarshal(data, &b.items[i])
 		}
+	case "surface.update":
+		// Source positions also count surfaces and answers the TUI doesn't draw.
+		if b.find("surface", data) < 0 {
+			b.add("surface", data)
+		}
+	case "surface.answered":
+		b.items = append(b.items, item{Type: "answer"})
 	case "session.update":
 		var session struct {
 			Title string `json:"title"`
@@ -239,7 +247,49 @@ func (b *turnBlock) apply(eventType string, data json.RawMessage) (title string)
 	return ""
 }
 
-// add adds an item of the kind with the fields of data.
+func (b *turnBlock) tool(data json.RawMessage, metadata map[string]any) {
+	b.changed = true
+	i := b.find("tool_call", data)
+	if i < 0 {
+		i = len(b.items)
+		b.items = append(b.items, item{Type: "tool_call"})
+	}
+	it := &b.items[i]
+	told, _ := metadata[chat.Activity].(map[string]any)
+	var added []v1.Excerpt
+	if refs := told["excerpts"]; refs != nil {
+		raw, _ := json.Marshal(refs)
+		_ = json.Unmarshal(raw, &added)
+	}
+	if len(b.excerpts) > 0 || len(added) > 0 {
+		fields := make(map[string]json.RawMessage)
+		if json.Unmarshal(data, &fields) != nil || fields == nil {
+			return
+		}
+		for _, ref := range added {
+			fields[ref.Field] = nil
+			switch ref.Field {
+			case "input":
+				it.Input = nil
+			case "output":
+				it.Output = nil
+			case "content":
+				it.Content = nil
+			}
+		}
+		b.excerpts = slices.DeleteFunc(b.excerpts, func(ref v1.Excerpt) bool {
+			name := ref.Field
+			if name == "content.data" {
+				name = "content"
+			}
+			_, changed := fields[name]
+			return ref.Item == i+1 && changed
+		})
+		b.excerpts = append(b.excerpts, added...)
+	}
+	_ = json.Unmarshal(data, it)
+}
+
 func (b *turnBlock) add(kind string, data json.RawMessage) {
 	var it item
 	_ = json.Unmarshal(data, &it)
@@ -268,11 +318,29 @@ func questionOf(turn *turnBlock, task a2a.TaskInfoProvider, status a2a.TaskStatu
 	if turn.execution != "" || status.State != a2a.TaskStateInputRequired || status.Message == nil {
 		return nil
 	}
+	if chat.LinkedQuestion(status.Message) {
+		return nil
+	}
 	request, err := structuredinput.ParseRequest(status.Message)
 	if err != nil || request == nil || request.Schema == nil {
 		return nil
 	}
-	q := &question{turn: turn, task: task, request: request, what: request.Schema.Title}
+	// The status pairs its tool call with the request to answer. The
+	// current page can end on another approval or omit this one entirely.
+	var call *toolCall
+	for _, part := range status.Message.Parts {
+		data, _ := part.Data().(map[string]any)
+		if raw, ok := data["toolCall"]; ok {
+			encoded, err := json.Marshal(raw)
+			if call != nil || err != nil || json.Unmarshal(encoded, &call) != nil || call == nil {
+				return nil
+			}
+		}
+	}
+	if call == nil {
+		return nil
+	}
+	q := &question{turn: turn, task: task, request: request, what: request.Schema.Title, call: *call}
 	if chosen := request.Schema.Properties["option"]; chosen != nil {
 		for _, each := range chosen.OneOf {
 			if each.Const == nil {
@@ -482,7 +550,22 @@ func (s *chatScreen) apply(st *stream, event a2a.Event) tea.Cmd {
 		}
 		eventType, data := activityOf(event.Metadata)
 		wasEnded := ended(b.state)
-		if title := b.apply(eventType, data); title != "" {
+		if eventType == "turn.snapshot" {
+			var saved v1.Turn
+			if json.Unmarshal(data, &saved) != nil || saved.ID != b.id {
+				return nil
+			}
+			next := blockOf(saved)
+			next.by, next.seen, next.said, next.others = st, b.seen, b.said, b.others
+			for _, ref := range b.excerpts {
+				if ref.Item == 0 && ref.Field == "message" {
+					next.excerpts = append(next.excerpts, ref)
+				}
+			}
+			*b = *next
+		} else if eventType == "tool.call" || eventType == "tool.update" {
+			b.tool(data, event.Metadata)
+		} else if title := b.apply(eventType, data); title != "" {
 			// The screen takes the title that the harness gives.
 			cmds = append(cmds, s.retitle(title))
 		}

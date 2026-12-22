@@ -44,14 +44,24 @@ func TestAviary(t *testing.T) {
 		t.Run("a turn outlives its Supervisor", handoff)
 	}
 	t.Run("turns", func(t *testing.T) {
+		// Start the long waits first, so the other sessions can run during them.
+		for _, harness := range harnesses {
+			t.Run(harness+" agent draws surfaces and waits on one", func(t *testing.T) {
+				t.Parallel()
+				surfaces(t, harness)
+			})
+		}
+		t.Run("a terminal wakes a sleeping sandbox", func(t *testing.T) {
+			t.Parallel()
+			terminal(t)
+		})
 		for _, harness := range harnesses {
 			for name, test := range map[string]func(*testing.T, string){
-				"%s session continues":                     continues,
-				"idle %s session sleeps and recalls":       sleeps,
-				"%s session is forked":                     forks,
-				"%s agent uses MCP servers":                mcpServers,
-				"%s session turns MCP servers on and off":  sessionMcpServers,
-				"%s agent draws surfaces and waits on one": surfaces,
+				"%s session continues":                    continues,
+				"idle %s session sleeps and recalls":      sleeps,
+				"%s session is forked":                    forks,
+				"%s agent uses MCP servers":               mcpServers,
+				"%s session turns MCP servers on and off": sessionMcpServers,
 			} {
 				t.Run(fmt.Sprintf(name, harness), func(t *testing.T) {
 					t.Parallel()
@@ -67,14 +77,12 @@ func TestAviary(t *testing.T) {
 			"an agent is deleted":                          deleted,
 			"an agent answers over both bindings of A2A":   bindings,
 			"a client follows a turn again":                resubscribes,
-			"the Supervisors report metrics":               reported,
 			"the CLI talks to an agent":                    commandLine,
 			"an agent calls an agent, and only over A2A":   agentsCall,
 			"a Space makes and deletes a space":            spacesFollowDeclarations,
 			"a space's secret store gives values by key":   secretStore,
 			"a client follows a space and a session":       follows,
 			"a message gives the agent a file":             files,
-			"a terminal wakes a sleeping sandbox":          terminal,
 			"a session's workspace is read and changed":    workspace,
 		} {
 			t.Run(name, func(t *testing.T) {
@@ -98,17 +106,31 @@ func installation(t *testing.T) {
 		t.Fatalf("the installation runs %d Supervisors, want 2; run `make e2e` to install Aviary", count)
 	}
 	for _, harness := range harnesses {
-		c := talk(t, agentOf(t, harness))
-		for deadline := time.Now().Add(5 * time.Minute); ; {
-			last := c.end(c.send("say ready").ID)
-			if last.State == "completed" {
-				break
+		t.Run(harness, func(t *testing.T) {
+			t.Parallel()
+			c := talk(t, agentOf(t, harness))
+			before := metrics(t, "supervisor")
+			for deadline := time.Now().Add(5 * time.Minute); ; {
+				last := c.end(c.send("say ready").ID)
+				if last.State == "completed" {
+					break
+				}
+				if last.Failure["reason"] != "startup_timed_out" || time.Now().After(deadline) {
+					t.Fatalf("no %s turn completed; the last one ended as %s %v", harness, last.State, last.Failure)
+				}
+				t.Logf("a %s turn ended as %s %v; retrying", harness, last.State, last.Failure)
 			}
-			if time.Now().After(deadline) {
-				t.Fatalf("no %s turn completed; the last one ended as %s %v", harness, last.State, last.Failure)
+
+			ended := `aviary_turns_ended_total{harness="` + harness + `",reason="",state="completed"}`
+			generated := `aviary_turn_generated_bytes_sum{harness="` + harness + `",state="completed"}`
+			eventually(t, soon, "the Supervisors did not report the completed turn and its output", func() bool {
+				after := metrics(t, "supervisor")
+				return total(after, ended) > total(before, ended) && total(after, generated) > total(before, generated)
+			})
+			if total(metrics(t, "state-metrics"), `aviary_sandboxes{state="awake"}`) == 0 {
+				t.Error("no awake sandbox reported")
 			}
-			t.Logf("a %s turn ended as %s %v; retrying", harness, last.State, last.Failure)
-		}
+		})
 	}
 }
 
@@ -123,7 +145,8 @@ func handoff(t *testing.T) {
 	// A harness can make an additional model request to name a new session.
 	c.run("say ready")
 	words := unique("start") + strings.Repeat(" word", 24) + " " + unique("end")
-	task := c.send("drawl " + words)
+	message := a2a.NewMessage(a2a.MessageRoleUser, a2a.NewTextPart("drawl "+words))
+	task := c.tell(message)
 	eventually(t, patience, "no partial output before handoff", func() bool {
 		read, err := c.remote.GetTask(ctx, &a2a.GetTaskRequest{ID: task.ID})
 		return err == nil && read.Status.State == a2a.TaskStateWorking && len(read.Artifacts) > 0
@@ -165,6 +188,10 @@ func handoff(t *testing.T) {
 		}
 		return ready == 2
 	})
+	// A sender that missed the first reply retries against a surviving replica.
+	if retry := c.tell(message); retry.ID != task.ID || retry.ContextID != task.ContextID {
+		t.Fatalf("retry after replacement returned %s in %s, want %s in %s", retry.ID, retry.ContextID, task.ID, task.ContextID)
+	}
 	end := c.end(task.ID)
 	if end.State != "completed" || end.Incomplete || strings.Join(strings.Fields(end.said()), " ") != words {
 		t.Fatalf("after replacement: %s %v, said %q", end.State, end.Failure, end.said())
@@ -491,6 +518,22 @@ func agentsCall(t *testing.T) {
 	if said := c.run(tokenless + callee).said(); !strings.Contains(said, "status 401") {
 		t.Errorf("a sandbox's request without the token: said %q, want status 401", said)
 	}
+
+	// Queue calls back into this session. None can release its reservation
+	// before the calling turn ends, whichever Supervisor handles each POST.
+	const delegate = `run node -e "(async () => {for (let id = 1; id <= 8; id++) {` +
+		`const message = {messageId: 'child-' + id, contextId: process.argv[2], role: 'ROLE_USER', parts: [{text: 'say child'}]};` +
+		`const reply = await fetch(process.env.AVIARY_A2A_URL + '/' + process.argv[1], {method: 'POST', ` +
+		`headers: {'content-type': 'application/json', 'a2a-version': '1.0', authorization: 'Bearer ' + process.env.AVIARY_A2A_TOKEN}, ` +
+		`body: JSON.stringify({jsonrpc: '2.0', id, method: 'SendMessage', params: {message, configuration: {returnImmediately: true}}})});` +
+		`const body = await reply.json(); if (body.error) {console.log('refused', id, JSON.stringify(body.error)); break}}})()" `
+	parent := c.run(delegate + caller + " " + c.session)
+	if said := parent.said(); !strings.Contains(said, "refused 8") || !strings.Contains(said, "delegation_limit") {
+		t.Fatalf("unexpected delegation result %q", said)
+	}
+	if next := c.run("say next"); next.Seq != parent.Seq+8 || strings.TrimSpace(next.said()) != "next" {
+		t.Fatalf("unexpected turn after delegated work: %+v", next)
+	}
 }
 
 // A turn that is cancelled stops, and the session takes its next message.
@@ -628,20 +671,6 @@ func resubscribes(t *testing.T) {
 	}
 }
 
-// The Supervisors count the turns that end, and the state metrics count the
-// sandboxes.
-func reported(t *testing.T) {
-	before := total(metrics(t, "supervisor"), `aviary_turns_ended_total{harness="`+harnesses[0]+`",reason="",state="completed"}`)
-	c := talk(t, agentOf(t, harnesses[0]))
-	c.run("say counted")
-	eventually(t, soon, "the Supervisors did not count the turn", func() bool {
-		return total(metrics(t, "supervisor"), `aviary_turns_ended_total{harness="`+harnesses[0]+`",reason="",state="completed"}`) > before
-	})
-	if state := metrics(t, "state-metrics"); !strings.Contains(state, `aviary_sandboxes{state="awake"}`) {
-		t.Errorf("state metrics = %s", state)
-	}
-}
-
 // The CLI registers an agent, talks to it, runs commands in its session's
 // sandbox and copies a folder out of it.
 func commandLine(t *testing.T) {
@@ -686,9 +715,14 @@ func commandLine(t *testing.T) {
 	if shown := aviary("chat", name, "--session", sessions.Sessions[0].ID); strings.TrimSpace(shown) != "hello from the CLI" {
 		t.Errorf("continuing the session showed %q", shown)
 	}
+	// The CLI must print the full answer once, even when the stream switches to a preview.
+	session := sessions.Sessions[0].ID
+	reply := strings.Repeat("한글 and text ", 640) + "end"
+	if got := strings.TrimSpace(aviary("chat", name, "--session", session, "-m", "say "+reply)); got != reply {
+		t.Errorf("the CLI did not reproduce the answer: got %d bytes, want %d", len(got), len(reply))
+	}
 	// A command runs in the session's sandbox with the CLI's input, and the
 	// CLI exits with its exit code.
-	session := sessions.Sessions[0].ID
 	if ran := aviary("shell", session, "--", "pwd"); ran != "/home/workspace\n" {
 		t.Errorf("shell -- pwd printed %q", ran)
 	}
@@ -1139,7 +1173,21 @@ func surfaces(t *testing.T, harness string) {
 	draft := `{"waits": "mail", "ui": "<a2ui>\nsurface(\"mail\")\n$/body = \"Hi Kim\"\nroot = Column([TextField(\"Body\", $/body), Button(Text(\"Send\"), action=Event(\"send_now\"))])\n</a2ui>"}`
 	asked := c.waitsOn(showing("use aviary show " + draft))
 	time.Sleep(awake)
-	answer := a2a.NewMessageForTask(a2a.MessageRoleUser, asked, a2a.NewTextPart("Send it now"), pressing("mail", "send_now", map[string]any{"body": "Hi Kim"}))
+	waiting, err := c.remote.GetTask(ctx, &a2a.GetTaskRequest{ID: asked.ID})
+	if err != nil || waiting.Status.State != a2a.TaskStateInputRequired || waiting.Status.Message == nil {
+		t.Fatalf("lost the question while asleep: %v, %v", waiting, err)
+	}
+	var target *a2a.Part
+	for _, part := range waiting.Status.Message.Parts {
+		if data, _ := part.Data().(map[string]any); data["surface"] != nil {
+			target = part
+			break
+		}
+	}
+	if target == nil {
+		t.Fatal("the waiting task has no surface target")
+	}
+	answer := a2a.NewMessageForTask(a2a.MessageRoleUser, asked, a2a.NewTextPart("Send it now"), target, pressing("mail", "send_now", map[string]any{"body": "Hi Kim"}))
 	answer.Metadata = map[string]any{"a2uiRendererDataModel": map[string]any{
 		"version": "1.0", "surfaces": map[string]any{"mail": map[string]any{"body": "Hi Kim"}},
 	}}

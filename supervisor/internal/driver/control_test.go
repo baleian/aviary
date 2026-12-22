@@ -38,6 +38,11 @@ func (s delayedRunner) Runner(name string) *sandbox.Runner {
 }
 
 func TestStopDeadlineQuarantinesOnlyOneSession(t *testing.T) {
+	t.Run("cancel", func(t *testing.T) { checkQuarantine(t, false) })
+	t.Run("output limit", func(t *testing.T) { checkQuarantine(t, true) })
+}
+
+func checkQuarantine(t *testing.T, overLimit bool) {
 	i := install(t, func(c *Config) { c.CancelGrace = 400 * time.Millisecond })
 	session := i.idle()
 	name := sandbox.ID("", session.ID)
@@ -76,12 +81,22 @@ func TestStopDeadlineQuarantinesOnlyOneSession(t *testing.T) {
 	first := makeDriver()
 	i.events = first.events
 	leave := i.start(first)
-	turn := i.send(first, session, "one")
+	sender := store.Person{Issuer: "test", Subject: "alice"}
+	turn, err := first.Accept(ctx, store.Submission{AgentID: session.AgentID, SessionID: session.ID, Message: sent("one"), Sender: sender})
+	if err != nil {
+		t.Fatal(err)
+	}
 	given := i.service.Turn(t)
 	given.Tell("started", started)
 	given.Tell("approval.requested", asks)
 	i.eventually("waiting for approval", func() bool { return i.turn(turn.ID).WaitingSince != nil })
-	i.cancel(turn.ID, true)
+	if overLimit {
+		for range store.MaxTurnEvents - 2 {
+			given.Tell("hidden", nil)
+		}
+	} else {
+		i.cancel(turn.ID, true)
+	}
 	i.eventually("stop in flight", func() bool { return stops.Load() == 1 })
 	queued := i.send(first, session, "behind")
 	other := i.send(first, &store.Session{AgentID: session.AgentID}, "independent")
@@ -100,11 +115,15 @@ func TestStopDeadlineQuarantinesOnlyOneSession(t *testing.T) {
 	i.left(first, turn.ID)
 	leave()
 	blocked, err := i.store.FollowTurn(ctx, turn.ID)
-	if err != nil || blocked.Clock.Deadline == nil || blocked.Clock.Deadline.After(blocked.CancelRequestedAt.Add(i.config.CancelGrace)) ||
+	if err != nil || blocked.Clock.Deadline == nil || !overLimit && blocked.Clock.Deadline.After(blocked.CancelRequestedAt.Add(i.config.CancelGrace)) ||
+		overLimit && (blocked.Failure == nil || blocked.Failure.Reason != store.FailureOutputLimit || blocked.RecordedSeq != store.MaxTurnEvents-1) ||
 		blocked.EndedAt != nil || i.turn(queued.ID).State != store.TurnQueued {
 		t.Fatalf("unconfirmed stop: %+v %v", blocked, err)
 	}
-	if _, err := first.Workspace(ctx, session.ID); !errors.Is(err, store.ErrSessionBusy) {
+	if _, err := i.store.ReserveWorkerPlace(ctx, sender, uuid.New(), nil, 1, time.Minute); !errors.Is(err, store.ErrWorkerLimit) {
+		t.Fatalf("quarantine released the worker place: %v", err)
+	}
+	if _, err := first.Workspace(ctx, session.ID, sender); !errors.Is(err, store.ErrSessionBusy) {
 		t.Fatalf("workspace during quarantine: %v", err)
 	}
 	if _, err := first.Fork(ctx, session.ID, store.Person{}, nil); !errors.Is(err, store.ErrSessionBusy) {
@@ -122,8 +141,9 @@ func TestStopDeadlineQuarantinesOnlyOneSession(t *testing.T) {
 	next.sweep(t.Context())
 	i.left(next, turn.ID)
 	if current, err := i.store.FollowTurn(ctx, turn.ID); err != nil || current.Checkpoint != blocked.Checkpoint ||
-		current.Clock.Deadline == nil || !current.Clock.Deadline.Equal(*blocked.Clock.Deadline) {
-		t.Fatalf("probe changed writer or deadline: %+v, %v", current, err)
+		current.Clock.Deadline == nil || !current.Clock.Deadline.Equal(*blocked.Clock.Deadline) ||
+		!current.Quarantined || !current.StatusChangedAt.Equal(blocked.StatusChangedAt) {
+		t.Fatalf("probe changed writer, deadline or quarantine status: %+v, %v", current, err)
 	}
 	if probes.Load() != seen+1 || stops.Load() != 1 || commands.Load() != before || i.turn(turn.ID).EndedAt != nil {
 		t.Fatalf("quarantine sent commands: inspect %d stop %d other %d", probes.Load()-seen, stops.Load(), commands.Load()-before)
@@ -144,7 +164,11 @@ func TestStopDeadlineQuarantinesOnlyOneSession(t *testing.T) {
 	storetest.Exec(t, i.database, "alter table turns drop constraint refuse_end")
 	recovered := makeDriver()
 	recovered.sweep(t.Context())
-	if ended := i.ended(turn.ID); ended.State != store.TurnCancelled || !ended.OutcomeUnknown || stops.Load() != 1 || commands.Load() != before {
+	want := store.TurnCancelled
+	if overLimit {
+		want = store.TurnFailed
+	}
+	if ended := i.ended(turn.ID); ended.State != want || !ended.OutcomeUnknown || stops.Load() != 1 || commands.Load() != before {
 		t.Fatalf("confirmation: %+v, stops %d, commands %d", ended, stops.Load(), commands.Load()-before)
 	}
 	i.left(recovered, turn.ID)
@@ -234,11 +258,15 @@ func TestSurfaceInputWithLostReplies(t *testing.T) {
 				return
 			}
 			w.Header().Set("Content-Type", "application/json")
-			through, waiting := 3, []string{"1"}
-			if answers.Load() >= 3 {
-				through, waiting = 4, []string{}
+			status, err := runner.Inspect(req.Context(), execution)
+			if err != nil {
+				t.Error(err)
+				return
 			}
-			json.NewEncoder(w).Encode(map[string]any{"execution": execution, "state": "active", "after": 0, "through": through, "waiting": waiting})
+			json.NewEncoder(w).Encode(map[string]any{
+				"execution": execution, "state": status.State, "after": 0, "through": status.Through,
+				"generation": status.Generation, "waiting": status.Waiting,
+			})
 		case command["answer_surface"] != nil:
 			if answers.Add(1) <= 2 {
 				w.WriteHeader(http.StatusServiceUnavailable)

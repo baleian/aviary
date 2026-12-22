@@ -46,6 +46,11 @@ func TestStreamKeys(t *testing.T) {
 				t.Fatal(err)
 			}
 			at := deadline(key)
+			streams := events.New(log, time.Minute)
+			page := map[uuid.UUID]uint64{id: 0, session: 0}
+			if _, err := streams.ReadTails(ctx, page, 1024); err != nil {
+				t.Fatal(err)
+			}
 			if err := log.Publish(ctx, id, writer, out, time.Hour); err != nil {
 				t.Fatal(err)
 			}
@@ -81,6 +86,10 @@ func TestStreamKeys(t *testing.T) {
 				t.Fatal(err)
 			}
 			before := deadline(sessionKey)
+			page[id] = 2
+			if tails, err := streams.ReadTails(ctx, page, 1024); err == nil || tails != nil {
+				t.Fatal("returned a partial page for a failed read", tails, err)
+			}
 			if err := log.AppendSession(ctx, session, events.SessionSandbox, "{}", time.Hour); err == nil || deadline(sessionKey) != before {
 				t.Fatal("modified the wrong type")
 			}
@@ -91,6 +100,53 @@ func TestStreamKeys(t *testing.T) {
 			defer client.Do(ctx, client.B().Del().Key(key).Build())
 			if err := log.Publish(ctx, id, writer, out, time.Minute); !errors.Is(err, events.ErrPersistent) {
 				t.Fatal("silent missing expiry", err)
+			}
+		})
+	}
+}
+
+func TestOutputTails(t *testing.T) {
+	for _, scheme := range []string{"redis", "valkey"} {
+		t.Run(scheme, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			log := connect(t, scheme)
+			streams := events.New(log, time.Minute)
+			id, writer, empty := uuid.New(), uuid.New(), uuid.New()
+			if ok, err := log.Follow(ctx, id, writer, time.Minute); !ok || err != nil {
+				t.Fatal(ok, err)
+			}
+			for _, out := range []events.Output{
+				{Seq: 2, Type: events.TurnStarted},
+				{Seq: 5, Prev: 2, Type: "message.delta", Data: "abc", Begins: true},
+				{Seq: 9, Prev: 5, Type: "message.delta", Data: "def"},
+			} {
+				if err := streams.Publish(ctx, id, writer, out); err != nil {
+					t.Fatal(err)
+				}
+			}
+			after := map[uuid.UUID]uint64{id: 2, empty: 0}
+			tails, err := streams.ReadTails(ctx, after, 6)
+			if err != nil || len(tails) != 2 || tails[empty].Through != 0 || len(tails[empty].Events) != 0 {
+				t.Fatal(tails, err)
+			}
+			got := tails[id]
+			if got.Through != 9 || len(got.Events) != 2 || !got.Events[0].Begins || got.Events[1].Begins || got.Events[0].Data != "abc" || got.Events[1].Data != "def" {
+				t.Fatal(got)
+			}
+			if tails, err := streams.ReadTails(ctx, after, 5); err != nil || tails[id].Through != 9 || len(tails[id].Events) != 0 {
+				t.Fatal("oversized suffix lost its bound or returned partial events", tails, err)
+			}
+			after[id] = 9
+			if tails, err := streams.ReadTails(ctx, after, 6); err != nil || len(tails[id].Events) != 0 {
+				t.Fatal(tails, err)
+			}
+			last := events.Output{Seq: 9, Prev: 9, Type: events.TurnCompleted}
+			if err := log.Publish(ctx, id, writer, last, time.Minute); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := streams.ReadTails(ctx, after, 6); !errors.Is(err, events.ErrGap) {
+				t.Fatal("missed a final notice at the saved position", err)
 			}
 		})
 	}

@@ -17,6 +17,80 @@ use support::{
 };
 
 #[tokio::test(flavor = "multi_thread")]
+async fn idle_reports_cannot_exhaust_a_turn_waiting_for_approval() {
+    let home = Home::new();
+    let runner = start(runner(&home)).await;
+    let input = json!({"prompt":prompt("ask"),"resources_milliseconds":20,
+        "output_limit":{"events":12,"bytes":8192}});
+    let execution = runner.turn_with(1, input).await;
+    let mut log = runner.replay(&execution, 0).await;
+    log.until("approval.requested").await;
+    // More reporting intervals than the entire event allowance.
+    time::sleep(Duration::from_millis(400)).await;
+    let status = status(&runner, json!({"inspect":execution})).await;
+    assert_eq!(status["waiting"], json!(["1"]));
+    runner.answer(&execution, "1", "once").await;
+    let tail = log.rest().await;
+    assert_eq!(tail[0].name, "approval.resolved");
+    assert_eq!(ending(&tail).name, "finished");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn output_limit_stops_only_the_current_harness_and_keeps_the_prefix() {
+    let home = Home::new();
+    let runner = start(runner(&home)).await;
+    for (seq, script, events, bytes) in [
+        (1, "say one two three ; deaf ; sleep 60000", 4, 4096),
+        (2, "say one two ; big 4096 ; sleep 60000", 100, 1024),
+    ] {
+        let input =
+            json!({"prompt": prompt(script), "output_limit":{"events":events, "bytes":bytes}});
+        let execution = runner.turn_with(seq, input).await;
+        let log = runner.events(&execution).await;
+        let expected = if seq == 1 { "one two " } else { "one two" };
+        assert_eq!(said(&log), expected);
+        assert_eq!(log.last().unwrap().name, "failed");
+        assert_eq!(log.last().unwrap().data["reason"], "output_limit");
+        let seen = status(&runner, json!({"inspect":execution})).await;
+        assert_eq!(seen["state"], "finished");
+        assert_eq!(seen["through"], log.len());
+        assert!(log.len() <= events);
+        assert!(seen["generation"]["bytes"].as_u64().unwrap() <= bytes);
+        let replay = runner.events(&execution).await;
+        assert_eq!(names(&log), names(&replay));
+        assert_eq!(said(&replay), expected);
+    }
+    assert_eq!(said(&runner.run(3, "say next").await), "next");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn output_limit_keeps_room_to_cancel_published_requests_once() {
+    let home = Home::new();
+    let runner = start(runner(&home)).await;
+    let input = json!({"prompt": prompt("ask 3"), "output_limit":{"events":6,"bytes":8192}});
+    let execution = runner.turn_with(1, input).await;
+    let events = runner.events(&execution).await;
+    assert_eq!(
+        names(&events),
+        [
+            "started",
+            "approval.requested",
+            "approval.requested",
+            "approval.resolved",
+            "approval.resolved",
+            "failed"
+        ]
+    );
+    for i in [1, 2] {
+        assert_eq!(
+            events[i + 2].data,
+            json!({"id":i.to_string(),"outcome":"cancelled"})
+        );
+    }
+    assert_eq!(events[5].data["reason"], "output_limit");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn text_is_gathered_for_the_batch_of_a_turn() {
     let home = Home::new();
     let runner = start(runner(&home)).await;
@@ -288,8 +362,6 @@ async fn unknown_fields_of_a_turn_are_ignored() {
     .await;
 }
 
-/// The runner sets no limit on a turn: the Supervisor limits a message before
-/// it passes the message on.
 #[tokio::test(flavor = "multi_thread")]
 async fn turn_larger_than_the_http_library_takes_by_default_is_accepted() {
     let home = Home::new();

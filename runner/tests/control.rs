@@ -188,11 +188,19 @@ async fn replay_preserves_mixed_payloads_across_handoff() {
     let next = handoff(&first, 2);
     let adopted = status(&runner, json!({"adopt":next})).await;
     assert_eq!(adopted["through"], events.len());
+    let bytes: usize = events
+        .iter()
+        .map(|e| e.name.len() + e.data.to_string().len())
+        .sum();
+    assert_eq!(adopted["generation"]["bytes"], bytes);
     let mut full = runner.replay(&next, 0).await;
     let mut tail = runner.replay(&next, events[2].seq).await;
     let (all, rest) = tokio::join!(full.rest(), tail.rest());
     assert_eq!(all, events);
     assert_eq!(rest, events[3..]);
+    let checked = status(&runner, json!({"inspect":next})).await;
+    assert_eq!(checked["generation"]["bytes"], bytes);
+    assert_eq!(checked["generation"]["peak"], adopted["generation"]["peak"]);
 }
 
 #[tokio::test]

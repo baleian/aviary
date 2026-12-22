@@ -1,6 +1,7 @@
 package store_test
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,9 +16,9 @@ import (
 	"aviary/supervisor/internal/turnrecord"
 )
 
-func (s supervisor) record(id uuid.UUID) store.TurnRecord {
+func (s supervisor) record(id uuid.UUID) storetest.Record {
 	s.t.Helper()
-	record, err := s.ReadTurnCheckpoint(ctx, id)
+	record, err := storetest.ReadRecord(ctx, s.Store, id)
 	if err != nil {
 		s.t.Fatal(err)
 	}
@@ -72,6 +73,67 @@ func choice(messageID string) turnrecord.Answer {
 	}
 }
 
+func TestSleepSkipsAnswerInProgress(t *testing.T) {
+	t.Parallel()
+	st := open(t)
+	turn := st.running(st.session())
+	st.request(turn.ID, st.writer, turnrecord.ApprovalRequested, `{"id":"1","options":[{"id":"once"}]}`)
+
+	// Pause acceptance after it has claimed the turn, before the answer is visible.
+	tx := st.hold("select request_id from turn_requests where turn_id = $1 for update", turn.ID)
+	_, accepted := blockedBy(t, tx, tx.Conn().PgConn().PID(), func() error {
+		_, _, err := st.AnswerTurnRequest(t.Context(), turn.ID, "1", choice("answer"))
+		return err
+	})
+	check, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	if until, err := st.BeginReclaim(check, turn.SessionID, turn.SandboxUID, time.Minute); err != nil || !until.IsZero() {
+		t.Fatalf("sleep during acceptance: %v, %v", until, err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-accepted; err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestAnswerDuringSleepRelease(t *testing.T) {
+	t.Parallel()
+	st := open(t)
+	turn := st.running(st.session())
+	saved := st.request(turn.ID, st.writer, turnrecord.ApprovalRequested, `{"id":"1","options":[{"id":"once"}]}`)
+	until, err := st.BeginReclaim(ctx, turn.SessionID, turn.SandboxUID, time.Minute)
+	if err != nil || until.IsZero() {
+		t.Fatal("reserve sleep", err)
+	}
+
+	// The answer commits after release took its snapshot. Its own notice can
+	// arrive while the reservation is still visible.
+	tx := st.hold("select id from sessions where id = $1 for no key update", turn.SessionID)
+	var next store.SessionHead
+	_, released := blockedBy(t, tx, tx.Conn().PgConn().PID(), func() error {
+		var err error
+		next, err = st.EndSandboxSleep(t.Context(), turn.SessionID, turn.SandboxUID, until)
+		return err
+	})
+	check, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	if _, _, err := st.AnswerTurnRequest(check, turn.ID, "1", choice("answer")); err != nil {
+		t.Fatal(err)
+	}
+	input, err := st.ReadTurnInput(check, saved, turn.ExecutionID)
+	if err != nil || input.SleepRemaining <= 0 || len(input.Requests) != 1 || !input.Requests[0].Pending() {
+		t.Fatal("expected a held answer", input, err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-released; err != nil || next.ID != turn.ID || next.State != store.TurnRunning {
+		t.Fatal("missing input check on release", next, err)
+	}
+}
+
 func TestTurnRequests(t *testing.T) {
 	t.Parallel()
 	st := open(t)
@@ -94,11 +156,18 @@ func TestTurnRequests(t *testing.T) {
 	if len(requests) != 2 || requests[0].ID != "9" || requests[1].Surface != "mail" || requests[1].ItemSeq != 3 {
 		t.Fatalf("requests = %+v", requests)
 	}
+	if got := st.turn(id).StatusChangedAt; since == nil || !got.Equal(since.Truncate(time.Millisecond)) {
+		t.Fatalf("a second question displaced the first at %v", got)
+	}
 	if _, duration, err := other.AnswerTurnRequest(ctx, id, "9", choice("m1")); err != nil || duration != 0 {
 		t.Fatalf("overlapping wait = %v, %v", duration, err)
 	}
 	if got := st.turn(id).WaitingSince; got == nil || since == nil || !got.Equal(*since) {
 		t.Fatalf("second wait began at %v, want %v", got, since)
+	}
+	visible, changed, err := other.FirstWaitingRequest(ctx, id)
+	if err != nil || visible == nil || visible.ID != "10" || !changed.After(*since) || !changed.Equal(st.turn(id).StatusChangedAt) {
+		t.Fatalf("next question = %+v at %v, %v", visible, changed, err)
 	}
 	// Acceptance advances the revision without consuming a runner event.
 	if _, err := st.SaveTurnCheckpoint(ctx, writer, seen, progress(5, 5, nil)); !errors.Is(err, store.ErrChanged) {
@@ -113,6 +182,10 @@ func TestTurnRequests(t *testing.T) {
 	}
 	if _, duration, err := other.AnswerTurnRequest(ctx, id, "10", reply); err != nil || duration < 48*time.Hour {
 		t.Fatalf("last wait = %v, %v", duration, err)
+	}
+	resumed := st.turn(id).StatusChangedAt
+	if resumed.Before(changed) {
+		t.Fatalf("resumed at %v before the question at %v", resumed, changed)
 	}
 	if _, duration, err := other.AnswerTurnRequest(ctx, id, "10", reply); err != nil || duration != 0 {
 		t.Fatalf("duplicated wait = %v, %v", duration, err)
@@ -137,6 +210,9 @@ func TestTurnRequests(t *testing.T) {
 	}
 	if got, err := other.Waited(ctx, id); err != nil || got != waited {
 		t.Fatalf("wait after confirmation = %s, %v, want %s", got, err, waited)
+	}
+	if got := st.turn(id).StatusChangedAt; !got.Equal(resumed) {
+		t.Fatalf("retry, handoff or confirmation moved status from %v to %v", resumed, got)
 	}
 	got := st.record(id)
 	if a := got.Requests[1]; !a.Answered() || !a.Resolved || a.Reply != nil || a.Message != nil {
@@ -239,6 +315,34 @@ func TestConcurrentTurnAnswers(t *testing.T) {
 	}
 }
 
+func TestTurnRequestStopTime(t *testing.T) {
+	t.Parallel()
+	for _, cancel := range []bool{false, true} {
+		st := open(t)
+		id := st.running(st.session()).ID
+		cp := st.request(id, st.writer, turnrecord.ApprovalRequested, `{"id":"1"}`)
+		storetest.Age(t, st.database, time.Second, id)
+		waiting := st.turn(id)
+		if cancel {
+			if _, _, err := st.CancelTurn(ctx, id, store.Person{}, ""); err != nil {
+				t.Fatal(err)
+			}
+		} else if _, err := st.RequestStop(ctx, cp, store.StopDecision{
+			Failure: store.Failure{Reason: store.FailureRunner}, ControlSeq: 1, Deadline: time.Now().Add(time.Minute),
+		}); err != nil {
+			t.Fatal(err)
+		}
+		stopping := st.turn(id)
+		if !stopping.StatusChangedAt.After(waiting.StatusChangedAt) || stopping.WaitingSince == nil || !stopping.WaitingSince.Equal(*waiting.WaitingSince) {
+			t.Fatalf("cancel %t: stopping at %v, waiting since %v", cancel, stopping.StatusChangedAt, waiting.WaitingSince)
+		}
+		st.request(id, st.writer, turnrecord.ApprovalResolved, `{"id":"1","outcome":"cancelled"}`)
+		if settled := st.turn(id); settled.WaitingSince != nil || !settled.StatusChangedAt.Equal(stopping.StatusChangedAt) {
+			t.Fatalf("settlement changed stopping status: %+v", settled)
+		}
+	}
+}
+
 func TestTurnRequestCancellation(t *testing.T) {
 	t.Parallel()
 	st := open(t)
@@ -305,7 +409,7 @@ func TestTurnRequestRollback(t *testing.T) {
 	item := turnrecord.Item{Seq: 2, Item: original.Items[0].Item}
 	duplicate := original.Requests[0]
 	duplicate.ItemSeq = 2
-	if _, _, err := st.SaveTurnRequest(ctx, writer, before, progress(2, 2, []turnrecord.Item{item}), duplicate); !errors.Is(err, store.ErrChanged) {
+	if _, _, err := st.SaveTurnRequest(ctx, writer, before, progress(2, 2, changesOf(item)), duplicate); !errors.Is(err, store.ErrChanged) {
 		t.Fatalf("duplicate request: %v", err)
 	}
 	if got := st.record(id); !reflect.DeepEqual(got, original) {

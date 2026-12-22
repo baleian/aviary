@@ -35,6 +35,10 @@ var settings = map[string]string{
 	maxStartup:        "300",
 	maxTurn:           "1800",
 	maxQueuedTurns:    "500",
+	storageActions:    "1024",
+	storageBytes:      "1073741824",
+	maxSenderRecords:  "1073741824",
+	maxSenderFiles:    "4294967296",
 	maxMessageBytes:   "1048576",
 	maxFileBytes:      "536870912",
 	unnamedFile:       "86400",
@@ -93,6 +97,7 @@ func TestTheDriverIsConfiguredFromTheEnvironment(t *testing.T) {
 	if config.Harnesses["opencode"].Image != "registry.example.com/opencode@sha256:0123" || len(config.Hosts) != 2 ||
 		config.Hosts[1] != (sandbox.Host{Name: "pypi.example.com", Port: 8080}) || config.Localhost != "host.example.com" ||
 		config.Idle != time.Minute || config.Retention != 0 || config.MaxTurn != 30*time.Minute || config.MaxQueuedTurns != 500 ||
+		config.Storage != (store.StorageLimits{ActionsPerMinute: 1024, BytesPerMinute: 1 << 30, RecordBytes: 1 << 30, FileBytes: 4 << 30}) ||
 		config.MaxMessageBytes != 1<<20 || config.MaxFileBytes != 512<<20 || config.UnnamedFile != 24*time.Hour ||
 		config.MaxAgentDepth != 3 || config.SandboxAPI != "http://aviary-supervisor.aviary.svc.cluster.local" {
 		t.Errorf("config = %+v", config)
@@ -106,6 +111,10 @@ func TestTheDriverIsConfiguredFromTheEnvironment(t *testing.T) {
 		maxTurn:          "0",
 		maxMessageBytes:  "a lot",
 		maxFileBytes:     "0",
+		storageActions:   "-1",
+		storageBytes:     "-1",
+		maxSenderRecords: "-1",
+		maxSenderFiles:   "-1",
 		unnamedFile:      "0",
 		maxAgentDepth:    "-1",
 		sandboxAPI:       "http://aviary-supervisor.aviary.svc.cluster.local/a2a",

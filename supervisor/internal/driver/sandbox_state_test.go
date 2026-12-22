@@ -53,7 +53,7 @@ func TestWorkspaceOrdersSandboxChanges(t *testing.T) {
 			}
 			wake := func(driver *Driver) {
 				t.Helper()
-				ws, err := driver.Workspace(ctx, session.ID)
+				ws, err := driver.Workspace(ctx, session.ID, store.Person{})
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -89,7 +89,7 @@ func TestWorkspacePreventsStaleIdleSleep(t *testing.T) {
 		t.Fatalf("idle: %v, %v", idle, err)
 	}
 	other := i.driverWithLog(i.log)
-	ws, err := other.Workspace(ctx, session.ID)
+	ws, err := other.Workspace(ctx, session.ID, store.Person{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -144,7 +144,7 @@ func TestSandboxStaleMaintenance(t *testing.T) {
 	if err := d.halt(ctx, session.ID, name, session.SandboxUID); err != nil {
 		t.Fatal(err)
 	}
-	ws, err := d.Workspace(ctx, session.ID)
+	ws, err := d.Workspace(ctx, session.ID, store.Person{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -175,7 +175,7 @@ func TestWorkspaceAfterFailedSandboxSleep(t *testing.T) {
 	if err := d.suspend(ctx, session.ID, session.Sandbox, session.SandboxUID); !errors.Is(err, sandbox.ErrOperating) {
 		t.Fatalf("failed suspension: %v", err)
 	}
-	ws, err := d.Workspace(ctx, session.ID)
+	ws, err := d.Workspace(ctx, session.ID, store.Person{})
 	if err != nil {
 		t.Fatal(err)
 	}

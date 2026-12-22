@@ -60,8 +60,9 @@ type Spaces interface {
 // person or a service with a token, or, where callers do not sign in,
 // anyone.
 type caller struct {
-	session *store.Session
-	person  *auth.Caller
+	session    *store.Session
+	delegation store.Delegation
+	person     *auth.Caller
 	// admin is set for a caller who may do everything.
 	admin bool
 }
@@ -165,9 +166,11 @@ func (r *recorder) Unwrap() http.ResponseWriter {
 }
 
 func (r *recorder) Flush() {
-	if flusher, ok := r.ResponseWriter.(http.Flusher); ok {
-		flusher.Flush()
-	}
+	_ = r.FlushError()
+}
+
+func (r *recorder) FlushError() error {
+	return http.NewResponseController(r.ResponseWriter).Flush()
 }
 
 // Hijack lets a request open a WebSocket.
@@ -194,6 +197,7 @@ func (a *api) identify(next http.Handler) http.Handler {
 				return err
 			}
 			who.session = &session
+			who.delegation = running.Delegate()
 			if !strings.HasPrefix(r.URL.Path, "/a2a/") {
 				return errOnlyA2A
 			}

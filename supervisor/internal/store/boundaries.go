@@ -12,7 +12,7 @@ import (
 )
 
 // StartTurnRecord commits the first started event and its prefix. On a
-// lost reply, ReadTurnCheckpoint returns both readiness and the position.
+// lost reply, RestoreTurn returns both readiness and the position.
 func (s *Store) StartTurnRecord(ctx context.Context, writer uuid.UUID, from TurnCheckpoint, progress TurnProgress, remembered *Remembered) (TurnCheckpoint, time.Duration, error) {
 	next, items, err := from.prepare(writer, &progress)
 	if err != nil {
@@ -26,7 +26,8 @@ func (s *Store) StartTurnRecord(ctx context.Context, writer uuid.UUID, from Turn
 	q := s.queries.WithTx(tx)
 	turn, err := q.StartTurn(ctx, db.StartTurnParams{
 		TurnID: from.turnID, Writer: writer, Revision: from.revision, PreviousSeq: int64(from.RecordedSeq),
-		Through: int64(next.RecordedSeq), LastOutput: int64(next.LastOutputSeq), Digest: next.Digest[:],
+		Through: int64(next.RecordedSeq), GeneratedBytes: next.GeneratedBytes,
+		LastOutput: int64(next.LastOutputSeq), Digest: next.Digest[:],
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return TurnCheckpoint{}, 0, ErrChanged
@@ -34,7 +35,7 @@ func (s *Store) StartTurnRecord(ctx context.Context, writer uuid.UUID, from Turn
 	if err != nil {
 		return TurnCheckpoint{}, 0, err
 	}
-	if len(items.Seqs) != 0 || items.PartSeq != 0 {
+	if len(items.Seqs) != 0 {
 		if err := q.UpsertTurnItems(ctx, items); err != nil {
 			return TurnCheckpoint{}, 0, err
 		}
@@ -59,6 +60,7 @@ func (s *Store) FinishTurnRecord(ctx context.Context, writer uuid.UUID, from Tur
 	}
 	params := endParams(from.turnID, writer, outcome)
 	params.Revision, params.PreviousSeq = from.revision, int64(from.RecordedSeq)
+	params.GeneratedBytes = next.GeneratedBytes
 	params.Through, params.LastOutput = int64(next.RecordedSeq), int64(next.LastOutputSeq)
 	if next.RecordedSeq != 0 {
 		params.Digest = next.Digest[:]
@@ -76,13 +78,21 @@ func (s *Store) FinishTurnRecord(ctx context.Context, writer uuid.UUID, from Tur
 	if err != nil {
 		return Turn{}, err
 	}
-	if len(items.Seqs) != 0 || items.PartSeq != 0 {
+	if len(items.Seqs) != 0 {
 		if err := q.UpsertTurnItems(ctx, items); err != nil {
+			return Turn{}, err
+		}
+	}
+	if row.Stopping && row.Turn.StatusChangedAt.Before(row.ControlDeadline.Truncate(time.Millisecond)) {
+		at, err := q.FinishStopStatus(ctx, db.FinishStopStatusParams{ID: row.Turn.ID, Deadline: *row.ControlDeadline})
+		if err == nil {
+			row.Turn.StatusChangedAt = at
+		} else if !errors.Is(err, pgx.ErrNoRows) {
 			return Turn{}, err
 		}
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return Turn{}, err
 	}
-	return turnFrom(row), nil
+	return turnFrom(row.Turn), nil
 }

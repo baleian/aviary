@@ -399,6 +399,7 @@ pub async fn reserve(runner: &Session, command: Value) -> Value {
         prepared,
         json!({
             "execution":execution, "state":"prepared", "after":0, "through":0, "waiting":[],
+            "generation":{"bytes":0,"last_second":{"events":0,"bytes":0},"peak":{"events":0,"bytes":0}},
         })
     );
     assert_eq!(

@@ -1,15 +1,50 @@
 package turnrecord
 
 import (
+	"bytes"
 	"fmt"
 	"maps"
 	"slices"
 )
 
+// Replay checks message bytes against the verified record as they arrive.
+// The replay assembler keeps a cursor instead of a second copy of the text.
+func (r *Record) Replay() *Record {
+	replay := New()
+	replay.replayOf = r
+	return replay
+}
+
+func (r *Record) verifyPiece(it *item, delta Delta) error {
+	if it.seq > len(r.replayOf.items) {
+		return ErrConflict
+	}
+	saved := r.replayOf.items[it.seq-1]
+	if saved == nil || saved.kind != it.kind || (saved.blocks != nil) != (delta.Block != nil) {
+		return ErrConflict
+	}
+	if delta.Block != nil {
+		n := len(it.blocks)
+		if n >= len(saved.blocks) || !sameValue(saved.blocks[n], delta.Block) {
+			return ErrConflict
+		}
+		it.blocks = saved.blocks[:n+1]
+	} else {
+		if !bytes.HasPrefix(saved.text[it.verified:], []byte(delta.Text)) {
+			return ErrConflict
+		}
+		it.verified += len(delta.Text)
+	}
+	return nil
+}
+
 // CheckReplay compares a runner replay at the saved position with this
 // record. The runner cannot replay the user's original message or identity.
 // On success continue from the saved record, which still has both.
 func (r *Record) CheckReplay(replay *Record) error {
+	if replay.replayOf != nil && replay.replayOf != r {
+		return ErrConflict
+	}
 	if len(r.items) != len(replay.items) || len(r.asked) != len(replay.asked) {
 		return fmt.Errorf("%w: different item or request count", ErrConflict)
 	}
@@ -38,7 +73,10 @@ func (it *item) matchesReplay(other *item) bool {
 	fields := it.fields
 	switch it.kind {
 	case itemMessage, itemThought:
-		return sameValue(it.messageID, other.messageID) && it.text.String() == other.text.String() &&
+		if other.verified > 0 {
+			return sameValue(it.messageID, other.messageID) && len(it.text) == other.verified
+		}
+		return sameValue(it.messageID, other.messageID) && bytes.Equal(it.text, other.text) &&
 			slices.EqualFunc(it.blocks, other.blocks, sameValue)
 	case itemSurface:
 		if it.asked != other.asked || !slices.EqualFunc(it.messages, other.messages, sameValue) {

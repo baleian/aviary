@@ -2,6 +2,7 @@ package resp
 
 import (
 	"context"
+	"slices"
 	"strconv"
 	"time"
 
@@ -17,6 +18,7 @@ import (
 var publish = valkey.NewLuaScript(`
 local ttl, kind, data = ARGV[1], ARGV[2], ARGV[3]
 local writer, id, prev, saved = ARGV[4], ARGV[5], ARGV[6], ARGV[7]
+local begins = ARGV[8]
 local stream = KEYS[1]
 if KEYS[2] and redis.call('GET', KEYS[2]) ~= writer then return -1 end
 local t = redis.call('TYPE', stream).ok
@@ -36,7 +38,7 @@ if KEYS[2] and not canAppend() then
     local prior = redis.call('XRANGE', stream, id, id)[1]
     if not prior then return -2 end
     local fields = prior[2]
-    if fields[2] ~= kind or fields[4] ~= data or fields[6] ~= prev then return -3 end
+    if fields[2] ~= kind or fields[4] ~= data or fields[6] ~= prev or (fields[8] or '0') ~= begins then return -3 end
     return 0
 end
 
@@ -45,7 +47,11 @@ if redis.acl_check_cmd and not redis.acl_check_cmd('PEXPIRE', stream, ttl) then
     return redis.error_reply('cannot expire stream')
 end
 if KEYS[2] then
-    redis.call('XADD', stream, id, 'type', kind, 'data', data, 'prev', prev)
+    if begins == '1' then
+        redis.call('XADD', stream, id, 'type', kind, 'data', data, 'prev', prev, 'begins', begins)
+    else
+        redis.call('XADD', stream, id, 'type', kind, 'data', data, 'prev', prev)
+    end
 else
     redis.call('XADD', stream, '*', 'type', kind, 'data', data)
 end
@@ -64,7 +70,11 @@ func (l *log) Publish(ctx context.Context, turnID, follower uuid.UUID, output ev
 	if output.PrevSaved {
 		saved = "1"
 	}
-	return l.write(ctx, []string{key(turnID), followerKey(turnID)}, ttl, e.Type, e.Data, follower.String(), e.ID, e.Prev, saved)
+	begins := "0"
+	if e.Begins {
+		begins = "1"
+	}
+	return l.write(ctx, []string{key(turnID), followerKey(turnID)}, ttl, e.Type, e.Data, follower.String(), e.ID, e.Prev, saved, begins)
 }
 
 func (l *log) AppendSession(ctx context.Context, id uuid.UUID, eventType, data string, ttl time.Duration) error {
@@ -101,4 +111,52 @@ return last and last[1] or ''
 
 func (l *log) Tail(ctx context.Context, id uuid.UUID) (string, error) {
 	return tail.Exec(ctx, l.client, []string{key(id)}, nil).ToString()
+}
+
+// Each script touches one key so a pipeline can span cluster slots.
+// Return just the bound for long suffixes to limit the combined reply.
+var recent = valkey.NewLuaScriptNoSha(`
+local rows = redis.call('XREVRANGE', KEYS[1], '+', '(' .. ARGV[1], 'COUNT', 257)
+if #rows == 0 then return {'', {}} end
+local last = rows[1][1]
+if #rows > 256 then return {last, {}} end
+local left = tonumber(ARGV[2])
+for _, row in ipairs(rows) do
+    left = left - #row[2][4]
+    if left < 0 then return {last, {}} end
+end
+return {last, rows}
+`)
+
+func (l *log) ReadTails(ctx context.Context, after map[uuid.UUID]uint64, maxBytes int) (map[uuid.UUID]events.Tail, error) {
+	ids := make([]uuid.UUID, 0, len(after))
+	reads := make([]valkey.LuaExec, 0, len(after))
+	limit := strconv.Itoa(maxBytes)
+	for id, seq := range after {
+		ids = append(ids, id)
+		reads = append(reads, valkey.LuaExec{Keys: []string{key(id)}, Args: []string{events.OutputID(seq), limit}})
+	}
+	tails := make(map[uuid.UUID]events.Tail, len(ids))
+	for i, result := range recent.ExecMulti(ctx, l.client, reads...) {
+		pair, err := result.ToArray()
+		if err != nil {
+			return nil, err
+		}
+		last, err := pair[0].ToString()
+		if err != nil {
+			return nil, err
+		}
+		suffix, err := events.ParseTail(last)
+		if err != nil {
+			return nil, err
+		}
+		entries, err := pair[1].AsXRange()
+		if err != nil {
+			return nil, err
+		}
+		slices.Reverse(entries)
+		suffix.Events = batchOf(entries)
+		tails[ids[i]] = suffix
+	}
+	return tails, nil
 }

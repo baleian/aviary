@@ -119,8 +119,20 @@ func (d *Driver) attempt(ctx context.Context, r *run) (*attachment, error) {
 		}
 		return nil, errors.New("the session's sandbox crashed, and was reverted to its last snapshot")
 	case seen.State == sandbox.Asleep:
-		if running && r.awaiting == awaitingUser && !r.cancelled() && r.turn.Clock.Replay.Through == 0 {
+		// Evacuation can put a Runner to sleep before it confirms a stop.
+		if running && r.awaiting == awaitingUser && !r.cancelled() &&
+			turn.Clock.Deadline == nil && turn.Clock.Replay.Through == 0 {
 			return nil, errParked
+		}
+		if running {
+			// A sleeping turn gave up its place. Answers and takeover must
+			// compete for it before restoring the process.
+			held, free, err := d.usePlace(ctx, turn.Sender, turn.SessionID, "", true)
+			if err != nil {
+				return nil, err
+			}
+			defer free()
+			ctx = held
 		}
 		if err := d.checkLease(ctx, r.follower); err != nil {
 			return nil, err
@@ -184,6 +196,7 @@ func (d *Driver) attempt(ctx context.Context, r *run) (*attachment, error) {
 	}
 	return d.prepare(ctx, r, runner, seen.LastAssignedGeneration, sandbox.Turn{
 		Prompt: prompt, Instructions: turn.Instructions, Environment: set.environment, McpServers: set.servers,
+		OutputLimit:       sandbox.OutputLimit{Events: store.MaxTurnEvents, Bytes: store.MaxTurnBytes},
 		BatchMilliseconds: d.config.Batch.Milliseconds(), ResourcesMilliseconds: reporting.Milliseconds(),
 		Surfaces: set.surfaces, Action: actionOf(turn.Message),
 	})

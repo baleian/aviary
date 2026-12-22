@@ -3,8 +3,6 @@ package driver
 import (
 	"context"
 	"errors"
-	"log/slog"
-	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -23,7 +21,9 @@ var ErrNoSandbox = errors.New("the session has no sandbox")
 // as used until Close.
 type Workspace struct {
 	*sandbox.Runner
-	close func()
+	// Context ends with the request or the worker reservation.
+	Context context.Context
+	close   func()
 }
 
 // Close ends the use of the sandbox.
@@ -43,7 +43,7 @@ func (d *Driver) Idle() time.Duration {
 // sandbox, sandbox.ErrNoWorker if no worker has room for the sandbox, and
 // another error of waking it, such as sandbox.ErrCrashed or
 // sandbox.ErrOperating if another operation on it does not end in time.
-func (d *Driver) Workspace(ctx context.Context, sessionID uuid.UUID) (*Workspace, error) {
+func (d *Driver) Workspace(ctx context.Context, sessionID uuid.UUID, sender store.Person) (*Workspace, error) {
 	session, err := d.store.Session(ctx, sessionID)
 	if err != nil {
 		return nil, err
@@ -60,19 +60,24 @@ func (d *Driver) Workspace(ctx context.Context, sessionID uuid.UUID) (*Workspace
 	} else if blocked {
 		return nil, store.ErrSessionBusy
 	}
-	// Held as it wakes, so that it is not put to sleep to make room.
-	release, err := d.hold(ctx, sessionID, session.SandboxUID)
-	if err != nil {
+	// A single lease both counts the place and excludes suspension.
+	var held context.Context
+	var release func()
+	if err := d.patiently(ctx, func() error {
+		var err error
+		held, release, err = d.usePlace(ctx, sender, sessionID, session.SandboxUID, false)
+		return err
+	}); err != nil {
 		return nil, err
 	}
-	if err := d.rise(ctx, sessionID, id, session.SandboxUID); err != nil {
+	if err := d.rise(held, sessionID, id, session.SandboxUID); err != nil {
 		release()
 		if errors.Is(err, errActorChanged) {
 			return nil, ErrNoSandbox
 		}
 		return nil, err
 	}
-	return &Workspace{Runner: d.sandboxes.Runner(id), close: release}, nil
+	return &Workspace{Runner: d.sandboxes.Runner(id), Context: held, close: release}, nil
 }
 
 // rise wakes the sandbox up. Idle sandboxes are put to sleep to make room
@@ -126,50 +131,4 @@ func (d *Driver) patiently(ctx context.Context, operation func() error, also ...
 			return ctx.Err()
 		}
 	}
-}
-
-// hold records that the session's sandbox is in use until the returned
-// function lets go of it, and for up to a lease after that. Meanwhile the
-// sandbox is not idle, and is not put to sleep to make room.
-func (d *Driver) hold(ctx context.Context, sessionID uuid.UUID, uid string) (func(), error) {
-	use := func(ctx context.Context) error {
-		held, err := d.store.UseSandbox(ctx, sessionID, uid, d.lease())
-		if err != nil {
-			return err
-		}
-		if !held {
-			return sandbox.ErrOperating
-		}
-		return nil
-	}
-	if err := d.patiently(ctx, func() error { return use(ctx) }); err != nil {
-		return nil, err
-	}
-	// Once acquired, keep the use alive until the caller closes the workspace.
-	renew, stop := context.WithCancel(context.WithoutCancel(ctx))
-	var renewal sync.WaitGroup
-	renewal.Go(func() {
-		again := time.NewTicker(d.config.Sweep)
-		defer again.Stop()
-		for {
-			select {
-			case <-again.C:
-				write, cancel := context.WithTimeout(renew, d.config.Sweep)
-				err := use(write)
-				cancel()
-				if err != nil {
-					if renew.Err() != nil || errors.Is(err, sandbox.ErrOperating) {
-						return
-					}
-					slog.ErrorContext(renew, "renew workspace use", "session", sessionID, "error", err)
-				}
-			case <-renew.Done():
-				return
-			}
-		}
-	})
-	return func() {
-		stop()
-		renewal.Wait()
-	}, nil
 }

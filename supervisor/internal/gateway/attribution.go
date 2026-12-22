@@ -187,7 +187,12 @@ func destination(request *extprocv3.ProcessingRequest) (to sandbox.Host, read bo
 // or while a person's command uses the sandbox, since the requests may then
 // be the command's.
 func (s *Service) origin(ctx context.Context, id string, sessionID uuid.UUID) (*structpb.Struct, error) {
+	release, err := s.store.SandboxRequest(ctx, sessionID)
+	if err != nil {
+		return nil, failed(ctx, "admit gateway lookup", err)
+	}
 	origin, held, err := s.store.SandboxOrigin(ctx, sessionID)
+	release()
 	switch {
 	case errors.Is(err, store.ErrNotFound):
 		return nil, errNotTheSandbox

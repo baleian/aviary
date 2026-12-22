@@ -79,13 +79,20 @@ The first message begins a session: the task's `context_id` is its ID. Send
 the next message with the same `context_id` to continue the session. Turns
 can run for minutes, so give the client no timeout.
 
-Without an SDK, a message is one HTTP request, and the answer is in the
-task's artifacts:
+Without an SDK, generate a UUID once per new message.
 
 ```bash
-curl -X POST http://localhost:8080/a2a/agents/<ID>/message:send \
+MESSAGE_ID=$(python3 -c 'import uuid; print(uuid.uuid4())')
+```
+
+Send the message and read the answer in the task's artifacts. If you lose
+the response, repeat only the curl command with the same identity, agent
+and message ID. Keep the same `contextId` or leave it out again.
+
+```bash
+curl -X POST 'http://localhost:8080/a2a/agents/<ID>/message:send' \
   -H 'Content-Type: application/json' -H 'A2A-Version: 1.0' \
-  -d '{"message": {"messageId": "1", "role": "ROLE_USER", "parts": [{"text": "Review the change in PR 42."}]}}'
+  -d '{"message": {"messageId": "'"${MESSAGE_ID:?Set MESSAGE_ID first}"'", "role": "ROLE_USER", "parts": [{"text": "Review the change in PR 42."}]}}'
 ```
 
 [A2A](../reference/api/a2a.md) describes every operation, and

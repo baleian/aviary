@@ -67,11 +67,21 @@ seconds or bytes is a whole number.
 | `workers.image` | Substrate's `ateworker-gvisor` of the release | The workers' image. |
 | `workers.resources` | `limits: {cpu: "8", memory: 16Gi}` | A worker's resources, in which its sandboxes fit by their limits. |
 
+When the pool can hold at least two sandboxes, each signed-in sender
+must leave room for one other sandbox. Aviary counts only the sandbox
+sizes that fit on each active worker. A free place may be too small for
+a particular harness.
+
+Turns waiting for approval count while their sandboxes are awake.
+Terminals, workspace access and forks share the limit. Several uses of
+the same sandbox by one sender count once. The worker limit still
+applies when the queue limit is off.
+
 ## Limits
 
 | Value | Default | |
 | --- | --- | --- |
-| `limits.maxQueuedTurns` | `500` | The turns that wait in the queue at most. Beyond it, messages are refused, and the client is told to retry later. `0`: no limit. |
+| `limits.maxQueuedTurns` | `500` | Maximum queued turns across all Supervisors. Set to `0` to disable both the overall and [per-sender limits](#per-sender-limit). |
 | `limits.maxQueueWaitSeconds` | `120` | Seconds a turn may wait in the queue before it expires, from its message or from when the turns before it in its session ended. `0`: no limit. |
 | `limits.maxStartupSeconds` | `120` | Seconds a turn may take, after it leaves the queue, to reach its harness, including waking its sandbox and pulling the harness image. `0`: no limit. |
 | `limits.maxTurnSeconds` | `1800` | Seconds from dispatch, including startup and excluding time waiting for a person. Must be positive. Overlapping waits count once. |
@@ -79,6 +89,58 @@ seconds or bytes is a whole number.
 | `limits.maxFileBytes` | `536870912` | Bytes of a file that a client uploads for a message to name. |
 | `limits.unnamedFileSeconds` | `86400` | Seconds that a file that no message names is kept. |
 | `limits.maxAgentDepth` | `3` | Agents that a chain of agents calling each other over A2A may hold below the session that a client opened. `0`: no agent opens a session. |
+
+### Turn output
+
+A turn can generate up to 32,768 events or 32 MiB, whichever it reaches
+first. This includes event names, JSON data and room to close open requests
+and report the outcome. Sustained bursts slow down. If the output does
+not fit, the turn fails with `output_limit`. Check the recorded work
+before asking the agent to continue.
+
+One request can make up to 64 calls to other tasks, including calls from
+those tasks and calls into existing sessions. The request and its tasks
+share 262,144 events and 256 MiB. Each queued or running turn reserves
+a full turn's allowance. A confirmed end releases the unused part.
+Aviary rejects a call with `delegation_limit` if it cannot reserve that
+allowance or the calling turn has stopped.
+
+### Per-sender limit
+
+For queues of two or more places, each signed-in sender must leave
+one place per 64 for others, rounded up. At the default size, one
+sender can queue 492 turns. Without sign-in, only the overall limit applies.
+
+Aviary counts queued turns by token issuer and subject across sessions,
+agents and spaces. [Calls between agents](../operate/sign-in.md#clients)
+count toward the sender's limit.
+
+### Storage per sender
+
+These limits apply across Supervisors, agents and spaces. Calls between
+agents count toward the original sender. A fork counts toward the caller's
+allowance. Without sign-in, all callers share one allowance. Set a limit
+to `0` to disable it.
+
+| Value | Default | What counts |
+| --- | --- | --- |
+| `limits.storageActionsPerMinute` | `1024` | One action per new turn, file upload or session fork. |
+| `limits.storageBytesPerMinute` | `1073741824` | Record and file bytes written, including replacements and copies. |
+| `limits.maxRecordBytesPerSender` | `1073741824` | Retained messages, output, requests, failures and file metadata. Includes 4 KiB per turn and 1 KiB per file for overhead. |
+| `limits.maxFileBytesPerSender` | `4294967296` | File bytes, including pending uploads and copies. |
+
+Both rate limits allow a burst of one minute's worth of work. The
+allowances refill continuously. Deleting data does not replenish them.
+When the byte allowance is full, a single operation can exceed it.
+Aviary deducts the excess from subsequent refills.
+
+Ending a session keeps its record and attachments. To free space,
+[delete the record](./api/sessions.md) after the session ends. Files
+count until [storage cleanup](../operate/storage.md#when-sessions-end)
+removes them, including unused uploads.
+
+The byte limits measure logical sizes. An accepted task can still finish,
+receive answers and recover if its output takes the sender over a limit.
 
 ## Database
 

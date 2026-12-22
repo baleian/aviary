@@ -1,11 +1,12 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"encoding/json/jsontext"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/a2aproject/a2a-go/v2/a2a"
 	"github.com/a2aproject/a2a-go/v2/a2aext/structuredinput"
@@ -32,8 +33,6 @@ type asked struct {
 	// surface is the surface on which a call waits, or empty for an
 	// approval request.
 	surface string
-	// since is when the turn began to wait.
-	since time.Time
 	// input is the request as one for a structured input, and schema the
 	// part that carries it.
 	input  *structuredinput.Request
@@ -55,20 +54,21 @@ func waitingIn(record *turnrecord.Record) []turnrecord.Request {
 	return waiting
 }
 
-// askingFor returns the request of a turn that has waited since the time.
-func askingFor(request turnrecord.Request, since time.Time) (*asked, error) {
+// askingFor prepares the question shown in the task status.
+func askingFor(request turnrecord.Request) (*asked, error) {
 	if request.Surface != "" {
-		return &asked{ID: request.ID, surface: request.Surface, since: since}, nil
+		return &asked{ID: request.ID, surface: request.Surface}, nil
 	}
-	return asking(request.Question, since)
+	return asking(request.Question)
 }
 
-// asking returns the approval request, as its runner reported it, of a turn
-// that has waited since the time.
-func asking(request json.RawMessage, since time.Time) (*asked, error) {
-	a := &asked{since: since}
+func asking(request json.RawMessage) (*asked, error) {
+	a := &asked{}
 	if err := json.Unmarshal(request, a); err != nil {
 		return nil, err
+	}
+	if len(a.ToolCall) > store.InlineBytes {
+		a.ToolCall = nil
 	}
 	option := &jsonschema.Schema{Type: "string"}
 	for _, offered := range a.Options {
@@ -123,7 +123,11 @@ func (a *asked) parts(preface string) []*a2a.Part {
 	}
 	parts := []*a2a.Part{a2a.NewTextPart(text)}
 	var call any
-	if json.Unmarshal(a.ToolCall, &call) == nil && call != nil {
+	safe := toolNumbers(a.ToolCall)
+	if !bytes.Equal(safe, a.ToolCall) {
+		parts[0] = a2a.NewTextPart(text + "\n" + string(a.ToolCall))
+	}
+	if json.Unmarshal(safe, &call) == nil && call != nil {
 		parts = append(parts, a2a.NewDataPart(map[string]any{"toolCall": call}))
 	}
 	return parts
@@ -138,7 +142,7 @@ func (a *asked) status(turn store.Turn, task *a2a.Task) a2a.TaskStatus {
 	}
 	// The same request has the same message, however often it is read.
 	message.ID = a.messageID(turn)
-	at := a.since
+	at := turn.StatusChangedAt
 	return a2a.TaskStatus{State: a2a.TaskStateInputRequired, Message: message, Timestamp: &at}
 }
 
@@ -196,8 +200,52 @@ func (a *asked) chosen(ctx context.Context, task *a2a.Task, message *a2a.Message
 	if err != nil {
 		return "", nil, err
 	}
-	// A request that is asked again is as old as it was.
-	at := a.since
-	again.Status.Timestamp = &at
 	return "", &again.Status, nil
+}
+
+// Protobuf Struct and JavaScript numbers cannot represent every integer.
+// Keep exact identifiers as decimal strings in display data. Never use
+// this projection for execution, replay or source downloads.
+func toolNumbers(raw json.RawMessage) json.RawMessage {
+	if len(raw) < 16 {
+		return raw
+	}
+	d := jsontext.NewDecoder(bytes.NewReader(raw))
+	var out []byte
+	pos := 0
+	for {
+		token, err := d.ReadToken()
+		if err != nil {
+			break
+		}
+		if token.Kind() != '0' {
+			continue
+		}
+		value := token.String()
+		if len(value) < 16 || strings.ContainsAny(value, ".eE") {
+			continue
+		}
+		n, err := strconv.ParseInt(value, 10, 64)
+		if err == nil && n > -(1<<53) && n < 1<<53 {
+			continue
+		}
+		end := int(d.InputOffset())
+		out = append(out, raw[pos:end-len(value)]...)
+		out = strconv.AppendQuote(out, value)
+		pos = end
+	}
+	if pos == 0 {
+		return raw
+	}
+	return append(out, raw[pos:]...)
+}
+
+func displayItem(raw json.RawMessage) json.RawMessage {
+	if bytes.Contains(raw, []byte(`"tool_call"`)) {
+		var item struct{ Type string }
+		if json.Unmarshal(raw, &item) == nil && (item.Type == "tool_call" || item.Type == "approval") {
+			return toolNumbers(raw)
+		}
+	}
+	return raw
 }

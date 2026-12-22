@@ -51,8 +51,11 @@ func (i *installation) sessionWithFiles(d *Driver) (store.Session, []uuid.UUID) 
 	}
 	var files []uuid.UUID
 	for _, name := range []string{"a.txt", "b.txt"} {
-		file, err := d.Upload(ctx, agent, name, "text/plain", 5, strings.NewReader("notes"), store.Person{})
+		file, err := d.CreateFile(ctx, agent, name, "text/plain", 5, store.Person{})
 		if err != nil {
+			i.t.Fatal(err)
+		}
+		if err := d.WriteFile(ctx, file, strings.NewReader("notes")); err != nil {
 			i.t.Fatal(err)
 		}
 		files = append(files, file.ID)

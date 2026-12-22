@@ -2,14 +2,17 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	v1 "aviary/api/v1"
 	"aviary/supervisor/internal/store/internal/db"
 	"aviary/supervisor/internal/turnrecord"
 )
@@ -20,12 +23,13 @@ type TurnCheckpoint struct {
 	turnID   uuid.UUID
 	revision int64
 	count    int
-	tail     turnrecord.Tail
+	prefix   prefix
 
-	WriterID      uuid.UUID
-	RecordedSeq   uint64
-	LastOutputSeq uint64
-	Digest        [32]byte
+	WriterID       uuid.UUID
+	RecordedSeq    uint64
+	GeneratedBytes int64
+	LastOutputSeq  uint64
+	Digest         [32]byte
 }
 
 // TurnSnapshot holds the outcome, position and requests at one checkpoint.
@@ -36,99 +40,57 @@ type TurnSnapshot struct {
 	Requests   []turnrecord.Request
 }
 
-type TurnRecord struct {
-	TurnSnapshot
-	Items []turnrecord.Item
-}
-
-// ReadTurnCheckpoint reads a consistent snapshot including the public items.
-func (s *Store) ReadTurnCheckpoint(ctx context.Context, turnID uuid.UUID) (TurnRecord, error) {
-	return s.readCheckpoint(ctx, turnID, nil)
-}
-
-// RestoreTurn rebuilds a writer directly from the same rows, without
-// encoding full messages only to decode them again.
+// RestoreTurn rebuilds a writer from a single verified database snapshot.
 func (s *Store) RestoreTurn(ctx context.Context, turnID uuid.UUID) (TurnSnapshot, *turnrecord.Record, error) {
-	builder := turnrecord.NewRestorer()
-	saved, err := s.readCheckpoint(ctx, turnID, builder)
+	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return TurnSnapshot{}, nil, err
 	}
-	record, err := builder.Finish(saved.Requests)
-	if err != nil {
-		return TurnSnapshot{}, nil, fmt.Errorf("%w: restore turn: %w", turnrecord.ErrConflict, err)
-	}
-	return saved.TurnSnapshot, record, nil
-}
-
-func (s *Store) readCheckpoint(ctx context.Context, turnID uuid.UUID, builder *turnrecord.Restorer) (TurnRecord, error) {
-	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
-	if err != nil {
-		return TurnRecord{}, err
-	}
 	defer tx.Rollback(ctx)
 	queries := s.queries.WithTx(tx)
-	row, err := queries.GetTurn(ctx, turnID)
+	current, err := queries.GetTurn(ctx, turnID)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return TurnRecord{}, ErrNotFound
+		return TurnSnapshot{}, nil, ErrNotFound
 	}
 	if err != nil {
-		return TurnRecord{}, err
+		return TurnSnapshot{}, nil, err
 	}
-	if builder != nil && row.EndedAt != nil {
-		return TurnRecord{}, ErrTurnEnded
-	}
-	var items []turnrecord.Item
-	count := 0
-	var last turnrecord.Item
-	err = readItems(ctx, tx, []uuid.UUID{turnID}, func(_ uuid.UUID, parts []turnrecord.Item) error {
-		count++
-		if builder != nil {
-			if err := builder.Append(parts); err != nil {
-				return fmt.Errorf("%w: restore item: %w", turnrecord.ErrConflict, err)
-			}
-			return nil
+	row := current.Turn
+	builder := turnrecord.NewRestorer()
+	cp := checkpointOf(row, 0, prefix{})
+	err = readItems(ctx, tx, []uuid.UUID{turnID}, 0, func(saved storedItem) error {
+		cp.count, cp.prefix = saved.seq, saved.prefix
+		if err := builder.AppendFields(saved.seq, saved.messageID, saved.header, saved.fields); err != nil {
+			return fmt.Errorf("%w: restore item: %w", turnrecord.ErrConflict, err)
 		}
-		last = parts[len(parts)-1]
-		item, err := turnrecord.Join(parts)
-		if err != nil {
-			return err
-		}
-		items = append(items, item)
 		return nil
 	})
 	if err != nil {
-		return TurnRecord{}, err
+		return TurnSnapshot{}, nil, err
 	}
 	requests, err := queries.ListCheckpointRequests(ctx, turnID)
 	if err != nil {
-		return TurnRecord{}, err
+		return TurnSnapshot{}, nil, err
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return TurnRecord{}, err
-	}
-	var tail turnrecord.Tail
-	if builder != nil {
-		tail = builder.Tail()
-	} else if count > 0 {
-		tail, err = turnrecord.TailOf(last)
-		if err != nil {
-			return TurnRecord{}, fmt.Errorf("%w: invalid last item: %w", turnrecord.ErrConflict, err)
-		}
+		return TurnSnapshot{}, nil, err
 	}
 	asked, err := requestsFrom(requests)
 	if err != nil {
-		return TurnRecord{}, err
+		return TurnSnapshot{}, nil, err
 	}
-	cp := checkpointOf(row, count, tail)
-	snapshot := TurnSnapshot{Clock: clockOf(row), Turn: turnFrom(row), Checkpoint: cp, Requests: asked}
-	return TurnRecord{TurnSnapshot: snapshot, Items: items}, nil
+	record, err := builder.Finish(asked)
+	if err != nil {
+		return TurnSnapshot{}, nil, fmt.Errorf("%w: restore turn: %w", turnrecord.ErrConflict, err)
+	}
+	snapshot := TurnSnapshot{Clock: clockOf(row), Turn: turnFromAt(row, current.ObservedAt), Checkpoint: cp, Requests: asked}
+	return snapshot, record, nil
 }
 
-func checkpointOf(row db.Turn, count int, tail turnrecord.Tail) TurnCheckpoint {
+func checkpointOf(row db.Turn, count int, p prefix) TurnCheckpoint {
 	c := TurnCheckpoint{
-		turnID: row.ID, revision: row.RecordRevision, count: count, tail: tail,
-		RecordedSeq: uint64(row.RecordedSeq), LastOutputSeq: uint64(row.LastOutputSeq),
+		turnID: row.ID, revision: row.RecordRevision, count: count, prefix: p,
+		RecordedSeq: uint64(row.RecordedSeq), GeneratedBytes: row.GeneratedBytes, LastOutputSeq: uint64(row.LastOutputSeq),
 	}
 	copy(c.Digest[:], row.RecordDigest)
 	if row.WriterID != nil {
@@ -211,24 +173,66 @@ func saveTurnCheckpoint(ctx context.Context, queries *db.Queries, writer uuid.UU
 	if err != nil {
 		return TurnCheckpoint{}, err
 	}
+	return writeCheckpoint(ctx, queries, from, next, progress, items, resolving)
+}
+
+// ToolPatch projects the fields changed by one checkpoint.
+type ToolPatch struct {
+	Data     json.RawMessage
+	Excerpts []v1.Excerpt
+}
+
+// SaveToolCheckpoint returns only the requested patches, from the same
+// manifests that pin their generations. Identical reports have no patch.
+func (s *Store) SaveToolCheckpoint(ctx context.Context, writer uuid.UUID, from TurnCheckpoint, progress TurnProgress, wanted []int) (TurnCheckpoint, []ToolPatch, error) {
+	next, items, err := from.prepare(writer, &progress)
+	if err != nil {
+		return TurnCheckpoint{}, nil, err
+	}
+	patches := make([]ToolPatch, len(wanted))
+	for n, item := range wanted {
+		i, ok := slices.BinarySearch(items.Seqs, int32(item))
+		if !ok {
+			continue
+		}
+		var card Card
+		card.ID = from.turnID
+		if err := card.append(item, "", items.Items[i], items.Manifests[i]); err != nil {
+			return TurnCheckpoint{}, nil, err
+		}
+		patches[n] = ToolPatch{Data: card.Items[0].Item, Excerpts: card.Excerpts}
+	}
+	saved, err := writeCheckpoint(ctx, s.queries, from, next, progress, items, "")
+	if err != nil {
+		return TurnCheckpoint{}, nil, err
+	}
+	return saved, patches, nil
+}
+
+func writeCheckpoint(ctx context.Context, queries *db.Queries, from, next TurnCheckpoint, progress TurnProgress, items db.UpsertTurnItemsParams, resolving string) (TurnCheckpoint, error) {
 	return next.advanced(queries.SaveTurnCheckpoint(ctx, db.SaveTurnCheckpointParams{
-		ID: from.turnID, Writer: writer, Revision: from.revision, PreviousSeq: int64(from.RecordedSeq),
-		Through: int64(next.RecordedSeq), LastOutput: int64(next.LastOutputSeq), Digest: next.Digest[:],
-		RecoveryDeadline: progress.RecoveryDeadline, Resolving: resolving,
+		ID: from.turnID, Writer: from.WriterID, Revision: from.revision, PreviousSeq: int64(from.RecordedSeq),
+		Through: int64(next.RecordedSeq), GeneratedBytes: next.GeneratedBytes,
+		LastOutput: int64(next.LastOutputSeq), Digest: next.Digest[:],
+		RecoveryDeadline: progress.RecoveryDeadline, Resolving: resolving, RunnerStopping: progress.RunnerStopping,
 		Seqs: items.Seqs, Items: items.Items, MessageIds: items.MessageIds,
-		PartSeq: items.PartSeq, StartAt: items.StartAt, Body: items.Body,
+		Manifests: items.Manifests, Patches: items.Patches,
+		Owners: items.Owners, Names: items.Names, Generations: items.Generations,
+		Offsets: items.Offsets, Bodies: items.Bodies, Digests: items.Digests,
 	}))
 }
 
 // TurnProgress covers the runner events after a checkpoint, including
-// edits to earlier items. Digest covers all runner events up to this position,
-// including session-only events that leave LastOutput unchanged.
+// edits to earlier items. Digest and GeneratedBytes are cumulative and
+// include events that leave LastOutput unchanged.
 type TurnProgress struct {
 	Through, LastOutput uint64
+	GeneratedBytes      int64
 	Digest              [32]byte
-	Items               []turnrecord.Item
-	// RecoveryDeadline bounds outstanding replay or delivery when a wait opens.
+	Items               []turnrecord.Change
+	// RecoveryDeadline bounds outstanding replay, delivery or shutdown when a wait opens.
 	RecoveryDeadline *time.Time
+	RunnerStopping   bool
 }
 
 func (from TurnCheckpoint) prepare(writer uuid.UUID, progress *TurnProgress) (TurnCheckpoint, db.UpsertTurnItemsParams, error) {
@@ -240,8 +244,8 @@ func (from TurnCheckpoint) prepare(writer uuid.UUID, progress *TurnProgress) (Tu
 		return from, items, nil
 	}
 	through, lastOutput := progress.Through, progress.LastOutput
-	if through <= from.RecordedSeq || through > math.MaxInt64 || lastOutput > through ||
-		(lastOutput != from.LastOutputSeq && lastOutput <= from.RecordedSeq) {
+	if through <= from.RecordedSeq || through > math.MaxInt64 || progress.GeneratedBytes <= from.GeneratedBytes ||
+		lastOutput > through || (lastOutput != from.LastOutputSeq && lastOutput <= from.RecordedSeq) {
 		return TurnCheckpoint{}, items, errors.New("invalid turn checkpoint position")
 	}
 	n := len(progress.Items)
@@ -250,32 +254,16 @@ func (from TurnCheckpoint) prepare(writer uuid.UUID, progress *TurnProgress) (Tu
 	}
 	// Edits can skip old positions. New items must extend the record without gaps.
 	var previous int
-	for i, change := range progress.Items {
+	for _, change := range progress.Items {
 		if change.Seq <= previous || change.Seq > from.count+1 || change.Seq > math.MaxInt32 {
 			return TurnCheckpoint{}, items, fmt.Errorf("invalid turn item position %d", change.Seq)
 		}
 		previous = change.Seq
-		var err error
-		if change.StartAt != 0 {
-			if change.Seq != from.count {
-				return TurnCheckpoint{}, items, fmt.Errorf("invalid continuation at item %d", change.Seq)
-			}
-			change, from.tail, err = from.tail.Append(change)
-		} else if i == n-1 && change.Seq >= from.count {
-			from.tail, err = turnrecord.TailOf(change)
-		}
-		if err != nil {
+		if err := from.addItem(&items, change); err != nil {
 			return TurnCheckpoint{}, items, err
 		}
-		if change.StartAt != 0 {
-			items.PartSeq, items.StartAt, items.Body = int32(change.Seq), change.StartAt, change.Item
-			continue
-		}
-		from.count = max(from.count, change.Seq)
-		items.Seqs = append(items.Seqs, int32(change.Seq))
-		items.Items = append(items.Items, change.Item)
-		items.MessageIds = append(items.MessageIds, change.MessageID)
 	}
+	from.GeneratedBytes = progress.GeneratedBytes
 	from.RecordedSeq, from.LastOutputSeq, from.Digest = through, lastOutput, progress.Digest
 	return from, items, nil
 }

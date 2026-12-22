@@ -3,13 +3,12 @@
 //! command in the sandbox.
 
 use std::collections::{BTreeMap, HashMap};
-use std::sync::Mutex;
 
 use agent_client_protocol::v1::schema::{
     EnvVariable, HttpHeader, McpCapabilities, McpServer, McpServerHttp, McpServerStdio,
 };
 use serde::Deserialize;
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 
 use crate::show;
 
@@ -88,9 +87,79 @@ pub struct Titles {
     servers: Vec<Title>,
     /// The title of a call of show, for a harness that draws surfaces.
     show: Option<String>,
-    /// The calls of show by ID, since their updates may have no title, with
-    /// what the harness has reported of each.
-    shown: Mutex<HashMap<String, Map<String, Value>>>,
+}
+
+/// Updates may omit the title, even after completion. Keep only the ID
+/// once a call ends. Unfinished calls need their fields in case they fail.
+#[derive(Default)]
+pub struct ShowCalls {
+    calls: HashMap<String, ShowCall>,
+    bytes: usize,
+}
+
+enum ShowCall {
+    Pending(BTreeMap<String, Vec<u8>>),
+    Completed,
+    Failed,
+}
+
+impl ShowCalls {
+    pub fn fits(&self, events: usize, bytes: u64) -> bool {
+        self.calls.len() <= events && self.bytes as u64 <= bytes
+    }
+
+    pub fn report(
+        &mut self,
+        titles: &Titles,
+        name: &'static str,
+        mut call: Value,
+    ) -> Option<(&'static str, Value)> {
+        let id = call["id"].as_str()?;
+        if !titles
+            .show
+            .as_ref()
+            .is_some_and(|title| call["title"] == *title || self.calls.contains_key(id))
+        {
+            titles.mark(&mut call);
+            return Some((name, call));
+        }
+        let state = self.calls.entry(id.to_owned()).or_insert_with(|| {
+            self.bytes += id.len();
+            ShowCall::Pending(BTreeMap::new())
+        });
+        let fields = match state {
+            ShowCall::Completed => return None,
+            ShowCall::Failed => return Some(("tool.update", call)),
+            ShowCall::Pending(fields) => fields,
+        };
+        let failed = call["status"] == "failed";
+        if !failed && call["status"] != "completed" {
+            // Keep only the changed fields. A progress update need not
+            // decode or copy a large input again.
+            for (key, value) in std::mem::take(call.as_object_mut()?) {
+                let bytes = serde_json::to_vec(&value).expect("encode show field");
+                self.bytes += bytes.len();
+                if let Some(old) = fields.insert(key, bytes) {
+                    self.bytes -= old.len();
+                }
+            }
+            return None;
+        }
+        for (key, bytes) in std::mem::take(fields) {
+            self.bytes -= bytes.len();
+            if failed && !call.as_object()?.contains_key(&key) {
+                call[key] = serde_json::from_slice(&bytes).expect("stored show field");
+            }
+        }
+        if failed {
+            *state = ShowCall::Failed;
+            call["mcp"] = json!({"server": show::SERVER, "slug": show::SERVER, "tool": show::SHOW});
+            Some(("tool.call", call))
+        } else {
+            *state = ShowCall::Completed;
+            None
+        }
+    }
 }
 
 /// The title of a call of a server's tool: the text before and after the
@@ -119,41 +188,7 @@ impl Titles {
         Self {
             servers: titles.collect(),
             show: surfaces.then(|| format!("{}{}{}", ours(before), show::SHOW, ours(after))),
-            shown: Mutex::default(),
         }
-    }
-
-    /// Reports whether the tool call is a call of show.
-    pub fn shows(&self, call: &Value) -> bool {
-        let Some(id) = call.get("id").and_then(Value::as_str) else {
-            return false;
-        };
-        let mut shown = self.shown.lock().expect("shown lock poisoned");
-        if shown.contains_key(id) {
-            return true;
-        }
-        let title = call.get("title").and_then(Value::as_str);
-        let shows = title.is_some() && title == self.show.as_deref();
-        if shows {
-            shown.insert(id.to_owned(), Map::new());
-        }
-        shows
-    }
-
-    /// Adds what the harness reports of a call of show, and returns the call
-    /// once it has failed, with its input and what went wrong, marked as a
-    /// call of the tool show of the server aviary.
-    pub fn failed(&self, call: &Value) -> Option<Value> {
-        let id = call.get("id").and_then(Value::as_str)?;
-        let mut shown = self.shown.lock().expect("shown lock poisoned");
-        let told = shown.get_mut(id)?;
-        told.extend(call.as_object()?.clone());
-        (told.get("status").and_then(Value::as_str) == Some("failed")).then(|| {
-            let mut failed = Value::Object(told.clone());
-            failed["mcp"] =
-                json!({"server": show::SERVER, "slug": show::SERVER, "tool": show::SHOW});
-            failed
-        })
     }
 
     /// Adds `mcp` to a tool call whose title is that of an MCP server's tool:
@@ -181,6 +216,27 @@ mod tests {
 
     fn servers(servers: Value) -> Vec<Server> {
         serde_json::from_value(servers).expect("parse servers")
+    }
+
+    #[test]
+    fn show_releases_fields_and_routes_late_updates() {
+        let titles = Titles::new("{server}: {tool}", &[], true);
+        let mut shown = ShowCalls::default();
+        for status in ["completed", "failed"] {
+            let call = json!({"id":status,"title":"aviary: show","input":{"ui":"x".repeat(65536)}});
+            assert!(shown.report(&titles, "tool.call", call).is_none());
+            assert!(!shown.fits(10, 65536));
+            let update = json!({"id":status,"status":status,"output":{"output":"y".repeat(65536)}});
+            let event = shown.report(&titles, "tool.update", update);
+            assert_eq!(event.is_some(), status == "failed");
+            assert!(shown.fits(10, 32));
+            let late = shown.report(&titles, "tool.update", json!({"id":status,"output":"late"}));
+            assert_eq!(
+                late.map(|(name, _)| name),
+                (status == "failed").then_some("tool.update")
+            );
+        }
+        assert_eq!(shown.bytes, "completedfailed".len());
     }
 
     #[test]

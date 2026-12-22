@@ -1,10 +1,12 @@
 package api
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"iter"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -18,49 +20,67 @@ import (
 	"github.com/a2aproject/a2a-go/v2/a2asrv"
 	"github.com/google/uuid"
 
+	"aviary/supervisor/internal/capacity"
+	"aviary/supervisor/internal/driver"
 	"aviary/supervisor/internal/events/memory"
 	"aviary/supervisor/internal/store"
 )
 
-func TestLargeTaskQueue(t *testing.T) {
+func pageHeld(t *testing.T, q *taskResponses) bool {
+	t.Helper()
+	done, err := q.pages.Acquire(t.Context(), store.Person{}, 2*historyBytes, 0)
+	if errors.Is(err, capacity.ErrBusy) {
+		return true
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	done()
+	return false
+}
+
+func TestTaskPageQueue(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		closing := make(chan struct{})
+		closing, stop := context.WithCancel(t.Context())
+		defer stop()
 		q := newTaskResponses(closing)
-		ctx := t.Context()
-		if err := q.acquire(ctx); err != nil {
+		release, err := q.pages.Acquire(t.Context(), store.Person{}, 2*historyBytes, 0)
+		if err != nil {
 			t.Fatal(err)
 		}
-		defer func() { <-q.active }()
+		defer release()
 		queued := func(ctx context.Context) <-chan error {
 			result := make(chan error, 1)
-			go func() { result <- q.acquire(ctx) }()
+			handler := q.wrap(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, err := q.pages.Acquire(r.Context(), store.Person{}, 1, pageWait)
+				result <- err
+			}))
+			go handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequestWithContext(ctx, "GET", "/", nil))
 			synctest.Wait()
 			return result
 		}
-		cancelled, cancel := context.WithCancel(ctx)
+		cancelled, cancel := context.WithCancel(t.Context())
 		first := queued(cancelled)
 		cancel()
 		if err := <-first; !errors.Is(err, context.Canceled) {
 			t.Fatal(err)
 		}
-
 		start := time.Now()
-		waiters := make([]<-chan error, cap(q.waiting))
+		var waiters [8]<-chan error
 		for i := range waiters {
-			waiters[i] = queued(ctx)
+			waiters[i] = queued(t.Context())
 		}
-		if err := q.acquire(ctx); !errors.Is(err, a2a.ErrServerError) || time.Since(start) != 0 {
+		if err := <-queued(t.Context()); !errors.Is(err, capacity.ErrBusy) || time.Since(start) != 0 {
 			t.Fatal("full queue did not refuse immediately", err)
 		}
 		for _, result := range waiters {
-			if err := <-result; !errors.Is(err, a2a.ErrServerError) || time.Since(start) != taskQueueWait {
+			if err := <-result; !errors.Is(err, capacity.ErrBusy) || time.Since(start) != pageWait {
 				t.Fatal("wrong wait deadline", err, time.Since(start))
 			}
 		}
-
-		last := queued(ctx)
-		close(closing)
-		if err := <-last; !errors.Is(err, context.Canceled) || len(q.waiting) != 0 {
+		last := queued(t.Context())
+		stop()
+		if err := <-last; !errors.Is(err, context.Canceled) {
 			t.Fatal("waiter survived shutdown", err)
 		}
 	})
@@ -80,7 +100,8 @@ func TestLargeTaskBlockedWrite(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				ctx, cancel := context.WithCancel(t.Context())
 				defer cancel()
-				closing := make(chan struct{})
+				closing, shutdown := context.WithCancel(t.Context())
+				defer shutdown()
 				q := newTaskResponses(closing)
 				server, client := net.Pipe()
 				defer server.Close()
@@ -90,7 +111,10 @@ func TestLargeTaskBlockedWrite(t *testing.T) {
 				finish := make(chan struct{})
 				serve := q.wrap(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					response := r.Context().Value(taskResponseKey{}).(*taskResponse)
-					active, err := response.start(r.Context())
+					var err error
+					response.finish, err = q.pages.Acquire(r.Context(), store.Person{}, 256<<10, 0)
+					until := time.Now().Add(pageTimeout / 2)
+					response.pageDeadline.Store(&until)
 					if err != nil {
 						written <- err
 						return
@@ -98,7 +122,7 @@ func TestLargeTaskBlockedWrite(t *testing.T) {
 					_, err = w.Write([]byte("task"))
 					written <- err
 					<-finish
-					if active.Err() == nil {
+					if r.Context().Err() == nil {
 						t.Error("read context still active")
 					}
 				}))
@@ -110,26 +134,204 @@ func TestLargeTaskBlockedWrite(t *testing.T) {
 				case "cancel":
 					cancel()
 				case "shutdown":
-					close(closing)
+					shutdown()
 				default:
-					want = largeTaskTimeout
+					want = pageTimeout / 2
 				}
 				err := <-written
 				synctest.Wait()
 				if !errors.Is(err, os.ErrDeadlineExceeded) || time.Since(start) != want {
 					t.Errorf("write stopped after %s: %v", time.Since(start), err)
 				}
-				if len(q.active) != 1 {
-					t.Error("slot released before the SDK returned")
+				if !pageHeld(t, q) {
+					t.Error("reservation released before the SDK returned")
 				}
 				close(finish)
 				synctest.Wait()
-				if len(q.active) != 0 {
-					t.Fatal("slot leaked")
+				if pageHeld(t, q) {
+					t.Fatal("reservation leaked")
 				}
 			})
 		})
 	}
+}
+
+// Leave the stream open after the initial task so the SDK has to write
+// both idle keepalives and a later update.
+type slowSubscription struct {
+	a2asrv.RequestHandler
+	update    chan struct{}
+	readDelay time.Duration
+}
+
+func (s slowSubscription) SubscribeToTask(ctx context.Context, req *a2a.SubscribeToTaskRequest) iter.Seq2[a2a.Event, error] {
+	return func(yield func(a2a.Event, error) bool) {
+		if s.readDelay > 0 {
+			response := ctx.Value(taskResponseKey{}).(*taskResponse)
+			response.initial.Lock()
+			read, cancel := response.beginPage(ctx)
+			var err error
+			response.finish, err = response.queue.pages.Acquire(read, store.Person{}, taskBytes, 0)
+			if err == nil {
+				select {
+				case <-read.Done():
+					err = read.Err()
+				case <-time.After(s.readDelay):
+				}
+			}
+			cancel()
+			response.initial.Unlock()
+			if err != nil {
+				yield(nil, err)
+				return
+			}
+		}
+		task := &a2a.Task{ID: req.ID, Status: a2a.TaskStatus{State: a2a.TaskStateWorking}}
+		if !yield(task, nil) {
+			return
+		}
+		select {
+		case <-s.update:
+			yield(a2a.NewStatusUpdateEvent(task, a2a.TaskStateWorking, a2a.NewMessage(a2a.MessageRoleAgent, a2a.NewTextPart(strings.Repeat("x", 8192)))), nil)
+			<-ctx.Done()
+		case <-ctx.Done():
+		}
+	}
+}
+
+type bufferedStream struct {
+	blockedTaskWriter
+	body *bufio.Writer
+}
+
+func (w bufferedStream) Write(p []byte) (int, error) { return w.body.Write(p) }
+func (w bufferedStream) FlushError() error           { return w.body.Flush() }
+func (w bufferedStream) Flush()                      { _ = w.FlushError() }
+
+func TestTaskStreamWriteDeadline(t *testing.T) {
+	for _, binding := range []string{"rest", "rpc"} {
+		for _, stop := range []string{"initial keepalive", "read timeout", "blocked error", "update", "keepalive", "cancel", "shutdown"} {
+			t.Run(binding+"/"+stop, func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) { checkStreamWrite(t, binding, stop) })
+			})
+		}
+	}
+}
+
+func checkStreamWrite(t *testing.T, binding, stop string) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	closing, shutdown := context.WithCancel(t.Context())
+	defer shutdown()
+	s := slowSubscription{update: make(chan struct{})}
+	switch stop {
+	case "initial keepalive":
+		s.readDelay = keepalive + time.Second
+	case "read timeout", "blocked error":
+		s.readDelay = pageTimeout + time.Second
+	}
+	alive := a2asrv.WithTransportKeepAlive(keepalive)
+	handler := a2asrv.NewRESTHandler(s, alive)
+	req := httptest.NewRequestWithContext(ctx, "GET", "/tasks/task:subscribe", nil)
+	if binding == "rpc" {
+		handler = a2asrv.NewJSONRPCHandler(s, alive)
+		req = httptest.NewRequestWithContext(ctx, "POST", "/", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"SubscribeToTask","params":{"id":"task"}}`))
+	}
+	server, peer := net.Pipe()
+	defer server.Close()
+	defer peer.Close()
+	w := bufferedStream{blockedTaskWriter{httptest.NewRecorder(), server}, bufio.NewWriter(server)}
+	a := &api{
+		admission: newAdmission(8 << 20),
+		driver:    driver.New(driver.Config{MaxMessageBytes: 8 << 20}, nil, nil, nil, nil),
+	}
+	a.calls = capacity.New[store.Person](2, 2, 0)
+	req.URL.Path = "/a2a" + req.URL.Path
+	q := newTaskResponses(closing)
+	wrapped := a.logged(a.admit(http.StripPrefix("/a2a", q.wrap(handler))))
+	start := time.Now()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		wrapped.ServeHTTP(w, req)
+	}()
+	read := func(want string) {
+		var frame [4096]byte
+		n, err := peer.Read(frame[:])
+		if err != nil || !strings.Contains(string(frame[:n]), want) {
+			t.Fatalf("want %s, got %q, %v", want, frame[:n], err)
+		}
+	}
+	if s.readDelay > 0 {
+		if stop == "initial keepalive" {
+			time.Sleep(keepalive)
+		} else {
+			read(": keep-alive")
+		}
+		if !pageHeld(t, q) {
+			t.Fatal("first page released during read")
+		}
+	} else {
+		// Keep reading past the page deadline, then stop. The large
+		// update blocks in Write and the short comment in Flush.
+		read("data:")
+		for range 3 {
+			read(": keep-alive")
+		}
+		if stop == "keepalive" {
+			time.Sleep(keepalive)
+		} else {
+			close(s.update)
+		}
+		start = time.Now()
+	}
+	synctest.Wait()
+	other, err := a.calls.Acquire(t.Context(), store.Person{}, 1, 0)
+	if err != nil {
+		t.Fatal("other requests blocked", err)
+	}
+	defer other()
+	if _, err := a.calls.Acquire(t.Context(), store.Person{}, 1, 0); !errors.Is(err, capacity.ErrBusy) {
+		t.Fatal("connection not held", err)
+	}
+	wait := pageTimeout
+	switch stop {
+	case "read timeout":
+		if err := peer.SetReadDeadline(start.Add(pageTimeout + time.Second)); err != nil {
+			t.Fatal(err)
+		}
+		if binding == "rpc" {
+			read(`"error":{"code":-32603`)
+		} else {
+			read(`"status":"DEADLINE_EXCEEDED"`)
+		}
+		wait = time.Since(start)
+		if wait >= pageTimeout || ctx.Err() != nil {
+			t.Fatalf("no time left for an error at %s: %v", wait, ctx.Err())
+		}
+	case "cancel":
+		cancel()
+		wait = 0
+	case "shutdown":
+		shutdown()
+		wait = 0
+	}
+	select {
+	case <-done:
+		if elapsed := time.Since(start); elapsed != wait {
+			t.Fatalf("blocked for %s, want %s", elapsed, wait)
+		}
+	case <-time.After(wait - time.Since(start) + time.Second):
+		t.Fatal("stalled stream kept its connection")
+	}
+	if pageHeld(t, q) {
+		t.Fatal("page not released")
+	}
+	free, err := a.calls.Acquire(t.Context(), store.Person{}, 1, 0)
+	if err != nil {
+		t.Fatal("connection not released", err)
+	}
+	free()
 }
 
 type admittedWriter struct {
@@ -149,7 +351,7 @@ func TestLargeTaskBindings(t *testing.T) {
 		t.Fatal(err)
 	}
 	h := answerHandler(st, memory.New())
-	q := newTaskResponses(nil)
+	q := newTaskResponses(t.Context())
 	rest := q.wrap(a2asrv.NewRESTHandler(h))
 	rpc := q.wrap(a2asrv.NewJSONRPCHandler(h))
 	path := "/tasks?contextId=" + turn.SessionID.String() + "&pageSize=1"
@@ -157,11 +359,10 @@ func TestLargeTaskBindings(t *testing.T) {
 		return httptest.NewRequestWithContext(ctx, "POST", "/", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"GetTask","params":{"id":"`+turn.ID.String()+`"}}`))
 	}
 
-	// A saturated queue refuses either binding before either reads the
-	// large body. Requests for just the status still go through.
-	q.active <- struct{}{}
-	for range cap(q.waiting) {
-		q.waiting <- struct{}{}
+	// A large original fits in one ordinary reservation on both bindings.
+	free, err := q.pages.Acquire(ctx, store.Person{}, 2*historyBytes-taskBytes, 0)
+	if err != nil {
+		t.Fatal(err)
 	}
 	for _, req := range []struct {
 		handler http.Handler
@@ -172,9 +373,18 @@ func TestLargeTaskBindings(t *testing.T) {
 	} {
 		w := httptest.NewRecorder()
 		req.handler.ServeHTTP(w, req.request)
-		if !strings.Contains(w.Body.String(), "task_response_busy") {
-			t.Fatalf("missing retry code: %.500s", w.Body.String())
+		if w.Code != 200 || w.Body.Len() > 8192 || !strings.Contains(w.Body.String(), "end=10485760") {
+			t.Fatalf("unexpected preview: %.500s", w.Body.String())
 		}
+	}
+	free()
+	history := httptest.NewRecorder()
+	turns := httptest.NewRequestWithContext(ctx, "GET", "/v1/sessions/"+turn.SessionID.String()+"/turns", nil)
+	turns.SetPathValue("session", turn.SessionID.String())
+	h.responses = q
+	handler(h.listTurns).ServeHTTP(history, turns)
+	if history.Code != 200 || !strings.Contains(history.Body.String(), "excerpts") || history.Body.Len() > 8192 {
+		t.Errorf("session preview blocked by a large task: %d, %d bytes", history.Code, history.Body.Len())
 	}
 	status := httptest.NewRecorder()
 	rest.ServeHTTP(status, httptest.NewRequestWithContext(ctx, "GET", path+"&historyLength=0", nil))
@@ -182,25 +392,21 @@ func TestLargeTaskBindings(t *testing.T) {
 	if err := json.Unmarshal(status.Body.Bytes(), &page); err != nil || len(page.Tasks) != 1 || len(page.Tasks[0].History) != 0 {
 		t.Fatalf("status while busy: %.500s, %v", status.Body.String(), err)
 	}
-	<-q.active
-	for range cap(q.waiting) {
-		<-q.waiting
+	next, _, err := st.CreateTurn(ctx, uuid.New(), turn.SessionID, nil, store.Person{}, "", 0)
+	if err != nil {
+		t.Fatal(err)
 	}
-
-	// A new, small turn becomes the first match between the size check
-	// and admission. The result and its cursor must use the new snapshot.
-	var next store.Turn
-	w := admittedWriter{httptest.NewRecorder(), func() {
-		var err error
-		next, _, err = st.CreateTurn(ctx, uuid.New(), turn.SessionID, nil, store.Person{}, "", 0)
-		if err != nil {
-			t.Fatal(err)
-		}
-	}}
+	w := httptest.NewRecorder()
 	rest.ServeHTTP(w, httptest.NewRequestWithContext(ctx, "GET", path, nil))
 	page = a2a.ListTasksResponse{}
-	if err := json.Unmarshal(w.Body.Bytes(), &page); err != nil || page.TotalSize != 2 || len(page.Tasks) != 1 || string(page.Tasks[0].ID) != next.ID.String() || page.NextPageToken != "2" || len(q.active) != 0 {
+	if err := json.Unmarshal(w.Body.Bytes(), &page); err != nil || page.TotalSize != 2 || len(page.Tasks) != 1 || string(page.Tasks[0].ID) != next.ID.String() || page.NextPageToken == "" || pageHeld(t, q) {
 		t.Fatalf("refreshed page: %.500s, %v", w.Body.String(), err)
+	}
+	last := httptest.NewRecorder()
+	rest.ServeHTTP(last, httptest.NewRequestWithContext(ctx, "GET", path+"&historyLength=0&pageToken="+page.NextPageToken, nil))
+	page = a2a.ListTasksResponse{}
+	if err := json.Unmarshal(last.Body.Bytes(), &page); err != nil || page.TotalSize != 2 || len(page.Tasks) != 1 || string(page.Tasks[0].ID) != turn.ID.String() || page.NextPageToken != "" {
+		t.Fatalf("page after admission: %.500s, %v", last.Body.String(), err)
 	}
 }
 
@@ -248,7 +454,7 @@ func TestLargeTaskSubscription(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	q := newTaskResponses(nil)
+	q := newTaskResponses(t.Context())
 	for _, rpc := range []bool{false, true} {
 		ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 		server := q.wrap(a2asrv.NewRESTHandler(h))
@@ -265,13 +471,13 @@ func TestLargeTaskSubscription(t *testing.T) {
 		}()
 		select {
 		case <-w.released:
-			if len(q.active) != 0 || !w.Flushed || !bytes.Contains(w.Body.Bytes(), []byte(prefix)) {
-				t.Error("slot must cover the snapshot through flush only")
+			if pageHeld(t, q) || !w.Flushed || !bytes.Contains(w.Body.Bytes(), []byte(prefix[:512])) || w.Body.Len() > 8192 || !strings.Contains(w.Body.String(), "end=4194304") {
+				t.Error("reservation must cover the snapshot through flush only")
 			}
 		case <-done:
 			t.Errorf("stream ended early: %.200s", w.Body.Bytes())
 		case <-ctx.Done():
-			t.Error("snapshot still holds the slot")
+			t.Error("snapshot still holds the reservation")
 		}
 		cancel()
 		<-done
@@ -279,11 +485,13 @@ func TestLargeTaskSubscription(t *testing.T) {
 }
 
 func TestLargeTaskKeepalive(t *testing.T) {
-	q := newTaskResponses(nil)
-	w := &snapshotWriter{httptest.NewRecorder(), make(chan struct{})}
+	q := newTaskResponses(t.Context())
+	w := httptest.NewRecorder()
 	serve := q.wrap(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		response := req.Context().Value(taskResponseKey{}).(*taskResponse)
-		if _, err := response.start(req.Context()); err != nil {
+		var err error
+		response.finish, err = q.pages.Acquire(req.Context(), store.Person{}, 256<<10, 0)
+		if err != nil {
 			t.Fatal(err)
 		}
 		for _, line := range []string{": keep-alive\n\n", "id: snapshot\n", "data: {}\n\n"} {
@@ -293,13 +501,13 @@ func TestLargeTaskKeepalive(t *testing.T) {
 			if strings.HasPrefix(line, ":") {
 				w.(http.Flusher).Flush()
 			}
-			if len(q.active) != 1 {
+			if !pageHeld(t, q) {
 				t.Fatal("premature release")
 			}
 		}
 		w.(http.Flusher).Flush()
-		if len(q.active) != 0 {
-			t.Fatal("slot held for live events")
+		if pageHeld(t, q) {
+			t.Fatal("reservation held for live events")
 		}
 	}))
 	serve.ServeHTTP(w, httptest.NewRequest("GET", "/", nil))
@@ -317,10 +525,10 @@ func (l stopOnCancel) Announce(ctx context.Context, channel string, id uuid.UUID
 
 func TestLargeTaskCancelWhileBusy(t *testing.T) {
 	ctx, st, turn, cp := newRecordedTurn(t)
-	q := newTaskResponses(nil)
-	q.active <- struct{}{}
-	for range cap(q.waiting) {
-		q.waiting <- struct{}{}
+	q := newTaskResponses(t.Context())
+	free, err := q.pages.Acquire(ctx, store.Person{}, 2*historyBytes, 0)
+	if err != nil {
+		t.Fatal(err)
 	}
 	h := answerHandler(st, stopOnCancel{memory.New(), func() {
 		saved, err := st.FollowTurn(ctx, turn.ID)
@@ -347,18 +555,94 @@ func TestLargeTaskCancelWhileBusy(t *testing.T) {
 		t.Fatal("response queue blocked cancellation", err)
 	}
 
-	<-q.active
-	for range cap(q.waiting) {
-		<-q.waiting
-	}
+	free()
 	w := admittedWriter{httptest.NewRecorder(), func() {
-		if len(q.active) != 1 {
+		if !pageHeld(t, q) {
 			t.Error("no admission for cancellation result")
 		}
 	}}
 	server.ServeHTTP(w, request())
 	var task a2a.Task
-	if err := json.Unmarshal(w.Body.Bytes(), &task); err != nil || task.Status.State != a2a.TaskStateCanceled || len(task.Artifacts[0].Parts[0].Text()) != historyBytes || len(q.active) != 0 {
+	if err := json.Unmarshal(w.Body.Bytes(), &task); err != nil || task.Status.State != a2a.TaskStateCanceled || len(task.Artifacts[0].Parts[0].Text()) != 1024 || !strings.Contains(w.Body.String(), "end=10485760") || pageHeld(t, q) {
 		t.Fatalf("lost cancellation result: %.200s, %v", w.Body.Bytes(), err)
 	}
+}
+
+func TestShortSessionUsesSelectedTurns(t *testing.T) {
+	ctx, st, turn, _ := newRecordedTurn(t)
+	h := answerHandler(st, memory.New())
+	q := h.responses
+	// Other readers leave just enough room for one small response.
+	free, err := q.pages.Acquire(ctx, store.Person{}, 2*historyBytes-taskBytes, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer free()
+	w := admittedWriter{httptest.NewRecorder(), func() {
+		if release, err := q.pages.Acquire(ctx, store.Person{}, 1, 0); !errors.Is(err, capacity.ErrBusy) {
+			if release != nil {
+				release()
+			}
+			t.Fatal("missing page reservation", err)
+		}
+	}}
+	if err := h.turnPage(w, httptest.NewRequestWithContext(ctx, "GET", "/", nil), turn.SessionID, 100, 50); err != nil {
+		t.Fatal(err)
+	}
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), turn.ID.String()) {
+		t.Fatal(w.Code, w.Body.String())
+	}
+	release, err := q.pages.Acquire(ctx, store.Person{}, taskBytes, 0)
+	if err != nil {
+		t.Fatal("page reservation not returned", err)
+	}
+	release()
+}
+
+// Small responses also compete for memory. One caller reaching its share
+// must leave a page for someone else, across both protocols.
+func TestSharedHistoryBudget(t *testing.T) {
+	ctx, st, turn, cp := newRecordedTurn(t)
+	progress := messageProgress(1, 0, "done")
+	if _, err := st.FinishTurnRecord(ctx, cp.WriterID, cp, &progress, store.Outcome{StopReason: "end_turn"}); err != nil {
+		t.Fatal(err)
+	}
+	h := answerHandler(st, memory.New())
+	q := newTaskResponses(t.Context())
+	alice := store.Person{Issuer: "test", Subject: "alice"}
+	bob := store.Person{Issuer: "test", Subject: "bob"}
+	free, err := q.pages.Acquire(ctx, alice, historyBytes, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rpc := q.wrap(a2asrv.NewJSONRPCHandler(h))
+	result := httptest.NewRecorder()
+	rpc.ServeHTTP(result, httptest.NewRequestWithContext(fromPerson(ctx, alice), "POST", "/", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"GetTask","params":{"id":"`+turn.ID.String()+`"}}`)))
+	if !strings.Contains(result.Body.String(), "task_response_busy") || !strings.Contains(result.Body.String(), turn.ID.String()) {
+		t.Fatal(result.Body.String())
+	}
+	h.responses = q
+	for i, who := range []store.Person{alice, bob, alice} {
+		if i == 2 {
+			free()
+		}
+		req := httptest.NewRequestWithContext(fromPerson(ctx, who), "GET", "/v1/sessions/"+turn.SessionID.String()+"/turns", nil)
+		req.SetPathValue("session", turn.SessionID.String())
+		w := httptest.NewRecorder()
+		handler(h.listTurns).ServeHTTP(w, req)
+		if i == 0 {
+			if w.Code != 429 {
+				t.Errorf("preview exceeded shared limit: %d", w.Code)
+			}
+			continue
+		}
+		if w.Code != 200 || !strings.Contains(w.Body.String(), "done") {
+			t.Fatal(w.Code, w.Body.String())
+		}
+	}
+	release, err := q.pages.Acquire(ctx, store.Person{}, 2*historyBytes, 0)
+	if err != nil {
+		t.Fatal("page budget leaked", err)
+	}
+	release()
 }

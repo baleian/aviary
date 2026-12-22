@@ -15,6 +15,7 @@ import (
 	"github.com/a2aproject/a2a-go/v2/a2a"
 	"github.com/google/uuid"
 
+	v1 "aviary/api/v1"
 	"aviary/supervisor/internal/events/eventstest"
 	"aviary/supervisor/internal/store/storetest"
 )
@@ -415,8 +416,7 @@ func TestListingTasks(t *testing.T) {
 	}
 }
 
-// The second task is accepted before the first finishes. Until its harness
-// starts, its status still has the time of acceptance.
+// The older task finishes after the queued task has been cancelled.
 func TestListingTasksAfterAQueuedMessage(t *testing.T) {
 	t.Parallel()
 	for _, binding := range bindings {
@@ -428,25 +428,69 @@ func TestListingTasksAfterAQueuedMessage(t *testing.T) {
 			given := s.service.TurnWith(t, string(first.ID))
 			given.Tell("started", started)
 			second := tell(t, remote, saying(first.ContextID, "two"))
-			storetest.Age(t, s.database, time.Second, uuid.MustParse(string(first.ID)), uuid.MustParse(string(second.ID)))
-			after := task(t, remote, second.ID).Status.Timestamp
-
-			given.Tell("finished", finished)
-			next := s.service.TurnWith(t, string(second.ID))
-			done := task(t, remote, first.ID)
-			if !done.Status.Timestamp.After(*after) || !task(t, remote, second.ID).Status.Timestamp.Equal(*after) {
-				t.Fatal("the first task's status should be newer than the second's")
-			}
-			list, err := remote.ListTasks(t.Context(), &a2a.ListTasksRequest{ContextID: first.ContextID, StatusTimestampAfter: after})
-			if err != nil {
+			if _, err := remote.CancelTask(t.Context(), &a2a.CancelTaskRequest{ID: second.ID}); err != nil {
 				t.Fatal(err)
 			}
-			if list.TotalSize != 1 || len(list.Tasks) != 1 || list.Tasks[0].ID != first.ID || list.NextPageToken != "" {
-				t.Errorf("tasks after the second was accepted = %+v, want only the first", list)
+			storetest.Age(t, s.database, time.Second, uuid.MustParse(string(first.ID)), uuid.MustParse(string(second.ID)))
+			request := &a2a.ListTasksRequest{ContextID: first.ContextID, PageSize: 1}
+			page, err := remote.ListTasks(t.Context(), request)
+			if err != nil || len(page.Tasks) != 1 || page.Tasks[0].ID != second.ID || page.NextPageToken == "" {
+				t.Fatalf("before the first task finishes: %+v, %v", page, err)
 			}
-			next.Tell("started", started)
-			next.Tell("finished", finished)
+			after := page.Tasks[0].Status.Timestamp
+			request.PageToken = page.NextPageToken
+			given.Tell("finished", finished)
+			eventually(t, "the first task finishes", func() bool {
+				return task(t, remote, first.ID).Status.State == a2a.TaskStateCompleted
+			})
+			// The first task has moved ahead of the cursor.
+			if rest, err := remote.ListTasks(t.Context(), request); err != nil || len(rest.Tasks) != 0 || rest.TotalSize != 2 || rest.NextPageToken != "" {
+				t.Fatalf("after the first task finishes: %+v, %v", rest, err)
+			}
+			for _, stamp := range []*time.Time{nil, after} {
+				list, err := remote.ListTasks(t.Context(), &a2a.ListTasksRequest{ContextID: first.ContextID, StatusTimestampAfter: stamp})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if list.TotalSize != 2 || len(list.Tasks) != 2 || list.Tasks[0].ID != first.ID || list.Tasks[1].ID != second.ID || list.NextPageToken != "" ||
+					!list.Tasks[0].Status.Timestamp.After(*after) || !list.Tasks[1].Status.Timestamp.Equal(*after) {
+					t.Errorf("since %v: got %+v, want the later completion before the cancellation", stamp, list)
+				}
+			}
 		})
+	}
+}
+
+func TestTaskCursorAcrossContexts(t *testing.T) {
+	t.Parallel()
+	s := install(t).supervisor()
+	agent := s.agent()
+	first, last := uuid.UUID{15: 2}, uuid.UUID{15: 1}
+	storetest.Exec(t, s.database, "insert into sessions (id, agent_id) values ($1, $3), ($2, $3)", first, last, uuid.MustParse(agent))
+	// The timestamps tie at the precision clients see. The smaller
+	// context ID has the later underlying timestamp.
+	storetest.Exec(t, s.database, `
+		insert into turns (id, session_id, seq, state, ended_at) values
+		(gen_random_uuid(), $1, 1, 'completed', date_trunc('milliseconds', now())),
+		(gen_random_uuid(), $2, 1, 'completed', date_trunc('milliseconds', now()) + interval '500 microseconds')`, first, last)
+	rest := s.remote(agent, a2a.TransportProtocolHTTPJSON)
+	page, err := rest.ListTasks(t.Context(), &a2a.ListTasksRequest{PageSize: 1})
+	if err != nil || page.TotalSize != 2 || len(page.Tasks) != 1 || page.Tasks[0].ContextID != first.String() || page.NextPageToken == "" {
+		t.Fatalf("first page: %+v, %v", page, err)
+	}
+	rpc := s.remote(agent, a2a.TransportProtocolJSONRPC)
+	for _, req := range []*a2a.ListTasksRequest{
+		{PageToken: "2"},
+		{PageToken: page.NextPageToken, ContextID: last.String()},
+	} {
+		if _, err := rpc.ListTasks(t.Context(), req); !errors.Is(err, a2a.ErrInvalidParams) {
+			t.Errorf("invalid token for %+v: %v", req, err)
+		}
+	}
+	storetest.Exec(t, s.database, "delete from turns where session_id = $1", first)
+	next, err := rpc.ListTasks(t.Context(), &a2a.ListTasksRequest{PageToken: page.NextPageToken})
+	if err != nil || next.TotalSize != 1 || len(next.Tasks) != 1 || next.Tasks[0].ContextID != last.String() || next.NextPageToken != "" {
+		t.Fatalf("after deletion: %+v, %v", next, err)
 	}
 }
 
@@ -462,14 +506,16 @@ func TestListingTasksByStatusAcrossPages(t *testing.T) {
 	// between, one task was cancelled within the cutoff millisecond
 	// and a full batch expired after it.
 	storetest.Exec(t, s.database, `
-		insert into turns (id, session_id, seq, state, created_at, ended_at)
+		insert into turns (id, session_id, seq, state, created_at, ended_at, status_changed_at)
 		select case n when 1 then $2::uuid when 103 then $3::uuid else gen_random_uuid() end,
 		       $1, n, case when n in (1, 2, 103) then 'cancelled' else 'expired' end,
 		       $4::timestamptz - interval '1 second',
-		       $4::timestamptz + case when n = 2 then interval '500 microseconds' else interval '1 millisecond' end
+		       $4::timestamptz + case when n = 2 then interval '500 microseconds' else interval '1 millisecond' end,
+		       $4::timestamptz + case when n = 2 then interval '0' else interval '1 millisecond' end
 		from generate_series(1, 103) n`, session, first, last, after)
 
-	request := &a2a.ListTasksRequest{ContextID: session.String(), Status: a2a.TaskStateCanceled, StatusTimestampAfter: &after, PageSize: 1}
+	cutoff := after.Add(time.Millisecond)
+	request := &a2a.ListTasksRequest{ContextID: session.String(), Status: a2a.TaskStateCanceled, StatusTimestampAfter: &cutoff, PageSize: 1}
 	for _, want := range []uuid.UUID{last, first} {
 		page, err := remote.ListTasks(t.Context(), request)
 		if err != nil {
@@ -487,13 +533,14 @@ func TestListingTasksByStatusAcrossPages(t *testing.T) {
 	}
 
 	request.Status = a2a.TaskStateRejected
-	request.HistoryLength = new(int)
 	for _, size := range []int{0, 1, 100} {
+		request.HistoryLength = new(int)
+		request.IncludeArtifacts = size == 100
 		request.PageSize = size
 		seen := map[a2a.TaskID]bool{}
 		for {
 			page, err := remote.ListTasks(t.Context(), request)
-			if err != nil || page.TotalSize != 100 || len(page.Tasks) == 0 {
+			if err != nil || page.TotalSize != 100 || len(page.Tasks) == 0 || request.IncludeArtifacts && len(page.Tasks) > 32 {
 				t.Fatalf("rejected page at %q = %+v, %v", request.PageToken, page, err)
 			}
 			for _, task := range page.Tasks {
@@ -608,8 +655,171 @@ func TestListingTasksAfterAnInputRequest(t *testing.T) {
 		t.Fatalf("tasks requiring input = %+v, want the first task and its request", list)
 	}
 	request.StatusTimestampAfter = list.Tasks[0].Status.Timestamp
-	if list, err := remote.ListTasks(t.Context(), request); err != nil || list.TotalSize != 0 || len(list.Tasks) != 0 {
-		t.Errorf("tasks after the request itself = %+v, %v", list, err)
+	if list, err := remote.ListTasks(t.Context(), request); err != nil || list.TotalSize != 1 || len(list.Tasks) != 1 || list.Tasks[0].ID != first.ID {
+		t.Errorf("missing task at the request timestamp: %+v, %v", list, err)
+	}
+}
+
+func TestListingTasksAfterAnswer(t *testing.T) {
+	t.Parallel()
+	for _, kind := range []string{"approval", "surface"} {
+		t.Run(kind, func(t *testing.T) {
+			t.Parallel()
+			s := install(t).supervisor()
+			agent := s.agent(`"a2ui":true`)
+			remote := s.remote(agent, a2a.TransportProtocolHTTPJSON)
+			first := tell(t, remote, showing("", "draft"))
+			given := s.service.TurnWith(t, string(first.ID))
+			given.Tell("started", started)
+			id := uuid.MustParse(string(first.ID))
+			eventually(t, "the runner started", func() bool {
+				turn, err := s.store.Turn(t.Context(), id)
+				return err == nil && turn.StartedAt != nil
+			})
+			// Put two queued tasks between the start and the question.
+			storetest.Age(t, s.database, 2*time.Second, id)
+			second := tell(t, remote, saying(first.ContextID, "two"))
+			third := tell(t, remote, saying(first.ContextID, "three"))
+			storetest.Age(t, s.database, time.Second, uuid.MustParse(string(second.ID)), uuid.MustParse(string(third.ID)))
+			var answer *a2a.Message
+			if kind == "surface" {
+				given.Tell("surface.update", map[string]any{"id": "mail", "message": created})
+				given.Tell("surface.waiting", map[string]string{"id": "mail", "request": "1"})
+				answer = a2a.NewMessageForTask(a2a.MessageRoleUser, first, a2a.NewTextPart("send"))
+			} else {
+				given.Tell("approval.requested", asks)
+				answer = answering(t, first, "1", "once")
+			}
+			eventually(t, "the first task needs input", func() bool {
+				return task(t, remote, first.ID).Status.State == a2a.TaskStateInputRequired
+			})
+			storetest.Age(t, s.database, 250*time.Millisecond, id)
+			req := &a2a.ListTasksRequest{ContextID: first.ContextID, PageSize: 2}
+			page, err := remote.ListTasks(t.Context(), req)
+			if err != nil || len(page.Tasks) != 2 || page.Tasks[0].ID != first.ID || page.Tasks[1].ID != third.ID || page.NextPageToken == "" {
+				t.Fatalf("first page: %+v, %v", page, err)
+			}
+			since := page.Tasks[0].Status.Timestamp
+			resumed := tell(t, remote, answer)
+			if resumed.Status.State != a2a.TaskStateWorking || !resumed.Status.Timestamp.After(*since) {
+				t.Errorf("waiting at %v, resumed as %v at %v", since, resumed.Status.State, resumed.Status.Timestamp)
+			}
+			req.PageToken = page.NextPageToken
+			cutoff := since.Add(time.Millisecond)
+			for _, binding := range bindings {
+				client := s.remote(agent, binding)
+				current := task(t, client, first.ID)
+				if !current.Status.Timestamp.Equal(*resumed.Status.Timestamp) {
+					t.Errorf("%s: GetTask time %v, want %v", binding, current.Status.Timestamp, resumed.Status.Timestamp)
+				}
+				list, err := client.ListTasks(t.Context(), &a2a.ListTasksRequest{StatusTimestampAfter: &cutoff, Status: a2a.TaskStateWorking, HistoryLength: new(int)})
+				if err != nil || list.TotalSize != 1 || len(list.Tasks) != 1 || list.Tasks[0].ID != first.ID || !list.Tasks[0].Status.Timestamp.Equal(*current.Status.Timestamp) {
+					t.Errorf("%s: tasks since the question: %+v, %v", binding, list, err)
+				}
+				rest, err := client.ListTasks(t.Context(), req)
+				if err != nil || rest.TotalSize != 3 || len(rest.Tasks) != 1 || rest.Tasks[0].ID != second.ID || rest.NextPageToken != "" {
+					t.Errorf("%s: page after answer: %+v, %v", binding, rest, err)
+				}
+			}
+		})
+	}
+}
+
+// The Go client writes timestamps to milliseconds. Send the finer
+// cutoff on the wire so neither binding can silently round it down.
+func TestListTasksWire(t *testing.T) {
+	t.Parallel()
+	s := install(t).supervisor()
+	agent := s.agent()
+	session := uuid.New()
+	stamp := time.Date(2026, 1, 1, 0, 0, 0, 123000000, time.UTC)
+	storetest.Exec(t, s.database, "insert into sessions (id, agent_id) values ($1, $2)", session, uuid.MustParse(agent))
+	storetest.Exec(t, s.database, `
+		insert into turns (id, session_id, seq, state, ended_at, status_changed_at)
+		values (gen_random_uuid(), $1, 1, 'completed', $2::timestamptz + interval '999 microseconds', $2)`, session, stamp)
+	for _, binding := range bindings {
+		for _, delta := range []time.Duration{0, time.Nanosecond} {
+			after := stamp.Add(delta).Format(time.RFC3339Nano)
+			path := s.api + "/a2a/agents/" + agent
+			method, body := http.MethodGet, ""
+			if binding == a2a.TransportProtocolJSONRPC {
+				method = http.MethodPost
+				body = `{"jsonrpc":"2.0","id":1,"method":"ListTasks","params":{"historyLength":0,"statusTimestampAfter":"` + after + `"}}`
+			} else {
+				path += "/tasks?historyLength=0&statusTimestampAfter=" + after
+			}
+			req, err := http.NewRequestWithContext(t.Context(), method, path, strings.NewReader(body))
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.Header.Set("A2A-Version", "1.0")
+			req.Header.Set("Content-Type", "application/json")
+			resp, err := httpClient.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var page map[string]any
+			err = json.NewDecoder(resp.Body).Decode(&page)
+			resp.Body.Close()
+			if err != nil || resp.StatusCode != http.StatusOK {
+				t.Fatalf("%s: status %d: %v", binding, resp.StatusCode, err)
+			}
+			if binding == a2a.TransportProtocolJSONRPC {
+				page, _ = page["result"].(map[string]any)
+			}
+			tasks, ok := page["tasks"].([]any)
+			want := 1
+			if delta > 0 {
+				want = 0
+			}
+			if !ok || len(tasks) != want || page["totalSize"] != float64(want) || page["pageSize"] != float64(50) || page["nextPageToken"] != "" {
+				t.Fatalf("%s at %s: %+v", binding, after, page)
+			}
+			for _, value := range tasks {
+				item := value.(map[string]any)
+				_, history := item["history"]
+				_, artifacts := item["artifacts"]
+				if history || artifacts || item["status"].(map[string]any)["timestamp"] != after {
+					t.Fatalf("%s: unexpected task fields: %+v", binding, item)
+				}
+			}
+		}
+	}
+}
+
+func TestListingTasksAcrossContexts(t *testing.T) {
+	t.Parallel()
+	s := install(t).supervisor()
+	agent := s.agent()
+	remote := s.remote(agent, a2a.TransportProtocolHTTPJSON)
+	for range 2 {
+		sent := tell(t, remote, saying("", "hello"))
+		r := s.service.TurnWith(t, string(sent.ID))
+		r.Tell("started", started)
+		r.Tell("message.delta", map[string]string{"text": sent.ContextID})
+		r.Tell("approval.requested", asks)
+		eventually(t, "the task waits for input", func() bool {
+			return task(t, remote, sent.ID).Status.State == a2a.TaskStateInputRequired
+		})
+	}
+	other := s.remote(s.agent(), a2a.TransportProtocolHTTPJSON)
+	tell(t, other, saying("", "another agent"))
+	for _, binding := range bindings {
+		client := s.remote(agent, binding)
+		for _, history := range []*int{nil, new(int)} {
+			page, err := client.ListTasks(t.Context(), &a2a.ListTasksRequest{HistoryLength: history})
+			if err != nil || page.TotalSize != 2 || len(page.Tasks) != 2 || page.Tasks[0].ContextID == page.Tasks[1].ContextID {
+				t.Fatalf("%s: tasks across contexts: %+v, %v", binding, page, err)
+			}
+			for _, item := range page.Tasks {
+				if item.Status.State != a2a.TaskStateInputRequired || item.Status.Message == nil {
+					t.Fatalf("missing question for %s: %+v", item.ID, item.Status)
+				}
+				if history == nil && (len(item.History) < 2 || item.History[1].Parts[0].Text() != item.ContextID) {
+					t.Fatalf("wrong history for %s: %+v", item.ID, item.History)
+				}
+			}
+		}
 	}
 }
 
@@ -722,5 +932,88 @@ func TestAgentRequestsMustBeJSON(t *testing.T) {
 	response.Body.Close()
 	if response.StatusCode != http.StatusUnsupportedMediaType {
 		t.Errorf("status %d", response.StatusCode)
+	}
+}
+
+func TestTaskSources(t *testing.T) {
+	t.Parallel()
+	i := install(t)
+	s := i.supervisor()
+	agent := s.agent()
+	message := saying("", "ask")
+	first := tell(t, s.remote(agent, bindings[0]), message)
+	runner := i.service.Turn(t)
+	runner.Tell("started", started)
+	runner.Tell("thought.delta", map[string]string{"text": "thought"})
+	prefix := strings.Repeat("가", 256)
+	suffix := "😀\n<\x00>&"
+	runner.Tell("message.delta", map[string]string{"text": prefix, "message_id": "a"})
+	runner.Tell("message.delta", map[string]string{"text": suffix, "message_id": "a"})
+	runner.Tell("message.delta", map[string]string{"text": "다음", "message_id": "b"})
+	runner.Tell("finished", finished)
+	read := s.remote(agent, bindings[0])
+	eventually(t, "saved output", func() bool { return task(t, read, first.ID).Status.State == a2a.TaskStateCompleted })
+	var page v1.Turns
+	if s.request("GET", "/v1/sessions/"+first.ContextID+"/turns", "", &page) != 200 || len(page.Turns) != 1 {
+		t.Fatal(page)
+	}
+	record, err := storetest.ReadRecord(t.Context(), i.store, uuid.MustParse(string(first.ID)))
+	if err != nil || len(record.Items) != 3 {
+		t.Fatal(err)
+	}
+	sources := page.Turns[0].Sources
+	if len(sources) != 3 {
+		t.Fatal(sources)
+	}
+	for j, body := range []string{"thought", prefix + suffix, "다음"} {
+		want := v1.Source{TurnID: string(first.ID), Item: j + 1, Field: "text", Generation: 1, End: int64(len(body))}
+		var item struct{ Text string }
+		if sources[j] != want || json.Unmarshal(record.Items[j].Item, &item) != nil || item.Text != body || json.Unmarshal(page.Turns[0].Items[j], &item) != nil || item.Text != body {
+			t.Fatal(j, sources[j], item)
+		}
+	}
+	sourceOf := func(value any) v1.Source {
+		t.Helper()
+		data, err := json.Marshal(value)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var ref v1.Source
+		if err := json.Unmarshal(data, &ref); err != nil {
+			t.Fatal(err)
+		}
+		return ref
+	}
+	for _, binding := range bindings {
+		plain := task(t, s.remote(agent, binding), first.ID)
+		if len(plain.Artifacts) != 1 || len(plain.Artifacts[0].Parts) != 2 || len(plain.History) != 3 || plain.Metadata[activity] != nil {
+			t.Fatal(plain)
+		}
+		for j, part := range plain.Artifacts[0].Parts {
+			if sourceOf(part.Metadata["aviarySource"]) != sources[j+1] || sourceOf(plain.History[j+1].Parts[0].Metadata["aviarySource"]) != sources[j+1] {
+				t.Fatal(part)
+			}
+		}
+		remote := s.remote(agent, binding, activity)
+		for _, n := range []int{0, 1, 3} {
+			got, err := remote.GetTask(t.Context(), &a2a.GetTaskRequest{ID: first.ID, HistoryLength: &n})
+			if err != nil {
+				t.Fatal(err)
+			}
+			meta := got.Metadata[activity].(map[string]any)
+			initial, _ := meta["initial_message_id"].(string)
+			if (n == 3 && initial != message.ID) || (n != 3 && initial != "") {
+				t.Fatal(meta)
+			}
+			refs := meta["sources"].([]any)
+			if len(refs) != len(sources) {
+				t.Fatal(refs)
+			}
+			for j, ref := range refs {
+				if sourceOf(ref) != sources[j] {
+					t.Fatal(ref)
+				}
+			}
+		}
 	}
 }

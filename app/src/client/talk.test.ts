@@ -30,7 +30,6 @@ const other = {
 };
 
 afterEach(() => {
-  pacing.ms = 0;
   again.ms = 1000;
 });
 
@@ -683,4 +682,117 @@ test("an accepted answer without a sender and a blocked question require no inpu
     incomplete: true,
     waiting: false,
   });
+});
+
+test.each(["HTTP", "stream", "running", "queue", "lost", "empty", "read"])(
+  "initial send with %s failure",
+  async (failure) => {
+    const asked: string[] = [];
+    const task = turns
+      .get(session.id)!
+      .find((turn) => turn.state === "completed")!;
+    const client = new A2A(server, async (input, init) => {
+      const name = new URL(String(input)).pathname.split("/").at(-1)!;
+      if (name !== "agent-card.json") asked.push(name);
+      if (name === "message:stream") {
+        if (failure === "lost") throw new TypeError("disconnected");
+        const body = {
+          error: {
+            code: 500,
+            status: "INTERNAL",
+            message: "busy",
+            details: [
+              {
+                "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+                domain: "a2a-protocol.org",
+                reason: "SERVER_ERROR",
+                metadata: {
+                  code:
+                    failure === "queue" ? "queue_full" : "task_response_busy",
+                  taskId: task.id,
+                },
+              },
+            ],
+          },
+        };
+        if (failure === "stream" || failure === "empty")
+          return new Response(
+            ": keepalive\n\n" +
+              (failure === "empty" ? "" : `data: ${JSON.stringify(body)}\n\n`),
+            { headers: { "content-type": "text/event-stream" } },
+          );
+        return Response.json(body, { status: 500 });
+      }
+      if (name === task.id && failure === "read") throw new TypeError("lost");
+      if (
+        failure === "running" &&
+        (name === task.id || name === task.id + ":subscribe")
+      ) {
+        const current = await (
+          await send(
+            server + "/a2a/agents/" + session.agent_id + "/tasks/" + task.id,
+          )
+        ).json();
+        if (name === task.id) {
+          Object.values(current.metadata).forEach((record) =>
+            Object.assign(record as object, { state: "running" }),
+          );
+          return Response.json(current);
+        }
+        return new Response(`data: ${JSON.stringify({ task: current })}\n\n`, {
+          headers: { "content-type": "text/event-stream" },
+        });
+      }
+      return send(input, init);
+    });
+    const stream = client.send(session.agent_id, { text: "Once." });
+    if (failure === "queue" || failure === "lost" || failure === "empty") {
+      await expect(stream.next()).rejects.toThrow(
+        failure === "queue" ? /^busy$/ : /check/i,
+      );
+      expect(asked).toEqual(["message:stream"]);
+    } else {
+      if (failure === "read")
+        await expect(stream.next()).rejects.toThrow(task.id);
+      else
+        expect(await stream.next()).toMatchObject({
+          value: {
+            session: session.id,
+            turn: { id: task.id, message: { parts: [{ text: "Once." }] } },
+          },
+        });
+      expect(asked).toEqual(["message:stream", task.id]);
+      if (failure === "running") {
+        expect(await stream.next()).toMatchObject({
+          value: { turn: { id: task.id, state: "completed" } },
+        });
+        expect(asked).toEqual([
+          "message:stream",
+          task.id,
+          task.id + ":subscribe",
+        ]);
+      }
+      if (failure !== "read") expect((await stream.next()).done).toBe(true);
+    }
+  },
+);
+
+test("a retained answer cannot become the initial message", async () => {
+  const original = turns.get(session.id)![0]!;
+  const client = new A2A(server, async (input, init) => {
+    const response = await send(input, init);
+    if (!String(input).endsWith("/" + original.id)) return response;
+    const task = await response.json();
+    task.history = [
+      {
+        role: "ROLE_USER",
+        messageId: "answer",
+        parts: [{ text: "Allow once" }],
+      },
+    ];
+    return Response.json(task);
+  });
+  expect(
+    (await client.turn(session.agent_id, original.id))?.message.parts,
+  ).toEqual([]);
 });

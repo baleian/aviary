@@ -125,6 +125,31 @@ func TestServer(t *testing.T) {
 	}
 }
 
+func TestLargeTurnPage(t *testing.T) {
+	field := strings.Repeat("x", 3800)
+	item := `{"type":"tool_call","title":"` + field + `","input":"` + field + `","output":"` + field + `"}`
+	turn := `{"items":[` + strings.Repeat(item+",", 31) + item + `]}`
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, `{"turns":[`+turn)
+		if r.URL.Query().Get("limit") == "50" {
+			for range 49 {
+				io.WriteString(w, ",")
+				io.WriteString(w, turn)
+			}
+			io.WriteString(w, `]}`)
+		}
+	}))
+	defer server.Close()
+	api := New(server.URL, server.Client())
+	turns, err := api.Turns(t.Context(), "s", 0, 50)
+	if err != nil || len(turns) != 50 || len(turns[49].Items) != 32 || string(turns[49].Items[31]) != item {
+		t.Fatalf("got %d turns, want the full page: %v", len(turns), err)
+	}
+	if partial, err := api.Turns(t.Context(), "s", 0, 1); err == nil || partial != nil {
+		t.Fatalf("got %d turns from a truncated page: %v", len(partial), err)
+	}
+}
+
 func TestSessionEvents(t *testing.T) {
 	var resumed string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

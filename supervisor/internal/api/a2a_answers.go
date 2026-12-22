@@ -93,7 +93,7 @@ func answerFor(ctx context.Context, turn store.Turn, target *turnrecord.Request,
 	if target == nil {
 		return answer, nil, a2a.NewError(a2a.ErrUnsupportedOperation, "the task waits for no answer")
 	}
-	waiting, err := askingFor(*target, waitedSince(turn))
+	waiting, err := askingFor(*target)
 	if err != nil {
 		return answer, nil, err
 	}

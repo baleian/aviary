@@ -218,8 +218,8 @@ func crashAt(t *testing.T, point string) {
 	t.Cleanup(server.Close)
 	next.sandboxes = delayedRunner{i.service, name, sandbox.RunnerAt(server.URL)}
 	kill := workerConfig{i.database, server.URL, actor}.start(t)
-	saved := func() store.TurnRecord {
-		record, err := i.store.ReadTurnCheckpoint(ctx, turn.ID)
+	saved := func() storetest.Record {
+		record, err := storetest.ReadRecord(ctx, i.store, turn.ID)
 		if err != nil {
 			t.Fatal(err)
 		}

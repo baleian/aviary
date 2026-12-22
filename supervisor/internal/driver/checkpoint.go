@@ -28,7 +28,7 @@ func runnerOutcome(event sandbox.Event) (*store.Outcome, json.RawMessage, error)
 			return nil, nil, err
 		}
 		switch failure.Reason {
-		case store.FailureHarness, store.FailureResume, store.FailureRunner:
+		case store.FailureHarness, store.FailureResume, store.FailureRunner, store.FailureOutputLimit:
 		default:
 			failure.Reason = store.FailureRunner
 		}

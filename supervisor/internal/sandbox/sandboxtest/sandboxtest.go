@@ -235,6 +235,15 @@ func (s *Service) Room(n int) {
 	s.room = n
 }
 
+func (s *Service) WorkerPlaces(context.Context, string) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.room == 0 {
+		return 1<<31 - 1, nil
+	}
+	return s.room, nil
+}
+
 // awake counts the sandboxes that hold a place on a worker. The caller holds
 // mu.
 func (s *Service) awake() int {

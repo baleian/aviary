@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { expect, test } from "vitest";
 import { exampleFetch } from "../../example/fetch.ts";
 import type { Fetch } from "../../platform/platform.ts";
-import { open, sidebar } from "../../testing.tsx";
+import { hold, open, sidebar } from "../../testing.tsx";
 
 test("lists the agents of the space by their names", async () => {
   open("/s/payments/agents");
@@ -80,7 +80,15 @@ test("says that the agents were not read, and tries again", async () => {
 
 test("shows an agent beside the list: what runs it, and how to call it over A2A", async () => {
   const user = userEvent.setup();
-  const { history } = open("/s/platform/agents");
+  const providers = hold();
+  const { history } = open("/s/platform/agents", {
+    send: async (input, init) => {
+      if (new URL(String(input)).pathname === "/v1/providers") {
+        await providers.pending;
+      }
+      return exampleFetch(input, init);
+    },
+  });
   const list = await screen.findByRole("region", { name: "Agents" });
   await user.click(within(list).getByRole("link", { name: /^reviewer/ }));
   const agent = await screen.findByRole("region", { name: "reviewer" });
@@ -89,6 +97,9 @@ test("shows an agent beside the list: what runs it, and how to call it over A2A"
     within(agent).getByText(name).nextElementSibling!.textContent;
   expect(fact("Harness")).toBe("codex");
   expect(fact("Model")).toBe("gpt-5.2");
+  providers.release();
+  await within(agent).findByRole("link", { name: "openai" });
+  expect(fact("Model")).toBe("gpt-5.2 · openai");
   expect(fact("MCP servers")).toBe("github, search");
   expect(fact("A2UI")).toBe("Off");
   expect(fact("Sessions")).toBe("5 open");
@@ -103,6 +114,13 @@ test("shows an agent beside the list: what runs it, and how to call it over A2A"
   const curl = within(agent).getByRole("region", { name: "curl" });
   expect(curl.textContent).toContain(`curl -X POST ${address}/message:send`);
   expect(curl.textContent).toContain('"Authorization: Bearer $TOKEN"');
+  const copy = within(curl).getByRole("button", { name: "Copy the curl" });
+  const command = curl.querySelector("pre")!.textContent;
+  expect(command).toMatch(/"messageId": "[0-9a-f-]{36}"/);
+  for (let i = 0; i < 2; i++) {
+    await user.click(copy);
+    expect(await navigator.clipboard.readText()).toBe(command);
+  }
   expect(
     within(agent).getByRole("region", { name: "Python" }).textContent,
   ).toContain(`create_client("${address}", config)`);

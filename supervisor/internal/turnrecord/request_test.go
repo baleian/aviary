@@ -90,7 +90,7 @@ func TestSurfaceConfirmation(t *testing.T) {
 	}
 	const confirmed = `{"id":"mail","request":"2","text":"Send","data":{"x":1}}`
 	addEvent(t, r, SurfaceAnswered, confirmed)
-	items, err := r.ChangedItems()
+	items, err := r.Snapshot()
 	if err != nil {
 		t.Fatal(err)
 	}

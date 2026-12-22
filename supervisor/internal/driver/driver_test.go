@@ -146,7 +146,7 @@ func sent(text string) json.RawMessage {
 // of a session that has not begun.
 func (i *installation) send(driver *Driver, session *store.Session, text string) store.Turn {
 	i.t.Helper()
-	turn, err := driver.Accept(ctx, session.AgentID, session.ID, sent(text), nil, store.Person{}, "")
+	turn, err := driver.Accept(ctx, store.Submission{AgentID: session.AgentID, SessionID: session.ID, Message: sent(text), Sender: store.Person{}})
 	if err != nil {
 		i.t.Fatal(err)
 	}
@@ -474,6 +474,45 @@ func TestATurnThatRunsForTooLongIsGivenUp(t *testing.T) {
 	}
 }
 
+func TestOutputLimitOnHandoff(t *testing.T) {
+	i := install(t)
+	first, leave := i.supervisor()
+	session := i.session(store.Agent{})
+	turn := i.send(first, session, "hello")
+	given := i.service.Turn(t)
+	if limit := given.OutputLimit; limit.Events != store.MaxTurnEvents || limit.Bytes != store.MaxTurnBytes {
+		t.Fatal("wrong execution grant", limit)
+	}
+	given.Tell("started", started)
+	given.Tell("message.delta", map[string]string{"text": "saved"})
+	i.eventually("saved prefix", func() bool { return i.turn(turn.ID).RecordedSeq == 2 })
+	leave()
+	// An out-of-contract Runner continues even after spending its last
+	// event. The new Supervisor must keep the unsaved suffix only once.
+	for range store.MaxTurnEvents - 4 {
+		given.Tell("hidden", nil)
+	}
+	given.Tell("message.delta", map[string]string{"text": " suffix"})
+	given.Tell("message.delta", map[string]string{"text": " overflow"})
+	given.Tell("finished", finished)
+	second, _ := i.supervisor()
+	got := i.ended(turn.ID)
+	if !failed(got, store.FailureOutputLimit) || !got.OutcomeUnknown || !got.RecordIncomplete || got.RecordedSeq != store.MaxTurnEvents-1 {
+		t.Fatalf("end = %+v, failure = %+v", got, got.Failure)
+	}
+	if got := i.items(turn.ID); got != `[{"text":"saved suffix","type":"message"}]` {
+		t.Fatal(got)
+	}
+	next := i.send(second, session, "next")
+	later := i.service.TurnWith(t, next.ID.String())
+	later.Tell("started", started)
+	later.Tell("failed", store.Failure{Reason: store.FailureOutputLimit, Message: "output limit"})
+	known := i.ended(next.ID)
+	if !failed(known, store.FailureOutputLimit) || known.RecordIncomplete || known.OutcomeUnknown || known.RecordedSeq != 2 {
+		t.Fatalf("known failure: %+v", known)
+	}
+}
+
 func TestATurnWithAnEventTooLargeIsGivenUp(t *testing.T) {
 	i := install(t)
 	driver, _ := i.supervisor()
@@ -539,7 +578,7 @@ func TestATurnThatDoesNotStopIsStopped(t *testing.T) {
 		t.Errorf("ended turn = %+v", ended)
 	}
 	// The driver flushes the plan before stopping. No terminal event arrived.
-	saved, err := i.store.ReadTurnCheckpoint(ctx, turn.ID)
+	saved, err := storetest.ReadRecord(ctx, i.store, turn.ID)
 	if err != nil || saved.Checkpoint.RecordedSeq != 2 || saved.Checkpoint.LastOutputSeq != 2 || len(saved.Items) != 1 {
 		t.Fatalf("checkpoint after forced stop = %+v, %v", saved, err)
 	}
@@ -628,7 +667,7 @@ func TestAnotherSupervisorRetriesTheEndOfATurn(t *testing.T) {
 			if open := i.turn(turn.ID); open.EndedAt != nil || open.StopReason != nil || open.Usage != nil || open.Failure != nil {
 				t.Errorf("partially recorded outcome = %+v", open)
 			}
-			if saved, err := i.store.ReadTurnCheckpoint(ctx, turn.ID); err != nil || saved.Checkpoint.RecordedSeq != 2 || len(saved.Items) != 1 {
+			if saved, err := storetest.ReadRecord(ctx, i.store, turn.ID); err != nil || saved.Checkpoint.RecordedSeq != 2 || len(saved.Items) != 1 {
 				t.Fatalf("checkpoint before %s: %+v, %v", last, saved, err)
 			}
 
@@ -1501,7 +1540,7 @@ func TestASessionThatIsNotUsedForLongerThanRetentionEnds(t *testing.T) {
 	if reason := i.sessionOf(session.ID).EndReason; reason != store.EndExpired {
 		t.Errorf("end reason of the session = %q, want expired", reason)
 	}
-	if _, err := driver.Accept(ctx, session.AgentID, session.ID, sent("once more"), nil, store.Person{}, ""); !errors.Is(err, store.ErrSessionEnded) {
+	if _, err := driver.Accept(ctx, store.Submission{AgentID: session.AgentID, SessionID: session.ID, Message: sent("once more"), Sender: store.Person{}}); !errors.Is(err, store.ErrSessionEnded) {
 		t.Errorf("Accept on an ended session = %v, want ErrSessionEnded", err)
 	}
 	if len(i.service.Made()) != 0 || len(i.service.Given()) != 2 {

@@ -39,9 +39,17 @@ func tellsActivity(ctx context.Context) bool {
 // and Surfaces the surfaces on which calls wait: the task's status asks for
 // the oldest of them.
 type turnRecord struct {
-	ID        string `json:"id"`
-	SessionID string `json:"session_id"`
-	Seq       int    `json:"seq"`
+	Excerpts         []v1.Excerpt `json:"excerpts,omitempty"`
+	Revision         *int64       `json:"revision,omitempty"`
+	NextItem         int          `json:"next_item,omitempty"`
+	MoreMessages     bool         `json:"more_messages,omitempty"`
+	LastMessageItem  int          `json:"last_message_item,omitempty"`
+	WaitingItem      int          `json:"waiting_item,omitempty"`
+	InitialMessageID string       `json:"initial_message_id,omitempty"`
+	Sources          []v1.Source  `json:"sources,omitempty"`
+	ID               string       `json:"id"`
+	SessionID        string       `json:"session_id"`
+	Seq              int          `json:"seq"`
 	// Sender is the person or service that sent the turn's message, where
 	// callers sign in.
 	Sender     *sender        `json:"sender,omitempty"`
@@ -73,8 +81,9 @@ type sender struct {
 // recorded returns the metadata of a turn's task for a caller of the
 // activity extension: the turn's record, with its items if withItems, and
 // with the names of the people whom it names.
-func recorded(turn store.Turn, names named, items []json.RawMessage, waiting []turnrecord.Request, withItems bool) (map[string]any, error) {
+func recorded(turn store.Turn, names named, items []json.RawMessage, waiting []turnrecord.Request, withItems bool, contents taskContent) (map[string]any, error) {
 	shown := turnRecord{
+		InitialMessageID: contents.initial, Sources: contents.sources,
 		ID: turn.ID.String(), SessionID: turn.SessionID.String(), Seq: turn.Seq, State: turnShown(turn).State, Execution: executionOf(turn),
 		CreatedAt: turn.CreatedAt, StartedAt: turn.StartedAt, EndedAt: turn.EndedAt,
 		StopReason: turn.StopReason, Failure: turn.Failure, Usage: turn.Usage, Incomplete: turn.RecordIncomplete,
@@ -85,11 +94,31 @@ func recorded(turn store.Turn, names named, items []json.RawMessage, waiting []t
 	if turn.State == store.TurnCancelled && !turn.CancelledBy.IsZero() {
 		shown.CancelledBy = &sender{Issuer: turn.CancelledBy.Issuer, Subject: turn.CancelledBy.Subject, Name: names.canceller}
 	}
+	if c := contents.card; c != nil {
+		if withItems {
+			shown.NextItem = c.NextItem
+			if c.NextItem != 0 {
+				shown.LastMessageItem = c.LastMessageItem
+				shown.MoreMessages = c.Earlier
+			}
+			if c.EndedAt != nil || c.Partial() {
+				shown.Revision = &c.Revision
+			}
+		}
+		for _, ref := range c.Excerpts {
+			if ref.Item == 0 || withItems && ref.Item <= len(items) || len(waiting) > 0 && ref.Item == waiting[0].ItemSeq {
+				shown.Excerpts = append(shown.Excerpts, ref)
+			}
+		}
+	}
 	if canAnswer(turn) {
+		if len(waiting) > 0 {
+			shown.WaitingItem = waiting[0].ItemSeq
+		}
 		shown.Surfaces, shown.SurfaceRequests = surfaceWaits(waiting)
 		for _, request := range waiting {
 			if request.Surface == "" {
-				shown.Approvals = append(shown.Approvals, request.Question)
+				shown.Approvals = append(shown.Approvals, toolNumbers(request.Question))
 			}
 		}
 	}
@@ -107,7 +136,7 @@ func recorded(turn store.Turn, names named, items []json.RawMessage, waiting []t
 	if withItems && len(items) != 0 {
 		output := make([]any, len(items))
 		for i, item := range items {
-			if err := json.Unmarshal(item, &output[i]); err != nil {
+			if err := json.Unmarshal(displayItem(item), &output[i]); err != nil {
 				return nil, err
 			}
 		}
@@ -122,7 +151,12 @@ func recorded(turn store.Turn, names named, items []json.RawMessage, waiting []t
 func telling(told a2a.Event, eventType, data string, begins bool) a2a.Event {
 	var fields any
 	// The event is one of the turn's own.
-	_ = json.Unmarshal([]byte(data), &fields)
+	raw := json.RawMessage(data)
+	switch eventType {
+	case turnrecord.ApprovalRequested, "tool.call", "tool.update":
+		raw = toolNumbers(raw)
+	}
+	_ = json.Unmarshal(raw, &fields)
 	if object, isObject := fields.(map[string]any); isObject && begins {
 		object["begins"] = true
 	}

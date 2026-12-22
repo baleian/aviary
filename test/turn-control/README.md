@@ -42,6 +42,12 @@ copied control state and keeps the harness. It rejects a different parent
 or a live execution. Repeating the same binding leaves child work intact.
 Never send this command in response to a generic session mismatch.
 
+The Supervisor grants `input.output_limit` in `prepare`. Its `events`
+and `bytes` cover the same prefix as `through` and `generation.bytes`.
+They include request cancellations and a terminal event. A failed turn
+with `reason: output_limit` has a replayable end. The rate observations
+are diagnostic and do not authorize more output.
+
 Retry prepare with the original bytes of the JSON value under `input`.
 The Runner compares SHA-256 fingerprints computed locally over that value,
 including unknown fields, internal whitespace and key order. The surrounding
@@ -76,6 +82,14 @@ nonnegative signed 64-bit integers. A saved cursor may equal either bound.
 A prepared or revoked reservation has no stream. The `replay` examples
 use the active status. A matching range alone cannot
 establish that a restored history matches the database.
+
+`through` also counts generated events. `generation.bytes` sums the UTF-8
+bytes of their names and serialized JSON after batching, including hidden
+and terminal events. Reading or replaying an event adds nothing.
+`generation.last_second` reports events and bytes in the last complete
+second since activation. `generation.peak` gives their independent maxima
+over those fixed intervals, including the current partial interval.
+Both readings freeze with the terminal event.
 
 ## Refusals
 

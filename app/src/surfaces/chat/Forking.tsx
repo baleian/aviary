@@ -123,6 +123,7 @@ export function Forking() {
         <div className={styles.column}>
           {shown.map((turn) => (
             <TurnView
+              session={id}
               key={turn.id}
               turn={turn}
               mine={!turn.sender || turn.sender.subject === me.subject}

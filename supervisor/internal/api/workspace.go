@@ -136,7 +136,8 @@ func workspaceRefusal(err error) error {
 // workspaceOf wakes the sandbox of the session for a request about its
 // workspace, and returns its runner, which the caller closes.
 func (a *api) workspaceOf(r *http.Request, session store.Session) (*driver.Workspace, error) {
-	workspace, err := a.driver.Workspace(r.Context(), session.ID)
+	workspace, err := a.driver.Workspace(r.Context(), session.ID, personOf(r.Context()))
+	finishLookup(r.Context())
 	return workspace, workspaceRefusal(err)
 }
 
@@ -164,7 +165,7 @@ func asDownload(w http.ResponseWriter, name, mediaType string) {
 // already, so a copy that fails cuts the response off, and the client knows
 // that it is not whole.
 func pass(w http.ResponseWriter, r *http.Request, from io.Reader) {
-	if _, err := io.Copy(w, from); err != nil {
+	if _, err := io.Copy(transfer{w}, from); err != nil {
 		// A client that went away is not an error.
 		if r.Context().Err() == nil {
 			slog.ErrorContext(r.Context(), "send a file of a workspace", "path", r.URL.Path, "error", err)
@@ -198,7 +199,7 @@ func (a *api) listWorkspace(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	defer workspace.Close()
-	listed, next, err := workspace.List(r.Context(), path, after, limit)
+	listed, next, err := workspace.List(workspace.Context, path, after, limit)
 	switch {
 	case errors.Is(err, sandbox.ErrInvalidPath):
 		// The path is checked already, so the runner refused after.
@@ -230,7 +231,7 @@ func (a *api) searchWorkspace(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	defer workspace.Close()
-	found, truncated, err := workspace.Search(r.Context(), query, limit)
+	found, truncated, err := workspace.Search(workspace.Context, query, limit)
 	if err != nil {
 		return workspaceRefusal(err)
 	}
@@ -254,7 +255,12 @@ func (a *api) readWorkspaceFile(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	defer workspace.Close()
-	content, err := workspace.Read(r.Context(), path, r.Header.Get("Range"))
+	done, err := a.download(r.Context(), -1)
+	if err != nil {
+		return err
+	}
+	defer done()
+	content, err := workspace.Read(workspace.Context, path, r.Header.Get("Range"))
 	if err != nil {
 		return workspaceRefusal(err)
 	}
@@ -338,7 +344,7 @@ func (a *api) writeWorkspaceFile(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	defer workspace.Close()
-	written, created, err := workspace.Write(r.Context(), path, r.Body, r.ContentLength, required)
+	written, created, err := workspace.Write(workspace.Context, path, r.Body, r.ContentLength, required)
 	if err != nil {
 		return workspaceRefusal(err)
 	}
@@ -367,7 +373,7 @@ func (a *api) makeWorkspaceDirectory(w http.ResponseWriter, r *http.Request) err
 		return err
 	}
 	defer workspace.Close()
-	made, created, err := workspace.MakeDirectory(r.Context(), path)
+	made, created, err := workspace.MakeDirectory(workspace.Context, path)
 	if err != nil {
 		return workspaceRefusal(err)
 	}
@@ -410,7 +416,7 @@ func (a *api) moveInWorkspace(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	defer workspace.Close()
-	moved, err := workspace.Move(r.Context(), from, to)
+	moved, err := workspace.Move(workspace.Context, from, to)
 	if err != nil {
 		return workspaceRefusal(err)
 	}
@@ -435,7 +441,7 @@ func (a *api) deleteFromWorkspace(w http.ResponseWriter, r *http.Request) error 
 		return err
 	}
 	defer workspace.Close()
-	if err := workspace.Delete(r.Context(), path); err != nil {
+	if err := workspace.Delete(workspace.Context, path); err != nil {
 		return workspaceRefusal(err)
 	}
 	changed(r, session, "entry deleted in a workspace", "path", path)
@@ -464,7 +470,12 @@ func (a *api) archiveWorkspace(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	defer workspace.Close()
-	archive, err := workspace.Archive(r.Context(), path)
+	done, err := a.download(r.Context(), -1)
+	if err != nil {
+		return err
+	}
+	defer done()
+	archive, err := workspace.Archive(workspace.Context, path)
 	if err != nil {
 		return workspaceRefusal(err)
 	}

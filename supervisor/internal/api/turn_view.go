@@ -4,8 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"slices"
-	"strconv"
-	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -16,7 +14,7 @@ import (
 	"aviary/supervisor/internal/turnrecord"
 )
 
-// A turnView owns the prefix shown by both APIs. output is the last
+// A turnView owns the prefix of an A2A task. output is the last
 // public event included, which can be ahead of the saved checkpoint.
 type turnView struct {
 	turn    store.Turn
@@ -24,6 +22,8 @@ type turnView struct {
 	record  *turnrecord.Record
 	waiting []turnrecord.Request
 	output  uint64
+	sources []v1.Source
+	card    *store.Card
 }
 
 func savedView(turn store.Turn, items []turnrecord.Item, requests []turnrecord.Request) (*turnView, error) {
@@ -44,85 +44,105 @@ func savedView(turn store.Turn, items []turnrecord.Item, requests []turnrecord.R
 
 type historyPage struct {
 	store.History
-	active *turnView
+	active map[uuid.UUID]*turnView
 }
 
 func (page historyPage) view(turn store.Turn) *turnView {
-	if page.active != nil && page.active.turn.ID == turn.ID {
-		return page.active
+	if current := page.active[turn.ID]; current != nil {
+		return current
 	}
-	return &turnView{turn: turn, items: page.Items[turn.ID], output: turn.LastOutputSeq}
+	c := page.Cards[turn.ID]
+	view := &turnView{turn: turn, card: c, sources: c.Sources, waiting: c.Waiting, output: turn.LastOutputSeq}
+	for _, item := range c.Items {
+		view.items = append(view.items, item.Item)
+	}
+	return view
 }
 
-// A refresh must repeat page selection too. An answer or a terminal event
-// can change which turns match, their status times and the next cursor.
-func (a *api) readHistory(ctx context.Context, session uuid.UUID, query store.HistoryQuery) (historyPage, error) {
-	var page historyPage
-	active, err := a.readView(ctx, func() (*turnView, error) {
-		page.History = store.History{}
-		saved, err := a.store.History(ctx, session, query)
-		if err != nil {
-			return nil, err
-		}
-		current := saved.Active
-		saved.Active = nil
-		page.History = saved
-		if current == nil {
-			return nil, nil
-		}
-		if !query.Items {
-			return &turnView{turn: current.Turn, waiting: current.Requests}, nil
-		}
-		return savedView(current.Turn, current.Items, current.Requests)
-	})
+func (a *api) savedPage(ctx context.Context, session uuid.UUID, query store.HistoryQuery) (historyPage, error) {
+	saved, err := a.store.History(ctx, session, query)
 	if err != nil {
 		return historyPage{}, err
 	}
-	page.active = active
+	page := historyPage{History: saved}
+	if len(saved.Active) == 0 {
+		return page, nil
+	}
+	page.Active = nil
+	page.active = make(map[uuid.UUID]*turnView, len(saved.Active))
+	for id, current := range saved.Active {
+		c := saved.Cards[id]
+		view, err := savedView(current.Turn, c.Items, current.Requests)
+		if err != nil {
+			return historyPage{}, err
+		}
+		view.sources, view.card = c.Sources, c
+		page.active[id] = view
+	}
 	return page, nil
 }
 
-// readView fixes the upper bound once. A committed boundary, a lost
-// suffix or a bad link invalidates the tentative result, never the
-// database record. A retry uses the same bound only for the same turn.
-func (a *api) readView(ctx context.Context, read func() (*turnView, error)) (*turnView, error) {
-	view, err := read()
-	if err != nil || view == nil || view.record == nil {
-		return view, err
+// Fix each live suffix once. A changed question or a committed event can
+// move a task across the cursor, so refresh the entire page together.
+func (a *api) readHistory(ctx context.Context, session uuid.UUID, query store.HistoryQuery) (historyPage, error) {
+	read := func() (historyPage, error) {
+		if err := ctx.Err(); err != nil {
+			return historyPage{}, err
+		}
+		return a.savedPage(ctx, session, query)
 	}
-	id := view.turn.ID
-	tail, err := a.events.Tail(ctx, id)
+	page, err := read()
+	if err != nil || !query.Items || len(page.active) == 0 {
+		return page, err
+	}
+	after := make(map[uuid.UUID]uint64, len(page.active))
+	for id, view := range page.active {
+		after[id] = view.output
+	}
+	tails, err := a.events.ReadTails(ctx, after, maxLiveBytes)
 	if err != nil {
 		return read()
 	}
-	var through uint64
-	if tail != events.Start {
-		number, kind, _ := strings.Cut(tail, "-")
-		through, err = strconv.ParseUint(number, 10, 63)
-		if err != nil || kind != "0" {
-			return read()
-		}
-	}
-	for attempt := 0; ; attempt++ {
-		if err := a.merge(ctx, view, through); err == nil {
-			if canAnswer(view.turn) && view.turn.WaitingSince != nil {
-				// A user answer changes neither stream position. Only prompt
-				// for the same set of unanswered requests as the database.
-				open, err := a.store.OpenTurnRequests(ctx, id)
-				if err != nil {
-					return nil, err
-				}
-				if !slices.Equal(waitingIDs(view.record.Requests()), waitingIDs(open)) {
-					return read()
-				}
+	for range 2 {
+		refresh := false
+		var waiting []uuid.UUID
+		for id, view := range page.active {
+			tail := tails[id]
+			if view.output != after[id] {
+				// A new checkpoint may start inside the prefetched suffix.
+				tail.Events = nil
 			}
-			return view, nil
+			if err := a.merge(ctx, view, tail); err != nil {
+				refresh = true
+				break
+			}
+			if canAnswer(view.turn) && view.turn.WaitingSince != nil {
+				waiting = append(waiting, id)
+			}
 		}
-		view, err = read()
-		if err != nil || attempt != 0 || view == nil || view.record == nil || view.turn.ID != id {
-			return view, err
+		if refresh {
+			page, err = read()
+			if err != nil {
+				return historyPage{}, err
+			}
+			continue
 		}
+		if len(waiting) == 0 {
+			return page, nil
+		}
+		// A user answer changes neither stream position.
+		open, err := a.store.WaitingRequestIDs(ctx, waiting)
+		if err != nil {
+			return historyPage{}, err
+		}
+		for _, id := range waiting {
+			if !slices.Equal(waitingIDs(page.active[id].record.Requests()), open[id]) {
+				return read()
+			}
+		}
+		return page, nil
 	}
+	return page, nil
 }
 
 func waitingIDs(requests []turnrecord.Request) []string {
@@ -135,23 +155,37 @@ func waitingIDs(requests []turnrecord.Request) []string {
 	return ids
 }
 
-func (a *api) merge(ctx context.Context, view *turnView, through uint64) error {
-	if view.output >= through {
+func (a *api) merge(ctx context.Context, view *turnView, tail events.Tail) error {
+	if view.output >= tail.Through {
 		return nil
 	}
-	if err := a.through(ctx, view.turn.ID, view.output, through, 0, func(event events.Event) error {
-		if committedEvent(event) {
-			return events.ErrGap
-		}
-		_, err := view.record.Add(event.Type, event.Data)
+	if err := a.liveSuffix(ctx, view.turn.ID, view.output, tail, func(kind, data string) error {
+		_, err := view.record.Add(kind, data)
 		return err
 	}); err != nil {
 		return err
 	}
-	view.output = through
+	view.output = tail.Through
 	var err error
 	view.items, err = view.record.Items()
+	if len(view.items) > store.CardItemLimit {
+		return events.ErrGap
+	}
 	return err
+}
+
+// Switch back to the stored snapshot when the live delta grows too large.
+const maxLiveBytes = 64 << 10
+
+func (a *api) liveSuffix(ctx context.Context, id uuid.UUID, after uint64, tail events.Tail, apply func(string, string) error) error {
+	left := maxLiveBytes
+	return a.through(ctx, id, after, tail, 0, func(event events.Event) error {
+		left -= len(event.Data)
+		if left < 0 || event.Type == events.ToolPreview || committedEvent(event) {
+			return events.ErrGap
+		}
+		return apply(event.Type, event.Data)
+	})
 }
 
 func committedEvent(event events.Event) bool {
@@ -165,12 +199,16 @@ func committedEvent(event events.Event) bool {
 
 // through reads exactly the linked suffix up to a known public output.
 // A replacement stream can start past the bound while a page is in flight.
-func (a *api) through(ctx context.Context, id uuid.UUID, after, through uint64, grace time.Duration, apply func(events.Event) error) error {
+func (a *api) through(ctx context.Context, id uuid.UUID, after uint64, tail events.Tail, grace time.Duration, apply func(events.Event) error) error {
 	// A single checkpoint can reach the stream in several publications.
 	// Share one deadline across all of them.
 	until := time.Now().Add(grace)
-	for after < through {
-		batch, err := a.events.Read(ctx, id, events.OutputID(after), 0)
+	batch := tail.Events
+	for after < tail.Through {
+		var err error
+		if len(batch) == 0 {
+			batch, err = a.events.Read(ctx, id, events.OutputID(after), 0)
+		}
 		if wait := time.Until(until); err == nil && len(batch) == 0 && wait > 0 {
 			batch, err = a.events.Read(ctx, id, events.OutputID(after), wait)
 		}
@@ -182,17 +220,18 @@ func (a *api) through(ctx context.Context, id uuid.UUID, after, through uint64, 
 		}
 		for _, event := range batch {
 			seq, err := event.SequenceAfter(after)
-			if err != nil || seq <= after || seq > through {
+			if err != nil || seq <= after || seq > tail.Through {
 				return events.ErrGap
 			}
 			if err := apply(event); err != nil {
 				return err
 			}
 			after = seq
-			if after == through {
+			if after == tail.Through {
 				break
 			}
 		}
+		batch = nil
 	}
 	return nil
 }
@@ -212,6 +251,7 @@ func surfaceWaits(waiting []turnrecord.Request) ([]string, []v1.SurfaceRequest) 
 func (v *turnView) shown() v1.Turn {
 	shown := turnShown(v.turn)
 	shown.Items = v.items
+	shown.Sources = v.sources
 	shown.ForgottenAt = v.turn.ForgottenAt
 	if v.turn.ForgottenAfter != nil {
 		shown.ForgottenAfter = *v.turn.ForgottenAfter

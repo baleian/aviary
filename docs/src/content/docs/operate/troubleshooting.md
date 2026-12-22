@@ -36,9 +36,15 @@ release a session.
 
 ## Messages are refused with `queue_full`
 
-Too many turns wait for room on the workers. Clients should retry later. Add
-workers, or let idle sessions sleep sooner: see
-[Capacity](./capacity.md).
+Check for turns waiting for input. You can still answer requests and
+cancel tasks. If workers are full, [add workers or let idle sessions
+sleep sooner](./capacity.md).
+
+## Messages are refused with `sender_queue_full`
+
+Wait for queued turns to start or cancel unneeded tasks. If users share
+a service credential, they share the [per-sender limit](../reference/configuration.md#per-sender-limit).
+Limit submissions per user in the application or have users sign in individually.
 
 ## Turns end as `expired`
 

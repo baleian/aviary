@@ -12,88 +12,89 @@ import (
 
 type Agent struct {
 	ID           uuid.UUID
+	SpaceID      uuid.UUID
 	Name         string
 	Description  string
 	Harness      string
 	Instructions string
 	ProviderID   *uuid.UUID
 	Model        string
+	A2UI         bool
 	CreatedAt    time.Time
 	UpdatedAt    time.Time
 	DeletedAt    *time.Time
-	SpaceID      uuid.UUID
-	A2UI         bool
 }
 
 type File struct {
 	ID              uuid.UUID
 	AgentID         uuid.UUID
+	TurnID          *uuid.UUID
+	UploaderIssuer  *string
+	UploaderSubject *string
 	Name            string
 	MediaType       string
 	Size            int64
-	UploaderIssuer  *string
-	UploaderSubject *string
 	CreatedAt       time.Time
-	TurnID          *uuid.UUID
+	UploadUntil     *time.Time
 }
 
 type McpServer struct {
 	ID        uuid.UUID
+	SpaceID   uuid.UUID
 	Name      string
 	Transport string
 	Url       *string
 	Headers   []byte
+	Auth      string
 	Command   *string
 	Args      []byte
 	Env       []byte
 	CreatedAt time.Time
 	UpdatedAt time.Time
-	SpaceID   uuid.UUID
-	Auth      string
 }
 
 type Provider struct {
 	ID           uuid.UUID
+	SpaceID      uuid.UUID
 	Name         string
 	Url          string
 	Headers      []byte
+	Auth         string
 	ApiKey       *string
+	ApiKeySealed []byte
+	ApiKeyRef    *string
 	CreatedAt    time.Time
 	UpdatedAt    time.Time
-	SpaceID      uuid.UUID
-	ApiKeySealed []byte
-	Auth         string
-	ApiKeyRef    *string
 }
 
 type Session struct {
 	ID                     uuid.UUID
 	AgentID                uuid.UUID
+	OwnerIssuer            *string
+	OwnerSubject           *string
 	Title                  string
-	Sandbox                *string
-	SandboxState           *string
 	CreatedAt              time.Time
+	ActiveAt               time.Time
 	EndedAt                *time.Time
 	EndReason              *string
 	ParentID               *uuid.UUID
 	RootID                 *uuid.UUID
 	Depth                  int32
-	OwnerIssuer            *string
-	OwnerSubject           *string
-	ActiveAt               time.Time
+	ForkedFrom             *uuid.UUID
+	Sandbox                *string
+	SandboxUid             *string
+	SandboxState           *string
+	SandboxVersion         int64
+	SandboxUsedUntil       *time.Time
+	SandboxSleepLeaseUntil *time.Time
+	Snapshot               *string
+	SnapshotUntil          *time.Time
 	TotalTokens            int64
 	InputTokens            int64
 	OutputTokens           int64
 	ThoughtTokens          *int64
 	CachedReadTokens       *int64
 	CachedWriteTokens      *int64
-	SandboxUsedUntil       *time.Time
-	ForkedFrom             *uuid.UUID
-	Snapshot               *string
-	SnapshotUntil          *time.Time
-	SandboxUid             *string
-	SandboxVersion         int64
-	SandboxSleepLeaseUntil *time.Time
 }
 
 type SessionCleanup struct {
@@ -102,10 +103,10 @@ type SessionCleanup struct {
 	SpaceID    uuid.UUID
 	FileID     *uuid.UUID
 	Sandbox    *string
-	Snapshot   *string
-	RetryAt    time.Time
 	SandboxUid *string
+	Snapshot   *string
 	ForkSource *string
+	RetryAt    time.Time
 }
 
 type Space struct {
@@ -121,43 +122,48 @@ type Turn struct {
 	ID                 uuid.UUID
 	SessionID          uuid.UUID
 	Seq                int32
+	SenderIssuer       *string
+	SenderSubject      *string
+	ParentTurnID       *uuid.UUID
+	RootTurnID         *uuid.UUID
 	State              string
+	StatusChangedAt    time.Time
 	CreatedAt          time.Time
 	DispatchedAt       *time.Time
 	StartedAt          *time.Time
-	CancelRequestedAt  *time.Time
 	EndedAt            *time.Time
 	WaitingSince       *time.Time
 	Waited             float64
+	ExecutionID        *uuid.UUID
+	DispatchedAwake    *bool
+	CopiedAfterGrant   bool
+	CancelRequestedAt  *time.Time
+	CancelledByIssuer  *string
+	CancelledBySubject *string
+	ControlDeadline    *time.Time
+	StopControlSeq     *int64
+	WriterID           *uuid.UUID
+	RecordRevision     int64
+	RecordedSeq        int64
+	LastOutputSeq      int64
+	GeneratedBytes     int64
+	RecordDigest       []byte
+	RecordIncomplete   bool
+	ReplayThrough      int64
+	ReplayFinished     bool
+	OutcomeUnknown     bool
 	StopReason         *string
 	FailureReason      *string
 	FailureMessage     *string
+	FailureData        []byte
+	ForgottenAt        *time.Time
+	ForgottenAfter     *string
 	TotalTokens        *int64
 	InputTokens        *int64
 	OutputTokens       *int64
 	ThoughtTokens      *int64
 	CachedReadTokens   *int64
 	CachedWriteTokens  *int64
-	SenderIssuer       *string
-	SenderSubject      *string
-	RecordIncomplete   bool
-	ForgottenAt        *time.Time
-	ForgottenAfter     *string
-	CancelledByIssuer  *string
-	CancelledBySubject *string
-	FailureData        []byte
-	RecordedSeq        int64
-	LastOutputSeq      int64
-	WriterID           *uuid.UUID
-	RecordRevision     int64
-	ExecutionID        *uuid.UUID
-	CopiedAfterGrant   bool
-	OutcomeUnknown     bool
-	ControlDeadline    *time.Time
-	StopControlSeq     *int64
-	RecordDigest       []byte
-	ReplayThrough      int64
-	ReplayFinished     bool
 }
 
 type TurnRequest struct {
@@ -168,10 +174,10 @@ type TurnRequest struct {
 	SurfaceID       *string
 	Request         []byte
 	AnsweredAt      *time.Time
+	AnsweredBy      []byte
 	AnswerMessageID *string
 	AnswerHash      []byte
 	Message         []byte
-	AnsweredBy      []byte
 	OptionID        *string
 	Reply           []byte
 	ResolvedSeq     *int64

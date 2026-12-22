@@ -1,6 +1,6 @@
 import { cleanup, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, expect, test } from "vitest";
+import { expect, test } from "vitest";
 import { pacing, say } from "../../example/a2a.ts";
 import { exampleFetch } from "../../example/fetch.ts";
 import { agents, me } from "../../example/installation.ts";
@@ -8,9 +8,6 @@ import { accessToken } from "../../example/provider.ts";
 import { sessions } from "../../example/sessions.ts";
 import type { Fetch } from "../../platform/platform.ts";
 import { device, open, openToAnyone, sidebar } from "../../testing.tsx";
-
-// How long the example's agents take, which a test may change.
-afterEach(() => void (pacing.ms = 0));
 
 const jiwoo = {
   issuer: "https://idp.example.invalid",

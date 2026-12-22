@@ -51,10 +51,24 @@ func (s *Store) OpenTurnRequests(ctx context.Context, turnID uuid.UUID) ([]turnr
 	return requestsFrom(rows)
 }
 
+// FirstWaitingRequest reads the visible question and its status time together.
+// An answer can replace the question while a subscriber is catching up.
+func (s *Store) FirstWaitingRequest(ctx context.Context, id uuid.UUID) (*turnrecord.Request, time.Time, error) {
+	r, err := s.queries.FirstWaitingRequest(ctx, id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, time.Time{}, nil
+	}
+	if err != nil {
+		return nil, time.Time{}, err
+	}
+	return &turnrecord.Request{ID: r.RequestID, Surface: r.Surface, Question: r.Request}, r.StatusChangedAt, nil
+}
+
 type TurnInput struct {
-	Clock      TurnClock
-	Checkpoint TurnCheckpoint
-	Requests   []turnrecord.Request
+	Clock          TurnClock
+	Checkpoint     TurnCheckpoint
+	Requests       []turnrecord.Request
+	SleepRemaining time.Duration
 }
 
 // ReadTurnInput reads the clock and open requests at one revision, without
@@ -66,20 +80,21 @@ func (s *Store) ReadTurnInput(ctx context.Context, from TurnCheckpoint, executio
 	}
 	defer tx.Rollback(ctx)
 	q := s.queries.WithTx(tx)
-	row, err := q.GetTurn(ctx, from.turnID)
+	current, err := q.GetTurnInput(ctx, from.turnID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return TurnInput{}, ErrChanged
 	}
 	if err != nil {
 		return TurnInput{}, err
 	}
+	row := current.Turn
 	if row.State != TurnRunning || row.EndedAt != nil || row.FailureReason != nil ||
 		row.ExecutionID == nil || *row.ExecutionID != execution || from.WriterID == uuid.Nil ||
 		row.RecordRevision < from.revision {
 		return TurnInput{}, ErrChanged
 	}
 	from.revision = row.RecordRevision
-	if checkpointOf(row, from.count, from.tail) != from {
+	if checkpointOf(row, from.count, from.prefix) != from {
 		return TurnInput{}, ErrChanged
 	}
 	rows, err := q.ListOpenTurnRequests(ctx, from.turnID)
@@ -90,7 +105,7 @@ func (s *Store) ReadTurnInput(ctx context.Context, from TurnCheckpoint, executio
 		return TurnInput{}, err
 	}
 	requests, err := requestsFrom(rows)
-	return TurnInput{Clock: clockOf(row), Checkpoint: from, Requests: requests}, err
+	return TurnInput{Clock: clockOf(row), Checkpoint: from, Requests: requests, SleepRemaining: seconds(current.SleepRemaining)}, err
 }
 
 // SaveTurnRequest commits a runner request or its resolution at the same
@@ -117,7 +132,7 @@ func (s *Store) SaveTurnRequest(ctx context.Context, writer uuid.UUID, from Turn
 	if err := saveRequest(ctx, q, next, request); err != nil {
 		return TurnCheckpoint{}, 0, err
 	}
-	waited, err := updateWait(ctx, q, from.turnID)
+	waited, err := updateWait(ctx, q, from.turnID, request.ID)
 	if err != nil {
 		return TurnCheckpoint{}, 0, err
 	}
@@ -128,8 +143,8 @@ func (s *Store) SaveTurnRequest(ctx context.Context, writer uuid.UUID, from Turn
 }
 
 // Only the transaction closing the last open question reports a wait.
-func updateWait(ctx context.Context, q *db.Queries, id uuid.UUID) (time.Duration, error) {
-	duration, err := q.UpdateRequestWait(ctx, id)
+func updateWait(ctx context.Context, q *db.Queries, id uuid.UUID, requestID string) (time.Duration, error) {
+	duration, err := q.UpdateRequestWait(ctx, db.UpdateRequestWaitParams{TurnID: id, RequestID: requestID})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return 0, nil
 	}
@@ -211,7 +226,8 @@ func (s *Store) AnswerTurnRequest(ctx context.Context, turnID uuid.UUID, request
 	}
 	defer tx.Rollback(ctx)
 	q := s.queries.WithTx(tx)
-	if _, err := q.LockTurnForAnswer(ctx, turnID); errors.Is(err, pgx.ErrNoRows) {
+	revision, err := q.LockTurnForAnswer(ctx, turnID)
+	if errors.Is(err, pgx.ErrNoRows) {
 		return "", 0, ErrChanged
 	} else if err != nil {
 		return "", 0, err
@@ -228,15 +244,25 @@ func (s *Store) AnswerTurnRequest(ctx context.Context, turnID uuid.UUID, request
 		return "", 0, err
 	}
 	if answer.OptionID != "" {
-		item, err := answer.ApplyApproval(requestID, accepted.Request, accepted.Item)
+		var change turnrecord.Change
+		err := readItems(ctx, tx, []uuid.UUID{turnID}, accepted.ItemSeq, func(saved storedItem) error {
+			var err error
+			change, err = answer.ApplyApproval(requestID, accepted.Request, saved.change())
+			return err
+		})
 		if err != nil {
 			return "", 0, err
 		}
-		if err := q.UpdateApprovalItem(ctx, db.UpdateApprovalItemParams{TurnID: turnID, Seq: accepted.ItemSeq, Item: item}); err != nil {
+		params := db.UpsertTurnItemsParams{TurnID: turnID}
+		cp := TurnCheckpoint{revision: revision}
+		if err := cp.addItem(&params, change); err != nil {
+			return "", 0, err
+		}
+		if err := q.UpsertTurnItems(ctx, params); err != nil {
 			return "", 0, err
 		}
 	}
-	waited, err := updateWait(ctx, q, turnID)
+	waited, err := updateWait(ctx, q, turnID, requestID)
 	if err != nil {
 		return "", 0, err
 	}

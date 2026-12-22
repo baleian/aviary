@@ -5,7 +5,7 @@ import { type Handler, notFound, refused } from "./answer.ts";
 import { id } from "./installation.ts";
 
 // The files that were uploaded, and how large one may be.
-const uploaded = new Map<string, { file: Uploaded; bytes: Blob }>();
+export const uploaded = new Map<string, { file: Uploaded; bytes: Blob }>();
 const maxFileBytes = 1024 * 1024;
 
 // Answers the requests that upload a file for a message to an agent, and

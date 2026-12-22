@@ -178,10 +178,14 @@ type Settings struct {
 
 // Client manages the sandboxes of the sessions.
 type Client struct {
-	settings Settings
-	conn     *grpc.ClientConn
-	control  ateapi.ControlClient
-	router   *http.Client
+	placesMu    sync.Mutex
+	pool        workerPool
+	placesErr   error
+	placesUntil time.Time
+	settings    Settings
+	conn        *grpc.ClientConn
+	control     ateapi.ControlClient
+	router      *http.Client
 	// templates are the harnesses' actor templates, by harness.
 	templates map[string]*ateapi.ActorTemplate
 
@@ -788,6 +792,100 @@ func (c *Client) DeleteTag(ctx context.Context, tag string) error {
 // Assignment identifies an actor on a particular worker.
 type Assignment struct {
 	Name, UID, Worker string
+}
+
+type workerPool struct {
+	places int
+	fits   map[string]bool
+}
+
+// WorkerPlaces counts the whole pool, including occupied places. For a
+// new sandbox it returns zero if no worker can run the requested harness.
+// Pass an empty name for existing sandboxes, whose limits may differ.
+func (c *Client) WorkerPlaces(ctx context.Context, harness string) (int, error) {
+	c.placesMu.Lock()
+	defer c.placesMu.Unlock()
+	if time.Now().After(c.placesUntil) {
+		read, cancel := context.WithTimeout(ctx, time.Second)
+		defer cancel()
+		pool, err := c.countPlaces(read)
+		if ctx.Err() != nil {
+			return 0, ctx.Err()
+		}
+		c.pool, c.placesErr = pool, err
+		c.placesUntil = time.Now().Add(time.Second)
+	}
+	if c.templates[harness] != nil && !c.pool.fits[harness] {
+		return 0, c.placesErr
+	}
+	return c.pool.places, c.placesErr
+}
+
+func (c *Client) countPlaces(ctx context.Context) (workerPool, error) {
+	pool := workerPool{fits: make(map[string]bool)}
+	var page string
+	for {
+		listed, err := c.control.ListWorkers(ctx, &ateapi.ListWorkersRequest{Options: &ateapi.ListOptions{PageSize: pageSize, PageToken: page}})
+		if err != nil {
+			return workerPool{}, err
+		}
+		for _, worker := range listed.GetWorkers() {
+			c.countWorker(worker, &pool)
+		}
+		if page = listed.GetNextPageToken(); page == "" {
+			return pool, nil
+		}
+	}
+}
+
+func (c *Client) countWorker(worker *ateapi.Worker, pool *workerPool) {
+	status := worker.GetStatus()
+	if status.GetState() != ateapi.WorkerState_WORKER_STATE_ACTIVE {
+		return
+	}
+	for key, value := range c.settings.Pool {
+		if label, ok := worker.GetLabels()[key]; !ok || label != value {
+			return
+		}
+	}
+	classes := status.GetSandboxClasses()
+	if status.GetRegisteredEpoch() == 0 || len(classes) == 0 || classes[0].GetSandboxClass() == "" {
+		return
+	}
+	overhead := classes[0].GetDefaultRuntime().GetActorOverhead()
+	capacity := status.GetCapacity()
+	// Use the most restrictive harness that fits on this worker.
+	var places int64
+	for name, template := range c.templates {
+		n := sandboxCount(capacity, overhead, template.GetResources().GetLimits())
+		if n <= 0 {
+			continue
+		}
+		pool.fits[name] = true
+		if places == 0 || n < places {
+			places = n
+		}
+	}
+	pool.places += int(places)
+}
+
+func sandboxCount(capacity *ateapi.WorkerResources, overhead *ateapi.RuntimeOverhead, limits *ateapi.Resources) int64 {
+	n := int64(capacity.GetActors())
+	if cpu := capacity.GetCpuMillicores(); cpu > 0 {
+		n = min(n, cpu/limits.GetCpuMillicores())
+	}
+	if memory := capacity.GetMemoryBytes(); memory > 0 {
+		// Substrate charges a fixed overhead plus a rate per GiB.
+		// The rate is at most one GiB. Split before multiplying.
+		const gib = 1 << 30
+		size, rate := limits.GetMemoryBytes(), overhead.GetMemoryBytesPerGib()
+		extra := size/gib*rate + (size%gib)*rate/gib
+		if size > memory-overhead.GetMemoryBytes()-extra {
+			return 0
+		}
+		n = min(n, memory/(size+overhead.GetMemoryBytes()+extra))
+	}
+	return n
 }
 
 // Draining returns the sandboxes that run on workers that are going away, in

@@ -40,6 +40,7 @@ impl Reservation {
             },
             after: 0,
             through: 0,
+            generation: Default::default(),
             waiting: Vec::new(),
         }
     }
@@ -57,6 +58,7 @@ impl Turn {
             state,
             after: 0,
             through: self.events.len() as i64,
+            generation: self.generated.read(self.phase == Phase::Ended),
             waiting: Vec::new(),
         }
     }

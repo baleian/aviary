@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
@@ -114,6 +115,19 @@ func (c *Client) exchange(request *http.Request, into any) error {
 		return err
 	}
 	defer response.Body.Close()
+	if response.StatusCode == http.StatusOK {
+		switch into.(type) {
+		case *v1.Turns, *v1.ItemPage:
+			// Legacy error reporting buffers the whole page before
+			// decoding, including every tool preview.
+			page := io.LimitedReader{R: response.Body, N: (128 << 20) + 1}
+			err := jsonv2.UnmarshalRead(&page, into, json.DefaultOptionsV1(), json.ReportErrorsWithLegacySemantics(false))
+			if page.N == 0 {
+				return errors.New("history response exceeds 128 MiB")
+			}
+			return err
+		}
+	}
 	answer, err := io.ReadAll(io.LimitReader(response.Body, 16<<20))
 	if err != nil {
 		return err
@@ -407,7 +421,10 @@ func (c *Client) Turns(ctx context.Context, session string, before, limit int) (
 		path += "?" + query.Encode()
 	}
 	var listed v1.Turns
-	return listed.Turns, c.do(ctx, http.MethodGet, path, nil, &listed)
+	if err := c.do(ctx, http.MethodGet, path, nil, &listed); err != nil {
+		return nil, err
+	}
+	return listed.Turns, nil
 }
 
 // TitleSession gives the session the title, or takes its title away if the

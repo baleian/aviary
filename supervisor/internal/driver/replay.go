@@ -37,13 +37,13 @@ func (c *connection) openRecord(ctx context.Context, d *Driver, r *run, runner *
 	if err := status.CheckReplay(0); err != nil {
 		return err
 	}
-	rec.target = store.ReplayTarget{Through: uint64(status.Through), Finished: status.State == sandbox.Finished}
+	rec.observe(status)
 	// The runner appends its terminal event and changes state under one lock.
 	if rec.target != previous && (previous.Finished || rec.target.Through == previous.Through) {
 		return fmt.Errorf("%w: terminal status changed at event %d", turnrecord.ErrConflict, previous.Through)
 	}
 	if rec.saved.RecordedSeq != 0 {
-		rec.prefix = &assembly{record: turnrecord.New()}
+		rec.prefix = &assembly{record: rec.current.record.Replay()}
 	}
 	if err := rec.beginReplay(read); err != nil {
 		return err
@@ -53,6 +53,12 @@ func (c *connection) openRecord(ctx context.Context, d *Driver, r *run, runner *
 	c.runner = runner
 	c.stream = replay(ctx, runner, status.Execution)
 	return nil
+}
+
+// A stopping Runner still owes a terminal event after replay catches up.
+func (r *turnRecorder) observe(status sandbox.ExecutionStatus) {
+	r.target = store.ReplayTarget{Through: uint64(status.Through), Finished: status.State == sandbox.Finished}
+	r.stopping = status.State == sandbox.Stopping
 }
 
 // Don't republish replayed events. Continue from the database copy, which
@@ -65,7 +71,8 @@ func (r *turnRecorder) verify(ctx context.Context, event sandbox.Event) error {
 	if a.through < r.saved.RecordedSeq {
 		return nil
 	}
-	if a.digest != r.saved.Digest || a.output != r.saved.LastOutputSeq || a.started != r.current.started {
+	if a.digest != r.saved.Digest || a.generatedBytes != r.saved.GeneratedBytes ||
+		a.output != r.saved.LastOutputSeq || a.started != r.current.started {
 		return fmt.Errorf("%w: different history through event %d", turnrecord.ErrConflict, a.through)
 	}
 	if err := r.current.record.CheckReplay(a.record); err != nil {
@@ -108,7 +115,7 @@ func (r *turnRecorder) completeReplay(ctx context.Context) error {
 }
 
 func (r *turnRecorder) completeVerified(ctx context.Context, from store.TurnCheckpoint) error {
-	next, deadline, err := r.db.CompleteTurnReplay(ctx, from)
+	next, deadline, err := r.db.CompleteTurnReplay(ctx, from, r.stopping)
 	if err != nil {
 		return err
 	}

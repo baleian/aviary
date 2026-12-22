@@ -170,6 +170,14 @@ fn statuses_describe_replay_and_open_requests() {
         state,
         after,
         through,
+        generation: Generation {
+            bytes: through as u64 * 32,
+            last_second: Rate::default(),
+            peak: Rate {
+                events: through as u64,
+                bytes: through as u64 * 32,
+            },
+        },
         waiting,
     };
     let statuses = [

@@ -76,6 +76,11 @@ func TestRecordReplayHandoff(t *testing.T) {
 		t.Fatalf("end = %+v", got.ended)
 	}
 	s := checkpoint(t, i, owner, 6, 4)
+	status, err := runner.Inspect(ctx, owner.execution())
+	if err != nil || status.Through != int64(s.Checkpoint.RecordedSeq) ||
+		status.Generation.Bytes != s.Checkpoint.GeneratedBytes || status.Generation.Bytes <= before.Checkpoint.GeneratedBytes {
+		t.Fatalf("runner and checkpoint after handoff: %+v, %+v, %v", status, s.Checkpoint, err)
+	}
 	if s.Turn.RecordIncomplete || len(s.Items) != 1 || string(s.Items[0].Item) != `{"type":"message","text":"he`+middle+`llo"}` || i.service.Activations() != 1 {
 		t.Fatal("wrong replay or activation count")
 	}
@@ -384,6 +389,7 @@ func TestRecordReplayFinishBeforeCatchUp(t *testing.T) {
 	given.Tell("message.delta", map[string]string{"text": "saved"})
 	readRecording(t, c, r)
 	readRecording(t, c, r)
+	before := checkpoint(t, i, r, 2, 2).Checkpoint
 	c.disconnect()
 	given.Tell("message.delta", map[string]string{"text": "missing"})
 	c = openRecording(t, d, r, runner, time.Minute)
@@ -395,6 +401,9 @@ func TestRecordReplayFinishBeforeCatchUp(t *testing.T) {
 	c.disconnect()
 	d.giveUp(ctx, r, store.Failure{Reason: store.FailureTimedOut, Message: "expired"})
 	s := checkpoint(t, i, r, 2, 2)
+	if s.Checkpoint.GeneratedBytes != before.GeneratedBytes || s.Checkpoint.GeneratedBytes == 0 {
+		t.Fatal("ending without a terminal event changed the committed byte count")
+	}
 	if !failed(s.Turn, store.FailureTimedOut) || !s.Turn.OutcomeUnknown || !s.Turn.RecordIncomplete {
 		t.Fatalf("stop before catch-up = %+v", s.Turn)
 	}
@@ -405,7 +414,7 @@ func TestRecordReplayWaitStartsDuringCatchUp(t *testing.T) {
 	given := i.service.Turn(t)
 	given.Tell("started", started)
 	given.Tell("approval.requested", asks)
-	given.Tell("resources.update", map[string]int{"used": 1})
+	given.Tell("context.update", map[string]int{"used": 30, "size": 200})
 	c := openRecording(t, d, r, runner, time.Minute)
 	readRecording(t, c, r)
 	if s := checkpoint(t, i, r, 1, 1); s.Clock.Deadline != nil || s.Clock.Replay.Through != 3 {
@@ -418,7 +427,7 @@ func TestRecordReplayWaitStartsDuringCatchUp(t *testing.T) {
 	}
 	first := *waiting.Clock.Deadline
 	c.disconnect()
-	given.Tell("resources.update", map[string]int{"used": 2})
+	given.Tell("context.update", map[string]int{"used": 45, "size": 200})
 	c = openRecording(t, d, r, runner, time.Minute)
 	revision := c.recording.saved.Revision()
 	if clock := r.turn.Clock; clock.Deadline == nil || !clock.Deadline.Equal(first) || clock.Replay.Through != 4 {
@@ -472,7 +481,7 @@ func TestRecordReplayKeepsAnswerDeadline(t *testing.T) {
 	if err := d.setRecoveryDeadline(ctx, r, &until); err != nil {
 		t.Fatal(err)
 	}
-	given.Tell("resources.update", map[string]int{"used": 1})
+	given.Tell("context.update", map[string]int{"used": 30, "size": 200})
 	c = openRecording(t, d, r, runner, time.Minute)
 	for range 4 {
 		readRecording(t, c, r)
@@ -602,24 +611,17 @@ func TestRecordReplayMissingLastPart(t *testing.T) {
 	checkpoint(t, i, r, 3, 3)
 	c.disconnect()
 
-	// Simulate damage outside the save transaction. The digest still
-	// matches the runner, so only the assembled item exposes this loss.
-	storetest.Exec(t, i.database, "delete from turn_item_parts where turn_id = $1", r.turn.ID)
-	c = openRecording(t, d, r, runner, time.Minute)
-	readRecording(t, c, r)
-	readRecording(t, c, r)
-	timer := time.NewTimer(time.Hour)
-	defer timer.Stop()
-	if err := c.wait(t.Context(), r.follower, timer, time.Now().Add(3*time.Second)); err != nil {
+	// Damage outside the save transaction must fail before accepting a replay.
+	storetest.Exec(t, i.database, "delete from turn_segments where turn_id=$1 and start_byte>0", r.turn.ID)
+	status, err := runner.Inspect(ctx, r.execution())
+	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := d.apply(ctx, c); !errors.Is(err, turnrecord.ErrConflict) {
-		t.Fatalf("verified truncated history: %v", err)
+	c = &connection{}
+	if err := c.openRecord(ctx, d, r, runner, status, time.Minute); !errors.Is(err, turnrecord.ErrConflict) || c.runner != nil {
+		t.Fatalf("opened truncated history: %v", err)
 	}
-	if _, err := c.accept(ctx, packet(4, "finished", `{"stop_reason":"end_turn"}`), time.Now()); !errors.Is(err, turnrecord.ErrConflict) {
-		t.Fatalf("finished after failed replay: %v", err)
-	}
-	if saved := checkpoint(t, i, r, 3, 3); saved.Turn.EndedAt != nil {
-		t.Fatal("a replay conflict committed an outcome")
+	if turn, err := i.store.Turn(ctx, r.turn.ID); err != nil || turn.EndedAt != nil || turn.LastOutputSeq != 3 {
+		t.Fatal("a replay conflict committed an outcome", err)
 	}
 }

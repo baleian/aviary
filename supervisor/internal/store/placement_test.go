@@ -1,0 +1,265 @@
+package store_test
+
+import (
+	"errors"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+
+	"aviary/supervisor/internal/store"
+	"aviary/supervisor/internal/store/storetest"
+)
+
+func TestNextTurnsSharesEachGroupBeforeLimit(t *testing.T) {
+	t.Parallel()
+	st := open(t)
+	agent := st.agentOf("opencode")
+	for _, awake := range []bool{false, true} {
+		for _, who := range []string{"alice", "alice", "alice", "bob"} {
+			session, _, _, err := st.CreateSession(ctx, agent.ID, uuid.New(), nil, 0, nil, store.Person{Issuer: "issuer", Subject: who}, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if awake {
+				st.sandbox(session.ID, uuid.NewString(), store.SandboxAwake)
+			}
+		}
+	}
+	got, err := st.NextTurns(ctx, 2)
+	if err != nil || len(got) != 4 {
+		t.Fatalf("NextTurns = %+v, %v", got, err)
+	}
+	count := map[string]int{}
+	for _, next := range got {
+		if st.turn(next.TurnID).Sender.Subject == "bob" {
+			count[next.SandboxState]++
+		}
+	}
+	if count[""] != 1 || count[store.SandboxAwake] != 1 {
+		t.Fatalf("Bob's candidates: %v, want one per group", count)
+	}
+}
+
+func TestWorkerPlaceFencesAndRotation(t *testing.T) {
+	t.Parallel()
+	st := open(t)
+	other := st.another()
+	agent := st.agentOf("opencode")
+	alice := store.Person{Issuer: "test", Subject: "alice"}
+	bob := store.Person{Issuer: "test", Subject: "bob"}
+	for _, who := range []store.Person{alice, alice, alice, bob, bob} {
+		if _, _, _, err := st.CreateSession(ctx, agent.ID, uuid.New(), nil, 0, nil, who, ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	head := func() store.QueuedTurn {
+		t.Helper()
+		rows, err := other.NextTurns(ctx, 1)
+		if err != nil || len(rows) != 1 {
+			t.Fatalf("head: %+v, %v", rows, err)
+		}
+		return rows[0]
+	}
+	first := head()
+	if at, err := other.DispatchTurn(ctx, first.TurnID); err != nil || !at.IsZero() {
+		t.Fatal("unreserved dispatch", at, err)
+	}
+	stale, err := st.ReserveWorkerPlace(ctx, alice, first.SessionID, &first, 1, 0)
+	if err != nil || stale == uuid.Nil {
+		t.Fatal(stale, err)
+	}
+	token, err := other.ReserveWorkerPlace(ctx, alice, first.SessionID, &first, 1, time.Minute)
+	if err != nil || token == uuid.Nil {
+		t.Fatal(token, err)
+	}
+	if ok, err := st.RenewWorkerPlace(ctx, stale, time.Minute); err != nil || ok {
+		t.Fatal("stale renewal", err)
+	}
+	if err := st.ReleaseWorkerPlace(ctx, stale); err != nil {
+		t.Fatal(err)
+	}
+	if at, err := st.DispatchReserved(ctx, first.TurnID, false, &stale); err != nil || !at.IsZero() {
+		t.Fatal("stale dispatch", at, err)
+	}
+	checkFull := func() {
+		t.Helper()
+		if _, err := st.ReserveWorkerPlace(ctx, alice, uuid.New(), nil, 1, time.Minute); !errors.Is(err, store.ErrWorkerLimit) {
+			t.Fatalf("expected full sender, got %v", err)
+		}
+	}
+	checkFull()
+	if at, err := other.DispatchReserved(ctx, first.TurnID, false, &token); err != nil || at.IsZero() {
+		t.Fatal(at, err)
+	}
+	checkFull()
+	if next := head(); next.Sender != bob {
+		t.Fatal("Alice took a second turn before Bob", next)
+	}
+	st.authorize(first.TurnID)
+	checkFull()
+	st.end(first.TurnID, store.Outcome{StopReason: "end_turn"})
+	if _, err := other.ReserveWorkerPlace(ctx, alice, uuid.New(), nil, 1, time.Minute); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestConcurrentWorkerReservations(t *testing.T) {
+	t.Parallel()
+	st := open(t)
+	peers := st.supervisors(8)
+	sender := store.Person{Issuer: "issuer", Subject: "same"}
+	var won atomic.Int32
+	atOnce(len(peers), func(i int) {
+		_, err := peers[i].ReserveWorkerPlace(ctx, sender, uuid.New(), nil, 3, time.Minute)
+		if err == nil {
+			won.Add(1)
+		} else if !errors.Is(err, store.ErrWorkerLimit) {
+			t.Error(err)
+		}
+	})
+	if won.Load() != 3 {
+		t.Errorf("reserved %d, want 3", won.Load())
+	}
+	sender.Issuer = "other"
+	if _, err := st.ReserveWorkerPlace(ctx, sender, uuid.New(), nil, 3, time.Minute); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestReclaimAndReservationExcludeEachOther(t *testing.T) {
+	t.Parallel()
+	st := open(t)
+	other := st.another()
+	who := store.Person{Issuer: "issuer", Subject: "alice"}
+	session, _, _, err := st.CreateSession(ctx, st.agentOf("opencode").ID, uuid.New(), nil, 0, nil, who, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.sandbox(session.ID, "warm", store.SandboxAwake)
+	next, err := st.NextTurns(ctx, 1)
+	if err != nil || len(next) != 1 {
+		t.Fatal(err, next)
+	}
+	turn := next[0]
+	reserve := func() uuid.UUID {
+		t.Helper()
+		token, err := other.ReserveWorkerPlace(ctx, who, session.ID, &turn, 1, time.Minute)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return token
+	}
+	if idle, err := st.IdleSandboxes(ctx, 1); err != nil || len(idle) != 0 {
+		t.Fatal("ordinary idle sleep", idle, err)
+	}
+	until, err := st.BeginReclaim(ctx, session.ID, turn.SandboxUID, time.Minute)
+	if err != nil || until.IsZero() || reserve() != uuid.Nil {
+		t.Fatal("sleep lost its reservation", err)
+	}
+	head, err := st.EndSandboxSleep(ctx, session.ID, turn.SandboxUID, until)
+	if err != nil || head.State != store.TurnQueued || head.ID != turn.TurnID {
+		t.Fatal("missed wake", head, err)
+	}
+	if reserve() == uuid.Nil {
+		t.Fatal("did not reserve")
+	}
+	if until, err := st.BeginReclaim(ctx, session.ID, turn.SandboxUID, time.Minute); err != nil || !until.IsZero() {
+		t.Fatal("reclaimed during placement", err)
+	}
+}
+
+func TestWorkspaceLeasesFollowTheActor(t *testing.T) {
+	t.Parallel()
+	st := open(t)
+	other := st.another()
+	id := st.session()
+	st.sandbox(id, "actor", store.SandboxAwake)
+	session, err := st.Session(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	uid := session.SandboxUID
+	alice := store.Person{Issuer: "issuer", Subject: "alice"}
+	bob := store.Person{Issuer: "issuer", Subject: "bob"}
+	openHandle := func(who store.Person) uuid.UUID {
+		t.Helper()
+		token, err := st.ReserveWorkspace(ctx, who, id, uid, 1, time.Minute)
+		if err != nil || token == uuid.Nil {
+			t.Fatal("open", token, err)
+		}
+		return token
+	}
+	closeHandle := func(token uuid.UUID) {
+		t.Helper()
+		if err := other.ReleaseWorkerPlace(ctx, token); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(held, aliceHasRoom bool) {
+		t.Helper()
+		if _, got, err := other.SandboxOrigin(ctx, id); err != nil || got != held {
+			t.Fatalf("held = %t, %v, want %t", got, err, held)
+		}
+		if room, err := other.HasWorkerRoom(ctx, alice, uuid.New(), 1); err != nil || room != aliceHasRoom {
+			t.Fatalf("Alice has room = %t, %v, want %t", room, err, aliceHasRoom)
+		}
+		if held {
+			if until, err := other.BeginReclaim(ctx, id, uid, time.Minute); err != nil || !until.IsZero() {
+				t.Fatal("slept with live handle", until, err)
+			}
+		}
+	}
+	a1, a2, b, anonymous := openHandle(alice), openHandle(alice), openHandle(bob), openHandle(store.Person{})
+	closeHandle(a1)
+	check(true, false)
+	if ok, err := other.RenewWorkerPlace(ctx, a2, time.Minute); err != nil || !ok {
+		t.Fatal("renew", ok, err)
+	}
+	closeHandle(a2)
+	check(true, true)
+	closeHandle(b)
+	check(true, true)
+	closeHandle(anonymous)
+	check(false, true)
+	// A dead Supervisor can neither renew a lost handle nor release its
+	// successor. Reclamation does not wait for the cleanup sweep.
+	lost := openHandle(alice)
+	storetest.Exec(t, st.database, "update worker_places set expires_at=now()-interval '1 second' where token=$1", lost)
+	check(false, true)
+	if ok, err := other.RenewWorkerPlace(ctx, lost, time.Minute); err != nil || ok {
+		t.Fatal("renewed expired handle", err)
+	}
+	if err := other.DropExpiredPlaces(ctx); err != nil {
+		t.Fatal(err)
+	}
+	stale := openHandle(alice)
+	closeHandle(lost)
+	check(true, false)
+	if ok, err := st.ClearSandbox(ctx, id, "actor", uid); err != nil || !ok {
+		t.Fatal("clear", ok, err)
+	}
+	st.sandbox(id, "actor", store.SandboxAwake)
+	check(false, true)
+	if ok, err := other.RenewWorkerPlace(ctx, stale, time.Minute); err != nil || ok {
+		t.Fatal("renewed old UID", err)
+	}
+	current, err := st.Session(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	uid = current.SandboxUID
+	fresh := openHandle(alice)
+	closeHandle(stale)
+	check(true, false)
+	closeHandle(fresh)
+	until, err := other.BeginReclaim(ctx, id, uid, time.Minute)
+	if err != nil || until.IsZero() {
+		t.Fatal("last close did not free sandbox", err)
+	}
+	if token, err := st.ReserveWorkspace(ctx, alice, id, uid, 1, time.Minute); err != nil || token != uuid.Nil {
+		t.Fatal("use during sleep", token, err)
+	}
+	check(false, true)
+}

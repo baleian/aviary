@@ -41,7 +41,7 @@ deleted agent has no card.
 | [Send a message for a stream](#send-a-message-for-a-stream) | `SendStreamingMessage` | `POST /a2a/agents/{agent}/message:stream` |
 | [Read a task](#read-a-task) | `GetTask` | `GET /a2a/agents/{agent}/tasks/{task}` |
 | [Subscribe to a task](#subscribe-to-a-task) | `SubscribeToTask` | `GET /a2a/agents/{agent}/tasks/{task}:subscribe` |
-| [List the tasks of a context](#list-the-tasks-of-a-context) | `ListTasks` | `GET /a2a/agents/{agent}/tasks?contextId={context}` |
+| [List tasks](#list-tasks) | `ListTasks` | `GET /a2a/agents/{agent}/tasks` |
 | [Cancel a task](#cancel-a-task) | `CancelTask` | `POST /a2a/agents/{agent}/tasks/{task}:cancel` |
 
 The operations of push notifications and of the extended card are refused.
@@ -53,6 +53,14 @@ message with a `taskId` is instead the answer to an
 [approval request](#approvals) of that task, or on a [surface](#surfaces)
 on which it waits.
 
+- **The message ID.** Use a fresh UUID for each new message. Other unique
+  strings up to 256 UTF-8 bytes also work. While the task exists,
+  repeating the same message with the same `messageId`
+  returns that task. Keep the original `contextId` or leave it out again
+  if the first send opened a session. IDs are scoped to the sender,
+  agent and requested context. Calls from an agent also use its calling
+  session. Clients sharing an identity, including all clients without
+  sign-in, share the same IDs.
 - **The context.** A message without `contextId` begins a session of the
   agent, and the task's `contextId` is the session's ID. A message with the
   `contextId` of a session of the agent is the session's next message: if
@@ -86,20 +94,26 @@ Returns the [task](#tasks) of a turn of the agent.
 Answers with the [stream](#streams) of a task that has not ended. A task
 that has ended has no stream (`turn_ended`).
 
-### List the tasks of a context
+### List tasks
 
-Returns the [tasks](#tasks) of a context, newest first, a page at a time:
-`tasks`, `totalSize` with the number of tasks on all the pages, `pageSize`,
-and `nextPageToken`, which is empty on the last page.
+Lists the agent's [tasks](#tasks) across contexts, most recent status
+timestamp first. Set `contextId` to list one context. A context belonging
+to another agent returns an empty page.
 
-- **The context.** `contextId` is required: the tasks of every context are
-  not listed. A context that is not the agent's has no tasks.
-- **The page.** `pageSize` is 50 by default and at most 100, and
-  `pageToken` is the `nextPageToken` of the page before. Large tasks can
-  make a page shorter than `pageSize`. Follow `nextPageToken` until it is empty.
-- **The filters.** `status` lists only the tasks in that state, and
-  `statusTimestampAfter` only those whose status is later than that time.
-- **The tasks.** They have their artifacts only with `includeArtifacts`.
+- `status` selects a state. `statusTimestampAfter` includes tasks whose
+  status timestamp is **at or after** the given time. Timestamps have
+  millisecond precision. Answering a question can change the timestamp
+  even if another question keeps the task in `TASK_STATE_INPUT_REQUIRED`.
+- Set `includeArtifacts` to include artifacts.
+- `pageSize` defaults to 50 and accepts 1 to 100. `totalSize` counts all
+  matching tasks before pagination.
+
+Pages with history or artifacts return at most 32 tasks. To list up to 100,
+set `historyLength` to 0 and omit `includeArtifacts`.
+Pass `nextPageToken` unchanged as
+`pageToken` with the same filters until the token is empty. A status
+change can move a task to an earlier page. Start again from the first
+page to see updates.
 
 ### Cancel a task
 
@@ -130,26 +144,37 @@ Its status message explains the block. The
 [activity extension](../extensions/activity/v1.md#the-turn-of-a-task)
 reports the turn's [execution status](./sessions.md#execution).
 
-- **`artifacts`** has the artifact `response` once the agent has said
-  something: what the agent has said so far, with a text part for each of
-  its messages. The parts read as one text: each part after the first
-  begins with a blank line. What the agent says that is not text, such as
-  a picture, is a part of its own: its bytes as `raw`, a link as `url`, and
-  any other ACP content block as `data`. What else the agent did is in the turn's record,
-  which a caller of the [activity extension](../extensions/activity/v1.md)
-  gets with the task.
-- **`history`** has the turn's messages, in order: the message that began
-  it, as its sender sent it; what the agent said, a message for each of its
-  messages, with the parts that are not text together; and for each [approval request](#approvals), the question that
-  the task's status asked and the answer that was taken, as its sender sent
-  it. A request's `historyLength` keeps no more than that many of the
-  latest: `0` keeps none.
+- **`artifacts`** includes the agent's reply in the `response` artifact.
+  Text messages are separated by a blank line. Other parts carry bytes
+  (`raw`), links (`url`) or structured content (`data`). A list of tasks
+  includes artifacts only when requested with `includeArtifacts`.
+- **`history`** includes messages in turn order, including questions and
+  answers. Long turns can omit intermediate history. `historyLength` keeps
+  at most that many of the latest entries and `0` omits them all.
+
+### Reading a large reply
+
+An input preview keeps the sender's `messageId`.
+A preview includes a notice and a file part with a `url` and `mediaType`.
+Use the file in place of the preview. When messages between the first
+part of a reply and its last message are omitted, `messages.json` links
+to them in order. Each entry is an array of file parts for one message.
+For mixed media, read the [block descriptions and bytes](./sessions.md#reading-more-of-a-turn)
+together.
+
+Fetch Aviary files with the same credentials as the task. Never forward
+credentials to other origins. The link fixes the version and length at
+the time of the reply. If the version expires, read the task again.
+Text parts can also carry `metadata.aviarySource`, the
+[saved text range](./sessions.md#turns). The blank line between messages
+is outside that range.
 
 ## Streams
 
-The first event is the current task. A `statusUpdate` carries the
-task's status. Append each `artifactUpdate` to the `response` artifact. A blank
-line separates successive messages from the agent.
+The first event is the current task. A `statusUpdate` carries the task's
+status. For each `artifactUpdate`, find the artifact by ID. Append the
+parts only when `append` is true. Otherwise replace the artifact, including
+any earlier preview and file links. `lastChunk` marks a final update.
 
 The stream ends when the turn ends or asks for input. If the stream
 breaks, use `GetTask` to replace the partial result. Subscribe again if
@@ -160,7 +185,7 @@ to recover a stream.**
 ## Approvals
 
 While a turn's harness waits for a person's approval, the turn's task is
-`TASK_STATE_INPUT_REQUIRED`. Its status message asks with three parts:
+`TASK_STATE_INPUT_REQUIRED`. Its status message can include these parts:
 
 - text for people: what the harness is about to do, and the names of the
   options;
@@ -170,6 +195,10 @@ While a turn's harness waits for a person's approval, the turn's task is
   has it, which the agent's card declares: the JSON Schema of an object
   whose `option` is the ID of one of the options. Its ID is the ID of the
   approval request.
+
+Read any linked tool call and options before granting permission.
+Integer identifiers outside JavaScript's safe range appear as decimal
+strings in tool data.
 
 If several requests wait, the task asks for the oldest. A structured input
 answers the request with its ID. Plain text answers the oldest request.
@@ -214,12 +243,21 @@ show surfaces, has the agent answer in text.
 
 **A surface is told in A2UI messages**, as the `data` of a part whose
 `mediaType`, and `metadata.mimeType`, is `application/a2ui+json`: a list of
-A2UI messages. A [stream](#streams) tells each message as the agent draws
-it, in the status message of a `statusUpdate`. A task has, in its
-`history`, a message of the agent for each surface, with all of the
-surface's messages in order. A caller of the
-[activity extension](../extensions/activity/v1.md) also gets them as
-`surface.update` events, and as the `surface` items of the turn's record.
+A2UI messages. A [stream](#streams) can carry these messages in a `statusUpdate`.
+Task history groups them by surface. If the status or history links to
+the messages, read the file before drawing the surface. The
+[activity extension](../extensions/activity/v1.md) provides `surface.update`
+events and the `surface` items of the turn's record.
+
+For results outside the included history, check the `surfaces` artifact.
+When listing tasks, set `includeArtifacts` to `true` to receive it.
+It can carry A2UI parts or a link to `surfaces.json`, a list of file parts
+grouped by surface in creation order. Read the linked messages before
+enabling actions. On `412 changed`, read the task again.
+
+If a result becomes a question, the stream replaces the `surfaces`
+artifact with the remaining results. An empty A2UI list clears the
+last result. Use the status message for the question.
 
 **An agent may wait on a surface** until a person answers there, such as a
 form to fill in or a draft to agree on. The task is then
@@ -249,19 +287,42 @@ with the message.
 
 ## Errors
 
-A refused request is answered with one of the protocol's errors. Where the
-error alone does not say why, its `ErrorInfo` has a `code` in its
-`metadata`, as the API's [errors](./overview.md#errors) have:
+Both bindings can return HTTP `429 request_busy` before the operation
+starts. Reduce [concurrent requests](./overview.md#concurrent-requests)
+and retry later.
+
+For protocol errors, `ErrorInfo.metadata.code` can give a more specific
+reason.
 
 | Code | Error | Means |
 | --- | --- | --- |
+| `message_id_conflict` | `InvalidParamsError` | Another message already uses this ID. |
 | `session_ended` | `UnsupportedOperationError` | The context has ended. |
 | `agent_deleted` | `UnsupportedOperationError` | The agent is deleted. |
-| `queue_full` | Server error | Too many turns are queued: retry later. |
-| `task_response_busy` | Server error | Retry the read later. A message, answer or cancellation may already have taken effect. Use `GetTask` with the `taskId` in the error metadata before taking further action. |
+| `request_busy` | Server error | The operation could not start. Retry later. |
+| `queue_full` | Server error | The shared queue is full. |
+| `sender_queue_full` | Server error | The sender reached the [per-sender limit](../configuration.md#per-sender-limit). |
+| `delegation_limit` | Server error | The calling turn has stopped or cannot reserve another task within the [turn output limits](../configuration.md#turn-output). Aviary has not created a task. |
+| `sender_worker_full` | Server error | An agent cannot wait for another task within the sender's [worker limit](../configuration.md#workers). Aviary has not created a task. |
+| `storage_rate` | Server error | The sender reached a [creation rate limit](../configuration.md#storage-per-sender). Retry the message later. |
+| `storage_full` | Server error | The message exceeds the sender's [storage allowance](../configuration.md#storage-per-sender). Free space before retrying. |
+| `task_response_busy` | Server error | The Supervisor could not return the task data. Retry reads later. |
 | `turn_ended` | `UnsupportedOperationError`, `TaskNotCancelableError` | The task has ended. |
 | `chain_too_deep` | `UnsupportedOperationError` | The agent that sends the message is in a session as deep in a chain of agents as `limits.maxAgentDepth` allows. |
 | `forbidden` | Permission denied | Where callers [sign in](../../operate/sign-in.md#sessions), the caller is not the context's owner or an administrator, and so does not send to it, answer its tasks or cancel them. It reads them. |
+
+If a message, answer or cancellation returns `task_response_busy`, it
+may already have taken effect. Call `GetTask` with the `taskId` in the
+error metadata and subscribe again if needed. If the connection drops
+before you get a task ID, check your sessions before sending again.
+A new message ID can start a second task.
+
+If you receive either queue error, Aviary has not created a task.
+You can retry the send later.
+
+For `sender_worker_full`, send with `configuration.returnImmediately`
+and let the calling turn finish. Waiting for the new task in that turn
+can keep the worker it needs occupied.
 
 A task that does not exist or is not the agent's is not found. Neither is
 such a context: a message to it is refused with `InvalidParamsError`.

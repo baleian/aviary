@@ -39,10 +39,27 @@ func eventWeight(event sandbox.Event) int64 {
 	return checkpointBytes
 }
 
+var errOutputLimit = errors.New("the turn exceeded its output limit")
+
 func replay(ctx context.Context, runner *sandbox.Runner, execution sandbox.Execution) stream {
 	return readStream(ctx, func(ctx context.Context, send func(sandbox.Event) error) error {
-		return runner.Replay(ctx, execution, 0, send)
+		return runner.Replay(ctx, execution, 0, limitedOutput(send))
 	})
+}
+
+// Each replay starts at zero. Check the actual stream before enqueueing,
+// independently of the totals reported by the Runner.
+func limitedOutput(send func(sandbox.Event) error) func(sandbox.Event) error {
+	var bytes int64
+	return func(e sandbox.Event) error {
+		bytes += int64(eventSize(e))
+		terminal := e.Name == "finished" || e.Name == "failed"
+		if e.Seq > store.MaxTurnEvents || bytes > store.MaxTurnBytes ||
+			!terminal && (e.Seq == store.MaxTurnEvents || bytes == store.MaxTurnBytes) {
+			return errOutputLimit
+		}
+		return send(e)
+	}
 }
 
 func readStream(ctx context.Context, read func(context.Context, func(sandbox.Event) error) error) stream {
@@ -154,6 +171,8 @@ func disconnected(r *run, err error) error {
 	switch {
 	case errors.Is(err, store.ErrChanged), refused(err, sandbox.StaleControl), refused(err, sandbox.StaleTurn):
 		return store.ErrChanged
+	case errors.Is(err, errOutputLimit):
+		r.giveUp(store.Failure{Reason: store.FailureOutputLimit, Message: errOutputLimit.Error()})
 	case refused(err, sandbox.ReplayAhead), refused(err, sandbox.ReplayGap), errors.Is(err, sandbox.ErrEventTooLarge):
 		r.giveUp(store.Failure{Reason: store.FailureRunner, Message: err.Error()})
 	case errors.Is(err, turnrecord.ErrConflict):

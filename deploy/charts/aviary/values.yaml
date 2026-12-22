@@ -179,11 +179,20 @@ workers:
     limits: {cpu: "8", memory: 16Gi}
 
 limits:
-  # Turns queued at most. A turn is queued until a worker has room for its
-  # session's sandbox, and turns get that room in arrival order. Beyond the
-  # limit, messages are refused and the client is told to retry later. 0
-  # means no limit.
+  # Maximum queued turns across all Supervisors. For queues of at least
+  # two, each signed-in sender must leave one place per 64 (rounded up)
+  # for others. With 500 places, one sender can use 492. 0 disables both
+  # limits.
   maxQueuedTurns: 500
+  # Per sender across Supervisors. Without sign-in, callers share one
+  # allowance. Set any limit to 0 to disable that check.
+  # New turns, uploads and forks, and bytes written. Both refill continuously.
+  storageActionsPerMinute: 1024
+  storageBytesPerMinute: 1073741824
+  # Logical record bytes (including file metadata) and uploaded file bytes.
+  # Existing tasks can finish even if their output crosses a limit.
+  maxRecordBytesPerSender: 1073741824
+  maxFileBytesPerSender: 4294967296
   # Seconds a turn may stay queued before it expires. 0 means no limit.
   maxQueueWaitSeconds: 120
   # Seconds a turn may take after it leaves the queue to reach its harness,

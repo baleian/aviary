@@ -1,10 +1,11 @@
 // @vitest-environment node
 import { expect, test } from "vitest";
-import type { Item, Turn } from "../../../client/api.ts";
+import { Api, type Item, type Turn } from "../../../client/api.ts";
 import {
   type Change,
   changedIn,
   changedTurns,
+  reviewChanges,
   changeOf,
   shownBy,
 } from "./change.ts";
@@ -377,4 +378,90 @@ test("lists turns with edits most recent first, skipping unfinished and failed c
   expect(changes).toEqual([second, first]);
   expect(changedIn(changes[0]!).map((file) => file.path)).toEqual(["b.go"]);
   expect(changedTurns([talked])).toEqual([]);
+});
+
+test("review the first edit beyond item 32 with its exact content and locations", async () => {
+  const first: Turn = {
+    ...turn(),
+    revision: 7,
+    items: Array.from({ length: 32 }, (_, i) => ({
+      type: "tool_call",
+      status: "completed",
+      id: String(i),
+    })),
+    next_item: 32,
+  };
+  first.excerpts = [
+    {
+      turn_id: first.id,
+      item: 1,
+      generation: 1,
+      field: "content",
+      format: "blocks",
+      end: 8192,
+      no_diff: true,
+    },
+  ];
+  expect(changedTurns([{ ...first, next_item: undefined }])).toEqual([]);
+  const content =
+    JSON.stringify({
+      type: "diff",
+      path: "a.go",
+      old_text: "one",
+      new_text: "two",
+    }) + "\n";
+  const locations = JSON.stringify([{ path: "a.go", line: 71 }]);
+  const ref = { turn_id: first.id, item: 33, generation: 2 };
+  const last = {
+    items: [{ type: "tool_call" as const, id: "33", status: "completed" }],
+    revision: 7,
+    excerpts: [
+      {
+        ...ref,
+        field: "content",
+        format: "blocks" as const,
+        end: content.length,
+      },
+      {
+        ...ref,
+        field: "locations",
+        format: "json" as const,
+        end: locations.length,
+      },
+    ],
+  };
+  const api = new Api("https://api.example.com", async (input) => {
+    const url = new URL(String(input));
+    if (url.pathname.endsWith("/items")) {
+      expect(url.searchParams.get("after")).toBe("32");
+      return Response.json(last);
+    }
+    expect(url.searchParams.get("item")).toBe("33");
+    return new Response(
+      url.searchParams.get("field") === "content" ? content : locations,
+    );
+  });
+  expect(changedTurns([first])).toEqual([first]);
+  expect(
+    changedTurns([
+      {
+        ...turn(),
+        ...last,
+        excerpts: last.excerpts.map((ref) => ({ ...ref, item: 1 })),
+      },
+    ]),
+  ).toHaveLength(1);
+  const files = await reviewChanges(
+    api,
+    "s",
+    first,
+    new AbortController().signal,
+  );
+  expect(told(files[0]!)).toEqual([["71-one", "71+two"]]);
+  const stale = new Api("https://api.example.com", async () =>
+    Response.json({ ...last, revision: 8 }),
+  );
+  await expect(
+    reviewChanges(stale, "s", first, new AbortController().signal),
+  ).rejects.toThrow(/turn changed/);
 });

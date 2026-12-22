@@ -28,8 +28,13 @@ func (lostAnnouncement) Announce(context.Context, string, uuid.UUID) error {
 
 func newRecordedTurn(t *testing.T) (context.Context, *store.Store, store.Turn, store.TurnCheckpoint) {
 	t.Helper()
+	return recordedTurnIn(t, storetest.New(t))
+}
+
+func recordedTurnIn(t *testing.T, database string) (context.Context, *store.Store, store.Turn, store.TurnCheckpoint) {
+	t.Helper()
 	ctx := t.Context()
-	st := storetest.Open(t, storetest.New(t))
+	st := storetest.Open(t, database)
 	provider, err := st.CreateProvider(ctx, store.Provider{Name: "provider", URL: "https://api.example.com/v1"})
 	if err != nil {
 		t.Fatal(err)
@@ -39,14 +44,20 @@ func newRecordedTurn(t *testing.T) (context.Context, *store.Store, store.Turn, s
 		t.Fatal(err)
 	}
 	ctx = context.WithValue(ctx, agentKey{}, agent)
-	session, turn, _, err := st.CreateSession(ctx, agent.ID, uuid.New(), nil, 0, nil, store.Person{}, "")
+	turn, cp := runningTurn(t, ctx, st)
+	return ctx, st, turn, cp
+}
+
+func runningTurn(t *testing.T, ctx context.Context, st *store.Store) (store.Turn, store.TurnCheckpoint) {
+	t.Helper()
+	session, turn, _, err := st.CreateSession(ctx, agentOf(ctx).ID, uuid.New(), nil, 0, nil, store.Person{}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if at, err := st.DispatchTurn(ctx, turn.ID); err != nil || at.IsZero() {
 		t.Fatal(at, err)
 	}
-	grant := store.Grant{SessionID: session.ID, Sandbox: "sandbox", SandboxUID: uuid.NewString(), ExecutionID: uuid.New()}
+	grant := store.Grant{SessionID: session.ID, Sandbox: session.ID.String(), SandboxUID: uuid.NewString(), ExecutionID: uuid.New()}
 	if ok, err := st.SetSandbox(ctx, session.ID, grant.Sandbox, grant.SandboxUID); err != nil || !ok {
 		t.Fatal(ok, err)
 	}
@@ -67,13 +78,13 @@ func newRecordedTurn(t *testing.T) (context.Context, *store.Store, store.Turn, s
 	if err != nil {
 		t.Fatal(err)
 	}
-	return ctx, st, turn, cp
+	return turn, cp
 }
 
 func answerHandler(st *store.Store, log events.Log) a2aHandler {
 	ev := events.New(log, time.Hour)
 	d := driver.New(driver.Config{}, nil, st, ev, metrics.New(nil))
-	return a2aHandler{&api{store: st, events: ev, driver: d, watching: newWatching()}}
+	return a2aHandler{&api{store: st, events: ev, driver: d, watching: newWatching(), responses: newTaskResponses(context.Background())}}
 }
 
 func TestSurfaceAnswerTarget(t *testing.T) {
@@ -140,7 +151,7 @@ func TestRecordedAnswer(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		cp, _, err = st.SaveTurnRequest(ctx, writer, cp, store.TurnProgress{Through: seq, LastOutput: seq, Digest: [32]byte{byte(seq)}, Items: items}, *delta.Request)
+		cp, _, err = st.SaveTurnRequest(ctx, writer, cp, store.TurnProgress{Through: seq, LastOutput: seq, GeneratedBytes: int64(seq), Digest: [32]byte{byte(seq)}, Items: items}, *delta.Request)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -222,7 +233,7 @@ func TestRecordedAnswer(t *testing.T) {
 	if err := send(msg); err != nil {
 		t.Fatal(err)
 	}
-	savedRecord, err := st.ReadTurnCheckpoint(ctx, turn.ID)
+	savedRecord, err := storetest.ReadRecord(ctx, st, turn.ID)
 	if err != nil || savedRecord.Checkpoint.Revision() != cp.Revision()+3 || savedRecord.Clock.Waiting != nil || len(savedRecord.Items) != 3 || savedRecord.Requests[0].AnswerMessageID != msg.ID {
 		t.Fatal(savedRecord, err)
 	}
@@ -234,5 +245,31 @@ func TestRecordedAnswer(t *testing.T) {
 	}
 	if err := send(msg); !errors.Is(err, errTaskEnded) {
 		t.Fatal(err)
+	}
+}
+
+func TestPendingRequestBudget(t *testing.T) {
+	ctx, st, turn, cp := newRecordedTurn(t)
+	record := turnrecord.New()
+	delta, err := record.Add("approval.requested", `{"id":"1","options":[{"id":"once"}]}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	items, err := record.ChangedItems()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _, err = st.SaveTurnRequest(ctx, cp.WriterID, cp, store.TurnProgress{Through: 1, LastOutput: 1, GeneratedBytes: 1, Digest: [32]byte{1}, Items: items}, *delta.Request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	query := store.HistoryQuery{Before: turn.Seq + 1, Limit: 1, Admit: func(n int) error {
+		if n != 1 {
+			t.Fatalf("charged %d cards", n)
+		}
+		return errTaskBusy
+	}}
+	if _, err = st.History(ctx, turn.SessionID, query); !errors.Is(err, errTaskBusy) {
+		t.Fatalf("status-only page loaded a request beyond its budget: %v", err)
 	}
 }

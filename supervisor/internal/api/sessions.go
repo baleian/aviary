@@ -512,10 +512,6 @@ func (a *api) deleteSession(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
-// historyBytes limits the saved input and output per page, before JSON
-// framing, file addressing and any live suffix.
-const historyBytes = 10 << 20
-
 // listTurns reads saved history in bulk. Only the active turn can have
 // more output beyond its checkpoint.
 func (a *api) listTurns(w http.ResponseWriter, r *http.Request) error {
@@ -531,30 +527,21 @@ func (a *api) listTurns(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	ctx := r.Context()
-	page, err := a.readHistory(ctx, session.ID, store.HistoryQuery{
-		Before: before, Limit: limit, Budget: historyBytes, Messages: true, Items: true, Details: true,
-	})
-	if err != nil {
-		return err
+	if selector := r.URL.Query().Get("turn"); selector != "" {
+		id, err := uuid.Parse(selector)
+		if err != nil || r.URL.Query().Has("before") {
+			return invalid("specify a turn ID without before")
+		}
+		owner, seq, err := a.store.TurnPosition(r.Context(), session.AgentID, id)
+		if err != nil {
+			return err
+		}
+		if owner != session.ID {
+			return errNotFound
+		}
+		before, limit = seq+1, 1
 	}
-	turns := page.Turns
-	names := page.Names
-	shown := make([]v1.Turn, len(turns))
-	for i, turn := range turns {
-		shown[i] = page.view(turn).shown()
-		if shown[i].Message, err = addressedFiles(ctx, page.Messages[turn.ID]); err != nil {
-			return err
-		}
-		if shown[i].Sender, err = a.personShown(ctx, turn.Sender, names); err != nil {
-			return err
-		}
-		if shown[i].CancelledBy, err = a.cancellerShown(ctx, turn, names); err != nil {
-			return err
-		}
-	}
-	respond(w, http.StatusOK, v1.Turns{Turns: shown})
-	return nil
+	return a.turnPage(w, r, session.ID, before, limit)
 }
 
 // sessionEvents streams the session's events, as server-sent events: first
@@ -616,6 +603,7 @@ func (a *api) sessionEvents(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
+	finishLookup(ctx)
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(http.StatusOK)

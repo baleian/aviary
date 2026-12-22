@@ -45,6 +45,11 @@ func (a *api) sandboxSession(r *http.Request) (store.Session, store.Turn, error)
 	if atespace == a.callers.Atespace {
 		atespace = ""
 	}
+	release, err := a.store.SandboxRequest(r.Context(), id)
+	if err != nil {
+		return store.Session{}, store.Turn{}, err
+	}
+	defer release()
 	session, err := a.store.Session(r.Context(), id)
 	if errors.Is(err, store.ErrNotFound) || (err == nil && session.Sandbox != sandbox.ID(atespace, id)) {
 		slog.WarnContext(r.Context(), "request from a sandbox refused", "path", r.URL.Path, "sandbox", atespace+"/"+name)

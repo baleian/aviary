@@ -1,5 +1,12 @@
 import { structuredPatch } from "diff";
-import type { Item, ToolCall, ToolContent, Turn } from "../../../client/api.ts";
+import type {
+  Api,
+  Item,
+  ItemPage,
+  ToolCall,
+  ToolContent,
+  Turn,
+} from "../../../client/api.ts";
 
 // A line of a change: taken out, put in, or beside what changed. It has
 // its number in the file that has it where the place of the change in the
@@ -131,10 +138,78 @@ function changesFile(item: Item): item is ToolCall {
   );
 }
 
-// Pick the most recent turn with edits by default. Earlier turns are
-// available for review without building every file diff up front.
+// A preview may hide a change or the line numbers of a visible diff.
+export function needsReview(turn: Turn) {
+  return (
+    turn.next_item !== undefined ||
+    !!turn.excerpts?.some((ref) => {
+      const tool = turn.items?.[ref.item - 1];
+      return (
+        tool?.type === "tool_call" &&
+        tool.status === "completed" &&
+        ((ref.field === "content" && !ref.no_diff) ||
+          (ref.field === "locations" && changesFile(tool)))
+      );
+    })
+  );
+}
+
 export function changedTurns(turns: readonly Turn[]): Turn[] {
-  return turns.filter((turn) => turn.items?.some(changesFile)).reverse();
+  return turns
+    .filter((turn) => turn.items?.some(changesFile) || needsReview(turn))
+    .reverse();
+}
+
+// Read one page at a time. Keep only edits, in order, so a later call
+// can change a line written by a call on a previous page.
+export async function reviewChanges(
+  api: Api,
+  session: string,
+  turn: Turn,
+  signal: AbortSignal,
+) {
+  const edits: ToolCall[] = [];
+  let page: ItemPage = turn;
+  let after = 0;
+  for (;;) {
+    for (const [index, item] of (page.items ?? []).entries()) {
+      if (item.type !== "tool_call" || item.status !== "completed") continue;
+      const field = (name: string) =>
+        page.excerpts?.find(
+          (ref) => ref.item === after + index + 1 && ref.field === name,
+        );
+      const ref = field("content");
+      let content = item.content;
+      if (ref?.no_diff) continue;
+      if (ref) {
+        const source = await api.source(session, ref, 0, ref.end, signal);
+        const lines = await source.text();
+        content = lines
+          .trimEnd()
+          .split("\n")
+          .map((line) => JSON.parse(line) as ToolContent)
+          .filter((block) => block.type === "diff");
+      }
+      const call = { ...item, content };
+      if (!changesFile(call)) continue;
+      const locations = field("locations");
+      if (locations) {
+        const source = await api.source(
+          session,
+          locations,
+          0,
+          locations.end,
+          signal,
+        );
+        call.locations = JSON.parse(await source.text());
+      }
+      edits.push(call);
+    }
+    if (page.next_item === undefined) break;
+    after = page.next_item;
+    page = await api.items(session, turn, after, signal);
+  }
+  return changedIn({ ...turn, items: edits });
 }
 
 // The pieces of a file after a change of lines whose place is known. The

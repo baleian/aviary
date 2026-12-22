@@ -42,6 +42,186 @@ func TestCreateTurn(t *testing.T) {
 	}
 }
 
+func TestDelegationBudget(t *testing.T) {
+	t.Parallel()
+	st := open(t)
+	agent := st.agentOf("opencode")
+	root := st.running(st.sessionOf(agent.ID))
+	in := store.Submission{AgentID: agent.ID, Delegation: root.Delegate()}
+	const parallel = 12
+	writers := st.supervisors(parallel)
+	children := make(chan store.Turn, parallel)
+	atOnce(parallel, func(i int) {
+		_, child, _, err := writers[i].Submit(ctx, uuid.New(), in, 0)
+		if err == nil {
+			children <- child
+		} else if !errors.Is(err, store.ErrDelegation) {
+			t.Error(err)
+		}
+	})
+	if len(children) != 7 {
+		t.Fatalf("reserved %d children beside their parent", len(children))
+	}
+	cancel := func(child store.Turn) {
+		t.Helper()
+		if _, changed, err := st.CancelTurn(ctx, child.ID, store.Person{}, ""); err != nil || !changed {
+			t.Fatal(changed, err)
+		}
+	}
+	cancel(<-children)
+	// Return the execution grant, but never the admission itself.
+	for calls := 7; calls < 64; calls++ {
+		_, child, _, err := st.Submit(ctx, uuid.New(), in, 0)
+		if err != nil {
+			t.Fatal(calls, err)
+		}
+		cancel(child)
+	}
+	if _, _, _, err := st.Submit(ctx, uuid.New(), in, 0); !errors.Is(err, store.ErrDelegation) {
+		t.Fatal("unbounded chain", err)
+	}
+	close(children)
+	for child := range children {
+		cancel(child)
+	}
+	st.finishRecord(root.ID, st.writer, store.Outcome{StopReason: "end_turn"})
+	if _, _, _, err := st.Submit(ctx, uuid.New(), in, 0); !errors.Is(err, store.ErrDelegation) {
+		t.Fatal("stale caller", err)
+	}
+	tx := st.hold("select 1")
+	var rows int
+	if err := tx.QueryRow(ctx, "select count(*) from delegation_budgets").Scan(&rows); err != nil || rows != 0 {
+		t.Fatal("budget outlived last turn", rows, err)
+	}
+}
+
+func TestDelegationSettlement(t *testing.T) {
+	t.Parallel()
+	for _, unknown := range []bool{false, true} {
+		st := open(t)
+		agent := st.agentOf("opencode")
+		root := st.running(st.sessionOf(agent.ID))
+		in := store.Submission{AgentID: agent.ID, Delegation: root.Delegate()}
+		_, child, _, err := st.Submit(ctx, uuid.New(), in, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		st.dispatch()
+		st.authorize(child.ID)
+		// A failed end must not return any part of the grant.
+		cp := st.record(root.ID).Checkpoint
+		final := &store.TurnProgress{Through: 1, GeneratedBytes: 100}
+		outcome := store.Outcome{StopReason: "end_turn"}
+		if unknown {
+			final = nil
+			outcome = store.Outcome{Unknown: true, Incomplete: true, Failure: store.Failure{Reason: store.FailureRunner}}
+		}
+		storetest.Exec(t, st.database, "alter table delegation_budgets add constraint reject_return check (outstanding >= 2) not valid")
+		if _, err := st.FinishTurnRecord(ctx, st.writer, cp, final, outcome); err == nil || st.turn(root.ID).EndedAt != nil {
+			t.Fatal("non-atomic return", err)
+		}
+		storetest.Exec(t, st.database, "alter table delegation_budgets drop constraint reject_return")
+		if _, err := st.FinishTurnRecord(ctx, st.writer, cp, final, outcome); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := st.EndSession(ctx, root.SessionID, ""); err != nil {
+			t.Fatal(err)
+		}
+		if err := st.DeleteSession(ctx, root.SessionID); err != nil {
+			t.Fatal(err)
+		}
+		tx := st.hold("select 1")
+		var outstanding, uncertain, events, bytes int
+		err = tx.QueryRow(ctx, "select outstanding,unconfirmed,events,bytes from delegation_budgets where root_id=$1", root.ID).Scan(&outstanding, &uncertain, &events, &bytes)
+		if err != nil || outstanding != 1 || unknown && (uncertain != 1 || events != 0 || bytes != 0) || !unknown && (uncertain != 0 || events != 1 || bytes != 100) {
+			t.Fatal("settlement", unknown, outstanding, uncertain, events, bytes, err)
+		}
+		in.Delegation = child.Delegate()
+		for n := 0; n < 7; n++ {
+			_, _, _, err := st.Submit(ctx, uuid.New(), in, 0)
+			if n < 6 && err != nil || n == 6 && !errors.Is(err, store.ErrDelegation) {
+				t.Fatal("deleted root restored spent budget", unknown, n, err)
+			}
+		}
+	}
+}
+
+func TestDelegatedGeneration(t *testing.T) {
+	t.Parallel()
+	st := open(t)
+	other := st.another()
+	agent := st.agentOf("opencode")
+	root := st.running(st.sessionOf(agent.ID))
+	parent, err := st.Session(ctx, root.SessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	childSession, child, _, err := st.Submit(ctx, uuid.New(), store.Submission{
+		AgentID: agent.ID, ParentSession: &parent, Delegation: root.Delegate(),
+		Message: []byte(`{"parts":[{"text":"child"}]}`),
+	}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := store.Outcome{StopReason: "end_turn"}
+	said := json.RawMessage(`{"type":"message","text":"done"}`)
+	st.finishRecord(root.ID, st.writer, done, said)
+
+	st.dispatch()
+	st.authorize(child.ID)
+	other.claim(child.ID, other.writer)
+	current := other.record(child.ID)
+	if current.Turn.Delegation != (store.Delegation{Parent: root.ID, Root: root.ID}) {
+		t.Fatalf("delegation after handoff: %+v", current.Turn.Delegation)
+	}
+	_, grandchild, _, err := other.Submit(ctx, uuid.New(), store.Submission{
+		AgentID: agent.ID, ParentSession: &childSession, Delegation: current.Turn.Delegate(),
+	}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other.finishRecord(child.ID, other.writer, done, said)
+	cards, err := st.Cards(ctx, childSession.ID, 2, 1, nil)
+	if err != nil || len(cards) != 1 || cards[0].Delegation != current.Turn.Delegation {
+		t.Fatal("delegated history", cards, err)
+	}
+	fork, err := st.ForkSession(ctx, childSession.ID, store.Fork{ID: uuid.New(), Seq: 1, Sandbox: "session-copy", SandboxUID: uuid.NewString()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	copies, err := st.Turns(ctx, fork.ID, 2, 1)
+	if err != nil || len(copies) != 1 || copies[0].Delegation != (store.Delegation{}) || copies[0].GeneratedBytes != 0 {
+		t.Fatal("fork inherited execution", copies, err)
+	}
+
+	// A queued child contributes only after it runs. A fork contributes
+	// nothing, even though its copied history shows the original usage.
+	check := func(executions int64) {
+		t.Helper()
+		want := store.Generation{Executions: executions, Events: 2 * executions, Bytes: 2 * executions}
+		if got, err := st.RootGeneration(ctx, root.ID); err != nil || got != want {
+			t.Fatalf("generation = %+v, %v, want %+v", got, err, want)
+		}
+	}
+	check(2)
+	st.dispatch()
+	st.authorize(grandchild.ID)
+	st.finishRecord(grandchild.ID, st.writer, done, said)
+	check(3)
+	for i, session := range []uuid.UUID{childSession.ID, root.SessionID} {
+		if _, err := st.EndSession(ctx, session, ""); err != nil {
+			t.Fatal(err)
+		}
+		if err := st.DeleteSession(ctx, session); err != nil {
+			t.Fatal(err)
+		}
+		check(int64(2 - i))
+	}
+	if got := st.turn(grandchild.ID); got.Delegation != (store.Delegation{Parent: child.ID, Root: root.ID}) {
+		t.Fatal("lost delegation after deleting ancestor sessions", got)
+	}
+}
+
 // The messages that reach a session at the same time are all accepted, and
 // numbered one after another.
 func TestConcurrentCreateTurn(t *testing.T) {
@@ -280,7 +460,7 @@ func TestTurnItemsPreserveNUL(t *testing.T) {
 	st.dispatch()
 	st.authorize(turn.ID)
 	items := []json.RawMessage{
-		json.RawMessage(`{"type": "tool_call", "output": "<\u0000h\u0000t\u0000m\u0000l\u0000>\u0000", "\u0000": "\\u0000"}`),
+		json.RawMessage(`{"type": "tool_call", "id":"t", "output": "<\u0000h\u0000t\u0000m\u0000l\u0000>\u0000", "\u0000": "\\u0000"}`),
 	}
 	st.finishRecord(turn.ID, st.writer, store.Outcome{StopReason: "end_turn"}, items...)
 	written, err := st.TurnItems(ctx, turn.ID)
@@ -291,7 +471,7 @@ func TestTurnItemsPreserveNUL(t *testing.T) {
 	if err := json.Unmarshal(written[0], &item); err != nil {
 		t.Fatal(err)
 	}
-	want := map[string]string{"type": "tool_call", "output": "<\x00h\x00t\x00m\x00l\x00>\x00", "\x00": `\u0000`}
+	want := map[string]string{"type": "tool_call", "id": "t", "output": "<\x00h\x00t\x00m\x00l\x00>\x00", "\x00": `\u0000`}
 	if !maps.Equal(item, want) {
 		t.Errorf("item = %q, want %q", item, want)
 	}
@@ -315,19 +495,19 @@ func TestMessagesAndItemsOfTurns(t *testing.T) {
 	ids := []uuid.UUID{first.ID, second.ID}
 
 	for _, details := range []bool{false, true} {
-		q := store.HistoryQuery{Before: second.Seq + 1, Limit: 2, Budget: 1024, Messages: true, Details: details}
+		q := store.HistoryQuery{Before: second.Seq + 1, Limit: 2, Messages: true, Details: details}
 		page, err := st.History(ctx, session, q)
-		if err != nil || len(page.Turns) != 2 || len(page.Messages) != 1 || !sameJSON(page.Messages[first.ID], said) {
-			t.Errorf("history with details %t = %s, %v, want the first turn's message only", details, page.Messages, err)
+		if err != nil || len(page.Turns) != 2 || page.Cards[second.ID].Message != nil || !sameJSON(page.Cards[first.ID].Message, said) {
+			t.Errorf("history with details %t = %v, %v, want the first turn's message only", details, page.Cards, err)
 		}
 		q.Messages = false
-		if page, err := st.History(ctx, session, q); err != nil || len(page.Turns) != 2 || len(page.Messages) != 0 {
-			t.Errorf("history with details %t = %s, %v, want no messages", details, page.Messages, err)
+		if page, err := st.History(ctx, session, q); err != nil || len(page.Turns) != 2 || page.Cards[first.ID].Message != nil {
+			t.Errorf("history with details %t = %v, %v, want no messages", details, page.Cards, err)
 		}
 	}
 	read, err := st.ItemsOf(ctx, ids)
 	if err != nil || len(read) != 1 || len(read[first.ID]) != 2 || !sameJSON(read[first.ID][0], items[0]) || !sameJSON(read[first.ID][1], items[1]) {
-		t.Errorf("ItemsOf = %s, %v, want the first turn's items in order", read, err)
+		t.Errorf("ItemsOf = %v, %v, want the first turn's items in order", read, err)
 	}
 }
 
@@ -481,10 +661,10 @@ func TestCancelTurn(t *testing.T) {
 	if name, err := st.Name(ctx, ada); err != nil || name != "Ada" {
 		t.Errorf("the name of who cancelled = %q, %v, want Ada", name, err)
 	}
-	// A second request keeps the time and the person of the first.
+	// A second request leaves the first mark intact and needs no new notification.
 	bob := store.Person{Issuer: "https://idp.example.com", Subject: "bob"}
 	again, changed, err := st.another().CancelTurn(ctx, running.ID, bob, "Bob")
-	if err != nil || !changed || !again.CancelRequestedAt.Equal(*marked.CancelRequestedAt) || again.CancelledBy != ada {
+	if err != nil || changed || !again.CancelRequestedAt.Equal(*marked.CancelRequestedAt) || again.CancelledBy != ada {
 		t.Errorf("second CancelTurn = %+v, %t, %v, want the first request's time and person", again, changed, err)
 	}
 	if _, _, err := st.CancelTurn(ctx, uuid.New(), store.Person{}, ""); !errors.Is(err, store.ErrNotFound) {
@@ -725,13 +905,17 @@ func TestListedTurns(t *testing.T) {
 	if older, err := st.Turns(ctx, session, second.Seq, 10); err != nil || len(older) != 1 || older[0].ID != first.ID {
 		t.Errorf("Turns before the second = %+v, %v, want the first", older, err)
 	}
-	ended := st.turn(first.ID).EndedAt
-	query := store.HistoryQuery{Before: 100, Limit: 10, Budget: 1024, Since: ended, Totals: true}
+	opened, err := st.Session(ctx, session)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ended := st.turn(first.ID).EndedAt.Truncate(time.Millisecond)
+	query := store.HistoryQuery{Limit: 10, Tasks: &store.TaskList{AgentID: opened.AgentID, Since: &ended}}
 	if both, err := st.History(ctx, session, query); err != nil || both.Total != 2 || len(both.Turns) != 2 {
 		t.Errorf("History since the first ended = %+v, %v, want both", both, err)
 	}
 	later := second.CreatedAt.Add(time.Hour)
-	query.Since = &later
+	query.Tasks.Since = &later
 	if none, err := st.History(ctx, session, query); err != nil || none.Total != 0 || len(none.Turns) != 0 || none.More {
 		t.Errorf("History after both status times = %+v, %v, want none", none, err)
 	}
@@ -744,13 +928,16 @@ func TestListedTurns(t *testing.T) {
 func TestHistoryFilteredTotals(t *testing.T) {
 	t.Parallel()
 	st := open(t)
-	session := st.session() // cancelled
-	cutoff := time.Now().UTC().Truncate(time.Second)
+	agent := st.agentOf("opencode")
+	session := st.sessionOf(agent.ID) // cancelled
+	cutoff := time.Now().UTC().Truncate(time.Second).Add(-time.Minute)
 	storetest.Exec(t, st.database, `
-		insert into turns (id, session_id, seq, state, ended_at)
+		insert into turns (id, session_id, seq, state, ended_at, status_changed_at)
 		select gen_random_uuid(), $1, n, case when n = 3 then 'expired' else 'completed' end,
-		       $2::timestamptz + case when n = 4 then interval '-1 second' else interval '0' end
-		from generate_series(2, 5) n`, session, cutoff)
+		       stamp, stamp
+		from generate_series(2, 5) n cross join lateral (
+		    select $2::timestamptz + case when n = 4 then interval '-1 second' else interval '0' end as stamp
+		) times`, session, cutoff)
 	queued := st.queue(session)
 
 	check := func(q store.HistoryQuery, total int, more bool, want ...int) {
@@ -767,28 +954,29 @@ func TestHistoryFilteredTotals(t *testing.T) {
 			t.Fatalf("query %+v: got %v of %d, more %t, want %v of %d, more %t", q, got, page.Total, page.More, want, total, more)
 		}
 	}
-	q := store.HistoryQuery{Before: 100, Limit: 2, Budget: 1024, Totals: true, States: []string{store.TurnCompleted}}
-	check(q, 3, true, 5, 4)
-	q.Before = 4
-	check(q, 3, false, 2)
-	q.Before = 2
+	filter := &store.TaskList{AgentID: agent.ID, States: []string{store.TurnCompleted}}
+	q := store.HistoryQuery{Limit: 2, Tasks: filter}
+	check(q, 3, true, 5, 2)
+	filter.Before = &store.TaskCursor{At: cutoff, Session: session, Seq: 2}
+	check(q, 3, false, 4)
+	filter.Before = &store.TaskCursor{At: cutoff.Add(-time.Second), Session: session, Seq: 4}
 	check(q, 3, false)
-	q.Before = 100
-	q.Since = &cutoff
+	filter.Before = nil
+	filter.Since = &cutoff
 	check(q, 2, false, 5, 2)
-	q.Since = nil
-	q.States = []string{store.TurnCompleted, store.TurnExpired}
-	check(q, 4, true, 5, 4)
-	q.States = []string{store.TurnQueued, store.TurnExpired}
+	filter.Since = nil
+	filter.States = []string{store.TurnCompleted, store.TurnExpired}
+	check(q, 4, true, 5, 3)
+	filter.States = []string{store.TurnQueued, store.TurnExpired}
 	check(q, 2, false, 6, 3)
 
-	// The cursor stays put, but a turn above it changes state.
-	q.Before = queued.Seq
+	// The cursor keeps its original position when its task changes state.
+	filter.Before = &store.TaskCursor{At: queued.StatusChangedAt, Session: session, Seq: queued.Seq}
 	if _, _, err := st.CancelTurn(ctx, queued.ID, store.Person{}, ""); err != nil {
 		t.Fatal(err)
 	}
 	check(q, 1, false, 3)
-	q.States = []string{store.TurnCancelled}
+	filter.States = []string{store.TurnCancelled}
 	check(q, 2, false, 1)
 }
 

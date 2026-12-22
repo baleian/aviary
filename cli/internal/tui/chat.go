@@ -483,6 +483,8 @@ func (s *chatScreen) key(msg tea.KeyPressMsg) tea.Cmd {
 			return nil
 		}
 		return s.cancel()
+	case "ctrl+r":
+		return s.readSources()
 	case "ctrl+o":
 		s.expanded = !s.expanded
 		s.refresh(false)
@@ -562,7 +564,7 @@ func (s *chatScreen) key(msg tea.KeyPressMsg) tea.Cmd {
 func (s *chatScreen) recall(by int) bool {
 	var sent []string
 	for _, b := range s.blocks {
-		if b.said != "" && b.issuer == s.env.me.Issuer && b.subject == s.env.me.Subject {
+		if b.said != "" && !slices.ContainsFunc(b.excerpts, func(r v1.Excerpt) bool { return r.Item == 0 && r.Field == "message" }) && b.issuer == s.env.me.Issuer && b.subject == s.env.me.Subject {
 			sent = append(sent, b.said)
 		}
 	}
@@ -725,6 +727,9 @@ func (s *chatScreen) run(text string) (tea.Cmd, bool) {
 // said something in.
 func (s *chatScreen) lastAnswer() string {
 	for _, b := range slices.Backward(s.blocks) {
+		if b.nextItem != 0 || len(b.excerpts) > 0 {
+			return ""
+		}
 		var said []string
 		for _, it := range b.items {
 			if it.Type == "message" && strings.TrimSpace(it.Text) != "" {
@@ -1171,7 +1176,7 @@ func (s *chatScreen) bottom(width int) string {
 	case s.asking != nil:
 		q := s.asking
 		lines := []string{warnStyle.Render("? ") + headingStyle.Render(cut("Permission: "+q.what, width-10))}
-		lines = append(lines, q.turn.preview(width-8)...)
+		lines = append(lines, q.call.preview(width-8)...)
 		for i, offered := range q.options {
 			mark := "  "
 			if i == s.choice {
@@ -1373,31 +1378,16 @@ func tokens(count uint64) string {
 // previewLines is how many lines of a diff the approval request shows.
 const previewLines = 8
 
-// preview returns what the approval request that the turn waits on is about:
-// the kind and input of the tool call, and a preview of the changes it
-// makes.
-func (b *turnBlock) preview(width int) []string {
-	var asked *item
-	for i := len(b.items) - 1; i >= 0; i-- {
-		if b.items[i].Type == "approval" {
-			if b.items[i].OptionID == "" && b.items[i].Outcome == "" {
-				asked = &b.items[i]
-			}
-			break
-		}
-	}
-	if asked == nil {
-		return nil
-	}
+func (call toolCall) preview(width int) []string {
 	var lines []string
-	about := summaryOf(asked.ToolCall.Input)
-	if kind := asked.ToolCall.Kind; kind != "" {
+	about := summaryOf(call.Input)
+	if kind := call.Kind; kind != "" {
 		about = strings.TrimSpace(kind + "  " + about)
 	}
 	if about != "" {
 		lines = append(lines, "  "+mutedStyle.Render(cut(about, width)))
 	}
-	for _, entry := range asked.ToolCall.Content {
+	for _, entry := range call.Content {
 		if entry.Type == "diff" {
 			lines = append(lines, "  "+mutedStyle.Render(cut(entry.Path, width)))
 			for _, line := range diffPreview(entry, false, previewLines, width) {

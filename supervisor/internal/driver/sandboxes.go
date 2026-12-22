@@ -277,10 +277,18 @@ var errNotIdle = errors.New("sandbox is no longer idle")
 // Reserve only voluntary sleep. A worker evacuation or a forced stop
 // must still be able to interrupt a workspace.
 func (d *Driver) suspend(ctx context.Context, sessionID uuid.UUID, name, uid string) error {
+	return d.sleepSandbox(ctx, sessionID, name, uid, false)
+}
+
+func (d *Driver) sleepSandbox(ctx context.Context, sessionID uuid.UUID, name, uid string, pressure bool) error {
 	lease := max(storeTimeout, d.lease())
 	sleep, cancel := context.WithTimeout(ctx, lease)
 	defer cancel()
-	until, err := d.store.BeginSandboxSleep(sleep, sessionID, uid, lease)
+	begin := d.store.BeginSandboxSleep
+	if pressure {
+		begin = d.store.BeginReclaim
+	}
+	until, err := begin(sleep, sessionID, uid, lease)
 	if err != nil {
 		return err
 	}
@@ -290,10 +298,14 @@ func (d *Driver) suspend(ctx context.Context, sessionID uuid.UUID, name, uid str
 	defer func() {
 		release, done := context.WithTimeout(context.WithoutCancel(ctx), storeTimeout)
 		defer done()
-		if queued, err := d.store.EndSandboxSleep(release, sessionID, uid, until); err != nil {
+		if next, err := d.store.EndSandboxSleep(release, sessionID, uid, until); err != nil {
 			slog.ErrorContext(ctx, "release sandbox sleep reservation", "sandbox", name, "error", err)
-		} else if queued {
+		} else if next.State == store.TurnQueued {
 			d.Wake()
+		} else if next.State == store.TurnRunning {
+			if err := d.events.AnnounceAnswer(release, next.ID); err != nil {
+				slog.WarnContext(ctx, "check input after sleep", "turn", next.ID, "error", err)
+			}
 		}
 	}()
 	if _, err := d.lookupActor(sleep, name, uid); err != nil {

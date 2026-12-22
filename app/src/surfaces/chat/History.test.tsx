@@ -1,0 +1,832 @@
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, expect, test, vi } from "vitest";
+import { messageOf } from "../../client/a2a.ts";
+import type { Excerpt, Item, Message, Turn } from "../../client/api.ts";
+import { exampleFetch } from "../../example/fetch.ts";
+import { sessions } from "../../example/sessions.ts";
+import { surface } from "../../example/surfaces.ts";
+import { open, sidebar } from "../../testing.tsx";
+
+const session = sessions.find((s) => s.title === "Sign-ups this month")!;
+const path = "/s/research/chat/" + session.id;
+const turn = (seq: number, items: Item[] = []): Turn => ({
+  id: "turn-" + seq,
+  seq,
+  state: "completed",
+  created_at: "2026-01-01T00:00:00Z",
+  revision: 4,
+  message: {
+    messageId: "m" + seq,
+    role: "ROLE_USER",
+    parts: [{ text: "Turn " + seq }],
+  },
+  items,
+});
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
+const svg = (name: string) =>
+  `<svg xmlns="http://www.w3.org/2000/svg"><text>${name}</text></svg>`;
+const picture = (name: string) => ({
+  type: "image",
+  name: name + ".svg",
+  data: btoa(svg(name)),
+  mimeType: "image/svg+xml",
+});
+function inspectImages(user: ReturnType<typeof userEvent.setup>) {
+  const blobs = new Map<string, Blob>();
+  vi.spyOn(URL, "createObjectURL").mockImplementation((bytes) => {
+    const url = "blob:test-" + blobs.size;
+    blobs.set(url, bytes as Blob);
+    return url;
+  });
+  const saves: { name: string; bytes: Blob }[] = [];
+  vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (
+    this: HTMLAnchorElement,
+  ) {
+    saves.push({ name: this.download, bytes: blobs.get(this.href)! });
+  });
+  return async (name: string, inline = true) => {
+    const file = name + ".svg";
+    const preview = await screen.findByRole("button", {
+      name: "Open " + file,
+    });
+    await user.click(preview);
+    const viewer = within(await screen.findByRole("dialog", { name: file }));
+    if (inline) {
+      const image = preview.querySelector("img")!;
+      expect(await blobs.get(image.src)!.text()).toBe(svg(name));
+    }
+    const bytes = await waitFor(() => {
+      const blob = blobs.get(viewer.getByRole("img").getAttribute("src")!);
+      expect(blob).toBeTruthy();
+      return blob!;
+    });
+    await user.click(viewer.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(saves).toHaveLength(1));
+    const saved = saves.pop()!;
+    expect([await bytes.text(), saved.name, await saved.bytes.text()]).toEqual([
+      svg(name),
+      file,
+      svg(name),
+    ]);
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  };
+}
+
+test.each(["message", "tool_call"] as const)(
+  "view and save the right %s image across item pages",
+  async (type) => {
+    const user = userEvent.setup();
+    const inspect = inspectImages(user);
+    const image = (name: string): Item => ({
+      type,
+      id: name,
+      status: "completed",
+      content: [picture(name)],
+    });
+    const first = {
+      ...turn(1, [
+        image("A"),
+        ...Array.from({ length: 31 }, () => ({
+          type: "message" as const,
+          text: "earlier",
+        })),
+      ]),
+      next_item: 32,
+    };
+    const pages: string[] = [];
+    open(path, {
+      send: async (input, init) => {
+        const url = new URL(String(input));
+        if (url.pathname.endsWith("/turns"))
+          return Response.json({ turns: [first] });
+        if (url.pathname.endsWith("/turn-1/items")) {
+          const after = url.searchParams.get("after");
+          pages.push(after ?? "first");
+          return Response.json(
+            after ? { revision: 4, items: [image("B")] } : first,
+          );
+        }
+        return exampleFetch(input, init);
+      },
+    });
+    for (const name of ["A", "B", "A"]) {
+      await inspect(name, type === "tool_call");
+    }
+    expect(pages).toEqual(["32"]);
+    expect(screen.queryByText("Next items")).toBeNull();
+  },
+);
+
+const form = (id: string, value: string) =>
+  surface(
+    id,
+    [
+      { id: "root", component: "Column", children: ["field", "send"] },
+      {
+        id: "field",
+        component: "TextField",
+        label: "Name",
+        value: { "@path": "/name" },
+      },
+      {
+        id: "send",
+        component: "Button",
+        child: "label",
+        action: {
+          event: { name: "save", context: { name: { "@path": "/name" } } },
+        },
+      },
+      { id: "label", component: "Text", text: "Save name" },
+    ],
+    { name: value },
+  );
+
+test.each([
+  [4, 3],
+  [3, 4],
+])(
+  "restore edited surfaces in turn order when #%i loads before #%i",
+  async (firstEdit, secondEdit) => {
+    const user = userEvent.setup();
+    const original = turn(1, [form("a", "initial"), form("b", "separate")]);
+    const another = turn(2, [form("a", "another turn")]);
+    const edit = (seq: number, name: string) => ({
+      ...turn(seq),
+      message: {
+        messageId: "m" + seq,
+        ...messageOf({
+          text: "Saved " + seq,
+          act: {
+            task: original.id,
+            surface: "a",
+            action: { name: "save" },
+            data: { name, notes: "x".repeat(8500) },
+          },
+        }),
+      },
+    });
+    const updates = [edit(3, "first"), edit(4, "latest")];
+    const bodies = new Map<string, string>();
+    const previews = updates.map((t) => {
+      const data = JSON.stringify(t.message);
+      expect(data.length).toBeGreaterThan(8192);
+      bodies.set(t.id, data);
+      return {
+        ...t,
+        message: {
+          role: "ROLE_USER",
+          parts: [t.message.parts[0]],
+          referenceTaskIds: t.message.referenceTaskIds,
+        },
+        excerpts: [
+          {
+            turn_id: t.id,
+            item: 0,
+            field: "message",
+            generation: 1,
+            format: "json",
+            end: new TextEncoder().encode(data).length,
+          },
+        ],
+      };
+    });
+    const reads: string[] = [];
+    const presses: unknown[] = [];
+    const mount = () =>
+      open(path, {
+        send: async (input, init) => {
+          const url = new URL(String(input));
+          if (url.pathname.endsWith("/turns"))
+            return Response.json({
+              turns: [...previews.toReversed(), another, original],
+            });
+          if (url.pathname.endsWith("/source")) {
+            const id = url.pathname.split("/").at(-2)!;
+            reads.push(id);
+            if (id === "turn-" + secondEdit) await later;
+            return new Response(bodies.get(id));
+          }
+          if (url.pathname.endsWith("/message:stream")) {
+            presses.push(JSON.parse(String(init?.body)).message);
+            return new Response(null, { status: 503 });
+          }
+          return exampleFetch(input, init);
+        },
+      });
+    let release!: () => void;
+    const later = new Promise<void>((done) => {
+      release = done;
+    });
+    mount();
+    const article = (seq: number) =>
+      within(document.querySelector<HTMLElement>(`[data-turn="turn-${seq}"]`)!);
+    await screen.findByDisplayValue("another turn");
+    await waitFor(() => expect(reads).toHaveLength(2));
+    await waitFor(() =>
+      expect(
+        article(1).getByRole("button", { name: "Go to turn #" + secondEdit }),
+      ).toBeTruthy(),
+    );
+    expect(article(1).queryAllByRole("textbox", { hidden: true })).toHaveLength(
+      0,
+    );
+    release();
+    const input = await article(1).findByDisplayValue("latest");
+    expect(article(1).getByDisplayValue("separate")).toBeTruthy();
+    expect(article(2).getByDisplayValue("another turn")).toBeTruthy();
+    expect(reads.sort()).toEqual(
+      ["turn-" + firstEdit, "turn-" + secondEdit].sort(),
+    );
+    await user.type(input, "!");
+    await user.click(
+      article(1).getAllByRole("button", { name: "Save name" })[0]!,
+    );
+    await waitFor(() => expect(presses).toHaveLength(1));
+    expect(presses[0]).toMatchObject({
+      referenceTaskIds: [original.id],
+      metadata: {
+        a2uiRendererDataModel: { surfaces: { a: { name: "latest!" } } },
+      },
+      parts: [
+        { text: "Save name" },
+        {
+          data: [{ action: { surfaceId: "a", context: { name: "latest!" } } }],
+        },
+      ],
+    });
+  },
+);
+
+const activity =
+  "https://github.com/baleian/aviary/blob/main/docs/src/content/docs/reference/extensions/activity/v1.md";
+
+// Hold the first send between acceptance and the read back from history.
+function liveTurn(
+  items?: (url: URL) => Promise<Response>,
+  source?: (url: URL) => Promise<Response>,
+) {
+  const original = turn(1, [form("a", "initial"), form("b", "separate")]);
+  const presses: Message[] = [];
+  const reads: string[] = [];
+  let saved: Turn | undefined;
+  let beforeRead: (() => Promise<void>) | undefined;
+  let stream!: ReadableStreamDefaultController<Uint8Array>;
+  open(path, {
+    send: async (input, init) => {
+      const url = new URL(String(input));
+      if (url.pathname.endsWith(`/${session.id}/turns`)) {
+        if (beforeRead) await beforeRead();
+        return Response.json({ turns: saved ? [saved, original] : [original] });
+      }
+      if (items && url.pathname.endsWith("/items")) return items(url);
+      if (url.pathname.endsWith("/source")) {
+        reads.push(url.pathname);
+        if (source) return source(url);
+        return Response.json(presses[0]);
+      }
+      if (url.pathname.endsWith("/message:stream")) {
+        presses.push(JSON.parse(String(init?.body)).message);
+        if (presses.length > 1)
+          return Response.json(
+            { error: { message: "queue full" } },
+            { status: 400 },
+          );
+        return new Response(
+          new ReadableStream<Uint8Array>({
+            start(c) {
+              stream = c;
+            },
+          }),
+          { headers: { "content-type": "text/event-stream" } },
+        );
+      }
+      return exampleFetch(input, init);
+    },
+  });
+  const write = (event: object) =>
+    stream.enqueue(
+      new TextEncoder().encode(`data: ${JSON.stringify(event)}\n\n`),
+    );
+  const { id, seq, created_at } = turn(2);
+  const status = (state = "TASK_STATE_WORKING") => ({
+    state,
+    timestamp: created_at,
+  });
+  const publish = (wait?: () => Promise<void>) => {
+    saved = record([]);
+    saved.state = "running";
+    beforeRead = wait;
+  };
+  const accept = () => {
+    if (!saved) publish();
+    write({
+      task: {
+        id,
+        contextId: session.id,
+        status: status(),
+        metadata: {
+          [activity]: { id, seq, created_at, state: "running", items: [] },
+        },
+      },
+    });
+  };
+  const tell = (type: string, data: object, excerpts?: Excerpt[]) =>
+    write({
+      statusUpdate: {
+        taskId: id,
+        contextId: session.id,
+        status: status(
+          type === "turn.completed" ? "TASK_STATE_COMPLETED" : undefined,
+        ),
+        metadata: { [activity]: { type, data, excerpts } },
+      },
+    });
+  function record(items: Item[]) {
+    const message = presses[0]!;
+    const row: Turn = {
+      ...turn(2, items),
+      message,
+    };
+    const end = new TextEncoder().encode(JSON.stringify(message)).length;
+    if (end > 8192) {
+      row.message = {
+        messageId: message.messageId,
+        role: "ROLE_USER",
+        parts: [message.parts[0]!],
+        referenceTaskIds: message.referenceTaskIds,
+      };
+      row.excerpts = [
+        {
+          turn_id: id,
+          item: 0,
+          field: "message",
+          format: "json",
+          generation: 1,
+          end,
+        },
+      ];
+    }
+    return row;
+  }
+  async function finish(items: Item[] = []) {
+    saved = record([...items, { type: "message", text: "Stored answer" }]);
+    tell("turn.completed", {});
+    stream.close();
+    await screen.findByText("Stored answer");
+  }
+  return { publish, accept, tell, finish, presses, reads };
+}
+
+test.each([
+  [12, "stay", "after"],
+  [9000, "stay", "after"],
+  [9000, "stay", "before"],
+  [8500, "return during execution", "after"],
+  [8500, "return before acceptance", "after"],
+  [12, "return before acceptance", "before"],
+  [8500, "return before acceptance", "before"],
+  [8500, "return with history ahead of the stream", "before"],
+] as const)(
+  "keep drafts for a %i character Surface submission (%s, edit %s acceptance)",
+  async (size, visit, edit) => {
+    const user = userEvent.setup();
+    const live = liveTurn();
+    const previewFirst = visit === "return with history ahead of the stream";
+    let release!: () => void;
+    const paused = new Promise<void>((resolve) => (release = resolve));
+    const readHistory = vi.fn(() => paused);
+    const returnToSession = async () => {
+      await user.click(
+        sidebar().getByRole("link", { name: /Summarize the retrieval paper/ }),
+      );
+      await screen.findByRole("region", {
+        name: "Summarize the retrieval paper",
+      });
+      expect(screen.queryByRole("button", { name: "Save name" })).toBeNull();
+      if (previewFirst) {
+        // Let the cached page go stale before returning to it.
+        const now = Date.now;
+        vi.spyOn(Date, "now").mockImplementation(() => now() + 2000);
+        live.publish(readHistory);
+      }
+      await user.click(
+        sidebar().getByRole("link", { name: /Sign-ups this month/ }),
+      );
+    };
+    let a = await screen.findByDisplayValue("initial");
+    let b = screen.getByDisplayValue("separate");
+    const save = () => screen.getAllByRole("button", { name: "Save name" });
+    fireEvent.change(a, { target: { value: "x".repeat(size) } });
+    await user.click(save()[0]!);
+    await waitFor(() => expect(live.presses).toHaveLength(1));
+    if (visit === "return before acceptance" || previewFirst) {
+      await returnToSession();
+      a = await screen.findByDisplayValue("initial");
+      b = screen.getByDisplayValue("separate");
+      expect(live.reads).toEqual([]);
+    }
+    const writeDrafts = () => {
+      fireEvent.change(a, { target: { value: "later" } });
+      fireEvent.change(b, { target: { value: "separate-draft" } });
+    };
+    const checkDrafts = () => {
+      expect(screen.getByDisplayValue("later")).toBe(a);
+      expect(screen.getByDisplayValue("separate-draft")).toBe(b);
+      expect(live.reads).toEqual([]);
+    };
+    if (previewFirst)
+      await waitFor(() => expect(readHistory).toHaveBeenCalled());
+    if (edit === "before") writeDrafts();
+    if (previewFirst) {
+      const buttons = save();
+      release();
+      await screen.findByRole("button", { name: "Go to turn #2" });
+      expect(screen.queryByRole("button", { name: "Save name" })).toBeNull();
+      for (const button of buttons)
+        expect(button).toHaveProperty("disabled", true);
+      checkDrafts();
+      expect(live.presses).toHaveLength(1);
+    }
+    live.accept();
+    live.tell("message.delta", { text: "Accepted" });
+    await screen.findByText("Accepted");
+    expect(screen.queryByRole("button", { name: "Go to turn #2" })).toBeNull();
+    expect(save()).toHaveLength(2);
+    if (visit === "return during execution") {
+      await returnToSession();
+      a = await screen.findByDisplayValue("x".repeat(size));
+      b = screen.getByDisplayValue("separate");
+    }
+    if (edit === "after") {
+      expect(screen.getByDisplayValue("x".repeat(size))).toBe(a);
+      expect(screen.getByDisplayValue("separate")).toBe(b);
+      writeDrafts();
+    }
+    checkDrafts();
+    await live.finish();
+    expect(
+      screen.queryByRole("button", { name: "Load full message" }) !== null,
+    ).toBe(size > 8192);
+    checkDrafts();
+    for (const [index, surface, name] of [
+      [0, "a", "later"],
+      [1, "b", "separate-draft"],
+      [0, "a", "later"],
+    ] as const) {
+      const before = live.presses.length;
+      await user.click(save()[index]!);
+      await waitFor(() => expect(live.presses).toHaveLength(before + 1));
+      expect(live.presses.at(-1)).toMatchObject({
+        referenceTaskIds: ["turn-1"],
+        metadata: {
+          a2uiRendererDataModel: { surfaces: { [surface]: { name } } },
+        },
+        parts: [
+          { text: "Save name" },
+          { data: [{ action: { surfaceId: surface, context: { name } } }] },
+        ],
+      });
+    }
+    expect(live.reads).toEqual([]);
+    if (visit === "stay" && edit === "before") {
+      await returnToSession();
+      await screen.findByDisplayValue("x".repeat(size));
+      expect(screen.getByDisplayValue("separate")).toBeTruthy();
+      expect(live.reads).toHaveLength(1);
+    }
+  },
+);
+
+test("show and save replacement images during a stream and after refresh", async () => {
+  const user = userEvent.setup();
+  const inspect = inspectImages(user);
+  const decode = vi.spyOn(globalThis, "atob");
+  const live = liveTurn();
+  await user.click(
+    (await screen.findAllByRole("button", { name: "Save name" }))[0]!,
+  );
+  await waitFor(() => expect(live.presses).toHaveLength(1));
+  live.accept();
+  const id = "draw";
+  live.tell("tool.call", {
+    id,
+    status: "in_progress",
+    content: [picture("A")],
+  });
+  await inspect("A");
+  live.tell("tool.update", { id, status: "in_progress" });
+  live.tell("message.delta", { text: "Drawing" });
+  await screen.findByText("Drawing");
+  await inspect("A");
+  const decoded = decode.mock.calls.filter(
+    ([data]) => data === picture("A").data,
+  ).length;
+  expect(decoded).toBe(1);
+  const final = { id, status: "completed", content: [picture("B")] };
+  live.tell("tool.update", final);
+  await inspect("B");
+  await live.finish([{ type: "tool_call", ...final }]);
+  await inspect("B");
+  expect(live.reads).toEqual([]);
+});
+
+test("later tools and text flow while a replaced image is still loading", async () => {
+  const user = userEvent.setup();
+  const inspect = inspectImages(user);
+  let release!: (value: Response) => void;
+  const slow = new Promise<Response>((resolve) => (release = resolve));
+  const image = (name: string) =>
+    JSON.stringify({ ...picture(name), data: svg(name).length }) + "\n";
+  const live = liveTurn(undefined, async (url) => {
+    const first = url.searchParams.get("generation") === "3";
+    if (url.searchParams.get("field") === "content")
+      return new Response(image(first ? "A" : "B"));
+    return first ? slow : new Response(svg("B"));
+  });
+  await user.click(
+    (await screen.findAllByRole("button", { name: "Save name" }))[0]!,
+  );
+  await waitFor(() => expect(live.presses).toHaveLength(1));
+  live.accept();
+  const refs = (generation: number): Excerpt[] => [
+    {
+      turn_id: "turn-2",
+      item: 1,
+      generation,
+      field: "content",
+      format: "blocks",
+      end: image("A").length,
+    },
+    {
+      turn_id: "turn-2",
+      item: 1,
+      generation,
+      field: "content.data",
+      format: "binary",
+      end: svg("A").length,
+    },
+  ];
+  live.tell("tool.call", { id: "draw", status: "in_progress" }, refs(3));
+  await waitFor(() => expect(live.reads).toHaveLength(2));
+  live.tell("tool.call", {
+    id: "read",
+    status: "completed",
+    title: "Read report",
+  });
+  live.tell("message.delta", { text: "Already streaming" });
+  await screen.findByText("Already streaming");
+  await screen.findByText("2 steps");
+  live.tell("tool.update", { id: "draw" }, refs(4));
+  await inspect("B");
+  release(
+    Response.json({ code: "expired", message: "Changed" }, { status: 410 }),
+  );
+  live.tell("tool.update", { id: "draw", status: "completed" });
+  live.tell("message.delta", { text: " while loading" });
+  await screen.findByText("Already streaming while loading");
+  await inspect("B");
+  expect(screen.queryByText("Retry")).toBeNull();
+  const final = { id: "draw", content: [picture("C")] };
+  live.tell("tool.update", final);
+  await inspect("C");
+  expect(screen.queryByRole("button", { name: "Open B.svg" })).toBeNull();
+  expect(live.reads).toHaveLength(4);
+  await live.finish([{ type: "tool_call", ...final }]);
+  await inspect("C");
+});
+
+test.each(["tool_call", "message", "thought"] as const)(
+  "open %s media automatically, even with the work folded",
+  async (type) => {
+    const user = userEvent.setup();
+    const inspect = inspectImages(user);
+    const parts = ["A", "B"]
+      .map((n) => JSON.stringify({ ...picture(n), data: svg(n).length }) + "\n")
+      .join("");
+    const data = svg("A") + svg("B");
+    const saved = turn(1, [{ type, id: "image", status: "completed" }]);
+    const fields: Record<string, string> = {
+      content: parts,
+      "content.data": data,
+    };
+    saved.excerpts = Object.entries(fields).map(([field, body]) => ({
+      turn_id: saved.id,
+      item: 1,
+      field,
+      generation: 4,
+      end: body.length,
+      format: field === "content" ? "blocks" : "binary",
+    }));
+    const reads: string[] = [];
+    open(path, {
+      send: async (input, init) => {
+        const url = new URL(String(input));
+        if (url.pathname.endsWith("/turns"))
+          return Response.json({ turns: [saved] });
+        if (url.pathname.endsWith("/source")) {
+          const field = url.searchParams.get("field")!;
+          reads.push(field);
+          return new Response(fields[field]);
+        }
+        return exampleFetch(input, init);
+      },
+    });
+    await inspect("A", type === "tool_call");
+    await inspect("B", type === "tool_call");
+    expect(reads).toEqual(["content", "content.data"]);
+  },
+);
+
+test("one folded group spans all pages, with lazy output for only the long call", async () => {
+  const user = userEvent.setup();
+  const tools: Item[] = Array.from({ length: 100 }, (_, i) => ({
+    type: "tool_call",
+    id: String(i),
+    status: "completed",
+    kind: "read",
+    title: "Read part-" + (i + 1),
+    content: [20, 50, 80].includes(i + 1)
+      ? [picture(String(i + 1))]
+      : undefined,
+  }));
+  const text = "Start log\n" + "x".repeat(8000) + "\nEnd log";
+  const body = JSON.stringify({ type: "text", text }) + "\n";
+  const pages: number[] = [];
+  const reads: string[] = [];
+  open(path, {
+    send: async (input, init) => {
+      const url = new URL(String(input));
+      if (url.pathname.endsWith("/turns"))
+        return Response.json({
+          turns: [{ ...turn(1, tools.slice(0, 32)), next_item: 32 }],
+        });
+      if (url.pathname.endsWith("/items")) {
+        const start = Number(url.searchParams.get("after"));
+        pages.push(start);
+        return Response.json({
+          revision: 4,
+          ...(start === 96
+            ? {
+                items: [
+                  ...tools.slice(start),
+                  { type: "message", text: "Completed audit." },
+                ],
+                excerpts: [
+                  {
+                    turn_id: "turn-1",
+                    item: 100,
+                    field: "content",
+                    generation: 4,
+                    end: body.length,
+                    format: "blocks",
+                    preview: "Start log",
+                  },
+                ],
+              }
+            : { items: tools.slice(start, start + 32), next_item: start + 32 }),
+        });
+      }
+      if (url.pathname.endsWith("/source")) {
+        reads.push(url.searchParams.get("item")!);
+        return new Response(body);
+      }
+      return exampleFetch(input, init);
+    },
+  });
+  const group = await screen.findByText("100 steps");
+  expect(group.closest("details")!.open).toBe(false);
+  expect(screen.getByText("Completed audit.")).toBeTruthy();
+  expect(pages).toEqual([32, 64, 96]);
+  const images = () =>
+    screen.getAllByRole("button", { name: /^Open (20|50|80)\.svg$/ });
+  await waitFor(() => expect(images()).toHaveLength(3));
+  await user.click(group);
+  await waitFor(() => expect(images()).toHaveLength(3));
+  expect(screen.getAllByText(/^part-\d+$/).map((x) => x.textContent)).toEqual(
+    tools.map((_, i) => "part-" + (i + 1)),
+  );
+  await user.click(screen.getByText("part-100"));
+  expect(screen.getByText(/truncated/)).toBeTruthy();
+  expect(screen.getByText("Start log")).toBeTruthy();
+  expect(screen.queryByText("Download content")).toBeNull();
+  expect(reads).toEqual([]);
+  await user.click(screen.getByText("Show full result"));
+  expect(await screen.findByText(/End log/)).toBeTruthy();
+  expect(reads).toEqual(["100"]);
+  expect(screen.queryByText(/truncated/)).toBeNull();
+});
+
+test("a newer live checkpoint never replaces an assembled turn with its first page", async () => {
+  const user = userEvent.setup();
+  const pages: string[] = [];
+  let release!: (response: Response) => void;
+  const next = new Promise<Response>((resolve) => (release = resolve));
+  const live = liveTurn(async (url) => {
+    const revision = url.searchParams.get("revision")!;
+    pages.push(revision);
+    switch (revision) {
+      case "4":
+        return Response.json({
+          revision: 4,
+          items: [{ type: "message", text: "Original reply" }],
+        });
+      case "5":
+        return Response.json(
+          { code: "changed", message: "Changed" },
+          { status: 412 },
+        );
+      default:
+        return next;
+    }
+  });
+  await user.click(
+    (await screen.findAllByRole("button", { name: "Save name" }))[0]!,
+  );
+  await waitFor(() => expect(live.presses).toHaveLength(1));
+  live.accept();
+  const snapshot = (revision: number) =>
+    live.tell("turn.snapshot", {
+      ...turn(2, [{ type: "message", text: "First page" }]),
+      state: "running",
+      revision,
+      next_item: 1,
+    });
+  snapshot(4);
+  const previous = await screen.findByText("Original reply");
+  snapshot(5);
+  await waitFor(() => expect(pages).toEqual(["4", "5"]));
+  expect(previous.isConnected).toBe(true);
+  snapshot(6);
+  await waitFor(() => expect(pages).toEqual(["4", "5", "6"]));
+  expect(previous.isConnected).toBe(true);
+  release(
+    Response.json({
+      revision: 6,
+      items: [{ type: "message", text: "Latest reply" }],
+    }),
+  );
+  await screen.findByText("Latest reply");
+  expect(screen.queryByText("Original reply")).toBeNull();
+  await live.finish();
+});
+
+test("the final snapshot keeps streamed steps and text on screen until its last page arrives", async () => {
+  const user = userEvent.setup();
+  let release!: (response: Response) => void;
+  const page = new Promise<Response>((resolve) => (release = resolve));
+  const items = vi.fn(() => page);
+  let show!: (response: Response) => void;
+  const source = new Promise<Response>((resolve) => (show = resolve));
+  const load = vi.fn(() => source);
+  const live = liveTurn(items, load);
+  await user.click(
+    (await screen.findAllByRole("button", { name: "Save name" }))[0]!,
+  );
+  await waitFor(() => expect(live.presses).toHaveLength(1));
+  live.accept();
+  const tools = Array.from({ length: 33 }, (_, i) => ({
+    type: "tool_call" as const,
+    id: String(i),
+    title: "Read file-" + i,
+    status: "completed" as const,
+  }));
+  for (const { id, title, status } of tools)
+    live.tell("tool.call", { id, title, status });
+  const prefix = "Last " + "a".repeat(4300);
+  live.tell("message.delta", { text: prefix, begins: true });
+  await screen.findByText("33 steps");
+  live.tell("message.delta", { text: "piece" });
+  const answer = await screen.findByText(/piece$/);
+  live.tell("turn.snapshot", { ...turn(2, tools.slice(0, 32)), next_item: 32 });
+  await waitFor(() => expect(items).toHaveBeenCalledOnce());
+  expect(answer.isConnected).toBe(true);
+  expect(screen.getByText("33 steps")).toBeTruthy();
+  release(
+    Response.json({
+      revision: 4,
+      items: [tools[32], { type: "message", text: prefix.slice(0, 4096) }],
+      excerpts: [
+        {
+          turn_id: "turn-2",
+          item: 34,
+          field: "text",
+          format: "utf8",
+          generation: 2,
+          end: prefix.length + 5,
+        },
+      ],
+    }),
+  );
+  await waitFor(() => expect(load).toHaveBeenCalledOnce());
+  expect(screen.getByText(/piece$/)).toBeTruthy();
+  show(new Response(prefix + "saved"));
+  await screen.findByText(/saved$/);
+  expect(screen.queryByText(/piece$/)).toBeNull();
+  expect(screen.getByText("33 steps")).toBeTruthy();
+  await live.finish(tools);
+});

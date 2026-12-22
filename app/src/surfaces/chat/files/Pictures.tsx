@@ -33,9 +33,8 @@ export const Pictures = memo(function Pictures({
   );
 });
 
-// How large the pictures that were drawn are, by their keys: a picture
-// that is drawn again elsewhere keeps its place while it is read.
-const sizes = new Map<string, { width: number; height: number }>();
+// Keep a picture's place when folding a step, for the life of the file.
+const sizes = new WeakMap<Shown, { width: number; height: number }>();
 
 const Drawing = memo(function Drawing({
   file,
@@ -49,7 +48,8 @@ const Drawing = memo(function Drawing({
     queryFn: async () => (await file.read()).bytes,
     // A file does not change.
     staleTime: Infinity,
-    gcTime: 60_000,
+    initialData: file.liveImage,
+    gcTime: file.liveImage ? 0 : 60_000,
     retry: false,
   });
   const [broken, setBroken] = useState(false);
@@ -71,7 +71,7 @@ const Drawing = memo(function Drawing({
     return <FileCard file={file} onOpen={() => onOpen(file.key)} />;
   }
   if (!bytes) return null;
-  const size = sizes.get(file.key);
+  const size = sizes.get(file);
   return (
     <button
       type="button"
@@ -86,7 +86,7 @@ const Drawing = memo(function Drawing({
         height={size?.height}
         onLoad={({ currentTarget: image }) => {
           if (image.naturalWidth > 0 && image.naturalHeight > 0) {
-            sizes.set(file.key, {
+            sizes.set(file, {
               width: image.naturalWidth,
               height: image.naturalHeight,
             });

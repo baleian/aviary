@@ -109,6 +109,17 @@ caller has no role is not found (`404 not_found`). A request that only an
 editor or a session's owner may make is refused to the others in the space
 (`403 forbidden`).
 
+## Concurrent requests
+
+Each Supervisor handles up to 64 concurrent requests and up to 32 per
+signed-in caller. An agent calling on someone's behalf shares that
+caller's limit. The Supervisor reserves extra capacity for A2A answers
+and cancellations.
+
+Open event streams count until they close. Each range request counts
+as a separate download. Large request bodies, history pages and downloads
+can reach their own limits sooner.
+
 ## Errors
 
 A request that the API refuses gets an error status and a body with a `code`
@@ -130,10 +141,14 @@ for programs and a `message` for people:
 | 409 | `session_not_ended` | The session has not ended: only the record of one that has is deleted. |
 | 409 | `agent_deleted` | The agent is deleted. |
 | 409 | `provider_in_use` | An agent uses the provider. |
+| 410 | `source_expired` | The requested [turn field](./sessions.md#reading-more-of-a-turn) version is unavailable. Read the turn again. |
 | 412 | `changed` | The resource changed since the caller read it: see [Changes by others](./registry.md#changes-by-others). |
 | 413 | `too_large` | The request's body is too large. |
 | 415 | `unsupported_media_type` | The request's body is not JSON, or does not say so. |
+| 416 | `invalid_range` | Request one byte range within the file or turn field. |
+| 429 | `request_busy` | The request did not start. Reduce concurrency and retry later. |
+| 429 | `storage_rate` | The upload or fork exceeds the sender's [creation rate](../configuration.md#storage-per-sender). Retry later. |
+| 429 | `storage_full` | The upload or fork exceeds the sender's [storage allowance](../configuration.md#storage-per-sender). Free space before retrying. |
 | 500 | `internal` | The Supervisor failed. Its log says why. |
 
-Over A2A, refusals are the protocol's errors: see
-[A2A errors](./a2a.md#errors).
+For HTTP and protocol errors on agent requests, see [A2A errors](./a2a.md#errors).

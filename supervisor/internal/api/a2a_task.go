@@ -5,9 +5,9 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"path"
+	"slices"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/a2aproject/a2a-go/v2/a2a"
 	"github.com/google/uuid"
@@ -16,9 +16,10 @@ import (
 	"aviary/supervisor/internal/store"
 )
 
-// responseArtifact is the ID and the name of the artifact that holds what
-// the agent said in a turn.
-const responseArtifact = "response"
+const (
+	responseArtifact = "response"
+	surfaceArtifact  = "surfaces"
+)
 
 // named are the names of the people whom the record of a turn names: its
 // sender, and who cancelled it.
@@ -33,7 +34,11 @@ func (h a2aHandler) namesOf(ctx context.Context, turn store.Turn) (named, error)
 	if !tellsActivity(ctx) {
 		return names, nil
 	}
-	var err error
+	release, err := h.observe(ctx, turn.ID, false)
+	if err != nil {
+		return names, err
+	}
+	defer release()
 	if !turn.Sender.IsZero() {
 		if names.sender, err = h.store.Name(ctx, turn.Sender); err != nil {
 			return names, err
@@ -56,7 +61,7 @@ func historyLength(request *a2a.SendMessageRequest) *int {
 
 // taskOf projects the same turn and items into A2A history, status and artifacts.
 func taskOf(ctx context.Context, v *turnView, names named, message json.RawMessage, artifacts bool, history *int) (*a2a.Task, error) {
-	turn, items := v.turn, v.items
+	turn := v.turn
 	requests := v.waiting
 	if v.record != nil {
 		requests = waitingIn(v.record)
@@ -65,33 +70,78 @@ func taskOf(ctx context.Context, v *turnView, names named, message json.RawMessa
 	var waiting *asked
 	if canAnswer(turn) && len(requests) > 0 {
 		var err error
-		if waiting, err = askingFor(requests[0], waitedSince(turn)); err != nil {
+		if waiting, err = askingFor(requests[0]); err != nil {
 			return nil, err
 		}
 	}
 	task.Status = statusOf(turn, task, waiting)
-	withHistory := history == nil || *history > 0
-	if withHistory || artifacts {
-		projectItems(task, message, items, withHistory, artifacts)
+	base := turnAddress(ctx, task.ContextID, string(task.ID))
+	activity := tellsActivity(ctx)
+	var contents taskContent
+	if history == nil || *history > 0 || artifacts {
+		contents = v.projectItems(task, base, message, history, artifacts, activity)
 	}
-	if withHistory && history != nil && *history < len(task.History) {
-		start := len(task.History) - *history
-		clear(task.History[:start])
-		task.History = task.History[start:]
+	if waiting != nil {
+		r := requests[0]
+		if r.Surface != "" && !hasDrawing(task, turn, r.Surface) {
+			if r.ItemSeq > 0 && r.ItemSeq <= len(v.items) {
+				r.Question = v.items[r.ItemSeq-1]
+			}
+			var surface struct{ Messages []json.RawMessage }
+			if json.Unmarshal(r.Question, &surface) == nil && len(surface.Messages) > 0 {
+				task.Status.Message.Parts = append(task.Status.Message.Parts, drawing(surface.Messages))
+				task.Status.Message.Extensions = []string{a2uiExtension}
+			}
+		}
+		v.addLinks(task.Status.Message, base, r.ItemSeq, "messages", "tool_call", "options")
+	} else if task.Status.Message != nil {
+		v.addLinks(task.Status.Message, base, 0, "failure.message")
 	}
-	if tellsActivity(ctx) {
+	if activity {
+		contents.card = v.card
 		var err error
-		if task.Metadata, err = recorded(turn, names, items, requests, artifacts); err != nil {
+		if task.Metadata, err = recorded(turn, names, v.items, requests, artifacts, contents); err != nil {
 			return nil, err
 		}
 	}
 	return task, nil
 }
 
+type taskContent struct {
+	initial string
+	sources []v1.Source
+	card    *store.Card
+}
+
+func (v *turnView) addLinks(message *a2a.Message, base string, seq int, fields ...string) {
+	if v.card == nil {
+		return
+	}
+	var links []*a2a.Part
+	for _, ref := range v.card.Excerpts {
+		if ref.Item == seq && slices.Contains(fields, ref.Field) {
+			part := sourcePart(base, ref)
+			if kind := v.card.Media[seq]; kind != "" {
+				if ref.Field == "content" {
+					continue
+				}
+				part.MediaType = kind
+			}
+			links = append(links, part)
+		}
+	}
+	if len(links) != 0 {
+		message.Parts = append(message.Parts, a2a.NewTextPart("\nPreview only. Read the linked files for the complete content."))
+		message.Parts = append(message.Parts, links...)
+	}
+}
+
 // projectItems shares message parts between history and the response
 // artifact. Only the artifact joins successive text messages with newlines.
-func projectItems(task *a2a.Task, message json.RawMessage, items []json.RawMessage, history, artifacts bool) {
+func (v *turnView) projectItems(task *a2a.Task, base string, message json.RawMessage, limit *int, artifacts, activity bool) taskContent {
+	history := limit == nil || *limit > 0
 	var output a2a.ContentParts
+	var surfacePositions []int
 	kept := func(message json.RawMessage) {
 		var sent a2a.Message
 		// The message is as the API took it.
@@ -100,59 +150,152 @@ func projectItems(task *a2a.Task, message json.RawMessage, items []json.RawMessa
 			task.History = append(task.History, &sent)
 		}
 	}
+	var contents taskContent
 	if history && message != nil {
 		kept(message)
+		if len(task.History) > 0 {
+			input := task.History[0]
+			contents.initial = input.ID
+			v.addLinks(input, base, 0, "message")
+		}
 	}
-	turn := store.Turn{ID: uuid.MustParse(string(task.ID))}
-	for i, encoded := range items {
+	turn := v.turn
+	sources := v.sources
+	items := v.items
+	if v.card != nil && v.card.Final != nil {
+		items = append(items[:len(items):len(items)], v.card.Final)
+	}
+	for index, encoded := range items {
+		i := index
+		if index == len(v.items) {
+			i = v.card.LastMessageItem - 1
+			if v.card.Earlier {
+				link := base + "/messages?after=" + strconv.Itoa(v.card.NextItem) + "&before=" + strconv.Itoa(i+1)
+				gap := []*a2a.Part{a2a.NewTextPart("\n\nMore messages in order (JSON list of files):"), {Content: a2a.URL(link), MediaType: "application/json", Filename: "messages.json"}}
+				if artifacts {
+					output = append(output, gap...)
+				}
+				if history {
+					m := a2a.NewMessageForTask(a2a.MessageRoleAgent, task, gap...)
+					m.ID = uuid.NewSHA1(turn.ID, []byte("messages "+strconv.Itoa(i))).String()
+					task.History = append(task.History, m)
+				}
+			}
+		}
 		var item struct {
 			Type, Text, ID string
+			Asked          bool
 			Content        []json.RawMessage
 			Answer         json.RawMessage
 			Messages       []json.RawMessage
 		}
 		// The items are the Supervisor's own records.
 		_ = json.Unmarshal(encoded, &item)
+		var source v1.Source
+		committed := len(sources) > 0 && sources[0].Item == i+1
+		if committed {
+			source, sources = sources[0], sources[1:]
+		}
+		if committed && activity && artifacts && index < len(v.items) {
+			contents.sources = append(contents.sources, source)
+		}
 		switch {
-		case item.Type == "message" && (item.Text != "" || item.Content != nil):
+		case item.Type == "message":
 			parts := []*a2a.Part{a2a.NewTextPart(item.Text)}
+			if committed {
+				parts[0].Metadata = map[string]any{"aviarySource": source}
+			}
 			if item.Content != nil {
 				parts = parts[:0]
 				for _, block := range item.Content {
 					parts = append(parts, partOf(block))
 				}
 			}
+			if item.Text == "" && item.Content == nil {
+				parts = nil
+			}
+			said := a2a.NewMessageForTask(a2a.MessageRoleAgent, task, parts...)
+			v.addLinks(said, base, i+1, "text", "content", "content.data")
+			parts = said.Parts
 			if history {
-				said := a2a.NewMessageForTask(a2a.MessageRoleAgent, task, parts...)
 				// The same message has the same ID, however often it is read.
 				said.ID = uuid.NewSHA1(turn.ID, []byte("message "+strconv.Itoa(i))).String()
 				task.History = append(task.History, said)
 			}
 			if artifacts {
-				if len(output) > 0 && item.Content == nil {
-					output = append(output, a2a.NewTextPart("\n\n"+item.Text))
+				if len(output) > 0 && item.Text != "" {
+					part := a2a.NewTextPart("\n\n" + item.Text)
+					part.Metadata = parts[0].Metadata
+					output = append(output, part)
+					output = append(output, parts[1:]...)
 				} else {
 					output = append(output, parts...)
 				}
 			}
+		case item.Type == "surface" && (history || !item.Asked):
+			if artifacts && !item.Asked && limit != nil {
+				surfacePositions = append(surfacePositions, len(task.History))
+			}
+			task.History = append(task.History, v.surfaceMessage(task, base, i+1, item.ID, item.Messages))
 		case !history:
 			continue
 		case item.Type == "approval":
-			if request, err := asking(encoded, time.Time{}); err == nil {
-				task.History = append(task.History, request.status(turn, task).Message)
+			if request, err := asking(encoded); err == nil {
+				m := request.status(turn, task).Message
+				v.addLinks(m, base, i+1, "tool_call", "options")
+				task.History = append(task.History, m)
 			}
+			fallthrough
+		case item.Type == "answer":
 			if item.Answer != nil {
 				kept(item.Answer)
+			} else {
+				m := a2a.NewMessageForTask(a2a.MessageRoleUser, task)
+				v.addLinks(m, base, i+1, "answer")
+				if len(m.Parts) > 0 {
+					m.ID = uuid.NewSHA1(turn.ID, []byte("answer "+strconv.Itoa(i))).String()
+					task.History = append(task.History, m)
+				}
 			}
-		case item.Type == "answer" && item.Answer != nil:
-			kept(item.Answer)
-		case item.Type == "surface" && len(item.Messages) > 0:
-			task.History = append(task.History, drawn(turn, task, "surface "+item.ID, item.Messages))
 		}
 	}
 	if len(output) > 0 {
 		task.Artifacts = []*a2a.Artifact{{ID: responseArtifact, Name: responseArtifact, Parts: output}}
 	}
+	// Without artifacts the omitted drawings belong in history at their
+	// original position relative to the final message, before trimming.
+	var extra a2a.ContentParts
+	if c := v.card; c != nil && c.NextItem != 0 && c.LastSurfaceItem > c.NextItem {
+		m := v.resultSurfaces(task, base)
+		if artifacts {
+			extra = m.Parts
+		} else {
+			at := len(task.History)
+			if c.Final != nil && c.LastSurfaceItem < c.LastMessageItem {
+				at--
+			}
+			task.History = slices.Insert(task.History, at, m)
+		}
+	}
+	// A result outside the requested history is still a task artifact.
+	var surfaces a2a.ContentParts
+	if limit != nil && *limit < len(task.History) {
+		contents.initial = ""
+		start := len(task.History) - max(0, *limit)
+		for _, pos := range surfacePositions {
+			if pos >= start {
+				break
+			}
+			surfaces = append(surfaces, task.History[pos].Parts...)
+		}
+		clear(task.History[:start])
+		task.History = task.History[start:]
+	}
+	surfaces = append(surfaces, extra...)
+	if len(surfaces) > 0 {
+		task.Artifacts = append(task.Artifacts, &a2a.Artifact{ID: surfaceArtifact, Name: surfaceArtifact, Parts: surfaces})
+	}
+	return contents
 }
 
 // partOf returns the part of a message for a content block of the harness
@@ -202,14 +345,12 @@ func statusEvent(turn store.Turn, task *a2a.Task, waiting *asked) *a2a.TaskStatu
 	return &a2a.TaskStatusUpdateEvent{TaskID: task.ID, ContextID: task.ContextID, Status: statusOf(turn, task, waiting)}
 }
 
-// statusOf returns the task's status for the state of its turn, since when
-// the turn has been in that state. A turn that did not complete says why,
-// and one that waits for the answer to an approval request asks for it.
+// A new question can change the status without changing its state.
 func statusOf(turn store.Turn, task *a2a.Task, waiting *asked) a2a.TaskStatus {
 	if waiting != nil && canAnswer(turn) {
 		return waiting.status(turn, task)
 	}
-	at := since(turn)
+	at := turn.StatusChangedAt
 	status := a2a.TaskStatus{State: taskStates[turn.State], Timestamp: &at}
 	var why string
 	if turn.Failure != nil {
@@ -243,17 +384,4 @@ var taskStates = map[string]a2a.TaskState{
 	store.TurnCancelled:   a2a.TaskStateCanceled,
 	store.TurnExpired:     a2a.TaskStateRejected,
 	store.TurnFailed:      a2a.TaskStateFailed,
-}
-
-// since returns the time since which the turn has been in its state, by the
-// millisecond, as a status tells it.
-func since(turn store.Turn) time.Time {
-	at := turn.CreatedAt
-	switch {
-	case turn.EndedAt != nil:
-		at = *turn.EndedAt
-	case turn.StartedAt != nil:
-		at = *turn.StartedAt
-	}
-	return at.Truncate(time.Millisecond)
 }

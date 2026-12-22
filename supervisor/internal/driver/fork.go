@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -44,19 +45,48 @@ func (d *Driver) Fork(ctx context.Context, id uuid.UUID, owner store.Person, tit
 	if agent.DeletedAt != nil {
 		return store.Session{}, store.ErrAgentDeleted
 	}
+	tag, err := forkSnapshot(session)
+	if err != nil {
+		return store.Session{}, err
+	}
 	fork := store.Fork{Seq: seq, Owner: owner, Title: title, Files: map[uuid.UUID]uuid.UUID{}}
 	if fork.ID, err = uuid.NewV7(); err != nil {
 		return store.Session{}, err
 	}
-	tag, made, err := d.snapshotOf(ctx, session, fork.ID)
+	files, err := d.store.SessionFiles(ctx, id)
 	if err != nil {
 		return store.Session{}, err
 	}
+	for _, file := range files {
+		to, err := uuid.NewV7()
+		if err != nil {
+			return store.Session{}, err
+		}
+		fork.Files[file.ID] = to
+	}
+	lease := max(storeTimeout, d.lease())
+	until := time.Now().Add(lease)
+	if err := d.store.ReserveFork(ctx, id, &fork, lease); err != nil {
+		return store.Session{}, err
+	}
+	parent := ctx
+	p := keepReservation(ctx, fork.ID, lease, until, d.store.RenewFork)
+	ctx = p.ctx
 	left := store.ForkCleanup{SessionID: fork.ID, SpaceID: agent.Space}
-	if made {
+	defer func() {
+		p.close()
+		d.cleanFork(parent, id, left)
+	}()
+	if tag == "" {
+		tag, err = d.tagSandbox(ctx, session, "fork-"+fork.ID.String())
+		if errors.Is(err, sandbox.ErrNotFound) || errors.Is(err, errActorChanged) {
+			return store.Session{}, ErrNoSandbox
+		}
+		if err != nil {
+			return store.Session{}, err
+		}
 		left.Tag = tag
 	}
-	defer func() { d.cleanFork(ctx, id, left) }()
 
 	request := sandbox.Request{Session: fork.ID, Atespace: sandbox.AtespaceOf(tag), Harness: agent.Harness}
 	fork.Sandbox = sandbox.ID(request.Atespace, fork.ID)
@@ -76,41 +106,36 @@ func (d *Driver) Fork(ctx context.Context, id uuid.UUID, owner store.Person, tit
 	if err := d.rest(ctx, id, fork); err != nil {
 		return store.Session{}, err
 	}
-	files, err := d.store.SessionFiles(ctx, id)
-	if err != nil {
-		return store.Session{}, err
-	}
 	for _, file := range files {
-		to, err := uuid.NewV7()
-		if err != nil {
-			return store.Session{}, err
-		}
-		// A lost copy reply can still leave the object at its new key.
-		left.Files = append(left.Files, store.SessionFile{ID: to, SpaceID: file.SpaceID})
+		to := fork.Files[file.ID]
 		key := fileKey(file.SpaceID, to)
 		// A file whose bytes are gone stays so in the fork.
 		if err := d.config.Objects.Copy(ctx, fileKey(file.SpaceID, file.ID), key); err != nil && !errors.Is(err, objects.ErrNotFound) {
 			return store.Session{}, err
 		}
-		fork.Files[file.ID] = to
 	}
-	forked, err := d.store.ForkSession(ctx, id, fork)
+	// Adoption locks the reservation until commit. A concurrent renewal
+	// could time out on that lock during a large history copy.
+	p.close()
+	forked, err := d.store.ForkSession(parent, id, fork)
 	if err != nil {
 		return store.Session{}, err
 	}
-	left.Sandbox, left.SandboxUID, left.Files = "", "", nil
-	slog.InfoContext(ctx, "session forked", "session", forked.ID, "from", id, "sandbox", fork.Sandbox)
+	left.Sandbox, left.SandboxUID = "", ""
+	slog.InfoContext(parent, "session forked", "session", forked.ID, "from", id, "sandbox", fork.Sandbox)
 	return forked, nil
 }
 
 // Record the whole cleanup before the first external delete. The immediate
 // attempt gets one budget regardless of the number of copied files.
 func (d *Driver) cleanFork(ctx context.Context, source uuid.UUID, left store.ForkCleanup) {
-	if left.SandboxUID == "" && left.Tag == "" && left.SourceTag == "" {
-		return
-	}
 	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), storeTimeout)
 	defer cancel()
+	// The reservation owns all possible target keys, even on a lost
+	// copy reply. A committed fork no longer has a reservation.
+	if err := d.store.AbandonFork(cleanup, left.SessionID); err != nil {
+		slog.ErrorContext(ctx, "release fork storage", "session", left.SessionID, "error", err)
+	}
 	batch, err := d.store.QueueForkCleanup(cleanup, source, left, storeTimeout)
 	if err != nil {
 		slog.ErrorContext(ctx, "queue fork cleanup", "session", left.SessionID, "sandbox", left.Sandbox, "tag", left.Tag, "error", err)
@@ -120,37 +145,37 @@ func (d *Driver) cleanFork(ctx context.Context, source uuid.UUID, left store.For
 	// the lookup to the first scheduled retry.
 	if left.SourceTag == "" {
 		d.removeResources(cleanup, batch)
+		d.cleanSessions(cleanup, &left.SessionID)
 	}
 }
 
-// snapshotOf returns the tag of the snapshot from which to fork the session,
-// and whether it made the tag for the fork. An ended session has the tag that
-// keeps its snapshot. An open session's sandbox is put to sleep, and its
-// snapshot is copied into a new tag.
-func (d *Driver) snapshotOf(ctx context.Context, session store.Session, fork uuid.UUID) (string, bool, error) {
+// Reject an unavailable source before reserving storage or target keys.
+// An empty tag means the open sandbox needs a snapshot after reservation.
+func forkSnapshot(session store.Session) (string, error) {
 	if session.EndedAt != nil {
 		switch {
 		case session.Snapshot != "":
-			return session.Snapshot, false, nil
+			return session.Snapshot, nil
 		case session.Sandbox != "":
-			// The snapshot of its sandbox is being kept.
-			return "", false, fmt.Errorf("sandbox %s: %w", session.Sandbox, sandbox.ErrOperating)
+			// The snapshot of its sandbox is still being kept.
+			return "", fmt.Errorf("sandbox %s: %w", session.Sandbox, sandbox.ErrOperating)
 		}
-		return "", false, ErrNoSnapshot
+		return "", ErrNoSnapshot
 	}
 	if session.Sandbox == "" || session.SandboxState == store.SandboxLost {
-		return "", false, ErrNoSandbox
+		return "", ErrNoSandbox
 	}
-	tag, err := d.tagSandbox(ctx, session, "fork-"+fork.String())
-	if errors.Is(err, sandbox.ErrNotFound) || errors.Is(err, errActorChanged) {
-		return "", false, ErrNoSandbox
-	}
-	return tag, err == nil, err
+	return "", nil
 }
 
 // rest wakes the sandbox and puts it to sleep, durably. Idle sandboxes are put
 // to sleep to make room for it, and rest waits for room as rise does.
 func (d *Driver) rest(ctx context.Context, parent uuid.UUID, fork store.Fork) error {
+	ctx, free, err := d.usePlace(ctx, fork.Owner, fork.ID, "", false)
+	if err != nil {
+		return err
+	}
+	defer free()
 	id := fork.Sandbox
 	resume := func() error {
 		if _, err := d.lookupActor(ctx, id, fork.SandboxUID); err != nil {
@@ -159,7 +184,7 @@ func (d *Driver) rest(ctx context.Context, parent uuid.UUID, fork store.Fork) er
 		_, err := d.sandboxes.Resume(ctx, id)
 		return err
 	}
-	err := d.patiently(ctx, func() error {
+	err = d.patiently(ctx, func() error {
 		err := resume()
 		for errors.Is(err, sandbox.ErrNoWorker) && d.makeRoom(ctx) {
 			err = resume()

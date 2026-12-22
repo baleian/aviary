@@ -1,6 +1,6 @@
 import { cleanup, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, expect, test, vi } from "vitest";
+import { expect, test, vi } from "vitest";
 import { decide, pacing, say } from "../../example/a2a.ts";
 import { exampleFetch } from "../../example/fetch.ts";
 import { sessions, turns } from "../../example/sessions.ts";
@@ -10,15 +10,13 @@ import { device, open, sidebar } from "../../testing.tsx";
 // No PDF is read in a test: one has its pages, with nothing drawn on them.
 vi.mock("./files/pdf.ts");
 
-// How long the example's agents take, which a test may change.
-afterEach(() => void (pacing.ms = 0));
-
 const jiwoo = {
   issuer: "https://idp.example.invalid",
   subject: "0e7a4c12-5b9d-4f60-8a31-000000000000",
   name: "Jiwoo Han",
 };
 
+const lunch = sessions.find((other) => other.title === "점심 메뉴 추천")!;
 const fizz = sessions.find((other) => other.title === "Fizz buzz in Go")!;
 
 const slow =
@@ -347,7 +345,7 @@ test("says which turns the agent remembers no longer", async () => {
 test("sends a message, and reads the answer as the agent gives it", async () => {
   const user = userEvent.setup();
   pacing.ms = 4;
-  open("/s/default/chat");
+  open(`/s/default/chat/${lunch.id}`);
   const session = await screen.findByRole("region", { name: "점심 메뉴 추천" });
   const before = within(session).getAllByRole("article").length;
   await user.type(
@@ -388,7 +386,7 @@ test("sends a message, and reads the answer as the agent gives it", async () => 
 test("stops a turn, and takes back a message that waits", async () => {
   const user = userEvent.setup();
   pacing.ms = 15;
-  open("/s/default/chat");
+  open(`/s/default/chat/${lunch.id}`);
   const session = await screen.findByRole("region", { name: "점심 메뉴 추천" });
   const field = within(session).getByRole("textbox");
   await user.type(field, "하나{Enter}");
@@ -421,18 +419,20 @@ test("gives a message back that the server did not take, with why", async () => 
           { status: 400 },
         )
       : exampleFetch(input, init);
-  open("/s/default/chat", { send });
+  open(`/s/default/chat/${lunch.id}`, { send });
   const session = await screen.findByRole("region", { name: "점심 메뉴 추천" });
   const field = within(session).getByRole<HTMLTextAreaElement>("textbox");
   await user.type(field, "들리나요?{Enter}");
-  expect(await within(session).findByText(/^Not sent: /)).toBeTruthy();
+  expect(
+    await within(session).findByText("Not sent: the session has ended"),
+  ).toBeTruthy();
   expect(field.value).toBe("들리나요?");
   expect(within(session).queryByText("Sending")).toBeNull();
 });
 
 test("writes a line with Shift and Enter, and sends nothing empty", async () => {
   const user = userEvent.setup();
-  open("/s/default/chat");
+  open(`/s/default/chat/${lunch.id}`);
   const session = await screen.findByRole("region", { name: "점심 메뉴 추천" });
   const field = within(session).getByRole<HTMLTextAreaElement>("textbox");
   const before = within(session).getAllByRole("article").length;
@@ -589,31 +589,21 @@ test("quarantine suppresses even a stale approval prompt", async () => {
   turns.set(session.id, [
     { ...saved[0]!, execution: "quarantined", waiting: true },
   ]);
-  try {
-    open("/s/platform/chat/" + session.id);
-    expect(await screen.findByText(/Session quarantined/)).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "Allow once" })).toBeNull();
-  } finally {
-    turns.set(session.id, saved);
-  }
+  open("/s/platform/chat/" + session.id);
+  expect(await screen.findByText(/Session quarantined/)).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Allow once" })).toBeNull();
 });
 
 test("an unknown outcome warns about external effects without offering to resend", async () => {
   const sdk = sessions.find((s) => s.title === "Bump the payment SDK to v4")!;
   const saved = turns.get(sdk.id)!;
   turns.set(sdk.id, [{ ...saved[0]!, execution: "unknown", incomplete: true }]);
-  try {
-    open("/s/platform/chat/" + sdk.id);
-    expect(
-      await screen.findByText(
-        /Outcome unknown. Check whether external actions/,
-      ),
-    ).toBeTruthy();
-    expect(screen.getByText("The saved history is incomplete.")).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "Send again" })).toBeNull();
-  } finally {
-    turns.set(sdk.id, saved);
-  }
+  open("/s/platform/chat/" + sdk.id);
+  expect(
+    await screen.findByText(/Outcome unknown. Check whether external actions/),
+  ).toBeTruthy();
+  expect(screen.getByText("The saved history is incomplete.")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Send again" })).toBeNull();
 });
 
 test("sends the message of the newest turn again, if the turn failed", async () => {

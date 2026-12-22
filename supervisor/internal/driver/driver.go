@@ -5,7 +5,6 @@ package driver
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -52,6 +51,7 @@ const (
 // Sandboxes manages the sandbox of each session. It is implemented by
 // *sandbox.Client.
 type Sandboxes interface {
+	WorkerPlaces(ctx context.Context, harness string) (int, error)
 	Create(ctx context.Context, request sandbox.Request) (string, error)
 	SetEgress(ctx context.Context, name string, egress sandbox.Egress) error
 	Sandbox(ctx context.Context, name string) (sandbox.Sandbox, error)
@@ -104,9 +104,12 @@ type Config struct {
 	// MaxQueueWait limits the time a turn may be queued before it expires.
 	// Zero means no limit.
 	MaxQueueWait time.Duration
-	// MaxQueuedTurns limits the number of queued turns. Further messages are
-	// refused. Zero means no limit.
+	// MaxQueuedTurns limits the number of queued turns. A signed-in sender
+	// can use only part of a queue with room for two or more. Zero means
+	// no limit.
 	MaxQueuedTurns int
+	// Storage limits new work by creation rate and retained bytes per sender.
+	Storage store.StorageLimits
 	// MaxMessageBytes limits the size of a request that sends an agent a
 	// message.
 	MaxMessageBytes int64
@@ -165,7 +168,7 @@ func New(config Config, sandboxes Sandboxes, st *store.Store, ev *events.Streams
 		config.SurfaceAwake = SurfaceAwake
 	}
 	return &Driver{
-		config: config, sandboxes: sandboxes, store: st, events: ev, metrics: m,
+		config: config, sandboxes: sandboxes, store: st.WithStorageLimits(config.Storage), events: ev, metrics: m,
 		wake: make(chan struct{}, 1), following: map[uuid.UUID]*follower{}, sandboxTold: map[uuid.UUID]string{},
 	}
 }
@@ -209,42 +212,29 @@ func (d *Driver) Wake() {
 	poke(d.wake)
 }
 
+// SandboxAPI is the address covered by the sandbox gateway's credentials.
+func (d *Driver) SandboxAPI() string { return d.config.SandboxAPI }
+
 // MaxAgentDepth returns how many agents a chain of agents may hold below the
 // session that a client opened.
 func (d *Driver) MaxAgentDepth() int {
 	return d.config.MaxAgentDepth
 }
 
-// Accept queues the message, A2A's JSON as the client sent it, as the next
-// turn of the session, or as the first turn of a new session of the agent if
-// sessionID is uuid.Nil, which the sender sent, and tells the session's
-// stream of the turn. name is the sender's name, or empty. parent is the
-// session whose agent opens the new session, or nil if a client opens it, and
-// the sender owns a new session. files are the uploaded files that the
-// message is the first to name, which the turn takes. Accept returns the
-// errors of store.CreateSession and store.CreateTurn.
-func (d *Driver) Accept(ctx context.Context, agentID, sessionID uuid.UUID, message json.RawMessage, parent *store.Session, sender store.Person, name string, files ...uuid.UUID) (store.Turn, error) {
+// Accept announces and schedules the turn only after its submission commits.
+func (d *Driver) Accept(ctx context.Context, in store.Submission) (store.Turn, error) {
 	id, err := uuid.NewV7()
 	if err != nil {
 		return store.Turn{}, err
 	}
-	var turn store.Turn
-	var queued int
-	if sessionID == uuid.Nil {
-		_, turn, queued, err = d.store.CreateSession(ctx, agentID, id, message, d.config.MaxQueuedTurns, parent, sender, name, files...)
-	} else {
-		turn, queued, err = d.store.CreateTurn(ctx, id, sessionID, message, sender, name, d.config.MaxQueuedTurns, files...)
-	}
-	if errors.Is(err, store.ErrQueueFull) {
-		d.metrics.Refused(metrics.QueueFull)
-	}
+	_, turn, queued, err := d.store.Submit(ctx, id, in, d.config.MaxQueuedTurns)
 	if err != nil {
 		return store.Turn{}, err
 	}
 	d.metrics.Accepted(queued)
-	told := events.SessionTold{Turn: id, Seq: turn.Seq, SenderName: name}
-	if !sender.IsZero() {
-		told.Sender = &sender
+	told := events.SessionTold{Turn: id, Seq: turn.Seq, SenderName: in.Name}
+	if !in.Sender.IsZero() {
+		told.Sender = &in.Sender
 	}
 	// The turn runs without it: a client that follows the session misses it.
 	if err := d.events.TellSession(ctx, turn.SessionID, told); err != nil {
@@ -252,6 +242,24 @@ func (d *Driver) Accept(ctx context.Context, agentID, sessionID uuid.UUID, messa
 	}
 	d.Wake()
 	return turn, nil
+}
+
+// Refused counts admission failures after checking for an earlier submission.
+func (d *Driver) Refused(err error) {
+	switch {
+	case errors.Is(err, store.ErrDelegation):
+		d.metrics.Refused(metrics.DelegationLimit)
+	case errors.Is(err, store.ErrWorkerLimit):
+		d.metrics.Refused(metrics.SenderWorkerFull)
+	case errors.Is(err, store.ErrStorageFull):
+		d.metrics.Refused(metrics.StorageFull)
+	case errors.Is(err, store.ErrStorageRate):
+		d.metrics.Refused(metrics.StorageRate)
+	case errors.Is(err, store.ErrQueueFull):
+		d.metrics.Refused(metrics.QueueFull)
+	case errors.Is(err, store.ErrSenderQueueFull):
+		d.metrics.Refused(metrics.SenderQueueFull)
+	}
 }
 
 // Cancel asks the turn to stop at the request of by, who is named name, or
@@ -409,6 +417,9 @@ func (d *Driver) expire(ctx context.Context) {
 const lookEvery = 6
 
 func (d *Driver) maintain(ctx context.Context) {
+	if err := d.store.DropExpiredPlaces(ctx); err != nil {
+		slog.ErrorContext(ctx, "drop expired worker places", "error", err)
+	}
 	d.look(ctx)
 	d.prune(ctx)
 }

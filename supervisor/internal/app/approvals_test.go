@@ -156,7 +156,8 @@ func TestApprovalsInStreams(t *testing.T) {
 	first := expect[*a2a.Task](stream)
 	given := s.service.TurnWith(t, string(first.ID))
 	given.Tell("started", started)
-	if working := expect[*a2a.TaskStatusUpdateEvent](stream); working.Status.State != a2a.TaskStateWorking {
+	if working := expect[*a2a.TaskStatusUpdateEvent](stream); working.Status.State != a2a.TaskStateWorking ||
+		!working.Status.Timestamp.Equal(*task(t, remote, first.ID).Status.Timestamp) {
 		t.Errorf("status = %+v", working.Status)
 	}
 	given.Tell("approval.requested", asks)
@@ -168,15 +169,18 @@ func TestApprovalsInStreams(t *testing.T) {
 
 	answer := a2a.NewMessageForTask(a2a.MessageRoleUser, first, a2a.NewTextPart("allow ONCE"))
 	resumed := receiving(t, remote.SendStreamingMessage(context.Background(), &a2a.SendMessageRequest{Message: answer}))
-	if task := expect[*a2a.Task](resumed); task.Status.State != a2a.TaskStateWorking {
-		t.Errorf("task after the answer = %+v", task.Status)
+	accepted := expect[*a2a.Task](resumed)
+	if accepted.Status.State != a2a.TaskStateWorking || accepted.Status.Timestamp.Before(*asking.Status.Timestamp) ||
+		!accepted.Status.Timestamp.Equal(*task(t, remote, first.ID).Status.Timestamp) {
+		t.Errorf("task after the answer = %+v", accepted.Status)
 	}
 	if request, option := given.Answered(t); request != "1" || option != "once" {
 		t.Errorf("the harness was given option %q for request %q", option, request)
 	}
 	given.Tell("approval.resolved", map[string]string{"id": "1", "outcome": "selected", "option_id": "once"})
-	if resolved := expect[*a2a.TaskStatusUpdateEvent](resumed); toldIn(t, resolved.Metadata) != "approval.resolved" {
-		t.Errorf("event after the answer tells %q", toldIn(t, resolved.Metadata))
+	if resolved := expect[*a2a.TaskStatusUpdateEvent](resumed); toldIn(t, resolved.Metadata) != "approval.resolved" ||
+		!resolved.Status.Timestamp.Equal(*accepted.Status.Timestamp) {
+		t.Errorf("event after the answer = %+v", resolved)
 	}
 	given.Tell("finished", finished)
 	if last := expect[*a2a.TaskStatusUpdateEvent](resumed); last.Status.State != a2a.TaskStateCompleted {

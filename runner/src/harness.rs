@@ -29,6 +29,8 @@ use serde_json::{Value, json};
 use tokio::process::{Child, Command};
 use tokio_util::compat::{TokioAsyncReadCompatExt, TokioAsyncWriteCompatExt};
 
+mod pace;
+
 use crate::confine;
 use crate::event;
 use crate::mcp::Titles;
@@ -49,7 +51,6 @@ const UNSUPPORTED: &str = "mcp.unsupported";
 /// The reason a turn failed, as reported in its failed event.
 #[derive(Debug)]
 pub(crate) struct Failure {
-    /// harness_error, resume_failed or runner_error.
     reason: &'static str,
     message: String,
     /// What the harness gave with its error, as it gave it.
@@ -96,7 +97,14 @@ impl Failure {
         }
     }
 
-    fn to_json(&self) -> Value {
+    pub(crate) fn limit() -> Self {
+        Self::new(
+            "output_limit",
+            "The turn exceeded its output limit. Ask for less output or split the work.",
+        )
+    }
+
+    pub(crate) fn to_json(&self) -> Value {
         let mut failed = json!({"reason": self.reason, "message": self.message});
         if let Some(data) = &self.data {
             failed["data"] = data.clone();
@@ -145,7 +153,7 @@ pub async fn run_turns(runner: &Arc<Runner>, mut orders: mpsc::UnboundedReceiver
 /// harness may read them only when it starts.
 async fn run_harness(
     runner: &Arc<Runner>,
-    first: Order,
+    mut first: Order,
     orders: &mut mpsc::UnboundedReceiver<Order>,
     session: &mut Option<SessionId>,
 ) -> Result<Option<Order>, Failure> {
@@ -161,7 +169,7 @@ async fn run_harness(
     let mut process = spawn(&first.start)?;
     let harness = ByteStreams::new(
         process.stdin.take().expect("no stdin").compat_write(),
-        process.stdout.take().expect("no stdout").compat(),
+        pace::Output::new(process.stdout.take().expect("no stdout").compat()),
     );
     let ended = process.wait().fuse();
     futures::pin_mut!(ended);
@@ -180,11 +188,8 @@ async fn run_harness(
     });
     // The turn that needs a new harness.
     let mut left = None;
-    // Set when session/resume fails.
-    let forgotten = Cell::new(false);
     // The runner's own failure, if it ends the connection.
     let unready = Cell::new(None);
-    let mut next = Some(first);
 
     Client
         .v1()
@@ -210,57 +215,26 @@ async fn run_harness(
             agent_client_protocol::on_receive_request!(),
         )
         .connect_with(harness, async |harness: ConnectionTo<Agent>| {
-            // A harness that cannot send notices may put them in the agent's
-            // messages instead.
-            let notices = ClientSessionCapabilities::new().notices(NoticeCapabilities::new());
-            let initialized = harness
-                .send_request(
-                    InitializeRequest::new(ProtocolVersion::V1)
-                        .client_capabilities(ClientCapabilities::new().session(notices)),
-                )
-                .block_task()
-                .await?;
-            let takes = &initialized.agent_capabilities.mcp_capabilities;
-            let mut servers: Vec<McpServer> = drawing.iter().cloned().collect();
-            let mut unsupported = Vec::new();
-            for server in &mcp_servers {
-                match server.given(takes) {
-                    Some(server) => servers.push(server),
-                    None => {
-                        eprintln!(
-                            "leaving out MCP server {}: the harness does not support {}",
-                            server.name, server.transport
-                        );
-                        unsupported.push(json!({
-                            "id": server.id, "name": server.name, "transport": server.transport,
-                        }));
+            // Cancellation before a prompt still reports the session. Exhaustion
+            // must also interrupt a harness stuck in initialize, new or resume.
+            let mut cancelled = false;
+            let ready = tokio::select! {
+                result = open_session(&harness, session.clone(), cwd, drawing, &mcp_servers) => result,
+                _ = async {
+                    while let Some(command) = first.told.next().await {
+                        match command {
+                            Told::Exhausted => break,
+                            Told::Stop => cancelled = true,
+                            _ => {}
+                        }
                     }
-                }
-            }
-            let session_id = match session.clone() {
-                Some(session_id) => {
-                    harness
-                        .send_request(
-                            ResumeSessionRequest::new(session_id.clone(), cwd).mcp_servers(servers),
-                        )
-                        .block_task()
-                        .await
-                        .inspect_err(|_| forgotten.set(true))?;
-                    session_id
-                }
-                None => {
-                    let session_id = harness
-                        .send_request(NewSessionRequest::new(cwd).mcp_servers(servers))
-                        .block_task()
-                        .await?
-                        .session_id;
-                    if let Err(failure) = remember(&session_id) {
-                        unready.set(Some(failure));
-                        return Err(agent_client_protocol::Error::internal_error());
-                    }
-                    session_id
-                }
+                } => Err(Failure::limit()),
             };
+            let (session_id, unsupported) = ready.map_err(|failure| {
+                unready.set(Some(failure));
+                agent_client_protocol::Error::internal_error()
+            })?;
+            let mut next = Some(first);
             *session = Some(session_id.clone());
             loop {
                 let Order {
@@ -316,11 +290,10 @@ async fn run_harness(
                 // A turn cancelled before its prompt is sent is never sent: a
                 // harness may fail if it is cancelled just as it receives the
                 // prompt.
-                let mut cancelled = false;
                 while let Ok(told) = told.try_recv() {
-                    cancelled |= matches!(told, Told::Stop);
+                    cancelled |= matches!(told, Told::Stop | Told::Exhausted);
                 }
-                if cancelled {
+                if std::mem::take(&mut cancelled) {
                     runner.emit(FINISHED, &json!({"stop_reason": "cancelled"}));
                     continue;
                 }
@@ -335,7 +308,12 @@ async fn run_harness(
                         .count();
                     prompt.insert(text, ContentBlock::Text(TextContent::new(action.told())));
                 }
-                let outcome = run_turn(&harness, &session_id, prompt, &mut told, runner).await?;
+                let outcome = run_turn(&harness, &session_id, prompt, &mut told, runner)
+                    .await
+                    .map_err(|failure| {
+                        unready.set(Some(failure));
+                        agent_client_protocol::Error::internal_error()
+                    })?;
                 let context_told = report.context_told.load(Ordering::Relaxed);
                 runner.emit(FINISHED, &event::finished(outcome, context_told));
             }
@@ -343,10 +321,69 @@ async fn run_harness(
         .await
         .map_err(|error| match unready.take() {
             Some(failure) => failure,
-            None if forgotten.get() => Failure::forgotten(error),
             None => Failure::answered(error),
         })?;
     Ok(left)
+}
+
+async fn open_session(
+    harness: &ConnectionTo<Agent>,
+    session: Option<SessionId>,
+    cwd: PathBuf,
+    drawing: Option<McpServer>,
+    mcp_servers: &[crate::mcp::Server],
+) -> Result<(SessionId, Vec<Value>), Failure> {
+    // A harness that cannot send notices may put them in the agent's
+    // messages instead.
+    let notices = ClientSessionCapabilities::new().notices(NoticeCapabilities::new());
+    let initialized = harness
+        .send_request(
+            InitializeRequest::new(ProtocolVersion::V1)
+                .client_capabilities(ClientCapabilities::new().session(notices)),
+        )
+        .block_task()
+        .await
+        .map_err(Failure::answered)?;
+    let takes = &initialized.agent_capabilities.mcp_capabilities;
+    let mut servers: Vec<McpServer> = drawing.into_iter().collect();
+    let mut unsupported = Vec::new();
+    for server in mcp_servers {
+        match server.given(takes) {
+            Some(server) => servers.push(server),
+            None => {
+                eprintln!(
+                    "leaving out MCP server {}: the harness does not support {}",
+                    server.name, server.transport
+                );
+                unsupported.push(json!({
+                    "id": server.id, "name": server.name, "transport": server.transport,
+                }));
+            }
+        }
+    }
+    let session_id = match session {
+        Some(session_id) => {
+            harness
+                .send_request(
+                    ResumeSessionRequest::new(session_id.clone(), cwd).mcp_servers(servers),
+                )
+                .block_task()
+                .await
+                .map_err(Failure::forgotten)?;
+            session_id
+        }
+        None => {
+            let session_id = harness
+                .send_request(NewSessionRequest::new(cwd).mcp_servers(servers))
+                .block_task()
+                .await
+                .map_err(Failure::answered)?
+                .session_id;
+            remember(&session_id)?;
+            session_id
+        }
+    };
+    Ok((session_id, unsupported))
 }
 
 /// Passes cancellations and answers to the harness in order until the prompt ends.
@@ -356,7 +393,7 @@ async fn run_turn(
     prompt: Vec<ContentBlock>,
     told: &mut mpsc::UnboundedReceiver<Told>,
     runner: &Runner,
-) -> Result<PromptResponse, agent_client_protocol::Error> {
+) -> Result<PromptResponse, Failure> {
     let prompt = harness
         .send_request(PromptRequest::new(session.clone(), prompt))
         .block_task()
@@ -364,13 +401,16 @@ async fn run_turn(
     futures::pin_mut!(prompt);
     loop {
         futures::select! {
-            outcome = prompt => return outcome,
+            outcome = prompt => return outcome.map_err(Failure::answered),
             told = told.select_next_some() => match told {
+                // Drop this harness even if it ignores cancellation or is
+                // blocked writing to stdout. The turn owns the failure.
+                Told::Exhausted => return Err(Failure::limit()),
                 Told::Stop => runner.stop_waiting(|| {
                     harness.send_notification(CancelNotification::new(session.clone()))
-                })?,
+                }).map_err(Failure::answered)?,
                 Told::Approval { request, option_id } => {
-                    runner.answer_approval(&request, &option_id)?;
+                    runner.answer_approval(&request, &option_id).map_err(Failure::answered)?;
                 }
                 Told::Surface { request, answer } => runner.answer_surface(&request, answer),
             },
@@ -405,19 +445,12 @@ impl Report {
         if matches!(update, SessionUpdate::UsageUpdate(_)) {
             self.context_told.store(true, Ordering::Relaxed);
         }
-        if let Some((name, mut data)) = event::of(update) {
+        if let Some((name, data)) = event::of(update) {
             if name == "tool.call" || name == "tool.update" {
-                // What show draws is reported, not the call, unless the call
-                // failed.
-                if self.titles.shows(&data) {
-                    if let Some(failed) = self.titles.failed(&data) {
-                        self.runner.emit("tool.call", &failed);
-                    }
-                    return;
-                }
-                self.titles.mark(&mut data);
+                self.runner.tool(&self.titles, name, data);
+            } else {
+                self.runner.emit(name, &data);
             }
-            self.runner.emit(name, &data);
         }
     }
 }

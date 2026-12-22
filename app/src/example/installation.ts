@@ -136,6 +136,9 @@ function providerOf(model: string): number {
   return model.startsWith("gpt-") ? 0 : model.startsWith("claude-") ? 1 : 2;
 }
 
+// IDs issued after the initial records of the example installation.
+export const sequence = { registered: 100, forked: 0, opened: 0 };
+
 // An ID of the API's form, with the numbers in it.
 export function id(kind: number, space: number, index: number): string {
   const hex = (n: number, width: number) => n.toString(16).padStart(width, "0");

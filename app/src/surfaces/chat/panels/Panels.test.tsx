@@ -1,6 +1,7 @@
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, test, vi } from "vitest";
+import { exampleFetch } from "../../../example/fetch.ts";
 import { sessions } from "../../../example/sessions.ts";
 import styles from "../../../shell/workspace/Workspace.module.css";
 import { device, open, sidebar } from "../../../testing.tsx";
@@ -14,7 +15,7 @@ afterEach(() => void (screens.length = 0));
 // A session of someone else's, with an agent of the space payments, and
 // one of the person's own.
 const ledger = "/s/payments/chat/0193a8b0-0004-7000-8000-000200000001";
-const lunch = sessions.find((other) => other.title === "점심 메뉴 추천")!;
+const lunch = () => sessions.find((other) => other.title === "점심 메뉴 추천")!;
 
 test("tells of a session in a panel beside its conversation, which closes and opens", async () => {
   const user = userEvent.setup();
@@ -86,9 +87,8 @@ test("separates the context window, usage totals and what the sandbox uses", asy
 
 test("tells the memory that a sandbox uses between turns, and its CPU only while one runs", async () => {
   // A sandbox that is still awake after the session's last turn has ended.
-  const before = lunch.sandbox;
-  lunch.sandbox = "awake";
-  open(`/s/default/chat/${lunch.id}`);
+  lunch().sandbox = "awake";
+  open(`/s/default/chat/${lunch().id}`);
   const panel = within(await screen.findByRole("region", { name: "Session" }));
   const resources = within(
     await panel.findByRole("group", { name: "Resources" }),
@@ -97,7 +97,6 @@ test("tells the memory that a sandbox uses between turns, and its CPU only while
   // Its CPU keeps its line, with no value on it.
   expect(resources.getByText("— / 2 cores")).toBeTruthy();
   expect(resources.queryByRole("meter", { name: "CPU used" })).toBeNull();
-  lunch.sandbox = before;
 });
 
 test("folds a section of a panel into a line, which the device keeps", async () => {
@@ -286,7 +285,7 @@ test("narrows the list and diffs by path, then opens the current workspace file"
 
 test("opens a terminal in the session's sandbox under the conversation, and again once its shell has ended", async () => {
   const user = userEvent.setup();
-  const { sockets } = open(`/s/default/chat/${lunch.id}`);
+  const { sockets } = open(`/s/default/chat/${lunch().id}`);
   const session = await screen.findByRole("region", { name: "점심 메뉴 추천" });
   // No shell opens until the person opens a terminal.
   expect(screen.queryByRole("region", { name: "Terminal" })).toBeNull();
@@ -363,7 +362,7 @@ test("opens no terminal for those who do not act in a session", async () => {
 
 test("keeps a session's shell while another session shows, where no terminal opens by itself", async () => {
   const user = userEvent.setup();
-  const { sockets } = open(`/s/default/chat/${lunch.id}`);
+  const { sockets } = open(`/s/default/chat/${lunch().id}`);
   const session = await screen.findByRole("region", { name: "점심 메뉴 추천" });
   await user.click(within(session).getByRole("button", { name: "Terminal" }));
   const terminal = () => screen.findByRole("region", { name: "Terminal" });
@@ -435,7 +434,7 @@ test("reflows open panels across desktops until the person chooses a position", 
   const resize = viewport(1628, 1080);
   const user = userEvent.setup();
   const on = device();
-  const { sockets } = open(`/s/default/chat/${lunch.id}`, { on });
+  const { sockets } = open(`/s/default/chat/${lunch().id}`, { on });
   const chat = within(
     await screen.findByRole("region", { name: "점심 메뉴 추천" }),
   );
@@ -473,7 +472,7 @@ test("reflows open panels across desktops until the person chooses a position", 
 test("keeps an unsent message while switching panels on a narrow screen", async () => {
   viewport(390, 760);
   const user = userEvent.setup();
-  open(`/s/default/chat/${lunch.id}`);
+  open(`/s/default/chat/${lunch().id}`);
   const tabs = within(
     await screen.findByRole("navigation", { name: "Session panels" }),
   );
@@ -492,7 +491,7 @@ test("keeps an unsent message while switching panels on a narrow screen", async 
 
 test("searches and copies the terminal's output without sending the search to the shell", async () => {
   const user = userEvent.setup();
-  open(`/s/default/chat/${lunch.id}`);
+  open(`/s/default/chat/${lunch().id}`);
   const session = await screen.findByRole("region", { name: "점심 메뉴 추천" });
   await user.click(within(session).getByRole("button", { name: "Terminal" }));
   const panel = within(await screen.findByRole("region", { name: "Terminal" }));
@@ -529,7 +528,7 @@ test("maximizes a panel without saving the temporary view and restores focus to 
   const panels = "chat|session";
   const sizes = { "w:session": 360 };
   on.settings.write("aviary.settings", JSON.stringify({ panels, sizes }));
-  open(`/s/default/chat/${lunch.id}`, { on });
+  open(`/s/default/chat/${lunch().id}`, { on });
   const message = await screen.findByRole<HTMLTextAreaElement>("textbox", {
     name: "Message assistant",
   });
@@ -573,7 +572,7 @@ test("resets only panel positions, closed locations and sizes, leaving the shell
       width: "full",
     }),
   );
-  const { sockets } = open(`/s/default/chat/${lunch.id}`, { on });
+  const { sockets } = open(`/s/default/chat/${lunch().id}`, { on });
   const chat = within(
     await screen.findByRole("region", { name: "점심 메뉴 추천" }),
   );
@@ -595,3 +594,110 @@ test("resets only panel positions, closed locations and sizes, leaving the shell
   expect(await screen.findByText("Connected")).toBeTruthy();
   expect(sockets).toHaveLength(1);
 });
+
+test.each([false, true])(
+  "review all edits only on demand, including later pages (failure %s)",
+  async (fail) => {
+    const user = userEvent.setup();
+    const diff = (path: string, old_text: string, new_text: string) => ({
+      type: "diff",
+      path,
+      old_text,
+      new_text,
+    });
+    const call = (id: string, ...content: ReturnType<typeof diff>[]) => ({
+      type: "tool_call",
+      status: "completed",
+      id,
+      content,
+    });
+    const middle = "intermediate".repeat(550);
+    const body = JSON.stringify(diff("a.ts", "original", middle)) + "\n";
+    const source = {
+      turn_id: "long",
+      item: 1,
+      field: "content",
+      format: "blocks",
+      generation: 7,
+      end: body.length,
+    };
+    const requests: string[] = [];
+    open(ledger, {
+      send: async (input, init) => {
+        const url = new URL(String(input));
+        if (url.pathname.endsWith("/turns"))
+          return Response.json({
+            turns: [
+              {
+                id: "long",
+                state: "completed",
+                created_at: "2025-01-01T00:00:00Z",
+                seq: 1,
+                message: {
+                  role: "ROLE_USER",
+                  messageId: "m",
+                  parts: [{ text: "Review my edits" }],
+                },
+                revision: 9,
+                next_item: 2,
+                items: [call("1"), call("2", diff("b.ts", "before", "after"))],
+                excerpts: [
+                  source,
+                  { ...source, field: "input", format: "json" },
+                ],
+              },
+            ],
+          });
+        if (url.pathname.endsWith("/long/items")) {
+          requests.push(
+            "items:" +
+              url.searchParams.get("after") +
+              ":" +
+              url.searchParams.get("revision"),
+          );
+          return Response.json({
+            revision: 9,
+            items: [
+              call("3", diff("a.ts", middle, "final")),
+              call("4", diff("later.ts", "", "created")),
+            ],
+          });
+        }
+        if (url.pathname.endsWith("/long/source")) {
+          requests.push(
+            url.searchParams.get("field") +
+              ":" +
+              url.searchParams.get("generation"),
+          );
+          return fail
+            ? new Response(null, { status: 409 })
+            : new Response(body);
+        }
+        return exampleFetch(input, init);
+      },
+    });
+    await screen.findByText("Review my edits");
+    await waitFor(() => expect(requests).toEqual(["items:2:9"]));
+    await user.click(await screen.findByRole("button", { name: "Changes" }));
+    const panel = within(
+      await screen.findByRole("region", { name: "Changes" }),
+    );
+    if (fail) {
+      expect(await panel.findByRole("alert")).toBeTruthy();
+      expect(panel.queryByText("b.ts")).toBeNull();
+    } else {
+      await panel.findByRole("button", { name: /Open a\.ts in workspace/ });
+      expect(
+        panel.getByRole("button", { name: /Open b\.ts in workspace/ }),
+      ).toBeTruthy();
+      expect(
+        panel.getByRole("button", { name: /Open later\.ts in workspace/ }),
+      ).toBeTruthy();
+      expect(panel.getByText(/original/)).toBeTruthy();
+      expect(panel.getByText(/final/)).toBeTruthy();
+      expect(panel.queryByText(/intermediate/)).toBeNull();
+      expect(requests).toEqual(["items:2:9", "content:7"]);
+    }
+    expect(panel.queryByText("No changes")).toBeNull();
+  },
+);

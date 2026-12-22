@@ -20,12 +20,9 @@ pub async fn report(runner: Arc<Runner>, id: String, every: Duration) {
     let mut before = busy();
     loop {
         tokio::time::sleep(every).await;
-        if !runner.runs(&id) {
-            return;
-        }
         let now = busy();
-        if let Some(resources) = used(before, now) {
-            runner.emit(UPDATE, &resources);
+        if !runner.report_resources(&id, used(before, now)) {
+            return;
         }
         before = now;
     }

@@ -32,22 +32,9 @@ export const useSignIn = () => useContextOf("signIn");
 export const useTalk = () => useContextOf("talk");
 export const useTerminals = () => useContextOf("terminals");
 
-// What the person has written under the name and not sent, as the window
-// keeps it: for a field to begin with, and to keep as it is written.
-export function useDraft(name: string): Draft {
+export function useDraft(name: string) {
   const drafts = useContextOf("drafts");
-  return useMemo(
-    () => ({
-      read: () => drafts.read(`aviary.draft.${name}`) ?? "",
-      write: (text) => drafts.write(`aviary.draft.${name}`, text || null),
-    }),
-    [drafts, name],
-  );
-}
-
-export interface Draft {
-  read: () => string;
-  write: (text: string) => void;
+  return useMemo(() => drafts(name), [drafts, name]);
 }
 
 // Signs the person out. Their shells close, and what was read as them goes

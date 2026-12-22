@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"aviary/supervisor/internal/store"
+	"aviary/supervisor/internal/turnrecord"
 )
 
 func init() {
@@ -73,6 +74,29 @@ func Open(t testing.TB, database string) *store.Store {
 	return st
 }
 
+// Dispatch dispatches the next turn in a test with room for its sender.
+func Dispatch(t testing.TB, st *store.Store) store.QueuedTurn {
+	t.Helper()
+	ctx := t.Context()
+	next, err := st.NextTurns(ctx, 1)
+	if err != nil || len(next) == 0 {
+		t.Fatalf("NextTurns = %+v: %v", next, err)
+	}
+	turn := next[0]
+	var token *uuid.UUID
+	if !turn.Sender.IsZero() {
+		place, err := st.ReserveWorkerPlace(ctx, turn.Sender, turn.SessionID, &turn, 1, time.Minute)
+		if err != nil {
+			t.Fatal(err)
+		}
+		token = &place
+	}
+	if at, err := st.DispatchReserved(ctx, turn.TurnID, turn.SandboxState == store.SandboxAwake, token); err != nil || at.IsZero() {
+		t.Fatalf("DispatchTurn = %v, %v", at, err)
+	}
+	return turn
+}
+
 // Exec runs a statement on the database, to arrange what a Store cannot,
 // such as the passing of time or the schema of another release.
 func Exec(t testing.TB, database, statement string, arguments ...any) {
@@ -92,6 +116,21 @@ func Exec(t testing.TB, database, statement string, arguments ...any) {
 func Age(t testing.TB, database string, by time.Duration, turns ...uuid.UUID) {
 	t.Helper()
 	Exec(t, database, `update turns set created_at = created_at - $2::interval, dispatched_at = dispatched_at - $2::interval,
+		status_changed_at = date_trunc('milliseconds', status_changed_at - $2::interval),
 		started_at = started_at - $2::interval, cancel_requested_at = cancel_requested_at - $2::interval,
 		ended_at = ended_at - $2::interval, waiting_since = waiting_since - $2::interval where id = any($1)`, turns, by)
+}
+
+type Record struct {
+	store.TurnSnapshot
+	Items []turnrecord.Item
+}
+
+func ReadRecord(ctx context.Context, st *store.Store, id uuid.UUID) (Record, error) {
+	snapshot, r, err := st.RestoreTurn(ctx, id)
+	if err != nil {
+		return Record{}, err
+	}
+	items, err := r.Snapshot()
+	return Record{snapshot, items}, err
 }

@@ -156,7 +156,7 @@ func (rn *Runner) command(w http.ResponseWriter, r *http.Request) {
 			rn.runners.mu.Unlock()
 		}
 	}
-	state, through := "prepared", 0
+	state, through, generated := "prepared", 0, 0
 	waiting := []string{}
 	if op == "stop" && c.held != nil {
 		c.held, c.aborted = nil, true
@@ -188,6 +188,9 @@ func (rn *Runner) command(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(204)
 			return
 		}
+		for _, e := range t.events {
+			generated += len(e.name) + len(e.data)
+		}
 		state = "active"
 		if t.stops > 0 {
 			state = "stopping"
@@ -199,5 +202,5 @@ func (rn *Runner) command(w http.ResponseWriter, r *http.Request) {
 			waiting = append(waiting, t.waiting...)
 		}
 	}
-	answer(w, 200, map[string]any{"execution": c.execution, "state": state, "after": 0, "through": through, "waiting": waiting})
+	answer(w, 200, map[string]any{"execution": c.execution, "state": state, "after": 0, "through": through, "generation": map[string]int{"bytes": generated}, "waiting": waiting})
 }

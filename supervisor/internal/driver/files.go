@@ -51,10 +51,9 @@ func (d *Driver) MaxFileBytes() int64 {
 	return d.config.MaxFileBytes
 }
 
-// Upload keeps the file, of size bytes, that uploader uploads for a message to
-// the agent to name. It returns the file's record, ErrLengthRequired if size
-// is negative, and ErrFileTooLarge if it is larger than MaxFileBytes.
-func (d *Driver) Upload(ctx context.Context, agent store.Agent, name, mediaType string, size int64, body io.Reader, uploader store.Person) (store.File, error) {
+// CreateFile records an upload before any bytes go to object storage.
+// This lets prune remove the file even if the transfer breaks off.
+func (d *Driver) CreateFile(ctx context.Context, agent store.Agent, name, mediaType string, size int64, uploader store.Person) (store.File, error) {
 	switch {
 	case size < 0:
 		return store.File{}, ErrLengthRequired
@@ -69,15 +68,31 @@ func (d *Driver) Upload(ctx context.Context, agent store.Agent, name, mediaType 
 		ID: id, AgentID: agent.ID, SpaceID: agent.Space, Name: name, MediaType: mediaType, Size: size,
 		Uploader: uploader, CreatedAt: time.Now(),
 	}
-	// The record comes first, so that the bytes of a file that no message
-	// names are deleted with it, even if the upload breaks off.
-	if err := d.store.CreateFile(ctx, file); err != nil {
+	if err := d.store.CreateUpload(ctx, file, max(storeTimeout, d.lease())); err != nil {
 		return store.File{}, err
 	}
-	if err := d.config.Objects.Put(ctx, fileKey(agent.Space, id), body, size); err != nil {
-		return store.File{}, fmt.Errorf("keep the file: %w", err)
-	}
 	return file, nil
+}
+
+// WriteFile streams the bytes of a file returned by CreateFile.
+func (d *Driver) WriteFile(ctx context.Context, file store.File, body io.Reader) error {
+	lease := max(storeTimeout, d.lease())
+	p := keepReservation(ctx, file.ID, lease, file.CreatedAt.Add(lease), d.store.RenewUpload)
+	err := d.config.Objects.Put(p.ctx, fileKey(file.SpaceID, file.ID), body, file.Size)
+	p.close()
+	end, cancel := context.WithTimeout(context.WithoutCancel(ctx), storeTimeout)
+	defer cancel()
+	ok, finishErr := d.store.RenewUpload(end, file.ID, 0)
+	if err != nil {
+		return fmt.Errorf("keep the file: %w", err)
+	}
+	if finishErr != nil {
+		return finishErr
+	}
+	if !ok {
+		return store.ErrChanged
+	}
+	return nil
 }
 
 // ReadFile returns the file's bytes, or the part of them that ranged names

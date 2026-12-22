@@ -1,0 +1,618 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { expect, onTestFinished, test, vi } from "vitest";
+import type { A2A } from "../../../client/a2a.ts";
+import { after } from "../../../client/turn.ts";
+import { Talk } from "../../../client/talk.ts";
+import { Api, type Excerpt, type Turn } from "../../../client/api.ts";
+import { TurnView } from "./TurnView.tsx";
+import { TurnIndex } from "../TurnIndex.tsx";
+import { Ask } from "./Ask.tsx";
+import { remainingItems } from "../queries.ts";
+import { Details } from "./Details.tsx";
+
+const send = vi.fn<typeof fetch>();
+const api = new Api("https://api.example.com", send);
+vi.mock("../../../shell/queries.ts", () => ({ useApi: () => api }));
+
+const ref: Excerpt = {
+  turn_id: "t",
+  item: 1,
+  field: "text",
+  format: "utf8",
+  generation: 1,
+  end: 65539,
+};
+const turn: Turn = {
+  id: "t",
+  seq: 2,
+  state: "completed",
+  created_at: "",
+  message: { role: "ROLE_USER", messageId: "m", parts: [] },
+  revision: 3,
+  items: [{ type: "message", text: "x" }],
+  excerpts: [ref],
+};
+
+test("continue at the first unread byte when a range splits a character", async () => {
+  const user = userEvent.setup();
+  const bytes = new TextEncoder().encode("a".repeat(65535) + "🐈");
+  send.mockReset().mockImplementation(async (_, options) => {
+    const range = new Headers(options?.headers).get("Range");
+    const first = range === "bytes=0-65535";
+    expect(range).toBe(first ? "bytes=0-65535" : "bytes=65535-65538");
+    return new Response(first ? bytes.slice(0, 65536) : bytes.slice(65535), {
+      status: 206,
+      headers: {
+        "Content-Range": first
+          ? "bytes 0-65535/65539"
+          : "bytes 65535-65538/65539",
+      },
+    });
+  });
+  render(
+    <Details
+      session="s"
+      source={{ ...ref, field: "output" }}
+      expanded={false}
+      show={vi.fn()}
+    />,
+  );
+  expect(send).not.toHaveBeenCalled();
+  await user.click(screen.getByRole("button", { name: "Read output" }));
+  await user.click(
+    await screen.findByRole("button", { name: "Continue reading" }),
+  );
+  expect(await screen.findByText("🐈")).toBeTruthy();
+  expect(send).toHaveBeenCalledTimes(2);
+});
+
+test("join a waiting item, then open its exact generation before answering", async () => {
+  const user = userEvent.setup();
+  const show = vi.fn();
+  const text =
+    '{"id":"call","title":"read file","input":{"target":9007199254740993}}';
+  const field = {
+    ...ref,
+    item: 41,
+    field: "tool_call",
+    format: "json",
+    end: text.length,
+    generation: 8,
+  };
+  const page = {
+    revision: 3,
+    items: [{ type: "approval", id: "9" }],
+    excerpts: [field],
+  };
+  send
+    .mockReset()
+    .mockResolvedValueOnce(Response.json(page))
+    .mockResolvedValueOnce(new Response(text));
+  const first = {
+    ...turn,
+    state: "running" as const,
+    waiting: true,
+    items: Array(40).fill({ type: "message", text: "before" }),
+    excerpts: [],
+    next_item: 40,
+    waiting_item: 41,
+  };
+  const next = await remainingItems(
+    api,
+    "s",
+    first,
+    new AbortController().signal,
+  );
+  expect(String(send.mock.calls[0]![0])).toContain(
+    "/turns/t/items?revision=3&after=40",
+  );
+  expect(next.next_item).toBeUndefined();
+  expect(next.items).toHaveLength(41);
+  render(<TurnView {...props} turn={{ ...first, ...next }} onAnswer={show} />);
+  expect(screen.queryByText(/9007199254740993/)).toBeNull();
+  await user.click(screen.getByRole("button", { name: "Load full approval" }));
+  await screen.findByText(/9007199254740993/);
+  expect(String(send.mock.calls[1]![0])).toContain(
+    "/turns/t/source?item=41&field=tool_call&generation=8",
+  );
+  expect(screen.getByText(/9007199254740993/)).toBeTruthy();
+  expect(screen.queryByText(/9007199254740992/)).toBeNull();
+});
+
+test("a short response never enables reuse of an input preview", async () => {
+  const user = userEvent.setup();
+  const show = vi.fn();
+  send.mockReset().mockResolvedValueOnce(new Response("{}"));
+  render(
+    <Details
+      session="s"
+      source={{ ...ref, item: 0, field: "message", format: "json" }}
+      expanded={false}
+      show={show}
+    />,
+  );
+  await user.click(screen.getByRole("button", { name: "Load full message" }));
+  expect((await screen.findByRole("alert")).textContent).toContain(
+    "could not be read",
+  );
+  expect(show).not.toHaveBeenCalled();
+});
+
+vi.mock("../../../a2ui/Surface.tsx", () => ({
+  Surface: () => <div>Loaded surface</div>,
+}));
+
+const props = { session: "s", mine: true, agent: "Agent" };
+test.each([
+  ["excerpt", true],
+  ["excerpt", false],
+  ["previous page", true],
+  ["previous page", false],
+] as const)(
+  "keep items after a surface visible (%s, waiting %s)",
+  async (where, waiting) => {
+    const user = userEvent.setup();
+    const onAnswer = vi.fn(async () => {});
+    const paged = where === "previous page";
+    const messages = JSON.stringify([{ text: "x".repeat(5000) }]);
+    const tail: Turn["items"] = [
+      { type: "answer", surface: "f", text: "Previous answer" },
+      waiting
+        ? {
+            type: "approval",
+            id: "7",
+            options: [{ id: "allow", name: "Allow once" }],
+          }
+        : { type: "message", text: "Final reply" },
+    ];
+    const record: Turn = {
+      ...turn,
+      state: waiting ? "running" : "completed",
+      waiting,
+      waiting_item: waiting ? (paged ? 34 : 3) : undefined,
+      items: [
+        { type: "surface", id: "f", asked: true, messages: [] },
+        ...(paged
+          ? Array.from({ length: 31 }, () => ({
+              type: "message" as const,
+              text: "Earlier",
+            }))
+          : tail),
+      ],
+      next_item: paged ? 32 : undefined,
+      excerpts: paged
+        ? []
+        : [{ ...ref, field: "messages", format: "json", end: messages.length }],
+    };
+    send
+      .mockReset()
+      .mockResolvedValueOnce(
+        paged
+          ? Response.json({ revision: 3, items: tail })
+          : new Response(messages),
+      );
+    const joined = paged
+      ? {
+          ...record,
+          ...(await remainingItems(
+            api,
+            "s",
+            record,
+            new AbortController().signal,
+          )),
+        }
+      : record;
+    render(<TurnView {...props} turn={joined} onAnswer={onAnswer} />);
+    await screen.findByText("Loaded surface");
+    const label = waiting ? "Allow once" : "Final reply";
+    if (!waiting) {
+      expect(screen.getByText(label).closest("details")).toBeTruthy();
+      await user.click(screen.getByText("1 answer"));
+      expect(screen.getByText("Previous answer")).toBeTruthy();
+    }
+    if (waiting) {
+      await user.click(screen.getByRole("button", { name: label }));
+      expect(onAnswer).toHaveBeenCalledExactlyOnceWith("t", "7", "allow");
+    } else expect(screen.getAllByText(label)).toHaveLength(1);
+    expect(send).toHaveBeenCalledTimes(1);
+  },
+);
+
+test("show the scope of step counts and request searches", async () => {
+  const user = userEvent.setup();
+  const text = "x".repeat(512) + "beyond";
+  const tools = Array.from({ length: 100 }, (_, i) => ({
+    type: "tool_call" as const,
+    id: String(i),
+  }));
+  const record: Turn = {
+    ...turn,
+    message: { ...turn.message, parts: [{ text: text.slice(0, 512) }] },
+    items: tools.slice(0, 32),
+    next_item: 32,
+    excerpts: [{ ...ref, item: 0, field: "message", format: "json" }],
+  };
+  render(
+    <TurnIndex
+      turns={[record]}
+      more={false}
+      loading={false}
+      failed={false}
+      earlier={vi.fn()}
+      jump={vi.fn()}
+    />,
+  );
+  await user.click(screen.getByRole("button", { name: "Jump to turn" }));
+  expect(await screen.findByText("32 steps shown")).toBeTruthy();
+  expect(
+    screen.getByText("Search covers loaded requests and previews only."),
+  ).toBeTruthy();
+  await user.type(
+    screen.getByLabelText("Find a request or turn number"),
+    "beyond",
+  );
+  expect(
+    screen.getByText("No matches in loaded requests and previews"),
+  ).toBeTruthy();
+});
+
+test.each([false, true])(
+  "reach the last reply after a stream closes and on re-entry (long %s)",
+  async (long) => {
+    const user = userEvent.setup();
+    const text = long ? "Final reply " + "x".repeat(6000) : "Final reply";
+    const final = { type: "message" as const, text };
+    const stream = {
+      async *follow() {
+        yield { turn: { ...turn, items: [final], excerpts: [] } };
+      },
+    };
+    let finish!: () => void;
+    const refresh = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    const talk = new Talk(stream as unknown as A2A, () => refresh);
+    const end = talk.follow("agent", "s", "t");
+    await waitFor(() => expect(talk.turns("s")).toHaveLength(1));
+    const record = {
+      ...turn,
+      items: [{ type: "message" as const, text: "Introduction" }],
+      excerpts: [],
+      next_item: 1,
+      last_message_item: 2049,
+    };
+    const view = () => (
+      <TurnView {...props} turn={talk.turns("s")[0] ?? record} />
+    );
+    const live = render(view());
+    expect(screen.getByText(/^Final reply/)).toBeTruthy();
+    finish();
+    await end;
+    expect(talk.turns("s")).toHaveLength(0);
+    for (const page of [live, null]) {
+      send.mockReset().mockImplementation(async (input) => {
+        const url = new URL(String(input));
+        if (url.pathname.endsWith("source")) return new Response(text);
+        const offset = Number(url.searchParams.get("after"));
+        const count = Math.min(32, 2049 - offset);
+        const more = offset + count < 2049;
+        const items = Array.from({ length: count }, (_, i) => ({
+          type: "tool_call",
+          id: String(offset + i),
+        }));
+        return Response.json({
+          revision: 3,
+          items: more
+            ? items
+            : [...items.slice(0, -1), { ...final, text: text.slice(0, 1024) }],
+          next_item: more ? offset + count : undefined,
+          excerpts:
+            !more && long ? [{ ...ref, item: 2049, end: text.length }] : [],
+        });
+      });
+      const joined = await remainingItems(
+        api,
+        "s",
+        record,
+        new AbortController().signal,
+      );
+      const full = <TurnView {...props} turn={{ ...record, ...joined }} />;
+      const shown = page ?? render(full);
+      if (page) page.rerender(full);
+      expect(send).toHaveBeenCalledTimes(64);
+      expect(screen.getByText("Introduction")).toBeTruthy();
+      expect(screen.getByText("2047 steps")).toBeTruthy();
+      expect(screen.getAllByText(/^Final reply/)).toHaveLength(1);
+      expect(screen.queryByText("Next items")).toBeNull();
+      if (long) {
+        await user.click(screen.getByRole("button", { name: "Show more" }));
+        expect(await screen.findByText(text)).toBeTruthy();
+        await user.click(screen.getByRole("button", { name: "Show less" }));
+        expect(screen.queryByText(text)).toBeNull();
+      }
+      shown.unmount();
+    }
+  },
+);
+
+function toolPictures() {
+  const client = new QueryClient();
+  const cache = client.getQueryCache();
+  const files = () =>
+    cache
+      .getAll()
+      .filter((q) =>
+        ["picture", "file", "thumbnail", "size"].includes(
+          String(q.queryKey[0]),
+        ),
+      );
+  const image = (name: string) => ({
+    type: "image",
+    name: name + ".svg",
+    mimeType: "image/svg+xml",
+    data: btoa(`<svg><text>${name}</text></svg>`),
+  });
+  const id = "draw";
+  const start: Turn = {
+    ...turn,
+    state: "running",
+    items: [],
+    revision: undefined,
+    excerpts: [],
+  };
+  let current = after(
+    start,
+    {
+      type: "tool.call",
+      data: { id, content: [image("A")], status: "in_progress" },
+    },
+    turn.created_at,
+  );
+  const view = () => (
+    <QueryClientProvider client={client}>
+      <TurnView {...props} turn={current} />
+    </QueryClientProvider>
+  );
+  const page = render(view());
+  const replace = (name: string) => {
+    current = after(
+      current,
+      { type: "tool.update", data: { id, content: [image(name)] } },
+      turn.created_at,
+    );
+    page.rerender(view());
+  };
+  return { files, replace, unmount: page.unmount };
+}
+
+test("release replaced tool pictures and viewer data while keeping the current image", async () => {
+  const user = userEvent.setup();
+  const { files, replace, unmount } = toolPictures();
+  const open = async (name: string) => {
+    await user.click(
+      await screen.findByRole("button", { name: "Open " + name + ".svg" }),
+    );
+    await screen.findByRole("dialog", { name: name + ".svg" });
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  };
+  await open("A");
+  for (const name of ["B", "C"]) {
+    replace(name);
+    await screen.findByRole("button", { name: "Open " + name + ".svg" });
+  }
+  const step = screen.getByText("1 step");
+  for (let i = 0; i < 2; i++) {
+    fireEvent.click(step);
+    expect(screen.getByRole("button", { name: "Open C.svg" })).toBeTruthy();
+  }
+  await open("C");
+  await waitFor(() => expect(files().length).toBe(1));
+  expect(files()[0]?.getObserversCount()).toBe(1);
+  unmount();
+  await waitFor(() => expect(files().length).toBe(0));
+});
+
+test("release file card queries after a broken live picture is replaced or removed", async () => {
+  const { files, replace, unmount } = toolPictures();
+  for (const name of ["A", "B", "C"]) {
+    if (name !== "A") replace(name);
+    const button = await screen.findByRole("button", {
+      name: "Open " + name + ".svg",
+    });
+    fireEvent.error(button.querySelector("img")!);
+    expect(await screen.findByTitle(name + ".svg")).toBeTruthy();
+    await waitFor(() => {
+      const keys = files().map((q) => q.queryKey);
+      expect(keys.map(([kind]) => kind).sort()).toEqual([
+        "picture",
+        "size",
+        "thumbnail",
+      ]);
+      expect(new Set(keys.map(([, key]) => key)).size).toBe(1);
+    });
+  }
+  unmount();
+  await waitFor(() => expect(files()).toHaveLength(0));
+});
+
+test("a saved snapshot replaces live items while keeping the input and exact approval target", () => {
+  const saved = after(
+    { ...turn, state: "running", items: [{ type: "message", text: "live" }] },
+    {
+      type: "turn.snapshot",
+      data: {
+        id: "t",
+        state: "running",
+        revision: 7,
+        next_item: 2,
+        waiting_item: 2,
+        approvals: [{ id: "a" }],
+        items: [
+          { type: "message", text: "saved" },
+          {
+            type: "approval",
+            id: "a",
+            tool_call: { id: "r", input: { target: "9007199254740993" } },
+          },
+        ],
+        excerpts: [ref],
+      },
+    },
+    "",
+  );
+  expect(saved.message).toBe(turn.message);
+  expect(saved.items).toHaveLength(2);
+  expect(saved).toMatchObject({
+    revision: 7,
+    waiting: true,
+    waiting_item: 2,
+    next_item: 2,
+    excerpts: [ref],
+  });
+  const item = saved.items![1]!;
+  if (item.type !== "approval") throw new Error("missing approval");
+  render(<Ask request={item} />);
+  expect(screen.getByText(/9007199254740993/)).toBeTruthy();
+  expect(
+    after(saved, { type: "turn.snapshot", data: { id: "other" } }, ""),
+  ).toBe(saved);
+});
+
+test("while watching a snapshot read only the growing text suffix, then start with previews on re-entry", async () => {
+  const user = userEvent.setup();
+  const first = "first " + "x".repeat(5000);
+  const suffix = " 김";
+  const total = first.length + 4;
+  const ranges: (string | null)[] = [];
+  send.mockReset().mockImplementation(async (_, options) => {
+    const range = new Headers(options?.headers).get("Range");
+    ranges.push(range);
+    if (range)
+      return new Response(suffix, {
+        status: 206,
+        headers: {
+          "Content-Range": `bytes ${first.length}-${total - 1}/${total}`,
+        },
+      });
+    return new Response(ranges.length === 1 ? first : first + suffix);
+  });
+  const saved = {
+    ...turn,
+    items: [
+      { type: "message" as const, text: "first" },
+      { type: "message" as const, text: "Still here" },
+    ],
+    excerpts: [{ ...ref, end: total }],
+  };
+  const active = render(
+    <TurnView
+      {...props}
+      turn={{
+        ...saved,
+        state: "running",
+        excerpts: [{ ...ref, end: first.length }],
+      }}
+    />,
+  );
+  expect(await screen.findByText(first)).toBeTruthy();
+  active.rerender(<TurnView {...props} turn={saved} />);
+  expect(await screen.findByText(first + suffix)).toBeTruthy();
+  expect(ranges).toEqual([null, `bytes=${first.length}-${total - 1}`]);
+  active.unmount();
+  render(<TurnView {...props} turn={saved} />);
+  expect(screen.getByText("first")).toBeTruthy();
+  expect(screen.getByText("Still here")).toBeTruthy();
+  expect(ranges).toHaveLength(2);
+  await user.click(screen.getByText("Show more"));
+  expect(await screen.findByText(first + suffix)).toBeTruthy();
+  await user.click(screen.getByText("Show less"));
+  expect(screen.getByText("first")).toBeTruthy();
+});
+
+test("a live tool result can expand independently of the text that follows it", async () => {
+  const user = userEvent.setup();
+  const text = "Tool start " + "a".repeat(5200) + " Tool end";
+  const items: Turn["items"] = [
+    {
+      type: "tool_call",
+      id: "check",
+      title: "Long log",
+      content: [{ type: "text", text }],
+    },
+    { type: "message", text: "message " + "m".repeat(5500) + " complete" },
+  ];
+  send.mockReset();
+  render(
+    <TurnView
+      {...props}
+      turn={{ ...turn, state: "running", items, excerpts: [] }}
+    />,
+  );
+  await user.click(screen.getByText("Long log"));
+  expect(screen.getByText(/truncated.*bytes/)).toBeTruthy();
+  expect(screen.queryByText(/Tool end/)).toBeNull();
+  expect(screen.getByText(/ complete$/)).toBeTruthy();
+  await user.click(screen.getByText("Show full result"));
+  expect(screen.getByText(text)).toBeTruthy();
+  expect(send).not.toHaveBeenCalled();
+});
+
+test.each(["input", "meta", "output"])(
+  "the %s excerpt keeps the tool error visible exactly once",
+  async (field) => {
+    const errors = vi.spyOn(console, "error");
+    onTestFinished(() => errors.mockRestore());
+    const user = userEvent.setup();
+    const call = {
+      type: "tool_call" as const,
+      id: "run",
+      title: "Run check",
+      status: "failed" as const,
+      output: "ERROR-1234",
+    };
+    const full = call.output + " " + "x".repeat(5000);
+    const data = JSON.stringify(full);
+    send.mockReset().mockResolvedValueOnce(new Response(data));
+    const excerpts = [
+      { ...ref, field, format: "json" as const, end: data.length },
+    ];
+    const view = render(
+      <TurnView
+        {...props}
+        turn={{ ...turn, state: "running", items: [call], excerpts }}
+      />,
+      { reactStrictMode: true },
+    );
+    await user.click(screen.getByText("Run check"));
+    expect(screen.getAllByText("ERROR-1234")).toHaveLength(1);
+    if (field === "output") {
+      await user.click(screen.getByText("Show full output"));
+      expect(await screen.findByText(full)).toBeTruthy();
+      expect(screen.queryByText(call.output)).toBeNull();
+      await user.click(screen.getByText("Show less"));
+      expect(screen.getAllByText(call.output)).toHaveLength(1);
+    } else {
+      expect(screen.getByText("Read " + field)).toBeTruthy();
+      view.rerender(
+        <TurnView
+          {...props}
+          turn={{
+            ...turn,
+            state: "running",
+            items: [
+              { ...call, content: [{ type: "text", text: "actual result" }] },
+            ],
+            excerpts,
+          }}
+        />,
+      );
+      expect(screen.getByText("actual result")).toBeTruthy();
+      expect(screen.queryByText("ERROR-1234")).toBeNull();
+      expect(screen.getByText("Read " + field)).toBeTruthy();
+    }
+    expect(errors).not.toHaveBeenCalled();
+  },
+);

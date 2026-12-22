@@ -113,7 +113,9 @@ test("keeps the oldest request visible past 499 newer sessions and reads the wai
   const page = open("/s/platform/overview", {
     send: (input, init) => {
       const url = new URL(String(input));
-      paths.push(url.pathname);
+      paths.push(
+        url.searchParams.has("turn") ? url.pathname + url.search : url.pathname,
+      );
       if (url.pathname.endsWith("/sessions") && url.searchParams.has("before"))
         paths.push("next-page");
       return exampleFetch(input, init);
@@ -129,10 +131,11 @@ test("keeps the oldest request visible past 499 newer sessions and reads the wai
     expect(
       await inbox.findByText("git push origin retry-backoff"),
     ).toBeTruthy();
-    expect(paths.some((path) => path.endsWith("/tasks/" + last_turn!.id))).toBe(
-      true,
+    expect(paths).toContain(
+      `/v1/sessions/${waiting.id}/turns?turn=${last_turn!.id}`,
     );
     expect(paths.some((path) => path.endsWith("/turns"))).toBe(false);
+    expect(paths.some((path) => path.includes("/tasks/"))).toBe(false);
     expect(paths).not.toContain("next-page");
     expect(
       paths.filter((path) => path.endsWith("/sessions/recent")),

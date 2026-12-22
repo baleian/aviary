@@ -71,7 +71,7 @@ func (a *api) exec(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	workspace, err := a.driver.Workspace(ctx, session.ID)
+	workspace, err := a.driver.Workspace(ctx, session.ID, personOf(ctx))
 	switch {
 	case errors.Is(err, driver.ErrNoSandbox):
 		return errNoSandbox
@@ -83,6 +83,8 @@ func (a *api) exec(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	defer workspace.Close()
+	finishLookup(ctx)
+	ctx = workspace.Context
 	asked := url.Values{}
 	for _, name := range []string{"command", "tty", "stdin"} {
 		if values, found := r.URL.Query()[name]; found {
