@@ -148,7 +148,6 @@ pub struct Runner {
 
 #[derive(Default)]
 struct Session {
-    fork: Option<crate::control::Fork>,
     current: Option<Turn>,
     // A reservation leaves the previous execution available for replay.
     pending: Option<Reservation>,

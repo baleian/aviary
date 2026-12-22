@@ -243,11 +243,6 @@ export interface Session {
   ended_at?: string;
   end_reason?: string;
   sandbox?: "awake" | "asleep" | "lost";
-  // The session that it was forked from.
-  forked_from?: string;
-  // Of a session that has ended: until when the snapshot of its sandbox is
-  // kept, from which it can be forked.
-  snapshot_until?: string;
   last_turn?: TurnState;
   // The turn to answer can be older than the last message in the queue.
   waiting_turn_id?: string;
@@ -849,19 +844,6 @@ export class Api {
     return this.#send("PUT", `/v1/sessions/${encodeURIComponent(id)}`, {
       body: { title },
     });
-  }
-
-  // Opens a session that goes on from the session's last turn, with copies
-  // of its turns and its sandbox, and resolves with it: under title, or the
-  // session's title without one. The API refuses while a turn of the session
-  // has not ended, and once the snapshot of an ended session is no longer
-  // kept.
-  fork(id: string, title?: string): Promise<Session> {
-    return this.#send(
-      "POST",
-      `/v1/sessions/${encodeURIComponent(id)}/fork`,
-      title === undefined ? undefined : { body: { title } },
-    );
   }
 
   // Ends the session, which deletes its sandbox. The API refuses while a

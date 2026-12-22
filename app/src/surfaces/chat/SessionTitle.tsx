@@ -4,15 +4,12 @@ import { useCallback, useRef, useState } from "react";
 import type { Session } from "../../client/api.ts";
 import { useApi, useMe } from "../../shell/queries.ts";
 import { manages } from "../../shell/roles.ts";
-import { Fork } from "../../ui/glyphs.tsx";
 import { MoreMenu } from "../../ui/MoreMenu.tsx";
 import { sessionTitle } from "../overview/counts.ts";
 import { Ending } from "./Ending.tsx";
-import { forkable, useFork, useForking } from "./fork.ts";
 import { keepSession } from "./queries.ts";
 import styles from "./SessionTitle.module.css";
 
-// A session with unfinished turns cannot end or fork.
 export function SessionTitle({
   session,
   space,
@@ -31,9 +28,6 @@ export function SessionTitle({
   const [ending, setEnding] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [refused, setRefused] = useState<string>();
-  const fork = useFork(space);
-  const forks = forkable(session) && !busy;
-  const forking = useForking().some((other) => other.id === session.id);
   const title = sessionTitle(session);
   const keep = (changed: Session) =>
     keepSession(queryClient, space, me, changed);
@@ -70,29 +64,16 @@ export function SessionTitle({
         className={styles.more}
         triggerRef={button}
         groups={[
-          [
-            ...(mine
-              ? [
-                  {
-                    name: "Rename",
-                    glyph: Pencil,
-                    key: "R",
-                    run: () => setRenaming(true),
-                  },
-                ]
-              : []),
-            ...(forks
-              ? [
-                  {
-                    name: "Fork",
-                    glyph: Fork,
-                    key: "F",
-                    disabled: forking,
-                    run: () => fork.mutate(session),
-                  },
-                ]
-              : []),
-          ],
+          mine
+            ? [
+                {
+                  name: "Rename",
+                  glyph: Pencil,
+                  key: "R",
+                  run: () => setRenaming(true),
+                },
+              ]
+            : [],
           !manages(me, session)
             ? []
             : session.ended_at

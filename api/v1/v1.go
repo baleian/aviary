@@ -304,8 +304,7 @@ type Session struct {
 	// Title is the title that a client gave the session, if one gave it.
 	Title     string    `json:"title,omitempty"`
 	CreatedAt time.Time `json:"created_at"`
-	// ActiveAt is when the newest message arrived, or when the fork opened
-	// if it has received none. Lists with order=active use this time.
+	// ActiveAt is when the newest message arrived.
 	ActiveAt time.Time  `json:"active_at"`
 	EndedAt  *time.Time `json:"ended_at,omitempty"`
 	// EndReason is "expired" for a session that ended because it was not
@@ -320,12 +319,6 @@ type Session struct {
 	// opened. Both are empty for a session that a client opened.
 	ParentSession string `json:"parent_session,omitempty"`
 	RootSession   string `json:"root_session,omitempty"`
-	// ForkedFrom is the session that this one was forked from, unless that
-	// session's record is deleted.
-	ForkedFrom string `json:"forked_from,omitempty"`
-	// SnapshotUntil is, for a session that has ended, until when the
-	// snapshot of its sandbox is kept, from which it can be forked.
-	SnapshotUntil *time.Time `json:"snapshot_until,omitempty"`
 	// Owner is the only caller who can send messages or answer requests
 	// where callers sign in. Administrators can also cancel turns and end
 	// or delete the session.
@@ -402,12 +395,6 @@ type WorkspaceMove struct {
 type Deleted struct {
 	Kind string `json:"kind"`
 	ID   string `json:"id"`
-}
-
-// Fork is the body of POST /v1/sessions/{session}/fork, which a request may
-// go without: the fork's title, in place of the session's.
-type Fork struct {
-	Title *string `json:"title,omitempty"`
 }
 
 // McpServerSwitch is the body of PUT

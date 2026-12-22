@@ -185,7 +185,7 @@ func TestQueueWithOneConnection(t *testing.T) {
 	}
 }
 
-func TestConcurrentQueueAndFork(t *testing.T) {
+func TestConcurrentQueueLimit(t *testing.T) {
 	t.Parallel()
 	st := open(t)
 	others := st.supervisors(8)
@@ -194,14 +194,7 @@ func TestConcurrentQueueAndFork(t *testing.T) {
 		const limit = 4
 		numbers := make([]int, len(others))
 		ids := make([]uuid.UUID, len(others))
-		fork := store.Fork{ID: uuid.New(), Seq: 1, Sandbox: uuid.NewString(), SandboxUID: uuid.NewString()}
-		atOnce(len(others)+1, func(i int) {
-			if i == len(others) {
-				if _, err := st.ForkSession(ctx, session, fork); err != nil && !errors.Is(err, store.ErrSessionBusy) {
-					t.Error(err)
-				}
-				return
-			}
+		atOnce(len(others), func(i int) {
 			turn, _, err := others[i].CreateTurn(ctx, uuid.New(), session, nil, store.Person{}, "", limit)
 			if err != nil && !errors.Is(err, store.ErrQueueFull) {
 				t.Error(err)

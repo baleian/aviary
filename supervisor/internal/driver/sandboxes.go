@@ -32,7 +32,6 @@ func (d *Driver) look(ctx context.Context) {
 	if d.config.Idle > 0 {
 		d.lull(ctx)
 	}
-	d.drop(ctx)
 }
 
 // compare consumes the session index. Keep only discrepancies across
@@ -145,7 +144,7 @@ func (d *Driver) sessionExpired(active time.Time) bool {
 func (d *Driver) tend(ctx context.Context, session store.Session, made sandbox.Sandbox) {
 	switch {
 	case session.EndedAt != nil:
-		if err := d.discard(ctx, session, true); err != nil {
+		if err := d.discard(ctx, session); err != nil {
 			slog.ErrorContext(ctx, "delete sandbox of ended session", "session", session.ID, "sandbox", made.Name, "error", err)
 			return
 		}
@@ -175,7 +174,7 @@ func (d *Driver) expireSession(ctx context.Context, id uuid.UUID, lastActive tim
 		return false
 	}
 	if session.Sandbox != "" {
-		if err := d.discard(ctx, session, true); err != nil {
+		if err := d.discard(ctx, session); err != nil {
 			slog.ErrorContext(ctx, "delete sandbox of expired session", "session", id, "error", err)
 			return true
 		}

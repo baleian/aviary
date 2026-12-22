@@ -100,7 +100,7 @@ a role:
 | `GET /v1/spaces/{space}/events` | The space's editors and members. |
 | An agent's card, a message that begins a session, and uploading a file for a message | The space's editors and members. |
 | `GET /v1/files/{file}` | Who may read the session that named the file, and before a message names it, who uploaded it. |
-| Sessions: listing and reading them, their turns and tasks, and following them, reading the files of their workspaces, and forking them | The space's editors and members. |
+| Sessions: listing and reading them, their turns and tasks, and following them and reading their workspace files | The space's editors and members. |
 | Sending messages, answering approval or Surface requests, changing the title, running commands and changing workspace files | The session's owner. |
 | Turning MCP servers on or off for a session | The session's owner with edit access to the space. |
 | Cancelling tasks, ending a session and deleting its record | The session's owner or an administrator. |
@@ -148,8 +148,8 @@ for programs and a `message` for people:
 | 415 | `unsupported_media_type` | The request's body is not JSON, or does not say so. |
 | 416 | `invalid_range` | Request one byte range within the file or turn field. |
 | 429 | `request_busy` | The request did not start. Reduce concurrency and retry later. |
-| 429 | `storage_rate` | The upload or fork exceeds the sender's [creation rate](../configuration.md#storage-per-sender). Retry later. |
-| 429 | `storage_full` | The upload or fork exceeds the sender's [storage allowance](../configuration.md#storage-per-sender). Free space before retrying. |
+| 429 | `storage_rate` | The upload exceeds the sender's [creation rate](../configuration.md#storage-per-sender). Retry later. |
+| 429 | `storage_full` | The upload exceeds the sender's [storage allowance](../configuration.md#storage-per-sender). Free space before retrying. |
 | 500 | `internal` | The Supervisor failed. Its log says why. |
 
 For HTTP and protocol errors on agent requests, see [A2A errors](./a2a.md#errors).

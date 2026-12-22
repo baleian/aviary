@@ -452,13 +452,6 @@ func (c *Client) ResetSessionMcpServers(ctx context.Context, session string) (v1
 	return reset, c.do(ctx, http.MethodDelete, "/v1/sessions/"+url.PathEscape(session)+"/mcp-servers", nil, &reset)
 }
 
-// ForkSession opens a session that goes on from the session's last turn,
-// with copies of its turns and its sandbox, and returns it.
-func (c *Client) ForkSession(ctx context.Context, id string) (v1.Session, error) {
-	var forked v1.Session
-	return forked, c.do(ctx, http.MethodPost, "/v1/sessions/"+url.PathEscape(id)+"/fork", nil, &forked)
-}
-
 // EndSession ends the session and returns it.
 func (c *Client) EndSession(ctx context.Context, id string) (v1.Session, error) {
 	var session v1.Session

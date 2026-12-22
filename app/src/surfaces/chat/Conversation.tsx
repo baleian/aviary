@@ -18,7 +18,6 @@ import {
   useCallback,
   useEffect,
   useLayoutEffect,
-  useMemo,
   useRef,
   useState,
 } from "react";
@@ -54,7 +53,6 @@ import { sessionTitle } from "../overview/counts.ts";
 import { Composer } from "./Composer.tsx";
 import styles from "./Conversation.module.css";
 import { useReadying, useSessionEvents } from "./events.ts";
-import { forkable, useFork, useForking } from "./fork.ts";
 import { requestQuery, sessionQuery, turnsQuery } from "./queries.ts";
 import { Servers } from "./Servers.tsx";
 import { SessionTitle } from "./SessionTitle.tsx";
@@ -213,17 +211,6 @@ export function Conversation() {
   const running = pinned ?? shown.find((turn) => turn.state === "running");
   const current = running && activity(running);
   const busy = !!waiting || shown.some((turn) => !ended(turn));
-  // The newest turn forks the session from it, unless a fork of it is
-  // being made.
-  const { mutate: forkSession } = useFork(space);
-  const forking = useForking().some((other) => other.id === session.id);
-  const forkLast = useMemo(
-    () =>
-      forkable(session) && !busy && !forking
-        ? () => forkSession(session)
-        : undefined,
-    [forkSession, session, busy, forking],
-  );
   const [info, toggleInfo] = usePanel("session");
   const [changes, toggleChanges] = usePanel("changes");
   const [terminal, toggleTerminal] = usePanel("terminal");
@@ -525,7 +512,6 @@ export function Conversation() {
                       ? again
                       : undefined
                   }
-                  onFork={index === shown.length - 1 ? forkLast : undefined}
                 />
                 {forgotten(shown, index) > 0 && (
                   <p className={styles.forgotten}>

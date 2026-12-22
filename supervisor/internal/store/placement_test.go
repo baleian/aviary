@@ -1,6 +1,7 @@
 package store_test
 
 import (
+	"context"
 	"errors"
 	"sync/atomic"
 	"testing"
@@ -83,10 +84,11 @@ func TestWorkerPlaceFencesAndRotation(t *testing.T) {
 	if at, err := st.DispatchReserved(ctx, first.TurnID, false, &stale); err != nil || !at.IsZero() {
 		t.Fatal("stale dispatch", at, err)
 	}
+	next := st.session()
 	checkFull := func() {
 		t.Helper()
-		if _, err := st.ReserveWorkerPlace(ctx, alice, uuid.New(), nil, 1, time.Minute); !errors.Is(err, store.ErrWorkerLimit) {
-			t.Fatalf("expected full sender, got %v", err)
+		if token, err := st.ReserveWorkerPlace(ctx, alice, next, nil, 1, time.Minute); token != uuid.Nil || !errors.Is(err, store.ErrWorkerLimit) {
+			t.Fatalf("expected full sender, got %v %v", token, err)
 		}
 	}
 	checkFull()
@@ -100,8 +102,8 @@ func TestWorkerPlaceFencesAndRotation(t *testing.T) {
 	st.authorize(first.TurnID)
 	checkFull()
 	st.end(first.TurnID, store.Outcome{StopReason: "end_turn"})
-	if _, err := other.ReserveWorkerPlace(ctx, alice, uuid.New(), nil, 1, time.Minute); err != nil {
-		t.Fatal(err)
+	if token, err := other.ReserveWorkerPlace(ctx, alice, next, nil, 1, time.Minute); err != nil || token == uuid.Nil {
+		t.Fatal(token, err)
 	}
 }
 
@@ -110,21 +112,90 @@ func TestConcurrentWorkerReservations(t *testing.T) {
 	st := open(t)
 	peers := st.supervisors(8)
 	sender := store.Person{Issuer: "issuer", Subject: "same"}
+	sessions := make([]uuid.UUID, len(peers))
+	for i := range sessions {
+		sessions[i] = st.session()
+	}
 	var won atomic.Int32
 	atOnce(len(peers), func(i int) {
-		_, err := peers[i].ReserveWorkerPlace(ctx, sender, uuid.New(), nil, 3, time.Minute)
-		if err == nil {
+		token, err := peers[i].ReserveWorkerPlace(ctx, sender, sessions[i], nil, 3, time.Minute)
+		if err == nil && token != uuid.Nil {
 			won.Add(1)
-		} else if !errors.Is(err, store.ErrWorkerLimit) {
-			t.Error(err)
+		} else if token != uuid.Nil || !errors.Is(err, store.ErrWorkerLimit) {
+			t.Error(token, err)
 		}
 	})
 	if won.Load() != 3 {
 		t.Errorf("reserved %d, want 3", won.Load())
 	}
 	sender.Issuer = "other"
-	if _, err := st.ReserveWorkerPlace(ctx, sender, uuid.New(), nil, 3, time.Minute); err != nil {
+	if token, err := st.ReserveWorkerPlace(ctx, sender, st.session(), nil, 3, time.Minute); err != nil || token == uuid.Nil {
+		t.Fatal(token, err)
+	}
+}
+
+func TestWorkerPlaceRequiresOpenSession(t *testing.T) {
+	t.Parallel()
+	st := open(t)
+	sender := store.Person{Issuer: "issuer", Subject: "alice"}
+	reserve := func(id uuid.UUID, want bool) uuid.UUID {
+		t.Helper()
+		token, err := st.ReserveWorkerPlace(ctx, sender, id, nil, 1, time.Minute)
+		if err != nil || (token != uuid.Nil) != want {
+			t.Fatalf("reservation for %v = %v, %v, want granted %t", id, token, err, want)
+		}
+		return token
+	}
+	reserve(uuid.New(), false)
+	id := st.session()
+	token := reserve(id, true)
+	if _, err := st.EndSession(ctx, id, ""); err != nil {
 		t.Fatal(err)
+	}
+	reserve(id, false)
+	if err := st.DeleteSession(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	reserve(id, false)
+	if renewed, err := st.RenewWorkerPlace(ctx, token, time.Minute); err != nil || renewed {
+		t.Fatal("renewed a deleted session", renewed, err)
+	}
+	reserve(st.session(), true)
+	if err := st.ReleaseWorkerPlace(ctx, token); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestDeleteSessionDuringWorkspaceRelease(t *testing.T) {
+	t.Parallel()
+	st := open(t)
+	other := st.another()
+	id := st.session()
+	st.sandbox(id, "actor", store.SandboxAwake)
+	session, err := st.Session(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	token, err := st.ReserveWorkspace(ctx, store.Person{}, id, session.SandboxUID, 0, time.Minute)
+	if err != nil || token == uuid.Nil {
+		t.Fatal(token, err)
+	}
+	if _, err := st.EndSession(ctx, id, ""); err != nil {
+		t.Fatal(err)
+	}
+	// Pause deletion after it locks the session, before it removes leases.
+	tx := st.hold("select id from turns where session_id=$1 for update", id)
+	pid, deleted := blockedBy(t, tx, tx.Conn().PgConn().PID(), func() error {
+		return st.DeleteSession(t.Context(), id)
+	})
+	_, released := blockedBy(t, tx, pid, func() error {
+		return other.ReleaseWorkerPlace(t.Context(), token)
+	})
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if a, b := <-deleted, <-released; a != nil || b != nil {
+		t.Fatalf("delete: %v, release: %v", a, b)
 	}
 }
 
@@ -231,8 +302,25 @@ func TestWorkspaceLeasesFollowTheActor(t *testing.T) {
 	if ok, err := other.RenewWorkerPlace(ctx, lost, time.Minute); err != nil || ok {
 		t.Fatal("renewed expired handle", err)
 	}
+	// A sweep skips a busy session. The expired handle must neither
+	// occupy a place nor keep the next sweep from removing it.
+	tx := st.hold("select id from sessions where id=$1 for update", id)
+	sweep, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	if err := other.DropExpiredPlaces(sweep); err != nil {
+		t.Fatal(err)
+	}
+	if got := rows(t, st.database, "select token::text from worker_places"); len(got) != 1 || got[0] != lost.String() {
+		t.Fatal("swept a busy session", got)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
 	if err := other.DropExpiredPlaces(ctx); err != nil {
 		t.Fatal(err)
+	}
+	if got := rows(t, st.database, "select token::text from worker_places"); len(got) != 0 {
+		t.Fatal("retained expired handle", got)
 	}
 	stale := openHandle(alice)
 	closeHandle(lost)

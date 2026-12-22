@@ -459,22 +459,10 @@ test("keeps the sessions that have ended out of the list, and turns the list to 
     "Nightly regression, Nov 12",
     "Postmortem: checkout outage",
   ]);
-  // Another's line forks the session while its snapshot is kept, and
-  // deletes nothing.
-  const lineOf = (title: string) =>
-    within(sidebar().getByText(title).closest("div")!);
-  await user.click(
-    lineOf("Nightly regression, Nov 12").getByRole("button", {
-      name: "Session menu",
-    }),
-  );
-  expect(await screen.findAllByRole("menuitem")).toHaveLength(1);
-  expect(screen.getByRole("menuitem", { name: "Fork" })).toBeTruthy();
-  await user.keyboard("{Escape}");
   expect(
-    lineOf("Postmortem: checkout outage").queryByRole("button", {
-      name: "Session menu",
-    }),
+    within(
+      sidebar().getByText("Nightly regression, Nov 12").closest("div")!,
+    ).queryByRole("button", { name: "Session menu" }),
   ).toBeNull();
 
   // What is kept of one is deleted once the person has said that they mean
@@ -548,7 +536,9 @@ test("ends a session from its line in the list, unless a turn of it goes on", as
   const asked = await screen.findByRole("alertdialog", {
     name: `End “${title}”?`,
   });
-  expect(within(asked).getByText(/Its sandbox is deleted/)).toBeTruthy();
+  expect(
+    within(asked).getByText(/deletes its sandbox and workspace files/),
+  ).toBeTruthy();
   await user.click(within(asked).getByRole("button", { name: "End session" }));
   // It leaves the list for the sessions that have ended.
   await waitFor(() => expect(sidebar().queryByText(title)).toBeNull());
@@ -559,7 +549,7 @@ test("ends a session from its line in the list, unless a turn of it goes on", as
   expect(await sidebar().findByText(title)).toBeTruthy();
   cleanup();
 
-  // A session whose turn goes on has nothing that ends or forks it there.
+  // A session whose turn goes on has no action to end it.
   const busy = sessions.find(
     (session) =>
       session.owner?.subject === me.subject &&

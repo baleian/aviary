@@ -137,7 +137,7 @@ function providerOf(model: string): number {
 }
 
 // IDs issued after the initial records of the example installation.
-export const sequence = { registered: 100, forked: 0, opened: 0 };
+export const sequence = { registered: 100, opened: 0 };
 
 // An ID of the API's form, with the numbers in it.
 export function id(kind: number, space: number, index: number): string {

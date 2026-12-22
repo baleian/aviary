@@ -1,11 +1,10 @@
 -- +goose Up
 set local lock_timeout = '5s';
 
--- Temporary uses only. A fork does not have a session row yet. Each
--- workspace has its own lease, even if it shares a sandbox with a turn.
+-- Each workspace has a separate lease, even when sharing a sandbox with a turn.
 create table worker_places (
     token uuid primary key,
-    session_id uuid not null,
+    session_id uuid not null references sessions (id) on delete cascade,
     turn_id uuid unique references turns (id) on delete cascade,
     workspace_uid text,
     issuer text not null,
@@ -14,7 +13,7 @@ create table worker_places (
     check (turn_id is null or workspace_uid is null)
 );
 create index worker_places_expiry on worker_places (expires_at);
-create index worker_places_workspace on worker_places (session_id, workspace_uid, expires_at) where workspace_uid is not null;
+create index worker_places_session on worker_places (session_id, workspace_uid, expires_at);
 create index worker_places_sender on worker_places (issuer, subject);
 
 -- Created on the first delegation. Each open turn holds one full grant.

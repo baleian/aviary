@@ -194,7 +194,7 @@ func (s *Store) queue(ctx context.Context, queries *db.Queries, id, sessionID uu
 	}
 	// Only limited submissions need the queue lock. Acquire it together
 	// with the sender account after the session and files are settled.
-	if err := s.allocate(ctx, queries, sender, cost, 0, nil, maxQueued > 0); err != nil {
+	if err := s.allocateTurn(ctx, queries, sender, cost, nil, maxQueued > 0); err != nil {
 		return Turn{}, 0, err
 	}
 	// Count in a fresh snapshot after both locks are ours.
@@ -788,7 +788,6 @@ func turnFromAt(row db.Turn, at time.Time) Turn {
 		ForgottenAt:      row.ForgottenAt, ForgottenAfter: row.ForgottenAfter,
 	}
 	turn.OutcomeUnknown = row.OutcomeUnknown
-	turn.Granted = row.ExecutionID != nil || row.CopiedAfterGrant
 	turn.LastOutputSeq = uint64(row.LastOutputSeq)
 	turn.RecordedSeq, turn.GeneratedBytes = uint64(row.RecordedSeq), row.GeneratedBytes
 	if row.ParentTurnID != nil {

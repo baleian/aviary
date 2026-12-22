@@ -453,23 +453,19 @@ test("writes a line with Shift and Enter, and sends nothing empty", async () => 
 });
 
 test("lets only its owner write to a session", async () => {
-  const user = userEvent.setup();
   open("/s/payments/chat/" + "0193a8b0-0004-7000-8000-000200000001");
   const session = await screen.findByRole("region", {
     name: "Reconcile the ledger for November",
   });
   expect(within(session).queryByRole("textbox")).toBeNull();
-  // Nor do others give it another title, or end it: they fork it.
   expect(
     within(session).getByRole("heading", {
       name: "Reconcile the ledger for November",
     }),
   ).toBeTruthy();
-  await user.click(
-    within(session).getByRole("button", { name: "Session menu" }),
-  );
-  expect(await screen.findAllByRole("menuitem")).toHaveLength(1);
-  expect(screen.getByRole("menuitem", { name: "Fork" })).toBeTruthy();
+  expect(
+    within(session).queryByRole("button", { name: "Session menu" }),
+  ).toBeNull();
 });
 
 test("an administrator can stop work in another session without writing to it", async () => {

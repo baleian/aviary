@@ -17,7 +17,7 @@ Only the destination can confirm whether it took effect.
 ## A session is quarantined
 
 Aviary could not confirm that a turn stopped. Later turns stay queued.
-You cannot answer the turn, fork the session or open its workspace.
+You cannot answer the turn or open its workspace.
 
 1. Find `stop unconfirmed, session quarantined` in the Supervisor logs.
    Identify the session, turn, reason and actor UID.

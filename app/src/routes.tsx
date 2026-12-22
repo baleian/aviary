@@ -42,10 +42,7 @@ import {
 } from "./surfaces/chat/Conversation.tsx";
 import type { Draft } from "./surfaces/chat/drafts.ts";
 import { NewChat } from "./surfaces/chat/NewChat.tsx";
-import {
-  ForkingPanels,
-  SessionPanels,
-} from "./surfaces/chat/panels/SessionPanels.tsx";
+import { SessionPanels } from "./surfaces/chat/panels/SessionPanels.tsx";
 import type { Terminals } from "./surfaces/chat/panels/terminals.ts";
 import { sessionQuery, turnsQuery } from "./surfaces/chat/queries.ts";
 import {
@@ -421,19 +418,6 @@ const conversation = createRoute({
   errorComponent: ConversationFailed,
 });
 
-// A fork of a session while the server makes it, until the fork takes its
-// place.
-const forking = createRoute({
-  getParentRoute: () => chat,
-  path: "$session/fork",
-  loader: ({ context, params }) =>
-    readSession(context, params.space, params.session),
-  component: ForkingPanels,
-  pendingComponent: () => <Waiting title="Loading the conversation" />,
-  notFoundComponent: NoSuchSession,
-  errorComponent: ConversationFailed,
-});
-
 // The settings of the app on this device, each kind at its address. The
 // app reads them when the person opens them.
 const settings = createRoute({
@@ -494,7 +478,7 @@ const routeTree = root.addChildren([
         providers.addChildren([newProvider, provider]),
         mcpServers.addChildren([newMcpServer, mcpServer]),
       ]),
-      chat.addChildren([chatIndex, newChat, conversation, forking]),
+      chat.addChildren([chatIndex, newChat, conversation]),
     ]),
     settings.addChildren([settingsIndex, appearance, account]),
     elsewhere,

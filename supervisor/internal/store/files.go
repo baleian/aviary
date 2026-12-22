@@ -44,7 +44,7 @@ func (s *Store) CreateFile(ctx context.Context, file File) error {
 // CreateUpload protects a pending PUT from the unused-file sweep.
 func (s *Store) CreateUpload(ctx context.Context, file File, lease time.Duration) error {
 	params := db.CreateFileParams{
-		ID: file.ID, AgentID: file.AgentID, SpaceID: file.SpaceID, Name: file.Name, MediaType: file.MediaType, Size: file.Size,
+		ID: file.ID, AgentID: file.AgentID, Name: file.Name, MediaType: file.MediaType, Size: file.Size,
 		Metadata: int64(fileOverhead + len(file.Name) + len(file.MediaType)), Seconds: lease.Seconds(),
 		MaxRecords: s.storage.RecordBytes, MaxFiles: s.storage.FileBytes,
 		ActionRate: s.storage.ActionsPerMinute, ByteRate: s.storage.BytesPerMinute,

@@ -87,7 +87,6 @@ func hashState(h hash.Hash) string {
 }
 
 // Bind individual reads to the field and position as well as its bytes.
-// The turn ID is deliberately absent so a fork can copy segments verbatim.
 func segmentDigest(seq int, name string, version fieldVersion, at int64, body []byte) []byte {
 	h := sha256.New()
 	var pos [24]byte

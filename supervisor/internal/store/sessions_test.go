@@ -1,17 +1,13 @@
 package store_test
 
 import (
-	"context"
-	"encoding/json"
 	"errors"
-	"math"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 
 	"aviary/supervisor/internal/store"
 	"aviary/supervisor/internal/store/storetest"
@@ -429,41 +425,11 @@ func TestLateSandboxCleanupRespectsAdoption(t *testing.T) {
 	if _, err := st.EndSession(ctx, id, ""); err != nil {
 		t.Fatal(err)
 	}
-	// An ended session can still need its actor to take a snapshot.
 	queue("adopted")
 	queue("late")
 	batch, err := st.ClaimSessionCleanup(ctx, nil, 10, time.Hour)
-	if err != nil || len(batch) != 1 || batch[0].SandboxUid == nil || *batch[0].SandboxUid != "late" || batch[0].Snapshot != nil {
+	if err != nil || len(batch) != 1 || batch[0].SandboxUid == nil || *batch[0].SandboxUid != "late" {
 		t.Fatal(batch, err)
-	}
-}
-
-func TestForkCleanupPinsFirstUID(t *testing.T) {
-	t.Parallel()
-	st := open(t)
-	left := store.ForkCleanup{SessionID: uuid.New(), SpaceID: store.DefaultSpace, SourceTag: "parent"}
-	batch, err := st.QueueForkCleanup(ctx, st.session(), left, time.Hour)
-	if err != nil || len(batch) != 1 || batch[0].Sandbox != nil || batch[0].Snapshot != nil {
-		t.Fatal(batch, err)
-	}
-	lookup := batch[0].ID
-	name := "session-" + left.SessionID.String()
-	identified, err := st.IdentifyForkSandbox(ctx, lookup, name, "first")
-	if err != nil || identified.ID == lookup || identified.ForkSource != nil {
-		t.Fatal(identified, err)
-	}
-	// Another Supervisor still holds the old claim. Neither a different
-	// observation nor its acknowledgement can replace the pinned UID.
-	if _, err := st.IdentifyForkSandbox(ctx, lookup, name, "second"); !errors.Is(err, store.ErrChanged) {
-		t.Fatal(err)
-	}
-	if err := st.FinishSessionCleanup(ctx, []int64{lookup}); err != nil {
-		t.Fatal(err)
-	}
-	storetest.Exec(t, st.database, "update session_cleanup set retry_at = now()")
-	again, err := st.ClaimSessionCleanup(ctx, nil, 10, time.Hour)
-	if err != nil || len(again) != 1 || again[0].SandboxUid == nil || *again[0].SandboxUid != "first" {
-		t.Fatal(again, err)
 	}
 }
 
@@ -471,17 +437,15 @@ func TestSessionCleanupClaims(t *testing.T) {
 	t.Parallel()
 	st := open(t)
 	id := st.session()
+	st.sandbox(id, "kept", store.SandboxAwake)
 	if _, err := st.EndSession(ctx, id, ""); err != nil {
-		t.Fatal(err)
-	}
-	if err := st.KeepSnapshot(ctx, id, "kept", time.Hour); err != nil {
 		t.Fatal(err)
 	}
 	if err := st.DeleteSession(ctx, id); err != nil {
 		t.Fatal(err)
 	}
 	if count, err := st.SandboxesOfSpace(ctx, store.DefaultSpace); err != nil || count != 1 {
-		t.Fatalf("sandboxes before cleanup = %d, %v, want the pending tag", count, err)
+		t.Fatalf("sandboxes before cleanup = %d, %v, want the pending sandbox", count, err)
 	}
 	supervisors := st.supervisors(2)
 	var batches [2][]store.SessionCleanup
@@ -493,8 +457,8 @@ func TestSessionCleanupClaims(t *testing.T) {
 		}
 	})
 	claimed := slices.Concat(batches[0], batches[1])
-	if len(claimed) != 1 || claimed[0].Snapshot == nil || *claimed[0].Snapshot != "kept" {
-		t.Fatalf("claimed = %+v, want one claim of the tag", claimed)
+	if len(claimed) != 1 || claimed[0].Sandbox == nil || *claimed[0].Sandbox != "kept" {
+		t.Fatalf("claimed = %+v, want one claim of the sandbox", claimed)
 	}
 	// The first claimant stopped. Its work comes due again, and even
 	// a late acknowledgement can only remove that same work.
@@ -510,301 +474,6 @@ func TestSessionCleanupClaims(t *testing.T) {
 	}
 	if count, err := st.SandboxesOfSpace(ctx, store.DefaultSpace); err != nil || count != 0 {
 		t.Errorf("sandboxes after cleanup = %d, %v, want none", count, err)
-	}
-}
-
-func TestForkRewritesOnlyAttachmentURLs(t *testing.T) {
-	t.Parallel()
-	st := open(t)
-	agent := st.agentOf("opencode")
-	one, two := uuid.New(), uuid.New()
-	for _, id := range []uuid.UUID{one, two} {
-		if err := st.CreateFile(ctx, store.File{ID: id, AgentID: agent.ID, Name: "notes.txt", MediaType: "text/plain", Size: 5}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	// Only the two attachments vary. All other occurrences of their IDs
-	// and paths are literal, even in messages of the fork.
-	unrelated := uuid.New()
-	path := func(id uuid.UUID) string { return "/v1/files/" + id.String() }
-	message := func(first, second uuid.UUID) json.RawMessage {
-		body, err := json.Marshal(map[string]any{
-			"messageId": one,
-			"metadata":  map[string]string{"url": path(one)},
-			"parts": []map[string]any{
-				{"text": "keep " + one.String() + " and " + path(two)},
-				{"url": path(first), "filename": two, "metadata": map[string]any{"id": one}},
-				{"url": path(second)},
-				{"data": map[string]string{"url": path(two)}},
-				{"url": "https://example.org/other/" + one.String()},
-				{"url": path(two) + "/preview"},
-				{"url": path(unrelated)},
-				{"url": path(first)},
-			},
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		return body
-	}
-	session, first, _, err := st.CreateSession(ctx, agent.ID, uuid.New(), message(one, two), 0, nil, store.Person{}, "", one, two)
-	if err != nil {
-		t.Fatal(err)
-	}
-	second, _, err := st.CreateTurn(ctx, uuid.New(), session.ID, message(two, one), store.Person{}, "", 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, turn := range []store.Turn{first, second} {
-		if _, _, err := st.CancelTurn(ctx, turn.ID, store.Person{}, ""); err != nil {
-			t.Fatal(err)
-		}
-
-	}
-	a, b := uuid.New(), uuid.New()
-	fork := store.Fork{SandboxUID: uuid.NewString(), ID: uuid.New(), Seq: second.Seq, Sandbox: "fork", Files: map[uuid.UUID]uuid.UUID{one: a, two: b}}
-	if _, err := st.ForkSession(ctx, session.ID, fork); err != nil {
-		t.Fatal(err)
-	}
-	turns, err := st.Turns(ctx, fork.ID, math.MaxInt32, 10)
-	if err != nil || len(turns) != 2 {
-		t.Fatalf("forked turns = %+v, %v", turns, err)
-	}
-	for id, want := range map[uuid.UUID]json.RawMessage{
-		first.ID: message(one, two), second.ID: message(two, one),
-		turns[1].ID: message(a, b), turns[0].ID: message(b, a),
-	} {
-		if got, err := st.TurnMessage(ctx, id); err != nil || !sameJSON(got, want) {
-			t.Errorf("message of turn %s = %s, %v, want %s", id, got, err, want)
-		}
-	}
-}
-
-func TestForkCleanupAfterLostCommitReply(t *testing.T) {
-	t.Parallel()
-	st := open(t)
-	source := st.session()
-	left := store.ForkCleanup{
-		SessionID: uuid.New(), SpaceID: uuid.New(), Tag: "fork-temp",
-		Sandbox: "child", SandboxUID: uuid.NewString(),
-	}
-	// The client lost the connection. PostgreSQL still holds the source
-	// lock and has yet to make the new session visible.
-	conn, err := pgx.Connect(ctx, st.database)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer conn.Close(ctx)
-	tx, err := conn.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer tx.Rollback(ctx)
-	if _, err := tx.Exec(ctx, "select id from sessions where id = $1 for update", source); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := tx.Exec(ctx, `insert into sessions (id, agent_id, forked_from, sandbox, sandbox_uid, sandbox_state)
-		select $1, agent_id, id, $2, $3, 'asleep' from sessions where id = $4`,
-		left.SessionID, left.Sandbox, left.SandboxUID, source); err != nil {
-		t.Fatal(err)
-	}
-	short, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
-	defer cancel()
-	if batch, err := st.QueueForkCleanup(short, source, left, time.Minute); !errors.Is(err, context.DeadlineExceeded) || len(batch) != 0 {
-		t.Fatalf("cleanup while commit is pending: %v, %v", batch, err)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatal(err)
-	}
-	batch, err := st.QueueForkCleanup(ctx, source, left, time.Minute)
-	if err != nil || len(batch) != 1 || batch[0].Sandbox != nil || batch[0].Snapshot == nil || *batch[0].Snapshot != left.Tag {
-		t.Fatalf("expected only the temporary tag after commit: %v, %v", batch, err)
-	}
-}
-
-// A fork goes on from the last turn of a session: it has the session's agent
-// and title, copies of its turns with what was said in them, copies of the
-// files that its messages named, and the MCP servers that it turned on or
-// off. It outlives the session.
-func TestForkSession(t *testing.T) {
-	t.Parallel()
-	st := open(t)
-	agent := st.agentOf("opencode")
-	server, err := st.CreateMcpServer(ctx, store.McpServer{Name: "search", Transport: store.TransportStdio, Command: "search"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	file := uuid.New()
-	if err := st.CreateFile(ctx, store.File{ID: file, AgentID: agent.ID, Name: "notes.txt", MediaType: "text/plain", Size: 5}); err != nil {
-		t.Fatal(err)
-	}
-	ada := store.Person{Issuer: "https://idp.example.com", Subject: "ada"}
-	message := `{"parts": [{"text": "Read it."}, {"url": "/v1/files/` + file.String() + `"}]}`
-	session, first, _, err := st.CreateSession(ctx, agent.ID, uuid.New(), []byte(message), 0, nil, ada, "Ada", file)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := st.SetSessionTitle(ctx, session.ID, "Notes"); err != nil {
-		t.Fatal(err)
-	}
-	if err := st.SetSessionMcpServer(ctx, session.ID, server.ID, true); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := st.ForkPoint(ctx, session.ID); !errors.Is(err, store.ErrSessionBusy) {
-		t.Errorf("ForkPoint while a turn is queued = %v, want ErrSessionBusy", err)
-	}
-	st.dispatch()
-	st.authorize(first.ID)
-	said := []json.RawMessage{json.RawMessage(`{"type": "message", "text": "Read."}`)}
-	st.finishRecord(first.ID, st.writer, store.Outcome{StopReason: "end_turn"}, said...)
-	seq, err := st.ForkPoint(ctx, session.ID)
-	if err != nil || seq != 1 {
-		t.Fatalf("ForkPoint = %d, %v; want 1", seq, err)
-	}
-	if _, err := st.ForkSession(ctx, session.ID, store.Fork{SandboxUID: uuid.NewString(), ID: uuid.New(), Seq: 0, Sandbox: "session-a"}); !errors.Is(err, store.ErrSessionBusy) {
-		t.Errorf("ForkSession that missed a turn = %v, want ErrSessionBusy", err)
-	}
-
-	bob := store.Person{Issuer: "https://idp.example.com", Subject: "bob"}
-	copied := uuid.New()
-	fork := store.Fork{SandboxUID: uuid.NewString(), ID: uuid.New(), Seq: seq, Sandbox: "session-fork", Owner: bob, Files: map[uuid.UUID]uuid.UUID{file: copied}}
-	forked, err := st.ForkSession(ctx, session.ID, fork)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if forked.ID != fork.ID || forked.AgentID != agent.ID || forked.Title != "Notes" || forked.ForkedFrom != session.ID ||
-		forked.Owner != bob || forked.SandboxUID != fork.SandboxUID || forked.Sandbox != "session-fork" || forked.SandboxState != store.SandboxAsleep || forked.EndedAt != nil {
-		t.Errorf("fork = %+v", forked)
-	}
-	title := "(fork) Notes"
-	titled, err := st.ForkSession(ctx, session.ID, store.Fork{SandboxUID: uuid.NewString(), ID: uuid.New(), Seq: seq, Sandbox: "session-titled", Title: &title})
-	if err != nil || titled.Title != title {
-		t.Errorf("fork with a title = %+v, %v; want the title %q", titled, err, title)
-	}
-	turns, err := st.Turns(ctx, fork.ID, math.MaxInt32, 10)
-	if err != nil || len(turns) != 1 || turns[0].ID == first.ID || turns[0].Seq != 1 || turns[0].State != st.turn(first.ID).State ||
-		turns[0].Sender != ada || turns[0].EndedAt == nil || !turns[0].Granted || turns[0].ExecutionID != uuid.Nil || st.turn(first.ID).ExecutionID == uuid.Nil {
-		t.Fatalf("turns of the fork = %+v, %v; want a copy of the turn", turns, err)
-	}
-	if st.turn(first.ID).GeneratedBytes == 0 || turns[0].RecordedSeq != 0 || turns[0].GeneratedBytes != 0 {
-		t.Fatal("fork must leave generation on the original execution")
-	}
-	if !turns[0].StatusChangedAt.Equal(st.turn(first.ID).StatusChangedAt) {
-		t.Fatal("fork changed the original task status time")
-	}
-	if copiedMessage, err := st.TurnMessage(ctx, turns[0].ID); err != nil ||
-		!strings.Contains(string(copiedMessage), copied.String()) || strings.Contains(string(copiedMessage), file.String()) {
-		t.Errorf("message of the fork's turn = %s, %v; want it to name the copy of the file", copiedMessage, err)
-	}
-	if items, err := st.TurnItems(ctx, turns[0].ID); err != nil || len(items) != 1 {
-		t.Errorf("items of the fork's turn = %s, %v; want the turn's", items, err)
-	}
-	files, err := st.Files(ctx, []uuid.UUID{copied})
-	if got := files[copied]; err != nil || got.Name != "notes.txt" || got.SessionID == nil || *got.SessionID != fork.ID || *got.TurnID != turns[0].ID {
-		t.Errorf("copy of the file = %+v, %v; want it named by the fork's turn", got, err)
-	}
-	if on, err := st.SessionMcpServers(ctx, []uuid.UUID{fork.ID}); err != nil || len(on[fork.ID]) != 1 || on[fork.ID][0].ID != server.ID {
-		t.Errorf("MCP servers of the fork = %+v, %v; want the one that the session turned on", on, err)
-	}
-	if source, err := st.Turns(ctx, session.ID, math.MaxInt32, 10); err != nil || len(source) != 1 || source[0].ID != first.ID {
-		t.Errorf("turns of the session after the fork = %+v, %v; want its own", source, err)
-	}
-
-	// Two copies are still just one request. Removing the original
-	// record must not turn the copies into requests in the interval.
-	since := session.CreatedAt.Add(-time.Minute)
-	requests := func(want int64) {
-		t.Helper()
-		stats, err := st.SessionStats(ctx, []uuid.UUID{agent.ID}, store.StatsScope{Since: &since})
-		if err != nil || len(stats) != 1 || stats[0].Requests != want {
-			t.Errorf("stats with forks = %+v, %v, want %d requests", stats, err, want)
-		}
-	}
-	requests(1)
-
-	// The fork outlives the session's record, with its copy of the file.
-	if _, err := st.EndSession(ctx, session.ID, ""); err != nil {
-		t.Fatal(err)
-	}
-	if seq, err := st.ForkPoint(ctx, session.ID); err != nil || seq != 1 {
-		t.Errorf("ForkPoint of a session that has ended = %d, %v; want its last turn", seq, err)
-	}
-	if err := st.DeleteSession(ctx, session.ID); err != nil {
-		t.Fatal(err)
-	}
-	requests(0)
-	deleted, err := st.ClaimSessionCleanup(ctx, &session.ID, 10, time.Hour)
-	if err != nil || len(deleted) != 2 {
-		t.Fatalf("cleanup = %+v, %v, want the source file and sandbox", deleted, err)
-	}
-	if deleted[0].FileID == nil {
-		deleted[0], deleted[1] = deleted[1], deleted[0]
-	}
-	if deleted[0].FileID == nil || *deleted[0].FileID != file || deleted[1].Sandbox == nil || *deleted[1].Sandbox != "session-"+session.ID.String() {
-		t.Errorf("cleanup = %+v, want only the source file and sandbox", deleted)
-	}
-	if kept, err := st.Session(ctx, fork.ID); err != nil || kept.ForkedFrom != uuid.Nil {
-		t.Errorf("fork of a deleted session = %+v, %v; want it without the session", kept, err)
-	}
-	if files, err := st.Files(ctx, []uuid.UUID{copied}); err != nil || len(files) != 1 {
-		t.Errorf("copy of the file after the session's deletion = %+v, %v; want it kept", files, err)
-	}
-}
-
-// The snapshot of an ended session's sandbox is kept until a time, after
-// which it is listed to be deleted. The snapshots of a deleted agent's
-// sessions are listed at once, and a space waits for its snapshots to go.
-func TestKeptSnapshots(t *testing.T) {
-	t.Parallel()
-	st := open(t)
-	ended := func() store.Session {
-		t.Helper()
-		session, err := st.EndSession(ctx, st.session(), "")
-		if err != nil {
-			t.Fatal(err)
-		}
-		return session
-	}
-	kept, gone := ended(), ended()
-	if err := st.KeepSnapshot(ctx, kept.ID, "session-kept", time.Hour); err != nil {
-		t.Fatal(err)
-	}
-	if err := st.KeepSnapshot(ctx, gone.ID, "session-gone", -time.Second); err != nil {
-		t.Fatal(err)
-	}
-	read, err := st.Session(ctx, kept.ID)
-	if err != nil || read.Snapshot != "session-kept" || read.SnapshotUntil == nil || time.Until(*read.SnapshotUntil) < 50*time.Minute {
-		t.Errorf("session with a kept snapshot = %+v, %v; want it kept for an hour", read, err)
-	}
-	expired, err := st.ExpiredSnapshots(ctx, 10)
-	if err != nil || !slices.Equal(expired, []store.KeptSnapshot{{SessionID: gone.ID, Snapshot: "session-gone"}}) {
-		t.Fatalf("ExpiredSnapshots = %+v, %v; want the snapshot whose time is up", expired, err)
-	}
-	if err := st.ForgetSnapshot(ctx, store.KeptSnapshot{SessionID: gone.ID, Snapshot: "another"}); err != nil {
-		t.Fatal(err)
-	}
-	if again, err := st.ExpiredSnapshots(ctx, 10); err != nil || len(again) != 1 {
-		t.Errorf("ExpiredSnapshots after forgetting another snapshot = %+v, %v; want the session's still", again, err)
-	}
-	if err := st.ForgetSnapshot(ctx, expired[0]); err != nil {
-		t.Fatal(err)
-	}
-	if read, err := st.Session(ctx, gone.ID); err != nil || read.Snapshot != "" || read.SnapshotUntil != nil {
-		t.Errorf("session whose snapshot is forgotten = %+v, %v", read, err)
-	}
-
-	agent, err := st.Agent(ctx, kept.AgentID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if count, err := st.SandboxesOfSpace(ctx, agent.Space); err != nil || count != 1 {
-		t.Errorf("SandboxesOfSpace = %d, %v; want the session whose snapshot is kept", count, err)
-	}
-	if _, _, err := st.DeleteAgent(ctx, agent.ID); err != nil {
-		t.Fatal(err)
-	}
-	if expired, err := st.ExpiredSnapshots(ctx, 10); err != nil || len(expired) != 1 || expired[0].SessionID != kept.ID {
-		t.Errorf("ExpiredSnapshots after the agent's deletion = %+v, %v; want its session's", expired, err)
 	}
 }
 
@@ -965,9 +634,6 @@ func TestSandboxes(t *testing.T) {
 	if _, err := st.EndSession(ctx, over, ""); err != nil {
 		t.Fatal(err)
 	}
-	if err := st.KeepSnapshot(ctx, over, "saved", time.Hour); err != nil {
-		t.Fatal(err)
-	}
 	st.session() // without a sandbox
 	with, err := st.SessionsWithSandbox(ctx)
 	if err != nil || len(with) != 3 {
@@ -979,8 +645,8 @@ func TestSandboxes(t *testing.T) {
 			t.Fatal(err)
 		}
 		got := with[name].Session(name)
-		if got.ID != id || got.AgentID != want.AgentID || !got.ActiveAt.Equal(want.ActiveAt) ||
-			(got.EndedAt == nil) != (want.EndedAt == nil) || got.Snapshot != want.Snapshot ||
+		if got.ID != id || !got.ActiveAt.Equal(want.ActiveAt) ||
+			(got.EndedAt == nil) != (want.EndedAt == nil) ||
 			got.Sandbox != want.Sandbox || got.SandboxUID != want.SandboxUID ||
 			got.SandboxState != want.SandboxState || got.SandboxVersion != want.SandboxVersion {
 			t.Errorf("sandbox %q = %+v, want fields from %+v", name, got, want)

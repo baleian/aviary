@@ -41,7 +41,7 @@ func (d *Driver) CheckDelegation(ctx context.Context, sender store.Person, calle
 	return store.ErrWorkerLimit
 }
 
-// A temporary reservation protects a worker place, a copy or an upload.
+// A temporary reservation protects a worker place or an upload.
 // A dispatched turn holds its own place even if its Supervisor dies.
 type reservation struct {
 	ctx   context.Context

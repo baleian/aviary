@@ -132,14 +132,14 @@ func TestMigrate(t *testing.T) {
 func TestBaselineRollbackWithPendingCleanup(t *testing.T) {
 	t.Parallel()
 	database := storetest.Empty(t)
-	if err := store.MigrateTo(ctx, database, 49); err != nil {
+	if err := store.MigrateTo(ctx, database, 59); err != nil {
 		t.Fatal(err)
 	}
-	if floor := rows(t, database, "select version from schema_floor"); !slices.Equal(floor, []string{"40"}) {
-		t.Fatalf("schema floor = %v, want 40", floor)
+	if floor := rows(t, database, "select version from schema_floor"); !slices.Equal(floor, []string{"50"}) {
+		t.Fatalf("schema floor = %v, want 50", floor)
 	}
-	storetest.Exec(t, database, `insert into session_cleanup (session_id, space_id, fork_source)
-		values ($1, $2, 'fork')`, uuid.New(), uuid.New())
+	storetest.Exec(t, database, `insert into session_cleanup (session_id, space_id, file_id)
+		values ($1, $2, $3)`, uuid.New(), uuid.New(), uuid.New())
 	before := schema(t, database)
 	if err := store.MigrateTo(ctx, database, 0); err == nil || !strings.Contains(err.Error(), "finish pending session cleanup") {
 		t.Fatalf("downgrade with pending cleanup: %v", err)
@@ -155,7 +155,7 @@ func TestSchemaBeforeBaseline(t *testing.T) {
 	if err := store.MigrateTo(ctx, database, 0); err != nil {
 		t.Fatal(err)
 	}
-	storetest.Exec(t, database, "insert into goose_db_version (version_id, is_applied) values (39, true)")
+	storetest.Exec(t, database, "insert into goose_db_version (version_id, is_applied) values (49, true)")
 	if err := store.Migrate(ctx, database); err == nil || !strings.Contains(err.Error(), "empty Aviary schema") {
 		t.Fatalf("migrate a retired schema: %v", err)
 	}
@@ -165,7 +165,7 @@ func TestSchemaBeforeBaseline(t *testing.T) {
 	} else if !strings.Contains(err.Error(), "empty Aviary schema") {
 		t.Fatal(err)
 	}
-	if got := appliedVersions(t, database); !slices.Equal(got, []int64{0, 39}) {
+	if got := appliedVersions(t, database); !slices.Equal(got, []int64{0, 49}) {
 		t.Fatalf("changed the retired schema: %v", got)
 	}
 }

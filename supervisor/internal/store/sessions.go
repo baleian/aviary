@@ -230,16 +230,9 @@ func (s *Store) endSession(ctx context.Context, id uuid.UUID, reason string, las
 }
 
 // SessionInactiveBefore reports whether, just before turn seq, the session
-// had been inactive since the given time. Opening a fork counts as activity.
+// had been inactive since the given time.
 func (s *Store) SessionInactiveBefore(ctx context.Context, id uuid.UUID, seq int, since time.Time) (bool, error) {
 	return s.queries.SessionInactiveBefore(ctx, db.SessionInactiveBeforeParams{SessionID: id, Seq: int32(seq), Since: since})
-}
-
-// SessionFile is a file that a message of a session named, and the space of
-// its agent.
-type SessionFile struct {
-	ID      uuid.UUID
-	SpaceID uuid.UUID
 }
 
 // DeleteSession removes the record of an ended session and queues its
@@ -273,55 +266,8 @@ func (s *Store) DeleteSession(ctx context.Context, id uuid.UUID) error {
 	return tx.Commit(ctx)
 }
 
-// SessionCleanup identifies a file or the sandbox and snapshot to remove.
+// SessionCleanup identifies a file or sandbox to remove.
 type SessionCleanup = db.SessionCleanup
-
-// ForkCleanup lists only resources created by a fork. Tag is temporary
-// even when the new session was committed.
-type ForkCleanup struct {
-	SessionID, SpaceID       uuid.UUID
-	Tag, Sandbox, SandboxUID string
-	// SourceTag identifies an unconfirmed creation. Unlike Tag, it may
-	// belong to the parent and must never authorize deletion of a tag.
-	SourceTag string
-}
-
-// QueueForkCleanup returns the first attempt at removing the resources.
-// A lost COMMIT reply can make a successful fork look like a failure.
-func (s *Store) QueueForkCleanup(ctx context.Context, source uuid.UUID, left ForkCleanup, retry time.Duration) ([]SessionCleanup, error) {
-	params := db.QueueForkCleanupParams{
-		SessionID: left.SessionID, SpaceID: left.SpaceID, Tag: left.Tag, Seconds: retry.Seconds(),
-	}
-	if left.SandboxUID != "" {
-		// ForkSession holds the source lock through COMMIT. Wait for that
-		// transaction to end, then read the child with a fresh snapshot.
-		// Only the original attempt can create this child ID.
-		if _, err := s.queries.LockSession(ctx, source); err != nil && !errors.Is(err, pgx.ErrNoRows) {
-			return nil, err
-		}
-	}
-	if left.SandboxUID != "" || left.SourceTag != "" {
-		if _, err := s.Session(ctx, left.SessionID); errors.Is(err, ErrNotFound) {
-			params.Sandbox, params.Uid = left.Sandbox, left.SandboxUID
-			params.ForkSource = left.SourceTag
-		} else if err != nil {
-			return nil, err
-		}
-	}
-	if params.Uid == "" && params.Tag == "" && params.ForkSource == "" {
-		return nil, nil
-	}
-	return s.queries.QueueForkCleanup(ctx, params)
-}
-
-// IdentifyForkSandbox binds all future attempts to the actor we observed.
-func (s *Store) IdentifyForkSandbox(ctx context.Context, id int64, name, uid string) (SessionCleanup, error) {
-	item, err := s.queries.IdentifyForkSandbox(ctx, db.IdentifyForkSandboxParams{ID: id, Name: name, Uid: uid})
-	if errors.Is(err, pgx.ErrNoRows) {
-		return SessionCleanup{}, ErrChanged
-	}
-	return item, err
-}
 
 // QueueLateSandbox keeps a newly created actor for cleanup if its session
 // ended or disappeared while the create was in flight.
@@ -342,165 +288,6 @@ func (s *Store) ClaimSessionCleanup(ctx context.Context, id *uuid.UUID, limit in
 // FinishSessionCleanup forgets the deletions that succeeded.
 func (s *Store) FinishSessionCleanup(ctx context.Context, ids []int64) error {
 	return s.queries.FinishSessionCleanup(ctx, ids)
-}
-
-// KeepSnapshot records that the tag with the ID keeps the snapshot of the
-// ended session's sandbox, for kept from now.
-func (s *Store) KeepSnapshot(ctx context.Context, id uuid.UUID, tag string, kept time.Duration) error {
-	return s.queries.KeepSnapshot(ctx, db.KeepSnapshotParams{ID: id, Snapshot: tag, Seconds: kept.Seconds()})
-}
-
-// KeptSnapshot is the snapshot of a session's sandbox that is kept, as the
-// ID of the tag that holds it.
-type KeptSnapshot struct {
-	SessionID uuid.UUID
-	Snapshot  string
-}
-
-// ExpiredSnapshots returns up to limit snapshots that are no longer kept, the
-// longest expired first.
-func (s *Store) ExpiredSnapshots(ctx context.Context, limit int) ([]KeptSnapshot, error) {
-	rows, err := s.queries.ListExpiredSnapshots(ctx, int32(limit))
-	if err != nil {
-		return nil, err
-	}
-	expired := make([]KeptSnapshot, len(rows))
-	for i, row := range rows {
-		expired[i] = KeptSnapshot{SessionID: row.ID, Snapshot: row.Snapshot}
-	}
-	return expired, nil
-}
-
-// ForgetSnapshot removes the snapshot from the session, unless the session
-// has another one by now.
-func (s *Store) ForgetSnapshot(ctx context.Context, kept KeptSnapshot) error {
-	return s.queries.ForgetSnapshot(ctx, db.ForgetSnapshotParams{ID: kept.SessionID, Snapshot: kept.Snapshot})
-}
-
-// SessionFiles returns the files that the messages of the session's turns
-// named.
-func (s *Store) SessionFiles(ctx context.Context, id uuid.UUID) ([]SessionFile, error) {
-	named, err := s.queries.ListSessionFiles(ctx, id)
-	if err != nil {
-		return nil, err
-	}
-	files := make([]SessionFile, len(named))
-	for i, file := range named {
-		files[i] = SessionFile{ID: file.ID, SpaceID: file.SpaceID}
-	}
-	return files, nil
-}
-
-// Fork is a session that goes on from the last turn of another.
-type Fork struct {
-	reserved bool
-	ID       uuid.UUID
-	// Seq is the other session's last turn, as ForkPoint returned it.
-	Seq int
-	// Sandbox is the fork's sandbox, which is asleep.
-	Sandbox    string
-	SandboxUID string
-	// Owner owns the fork where callers sign in.
-	Owner Person
-	// Title is the fork's title, or nil for the other session's.
-	Title *string
-	// Files pairs each file that the other session's messages named with its
-	// copy, which the fork's messages name instead.
-	Files map[uuid.UUID]uuid.UUID
-}
-
-// ForkPoint returns the seq of the last turn of a session, from which the
-// session can be forked now. It returns ErrNotFound if there is no such
-// session, ErrSessionBusy if one of its turns has not ended.
-func (s *Store) ForkPoint(ctx context.Context, id uuid.UUID) (int, error) {
-	if _, err := s.Session(ctx, id); err != nil {
-		return 0, err
-	}
-	return forkPoint(ctx, s.queries, id)
-}
-
-func forkPoint(ctx context.Context, queries *db.Queries, id uuid.UUID) (int, error) {
-	point, err := queries.ForkPoint(ctx, id)
-	if err != nil {
-		return 0, err
-	}
-	if point.Unfinished > 0 {
-		return 0, ErrSessionBusy
-	}
-	return int(point.Seq), nil
-}
-
-// ForkSession opens the fork of the session with the ID: a session of its
-// agent, with fork.Title or its title, its usage, copies of its turns with
-// what was said in them, and the MCP servers that it turned on or off. It returns
-// ErrNotFound if there is no such session, and ErrSessionBusy if it has had a
-// turn since fork.Seq.
-func (s *Store) ForkSession(ctx context.Context, id uuid.UUID, fork Fork) (Session, error) {
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return Session{}, err
-	}
-	defer tx.Rollback(ctx)
-	queries := s.queries.WithTx(tx)
-	// The lock keeps messages out of the session, and the session's record in
-	// place, until the fork is open.
-	if err := lockForkPoint(ctx, queries, id, fork.Seq); err != nil {
-		return Session{}, err
-	}
-	// Store-only callers can create a fork entirely inside this transaction.
-	if !fork.reserved {
-		if err := s.chargeFork(ctx, queries, id, fork, time.Minute); err != nil {
-			return Session{}, err
-		}
-	}
-	if n, err := queries.AdoptFork(ctx, fork.ID); err != nil {
-		return Session{}, err
-	} else if n == 0 {
-		return Session{}, ErrChanged
-	}
-	turns, err := queries.ListTurnIDs(ctx, db.ListTurnIDsParams{SessionID: id, Seq: int32(fork.Seq)})
-	if err != nil {
-		return Session{}, err
-	}
-	copies := make([]uuid.UUID, len(turns))
-	for i := range copies {
-		if copies[i], err = uuid.NewV7(); err != nil {
-			return Session{}, err
-		}
-	}
-	params := db.CreateForkParams{ID: fork.ID, Sandbox: fork.Sandbox, Uid: fork.SandboxUID, Title: fork.Title, Source: id}
-	params.OwnerIssuer, params.OwnerSubject = fork.Owner.nullable()
-	created, err := queries.CreateFork(ctx, params)
-	if err != nil {
-		return Session{}, err
-	}
-	if err := queries.CopyTurns(ctx, db.CopyTurnsParams{SessionID: fork.ID, FromIds: turns, ToIds: copies}); err != nil {
-		return Session{}, err
-	}
-	files, copied := fork.fileIDs()
-	err = queries.CopyTurnMessages(ctx, db.CopyTurnMessagesParams{
-		FromIds: turns, ToIds: copies, FromFiles: files, ToFiles: copied, FilePath: FilePath,
-	})
-	if err != nil {
-		return Session{}, err
-	}
-	if err := queries.CopyTurnItems(ctx, db.CopyTurnItemsParams{FromIds: turns, ToIds: copies}); err != nil {
-		return Session{}, err
-	}
-	if err := queries.CopyTurnStorage(ctx, db.CopyTurnStorageParams{
-		Issuer: fork.Owner.Issuer, Subject: fork.Owner.Subject, FromIds: turns, ToIds: copies,
-	}); err != nil {
-		return Session{}, err
-	}
-	err = queries.CopyFiles(ctx, db.CopyFilesParams{FromIds: files, ToIds: copied, FromTurns: turns, ToTurns: copies})
-	if err != nil {
-		return Session{}, err
-	}
-	err = queries.CopySessionMcpServers(ctx, db.CopySessionMcpServersParams{ToSession: fork.ID, FromSession: id})
-	if err != nil {
-		return Session{}, err
-	}
-	return sessionFrom(created), tx.Commit(ctx)
 }
 
 // McpServerName is the ID and the name of an MCP server.
@@ -624,21 +411,19 @@ func (s *Store) LoseSandbox(ctx context.Context, sessionID uuid.UUID, uid string
 //go:embed sandboxes.sql
 var listSandboxes string
 
-// SandboxSession holds only the fields used by sandbox maintenance,
-// including those needed to keep the snapshot of an ended session.
+// SandboxSession holds only the fields used by sandbox maintenance.
 type SandboxSession struct {
-	ID, AgentID uuid.UUID
-	ActiveAt    time.Time
-	EndedAt     *time.Time
-	Snapshot    string
-	UID, State  string
-	Version     int64
+	ID         uuid.UUID
+	ActiveAt   time.Time
+	EndedAt    *time.Time
+	UID, State string
+	Version    int64
 }
 
 // Session supplies the recorded fields for a sandbox that needs attention.
 func (r SandboxSession) Session(name string) Session {
 	return Session{
-		ID: r.ID, AgentID: r.AgentID, ActiveAt: r.ActiveAt, EndedAt: r.EndedAt, Snapshot: r.Snapshot,
+		ID: r.ID, ActiveAt: r.ActiveAt, EndedAt: r.EndedAt,
 		Sandbox: name, SandboxUID: r.UID, SandboxState: r.State, SandboxVersion: r.Version,
 	}
 }
@@ -653,12 +438,12 @@ func (s *Store) SessionsWithSandbox(ctx context.Context) (map[string]SandboxSess
 	sessions := make(map[string]SandboxSession)
 	var r SandboxSession
 	var name string
-	var id, agent pgtype.UUID
+	var id pgtype.UUID
 	_, err = pgx.ForEachRow(rows, []any{
-		&id, &agent, &r.ActiveAt, &r.EndedAt, &r.Snapshot,
+		&id, &r.ActiveAt, &r.EndedAt,
 		&name, &r.UID, &r.Version, &r.State,
 	}, func() error {
-		r.ID, r.AgentID = id.Bytes, agent.Bytes
+		r.ID = id.Bytes
 		sessions[name] = r
 		return nil
 	})
@@ -748,12 +533,6 @@ func sessionFrom(row db.Session) Session {
 	}
 	if row.RootID != nil {
 		session.Root = *row.RootID
-	}
-	if row.ForkedFrom != nil {
-		session.ForkedFrom = *row.ForkedFrom
-	}
-	if row.Snapshot != nil {
-		session.Snapshot, session.SnapshotUntil = *row.Snapshot, row.SnapshotUntil
 	}
 	session.Depth = int(row.Depth)
 	if row.OwnerIssuer != nil && row.OwnerSubject != nil {

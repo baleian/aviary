@@ -180,7 +180,6 @@ func New(ctx context.Context, st *store.Store, ev *events.Streams, dr *driver.Dr
 	mux.Handle("GET /v1/sessions/{session}/workspace/archive", handler(a.archiveWorkspace))
 	mux.Handle("PUT /v1/sessions/{session}/mcp-servers/{server}", handler(a.setSessionMcpServer))
 	mux.Handle("DELETE /v1/sessions/{session}/mcp-servers", handler(a.resetSessionMcpServers))
-	mux.Handle("POST /v1/sessions/{session}/fork", handler(a.forkSession))
 	mux.Handle("DELETE /v1/sessions/{session}", handler(a.endSession))
 	mux.Handle("DELETE /v1/sessions/{session}/record", handler(a.deleteSession))
 	a.serveAgents(mux)

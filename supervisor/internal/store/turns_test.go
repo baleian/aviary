@@ -185,17 +185,6 @@ func TestDelegatedGeneration(t *testing.T) {
 	if err != nil || len(cards) != 1 || cards[0].Delegation != current.Turn.Delegation {
 		t.Fatal("delegated history", cards, err)
 	}
-	fork, err := st.ForkSession(ctx, childSession.ID, store.Fork{ID: uuid.New(), Seq: 1, Sandbox: "session-copy", SandboxUID: uuid.NewString()})
-	if err != nil {
-		t.Fatal(err)
-	}
-	copies, err := st.Turns(ctx, fork.ID, 2, 1)
-	if err != nil || len(copies) != 1 || copies[0].Delegation != (store.Delegation{}) || copies[0].GeneratedBytes != 0 {
-		t.Fatal("fork inherited execution", copies, err)
-	}
-
-	// A queued child contributes only after it runs. A fork contributes
-	// nothing, even though its copied history shows the original usage.
 	check := func(executions int64) {
 		t.Helper()
 		want := store.Generation{Executions: executions, Events: 2 * executions, Bytes: 2 * executions}

@@ -73,19 +73,9 @@ func TestSubstrateRestore(t *testing.T) {
 		}
 	}()
 	t.Run("reservation", func(t *testing.T) { testReservationRestore(t, c) })
-	t.Run("fork", func(t *testing.T) {
-		parent := restoreActor(t, c, "memory", "")
-		parent.resume()
-		held := parent.status(parent.runner.Prepare(t.Context(), parent.owner, modelTurn("say hello")))
-		parent.status(parent.runner.Activate(t.Context(), held.Execution))
-		parent.replay(held.Execution, 0, "finished")
-		end := parent.status(parent.runner.Inspect(t.Context(), held.Execution))
-		parent.sleep(Memory)
-		parent.checkFork(end)
-	})
 	t.Run("waiting", func(t *testing.T) { testWaitingRestore(t, c) })
 	t.Run("files", func(t *testing.T) {
-		a := restoreActor(t, c, "files", "")
+		a := restoreActor(t, c, "files")
 		before := a.resume()
 		_, _, err := a.runner.Write(t.Context(), "marker", strings.NewReader(a.id), int64(len(a.id)), Unless{})
 		a.check(err)
@@ -117,19 +107,13 @@ type restoreCase struct {
 	last   Sandbox
 }
 
-func restoreActor(t *testing.T, c *Client, harness, tag string) *restoreCase {
+func restoreActor(t *testing.T, c *Client, harness string) *restoreCase {
 	t.Helper()
 	id := uuid.New()
 	a := &restoreCase{t: t, c: c, id: Name(id), owner: Owner{SessionID: id, TurnID: uuid.New(), TurnSeq: 1, ControlSeq: 1}}
 	a.runner = c.Runner(a.id)
-	request := Request{Session: id, Harness: harness}
-	if tag == "" {
-		_, err := c.Create(t.Context(), request)
-		a.check(err)
-	} else {
-		_, err := c.CreateFrom(t.Context(), request, tag)
-		a.check(err)
-	}
+	_, err := c.Create(t.Context(), Request{Session: id, Harness: harness})
+	a.check(err)
 	t.Cleanup(func() {
 		if err := c.Delete(context.Background(), a.id, ""); err != nil {
 			t.Error(err)
@@ -215,49 +199,13 @@ func (a *restoreCase) revert() {
 	}
 }
 
-// Like Driver.Fork, give the child a snapshot of its own before its first turn.
-func (a *restoreCase) checkFork(parent ExecutionStatus) {
-	t, c, ctx := a.t, a.c, a.t.Context()
-	source := a.observe()
-	tag, err := c.Tag(ctx, a.id, "copy")
-	a.check(err)
-	t.Cleanup(func() {
-		if err := c.DeleteTag(context.Background(), tag); err != nil {
-			t.Error(err)
-		}
-	})
-	child := restoreActor(t, c, "memory", tag)
-	fork := child.resume()
-	t.Logf("fork snapshots=%+v", fork.Snapshots)
-	if fork.UID == source.UID || !slices.ContainsFunc(fork.Snapshots, func(s Snapshot) bool { return s.FromTag && s.Fidelity == Memory }) {
-		t.Fatal("expected a new actor restored from a memory tag")
-	}
-	_, err = child.runner.Prepare(ctx, child.owner, modelTurn("say hello"))
-	expectRefusal(t, err, SessionMismatch)
-	if !reflect.DeepEqual(child.status(child.runner.Inspect(ctx, parent.Execution)), parent) {
-		t.Fatal("missing copied execution")
-	}
-	child.check(child.runner.BindFork(ctx, a.owner.SessionID, child.owner.SessionID))
-	own := child.sleep(Memory)
-	child.check(c.DeleteTag(ctx, tag))
-	if own.FromTag || !slices.Contains(child.resume().Snapshots, own) {
-		t.Fatal("missing child's own snapshot")
-	}
-	_, err = child.runner.Activate(ctx, parent.Execution)
-	expectRefusal(t, err, SessionMismatch)
-	held := child.status(child.runner.Prepare(ctx, child.owner, modelTurn("say hello")))
-	child.status(child.runner.Activate(ctx, held.Execution))
-	child.replay(held.Execution, 0, "finished")
-}
-
 // Revert can restore a reservation even after the turn has ended.
 func testReservationRestore(t *testing.T, c *Client) {
 	ctx := t.Context()
-	a := restoreActor(t, c, "memory", "")
+	a := restoreActor(t, c, "memory")
 	initial := a.resume()
 	held := a.status(a.runner.Prepare(ctx, a.owner, modelTurn("say hello")))
 	snap := a.sleep(Memory)
-	a.checkFork(held)
 	before := a.resume()
 	if before.LastAssignedGeneration <= initial.LastAssignedGeneration || !slices.Contains(before.Snapshots, snap) {
 		t.Fatal("missing change during prepare")
@@ -329,7 +277,7 @@ func (a *restoreCase) replay(e Execution, after int64, until string) []Event {
 
 func testWaitingRestore(t *testing.T, c *Client) {
 	ctx := t.Context()
-	a := restoreActor(t, c, "memory", "")
+	a := restoreActor(t, c, "memory")
 	before := a.resume()
 	input := modelTurn(`use aviary show {"waits":"mail","ui":"<a2ui>\nsurface(\"mail\")\nroot = Text(\"Hi\")\n</a2ui>"}`)
 	input.Surfaces = true
@@ -337,7 +285,7 @@ func testWaitingRestore(t *testing.T, c *Client) {
 	a.status(a.runner.Activate(ctx, e))
 	prefix := a.replay(e, 0, "surface.waiting")
 	waiting := a.status(a.runner.Inspect(ctx, e))
-	other := restoreActor(t, c, "memory", "")
+	other := restoreActor(t, c, "memory")
 	other.resume()
 	snap := a.sleep(Memory)
 	// Wait for the local snapshot to detach, then occupy the original
@@ -347,7 +295,7 @@ func testWaitingRestore(t *testing.T, c *Client) {
 			t.Fatal("local snapshot still attached")
 		}
 	}
-	blocker := restoreActor(t, c, "memory", "")
+	blocker := restoreActor(t, c, "memory")
 	if blocker.resume().Node != before.Node {
 		t.Fatal("could not occupy original node")
 	}

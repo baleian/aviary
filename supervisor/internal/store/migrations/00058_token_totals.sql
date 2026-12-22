@@ -12,8 +12,7 @@ create table agent_usage (
     cached_write_tokens bigint
 );
 
--- Count usage only on the transition to a terminal state. A fork inserts
--- already ended turns and must not charge the agent twice.
+-- Count usage on the transition to a terminal state.
 -- +goose StatementBegin
 create function aviary_add_usage() returns trigger language plpgsql as $$
 begin

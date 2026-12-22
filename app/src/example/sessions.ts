@@ -14,14 +14,7 @@ import { actsIn, manages } from "../shell/roles.ts";
 import { ended } from "../client/turn.ts";
 import { forbidden, type Handler, notFound, refused } from "./answer.ts";
 import { changed, follow, tell } from "./events.ts";
-import {
-  agents,
-  id,
-  mcpServers,
-  me,
-  sequence,
-  spaces,
-} from "./installation.ts";
+import { agents, id, mcpServers, me, spaces } from "./installation.ts";
 import { discount, draft, latency, rollout, signups } from "./surfaces.ts";
 
 const now = Date.now();
@@ -481,9 +474,6 @@ const opened: Record<string, Opened[]> = {
 // The turns of each session, by its ID, oldest first.
 export const turns = new Map<string, Turn[]>();
 
-// How long, in minutes, the snapshot of an ended session is kept.
-const kept = 30 * 24 * 60;
-
 export const sessions: Session[] = Object.entries(opened).flatMap(
   ([space, rows], spaceIndex) =>
     rows.map(([agent, title, minutes, owner, saids, over], index): Session => {
@@ -561,16 +551,10 @@ export const sessions: Session[] = Object.entries(opened).flatMap(
         created_at: told[0]!.created_at,
         active_at: last.created_at,
         owner,
-        // A session that has ended has no sandbox, but keeps its snapshot
-        // for a while, unless its agent was deleted.
         ...(over
           ? {
               ended_at: ago(over.ended),
               ...(over.reason && { end_reason: over.reason }),
-              ...(over.reason !== "agent_deleted" &&
-                over.ended < kept && {
-                  snapshot_until: ago(over.ended - kept),
-                }),
             }
           : { sandbox: last.state === "running" ? "awake" : "asleep" }),
         ...(last.waiting && { waiting_turn_id: last.id }),
@@ -595,7 +579,7 @@ export const sessions: Session[] = Object.entries(opened).flatMap(
 );
 
 // Attends to the requests about sessions: lists them, reads one with its
-// turns or follows its events, gives one a title, forks it, ends it, deletes
+// turns or follows its events, gives one a title, ends it, deletes
 // what is kept of one that has ended, and turns the MCP servers of its next
 // turns on and off.
 export const attend: Handler = (url, init) => {
@@ -663,7 +647,7 @@ export const attend: Handler = (url, init) => {
     );
   }
   const asked =
-    /^\/v1\/sessions\/([^/]+)(?:\/(turns|events|record|fork|mcp-servers)(?:\/([^/]+))?)?$/.exec(
+    /^\/v1\/sessions\/([^/]+)(?:\/(turns|events|record|mcp-servers)(?:\/([^/]+))?)?$/.exec(
       pathname,
     );
   if (!asked) return null;
@@ -703,19 +687,10 @@ export const attend: Handler = (url, init) => {
     }
     if (!session.ended_at) {
       session.ended_at = new Date().toISOString();
-      session.snapshot_until = new Date(
-        Date.now() + kept * 60_000,
-      ).toISOString();
     }
     delete session.sandbox;
     changed(session);
     return Response.json(session);
-  }
-  if (method === "POST" && part === "fork") {
-    const { title } = JSON.parse(String(init?.body ?? "{}")) as {
-      title?: string;
-    };
-    return fork(session, title);
   }
   if (method === "DELETE" && part === "record") {
     if (!manages(me, session)) return forbidden();
@@ -735,53 +710,6 @@ export const attend: Handler = (url, init) => {
   }
   return null;
 };
-
-// Opens a session that goes on from the session's last turn, with copies of
-// its turns, owned by the person.
-function fork(session: Session, title?: string): Response {
-  const told = turns.get(session.id) ?? [];
-  if (told.some((turn) => !ended(turn))) {
-    return refused(409, "session_busy", "the session has an unfinished turn");
-  }
-  if (session.ended_at && !session.snapshot_until) {
-    return refused(
-      409,
-      "no_snapshot",
-      "the session's snapshot is no longer kept, so it cannot be forked",
-    );
-  }
-  if (!session.ended_at && !session.sandbox) {
-    return refused(
-      409,
-      "no_sandbox",
-      "the session has no sandbox: its next message gets one",
-    );
-  }
-  const at = new Date().toISOString();
-  const copy: Session = {
-    ...structuredClone(session),
-    id: id(10, 0, sequence.forked++),
-    created_at: at,
-    active_at: at,
-    owner: { issuer: me.issuer!, subject: me.subject!, name: me.name },
-    forked_from: session.id,
-    sandbox: "asleep",
-  };
-  if (title !== undefined) copy.title = title;
-  delete copy.ended_at;
-  delete copy.end_reason;
-  delete copy.snapshot_until;
-  const copies = told.map((turn) => ({
-    ...structuredClone(turn),
-    id: id(11, 0, sequence.forked++),
-  }));
-  if (copy.last_turn)
-    copy.last_turn.id = copies.at(-1)?.id ?? copy.last_turn.id;
-  sessions.push(copy);
-  turns.set(copy.id, copies);
-  changed(copy);
-  return Response.json(copy, { status: 201 });
-}
 
 // Turns an MCP server of the agent's space on or off for the session's
 // next turns, or gives it its agent's again.
@@ -880,8 +808,8 @@ function counts(rows: Session[], since: string, until: string): SessionCounts {
       if (needs_response) counts.needs_response++;
     }
     if (s.ended_at && inside(s.ended_at)) period.ended_sessions++;
-    const received = (turns.get(s.id) ?? []).filter(
-      (t) => t.created_at >= s.created_at && inside(t.created_at),
+    const received = (turns.get(s.id) ?? []).filter((t) =>
+      inside(t.created_at),
     );
     if (received.length) period.distinct_sessions++;
     for (const turn of received) {

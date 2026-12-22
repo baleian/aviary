@@ -7,8 +7,6 @@ import type { Session } from "../../client/api.ts";
 import { useApi, useMe } from "../../shell/queries.ts";
 import { actsIn, manages } from "../../shell/roles.ts";
 import { useSettings } from "../../shell/settings.ts";
-import { Dot } from "../../ui/Dot.tsx";
-import { Fork } from "../../ui/glyphs.tsx";
 import { Icon } from "../../ui/Icon.tsx";
 import { Mark } from "../../ui/Mark.tsx";
 import { MoreMenu } from "../../ui/MoreMenu.tsx";
@@ -20,7 +18,6 @@ import { agentsQuery } from "../agents/queries.ts";
 import { sessionTitle, stateLabels, stateOf } from "../overview/counts.ts";
 import { AgentFilter } from "./AgentFilter.tsx";
 import { Ending } from "./Ending.tsx";
-import { forkable, forkTitle, useFork, useForking } from "./fork.ts";
 import { listedSessions, sessionsQuery, useResponseCount } from "./queries.ts";
 import { SessionFinder, type SessionSearch } from "./SessionFinder.tsx";
 import styles from "./SessionList.module.css";
@@ -54,9 +51,7 @@ export function SessionList({
 // wait for a person first, and then by the day of their newest message. It
 // has the sessions of the agents that the person chose, or of all, and
 // where callers sign in the person's own, or everyone's. The list turns to
-// those that have ended. A menu on a session's line forks the session, and
-// ends it, or deletes what is kept of one that has ended. A fork is on the
-// list while the server makes it.
+// those that have ended.
 function Sessions({
   space,
   finder,
@@ -99,17 +94,6 @@ function Sessions({
     to: "end" | "delete";
   }>();
   const [asking, setAsking] = useState(false);
-  const fork = useFork(space);
-  const forking = useForking();
-  // The forks that the server makes now, of the sessions of the space's
-  // agents, are on the list from the first, where they will be.
-  const coming = archived
-    ? []
-    : forking.filter(
-        (session) =>
-          names.has(session.agent_id) &&
-          (!chosen.length || chosen.includes(session.agent_id)),
-      );
   const position = waiting.findIndex((s) => s.id === current);
   const grouped = groups(listed, waiting, position);
   const counted = useResponseCount(
@@ -125,9 +109,6 @@ function Sessions({
     : requests.hasNextPage
       ? counted
       : waiting.length;
-  if (coming.length > 0 && !grouped.some(([name]) => name === "Today")) {
-    grouped.splice(grouped[0]?.[0] === "Needs you" ? 1 : 0, 0, ["Today", []]);
-  }
   const ask = (session: Session, to: "end" | "delete") => {
     setAsked({ session, to });
     setAsking(true);
@@ -199,7 +180,6 @@ function Sessions({
       )}
       {sessions.isSuccess &&
         listed.length === 0 &&
-        coming.length === 0 &&
         (archived || (requests.isSuccess && !waiting.length)) && (
           <p className={styles.note}>
             {archived ? "No archived sessions" : "No sessions"}
@@ -233,20 +213,6 @@ function Sessions({
               </>
             )}
           </h2>
-          {name === "Today" &&
-            coming.map((session) => (
-              <div key={`fork ${session.id}`} className={styles.line}>
-                <Link
-                  to="/s/$space/chat/$session/fork"
-                  params={{ space, session: session.id }}
-                  className={styles.row}
-                >
-                  <Mark small name={names.get(session.agent_id) ?? "?"} />
-                  <span className={styles.title}>{forkTitle(session)}</span>
-                  <Dot state="running" silent />
-                </Link>
-              </div>
-            ))}
           {group.map((session) => {
             const state = stateOf(session, actsIn(me, session));
             const agent = names.get(session.agent_id) ?? "Unknown agent";
@@ -258,8 +224,6 @@ function Sessions({
                 <Link
                   to="/s/$space/chat/$session"
                   params={{ space, session: session.id }}
-                  // Not the session's when its fork is shown at its address.
-                  activeOptions={{ exact: true }}
                   ref={session.id === current ? reveal : undefined}
                   className={styles.row}
                   data-ended={session.ended_at ? "" : undefined}
@@ -285,12 +249,7 @@ function Sessions({
                   </span>
                   <SessionState state={state} at={session.active_at} />
                 </Link>
-                <More
-                  session={session}
-                  forking={forking.some((other) => other.id === session.id)}
-                  onFork={() => fork.mutate(session)}
-                  onAsk={(to) => ask(session, to)}
-                />
+                <More session={session} onAsk={(to) => ask(session, to)} />
               </div>
             );
           })}
@@ -327,62 +286,37 @@ function reveal(link: HTMLAnchorElement | null) {
   link?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
 }
 
-// The menu over the end of a session's line, as the pointer or the
-// keyboard comes to it. It forks the session for whoever reads it, and for
-// those who may act in the session ends it, or deletes what is kept of one
-// that has ended. A session does not end or fork while a turn of it goes on.
 function More({
   session,
-  forking,
-  onFork,
   onAsk,
 }: {
   session: Session;
-  forking: boolean;
-  onFork: () => void;
   onAsk: (to: "end" | "delete") => void;
 }) {
   const me = useMe();
+  if (!manages(me, session)) return null;
+  if (
+    !session.ended_at &&
+    (session.waiting_turn_id ||
+      (session.last_turn && !session.last_turn.ended_at))
+  )
+    return null;
+  const archived = !!session.ended_at;
   return (
     <MoreMenu
       label="Session menu"
       className={styles.act}
       align="end"
       groups={[
-        forkable(session)
-          ? [
-              {
-                name: "Fork",
-                glyph: Fork,
-                key: "F",
-                disabled: forking,
-                run: onFork,
-              },
-            ]
-          : [],
-        !manages(me, session)
-          ? []
-          : session.ended_at
-            ? [
-                {
-                  name: "Delete",
-                  glyph: Trash2,
-                  key: "⌫",
-                  danger: true,
-                  run: () => onAsk("delete"),
-                },
-              ]
-            : !session.waiting_turn_id &&
-                (!session.last_turn || session.last_turn.ended_at)
-              ? [
-                  {
-                    name: "End session",
-                    glyph: CircleStop,
-                    key: "E",
-                    run: () => onAsk("end"),
-                  },
-                ]
-              : [],
+        [
+          {
+            name: archived ? "Delete" : "End session",
+            glyph: archived ? Trash2 : CircleStop,
+            key: archived ? "⌫" : "E",
+            danger: archived,
+            run: () => onAsk(archived ? "delete" : "end"),
+          },
+        ],
       ]}
     />
   );

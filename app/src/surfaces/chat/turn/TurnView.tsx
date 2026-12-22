@@ -18,7 +18,6 @@ import { blocked, unanswered } from "../../../client/turn.ts";
 import { useApi } from "../../../shell/queries.ts";
 import { useCopy } from "../../../ui/copy.ts";
 import { Dot } from "../../../ui/Dot.tsx";
-import { Fork as ForkGlyph } from "../../../ui/glyphs.tsx";
 import { Icon } from "../../../ui/Icon.tsx";
 import { Prose } from "../../../ui/Prose.tsx";
 import { Tooltip } from "../../../ui/Tooltip.tsx";
@@ -60,7 +59,6 @@ export const TurnView = memo(function TurnView({
   onAct,
   onReply,
   onAgain,
-  onFork,
 }: {
   turn: Turn;
   restoreInput?: boolean;
@@ -89,7 +87,6 @@ export const TurnView = memo(function TurnView({
     data?: Record<string, unknown>,
   ) => Promise<void>;
   onAgain?: (turn: Turn) => Promise<void>;
-  onFork?: () => void;
 }) {
   const { turn, live, fields, previews, incomplete, input, failures } =
     useDetails(original, session, restoreInput, onMessage);
@@ -353,32 +350,24 @@ export const TurnView = memo(function TurnView({
               ? undefined
               : onAgain
           }
-          onFork={onFork}
         />
       </div>
     </article>
   );
 });
 
-// How the turn is, under what the agent said: that it goes on, how it
-// ended if not well, and what it took if it did, with what forks the
-// session from it and what copies answer, what the agent said last. What
-// a turn waits for is above, with the answers to give, for those who
-// answer.
 function Outcome({
   turn,
   stoppedBy,
   answers,
   answer,
   onAgain,
-  onFork,
 }: {
   turn: Turn;
   stoppedBy?: string;
   answers: boolean;
   answer?: string;
   onAgain?: (turn: Turn) => Promise<void>;
-  onFork?: () => void;
 }) {
   return (
     <>
@@ -440,38 +429,21 @@ function Outcome({
           ]
             .filter(Boolean)
             .join(" · ")}
-          <Acts answer={answer} onFork={onFork} />
+          {answer && <CopyAnswer answer={answer} />}
         </p>
       )}
     </>
   );
 }
 
-// What is done with a turn that completed, after what it took: forking
-// the session from it, and copying what the agent said last.
-function Acts({ answer, onFork }: { answer?: string; onFork?: () => void }) {
+function CopyAnswer({ answer }: { answer: string }) {
   const [copied, copy] = useCopy();
   return (
-    <>
-      {onFork && (
-        <Tooltip label="Fork">
-          <button type="button" className={styles.act} onClick={onFork}>
-            <Icon glyph={ForkGlyph} size={12} />
-          </button>
-        </Tooltip>
-      )}
-      {answer && (
-        <Tooltip label={copied ? "Copied" : "Copy"}>
-          <button
-            type="button"
-            className={styles.act}
-            onClick={() => copy(answer)}
-          >
-            <Icon glyph={copied ? Check : Copy} size={12} />
-          </button>
-        </Tooltip>
-      )}
-    </>
+    <Tooltip label={copied ? "Copied" : "Copy"}>
+      <button type="button" className={styles.act} onClick={() => copy(answer)}>
+        <Icon glyph={copied ? Check : Copy} size={12} />
+      </button>
+    </Tooltip>
   );
 }
 

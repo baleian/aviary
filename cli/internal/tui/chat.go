@@ -382,8 +382,6 @@ func (s *chatScreen) update(msg tea.Msg) tea.Cmd {
 		s.layout()
 		s.refresh(true)
 		return s.followAll()
-	case forkedMsg:
-		return msg.open(s.env, s.space, s.agent)
 	case sessionTitled:
 		s.titling = false
 		switch {
@@ -640,7 +638,6 @@ type command struct{ name, does, after string }
 // commands are the slash commands of a conversation.
 var commands = []command{
 	{"/copy", "copy the last answer", ""},
-	{"/fork", "fork the session into a new one, and open it", ""},
 	{"/help", "show the keys", ""},
 	{"/id", "show and copy the session's ID", ""},
 	{"/mcp", "change the session's MCP servers", ""},
@@ -700,11 +697,6 @@ func (s *chatScreen) run(text string) (tea.Cmd, bool) {
 			return told("The first message begins the session: then it has an ID."), true
 		}
 		return tea.Batch(tea.SetClipboard(s.session.ID), told("Session "+s.session.ID+" (copied)")), true
-	case name == "/fork" && arg == "":
-		if s.session.ID == "" {
-			return told("The first message begins the session: then it can be forked."), true
-		}
-		return fork(s.env, s, s.session), true
 	case name == "/copy" && arg == "":
 		if answer := s.lastAnswer(); answer != "" {
 			return tea.Batch(tea.SetClipboard(answer), told("Copied the last answer.")), true

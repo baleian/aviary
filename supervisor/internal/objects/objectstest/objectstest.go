@@ -8,7 +8,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -104,15 +103,6 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case s.down:
 		_, _ = io.Copy(io.Discard, r.Body)
 		fail(w, http.StatusServiceUnavailable, "ServiceUnavailable")
-	case r.Method == http.MethodPut && key != "" && r.Header.Get("X-Amz-Copy-Source") != "":
-		source, err := url.PathUnescape(strings.TrimPrefix(r.Header.Get("X-Amz-Copy-Source"), "/"))
-		object, found := s.objects[source]
-		if err != nil || !found {
-			fail(w, http.StatusNotFound, "NoSuchKey")
-			return
-		}
-		s.objects[bucket+"/"+key] = slices.Clone(object)
-		_, _ = io.WriteString(w, `<CopyObjectResult><ETag>"0"</ETag></CopyObjectResult>`)
 	case r.Method == http.MethodPut && key != "":
 		body, err := io.ReadAll(r.Body)
 		if err != nil || int64(len(body)) != r.ContentLength {

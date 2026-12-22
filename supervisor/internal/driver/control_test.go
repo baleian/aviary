@@ -120,14 +120,11 @@ func checkQuarantine(t *testing.T, overLimit bool) {
 		blocked.EndedAt != nil || i.turn(queued.ID).State != store.TurnQueued {
 		t.Fatalf("unconfirmed stop: %+v %v", blocked, err)
 	}
-	if _, err := i.store.ReserveWorkerPlace(ctx, sender, uuid.New(), nil, 1, time.Minute); !errors.Is(err, store.ErrWorkerLimit) {
-		t.Fatalf("quarantine released the worker place: %v", err)
+	if token, err := i.store.ReserveWorkerPlace(ctx, sender, other.SessionID, nil, 1, time.Minute); token != uuid.Nil || !errors.Is(err, store.ErrWorkerLimit) {
+		t.Fatalf("quarantine released the worker place: %v %v", token, err)
 	}
 	if _, err := first.Workspace(ctx, session.ID, sender); !errors.Is(err, store.ErrSessionBusy) {
 		t.Fatalf("workspace during quarantine: %v", err)
-	}
-	if _, err := first.Fork(ctx, session.ID, store.Person{}, nil); !errors.Is(err, store.ErrSessionBusy) {
-		t.Fatalf("fork during quarantine: %v", err)
 	}
 	answer := turnrecord.Answer{OptionID: "once", Message: json.RawMessage(`{"messageId":"late"}`)}
 	if _, _, err := i.store.AnswerTurnRequest(ctx, turn.ID, "1", answer); !errors.Is(err, store.ErrChanged) {

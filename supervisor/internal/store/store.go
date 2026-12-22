@@ -233,7 +233,6 @@ type Session struct {
 	Title     string
 	CreatedAt time.Time
 	// ActiveAt starts at CreatedAt and advances when a message arrives.
-	// Turns copied into a fork keep their original times.
 	ActiveAt time.Time
 	EndedAt  *time.Time
 	// EndReason is EndExpired or EndAgentDeleted if the session ended for
@@ -254,14 +253,6 @@ type Session struct {
 	// session: 0 for a session that a client opened.
 	Parent, Root uuid.UUID
 	Depth        int
-	// ForkedFrom is the session that this one was forked from, or uuid.Nil
-	// if it was not, or if that session is deleted.
-	ForkedFrom uuid.UUID
-	// Snapshot is the ID of the tag that keeps the snapshot of an ended
-	// session's sandbox until SnapshotUntil, from which the session can be
-	// forked. It is empty if no snapshot is kept.
-	Snapshot      string
-	SnapshotUntil *time.Time
 	// Owner is the person or service that opened the session where callers
 	// sign in. It is zero for a session opened where they do not.
 	Owner Person
@@ -308,7 +299,7 @@ func (s Session) RootID() uuid.UUID {
 }
 
 // Delegation identifies the calling turn and the original request. Both
-// IDs are zero for a direct send or a copy in a fork.
+// IDs are zero for a direct send.
 type Delegation struct {
 	Parent, Root uuid.UUID
 }
@@ -317,10 +308,8 @@ type Delegation struct {
 // reply, runs.
 type Turn struct {
 	Delegation Delegation
-	// ExecutionID identifies the granted reservation. Copies never inherit it.
+	// ExecutionID identifies the granted reservation.
 	ExecutionID uuid.UUID
-	// Granted includes grants of the original turn in a fork.
-	Granted bool
 	// Quarantined is true after the deadline to confirm a stop.
 	Quarantined   bool
 	LastOutputSeq uint64

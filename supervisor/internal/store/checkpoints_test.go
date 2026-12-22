@@ -655,24 +655,16 @@ func TestTurnCheckpointContinuation(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	fork, err := st.ForkSession(ctx, session, store.Fork{ID: uuid.New(), Seq: 1, Sandbox: "copy", SandboxUID: uuid.NewString()})
-	if err != nil {
-		t.Fatal(err)
-	}
-	turns, err := st.Turns(ctx, fork.ID, math.MaxInt32, 10)
-	if err != nil || len(turns) != 1 {
-		t.Fatalf("fork: %+v, %v", turns, err)
-	}
-	copied := turns[0].ID
 	want := []json.RawMessage{json.RawMessage(`{"type":"message","text":"` + prefix + `bc"}`)}
 	original := st.source(turn.ID, 1, "text", "utf8", []byte(prefix+"bc"))
-	child := st.source(copied, 1, "text", "utf8", []byte(prefix+"bc"))
-	if original.CanRead(child, 0, original.End) {
-		t.Fatal("fork shared source identity")
+	cards, err := st.Cards(ctx, session, math.MaxInt32, 10, nil)
+	if err != nil || len(cards) != 1 || len(cards[0].Items) != 1 || !reflect.DeepEqual(cards[0].Items[0].Item, want[0]) || len(cards[0].Sources) != 1 || cards[0].Sources[0] != original {
+		t.Fatal("preview", err)
 	}
-	items, err := st.ItemsOf(ctx, []uuid.UUID{copied, turn.ID})
-	if err != nil || !reflect.DeepEqual(items[turn.ID], want) || !reflect.DeepEqual(items[copied], want) {
-		t.Fatalf("items of both turns: %v, %v", items, err)
+	st.readBytes(original, 3, original.End, []byte(prefix[3:]+"bc"))
+	items, err := st.ItemsOf(ctx, []uuid.UUID{turn.ID})
+	if err != nil || !reflect.DeepEqual(items[turn.ID], want) {
+		t.Fatalf("saved items: %v, %v", items, err)
 	}
 	if _, err := st.EndSession(ctx, session, ""); err != nil {
 		t.Fatal(err)
@@ -681,18 +673,10 @@ func TestTurnCheckpointContinuation(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := st.ReadSource(ctx, original, 0, original.End); !errors.Is(err, store.ErrSourceExpired) {
-		t.Fatal("deleted parent", err)
+		t.Fatal("deleted session", err)
 	}
-	cards, err := st.Cards(ctx, fork.ID, math.MaxInt32, 10, nil)
-	if err != nil || len(cards) != 1 || len(cards[0].Items) != 1 || !reflect.DeepEqual(cards[0].Items[0].Item, want[0]) || len(cards[0].Sources) != 1 || cards[0].Sources[0] != child {
-		t.Fatal("fork preview", err)
-	}
-	st.readBytes(child, 3, child.End, []byte(prefix[3:]+"bc"))
-	if left := rows(t, st.database, "select count(*) from turn_segments"); !reflect.DeepEqual(left, []string{"3"}) {
+	if left := rows(t, st.database, "select count(*) from turn_segments"); !reflect.DeepEqual(left, []string{"0"}) {
 		t.Fatalf("parts after deleting source: %v", left)
-	}
-	if got, err := st.TurnItems(ctx, copied); err != nil || !reflect.DeepEqual(got, want) {
-		t.Fatalf("fork after deleting source: %s, %v", got, err)
 	}
 }
 

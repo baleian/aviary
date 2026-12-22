@@ -5,7 +5,6 @@ package sandboxtest
 import (
 	"context"
 	"fmt"
-	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -43,9 +42,6 @@ type Service struct {
 	keeps bool
 	// atespaces are the atespaces of spaces that exist.
 	atespaces map[string]bool
-	// tags are the IDs of the tags, each with the sandbox that it was taken
-	// of.
-	tags map[string]string
 }
 
 type made struct {
@@ -61,15 +57,12 @@ type made struct {
 	// operating counts operations that will find the sandbox busy.
 	operating int
 	runner    *runnertest.Runner
-	// from is the tag that the sandbox was created from, if any.
-	from string
 }
 
 // New returns a Service without sandboxes.
 func New(t testing.TB) *Service {
 	s := &Service{
 		Runners: runnertest.New(t), sandboxes: map[string]*made{}, draining: map[string]bool{}, atespaces: map[string]bool{},
-		tags: map[string]string{},
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/{sandbox}/", func(w http.ResponseWriter, r *http.Request) {
@@ -96,29 +89,19 @@ func New(t testing.TB) *Service {
 }
 
 func (s *Service) Create(_ context.Context, request sandbox.Request) (string, error) {
-	return s.create(request, "")
-}
-
-func (s *Service) create(request sandbox.Request, tag string) (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if request.Atespace != "" && !s.atespaces[request.Atespace] {
 		return "", fmt.Errorf("create sandbox in atespace %s, which does not exist", request.Atespace)
 	}
-	if tag != "" && s.tags[tag] == "" {
-		return "", fmt.Errorf("tag %s does not exist", tag)
-	}
 	name := sandbox.ID(request.Atespace, request.Session)
 	if s.sandboxes[name] != nil {
-		if tag != "" {
-			return "", sandbox.ErrActorExists
-		}
 		return "", nil
 	}
 	uid := uuid.NewString()
 	s.sandboxes[name] = &made{
 		request: request, uid: uid, version: 1, state: sandbox.Asleep, created: time.Now(),
-		runner: s.Runners.Runner(name), from: tag,
+		runner: s.Runners.Runner(name),
 	}
 	return uid, nil
 }
@@ -190,7 +173,7 @@ func (s *Service) Atespace(atespace string) bool {
 }
 
 func (s *Service) seen(name string, m *made) sandbox.Sandbox {
-	return sandbox.Sandbox{Name: name, UID: m.uid, Version: m.version, LastAssignedGeneration: m.generation, Session: m.request.Session.String(), SourceTag: m.from, State: m.state, Message: m.message, Created: m.created}
+	return sandbox.Sandbox{Name: name, UID: m.uid, Version: m.version, LastAssignedGeneration: m.generation, Session: m.request.Session.String(), State: m.state, Message: m.message, Created: m.created}
 }
 
 // Resume wakes the sandbox up. It runs at once unless slow is set, which
@@ -328,57 +311,6 @@ func (s *Service) Delete(_ context.Context, name, uid string) error {
 		delete(s.draining, name)
 	}
 	return nil
-}
-
-// Tag tags the snapshot of the sleeping sandbox, in its atespace.
-func (s *Service) Tag(_ context.Context, name, tag string) (string, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	m := s.sandboxes[name]
-	switch {
-	case m == nil:
-		return "", fmt.Errorf("sandbox %s: %w", name, sandbox.ErrNotFound)
-	case m.state != sandbox.Asleep:
-		return "", fmt.Errorf("tag sandbox %s: %w", name, sandbox.ErrOperating)
-	}
-	id := tag
-	if m.request.Atespace != "" {
-		id = m.request.Atespace + "/" + tag
-	}
-	s.tags[id] = name
-	return id, nil
-}
-
-// CreateFrom creates the request's session's sandbox from the tag, asleep,
-// with a runner that has no turn.
-func (s *Service) CreateFrom(_ context.Context, request sandbox.Request, tag string) (string, error) {
-	return s.create(request, tag)
-}
-
-// DeleteTag deletes the tag, if it exists.
-func (s *Service) DeleteTag(_ context.Context, tag string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	delete(s.tags, tag)
-	return nil
-}
-
-// Tags returns the IDs of the tags, each with the sandbox that it was taken
-// of.
-func (s *Service) Tags() map[string]string {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return maps.Clone(s.tags)
-}
-
-// From returns the tag that the sandbox was created from, or "".
-func (s *Service) From(name string) string {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if m := s.sandboxes[name]; m != nil {
-		return m.from
-	}
-	return ""
 }
 
 // Draining returns the sandboxes that Drain marked, while they run.

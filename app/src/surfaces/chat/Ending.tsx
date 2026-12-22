@@ -53,8 +53,8 @@ export function Ending({
       }}
     >
       {to === "end"
-        ? "Its sandbox is deleted."
-        : "Its messages, files and snapshot are deleted, and cannot be read or forked again."}
+        ? "This deletes its sandbox and workspace files. You can still read the conversation."
+        : "This permanently deletes its messages and attachments."}
     </Confirm>
   );
 }

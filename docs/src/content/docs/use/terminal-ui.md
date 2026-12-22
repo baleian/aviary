@@ -74,8 +74,6 @@ In a conversation:
 - `/shell` opens a [shell](./conversations.md#open-a-shell-in-the-sandbox)
   in the session's sandbox, in place of the conversation until it exits.
 - `/usage` shows the session's token usage.
-- `/fork` [forks](./conversations.md#fork-a-session) the session and opens
-  the fork.
 - `/help` lists the keys of a conversation.
 
 ## Keys
@@ -89,7 +87,6 @@ In a conversation:
 | `/` | Filter a list by name. `enter` opens the row, `esc` clears the filter. |
 | `n`, `e`, `d` | Register, change, or delete. On an agent, `n` begins a session. |
 | `x`, `a` | End the session under the cursor, and show ended sessions too. |
-| `f` | Fork the session under the cursor, and open the fork. |
 | `m` | On an agent or the space's sessions, list only your sessions, or everyone's. |
 | `o` | On an agent, order its sessions by last activity or by when they began. |
 | `pgup`, `pgdown` | Scroll a conversation, as the mouse wheel does. Hold shift to select text. |

@@ -102,9 +102,6 @@ func TestSubmissionLifetime(t *testing.T) {
 	if again := submit(first.SessionID.String()); again.ID != second.ID || again.State != store.TurnCancelled {
 		t.Fatal(again)
 	}
-	if _, err := st.ForkSession(ctx, first.SessionID, store.Fork{ID: uuid.New(), Seq: 2, Sandbox: "fork", SandboxUID: uuid.NewString()}); err != nil {
-		t.Fatal(err)
-	}
 	if again := submit(""); again.ID != first.ID {
 		t.Fatal(again)
 	}

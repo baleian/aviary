@@ -31,7 +31,6 @@ func savedView(turn store.Turn, items []turnrecord.Item, requests []turnrecord.R
 	for _, item := range items {
 		view.items = append(view.items, item.Item)
 	}
-	// A fork has the final items without the original requests.
 	if turn.EndedAt == nil {
 		record, err := turnrecord.Restore(items, requests)
 		if err != nil {

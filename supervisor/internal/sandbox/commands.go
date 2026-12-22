@@ -10,22 +10,11 @@ import (
 	"mime"
 	"net/http"
 	"strconv"
-
-	"github.com/google/uuid"
 )
 
 // ErrControlUnavailable means the transport failed or returned a server
 // error. The command may already have taken effect.
 var ErrControlUnavailable = errors.New("runner control unavailable")
-
-// BindFork is only for a newly created child, before its own snapshot.
-// A session mismatch on an existing actor never authorizes this command.
-func (r *Runner) BindFork(ctx context.Context, parent, child uuid.UUID) error {
-	if parent == uuid.Nil || child == uuid.Nil || parent == child {
-		return &ControlError{Reason: InvalidRequest}
-	}
-	return r.acknowledge(ctx, command{Fork: &forkBinding{parent, child}})
-}
 
 // Prepare reserves the input without running it. Retries must encode the
 // same input, including the contents of any raw JSON fields.

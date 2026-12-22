@@ -100,12 +100,6 @@ returning *;
 -- name: DeleteAgent :one
 update agents set deleted_at = now(), provider_id = null where id = @id returning *;
 
--- name: ExpireAgentSnapshots :exec
--- Has the kept snapshots of the agent's sessions deleted, since the sessions
--- can no longer be forked.
-update sessions set snapshot_until = now()
-where agent_id = @agent_id and snapshot is not null and snapshot_until > now();
-
 -- name: ListAgentMcpServers :many
 -- Returns the MCP servers of the agents, with their names, in the order of
 -- the servers.
@@ -449,9 +443,6 @@ with live as (
     from turns t join sessions s on s.id = t.session_id
     where s.agent_id = any(@agent_ids::uuid[]) and t.created_at >= sqlc.narg(since)
       and t.created_at < coalesce(sqlc.narg(until), statement_timestamp())
-      -- Copies keep the original timestamps, before the fork was created,
-      -- even after deleting the source has cleared forked_from.
-      and t.created_at >= s.created_at
       and (not @mine::boolean or (s.owner_issuer = @issuer::text and s.owner_subject = @subject::text))
     group by s.agent_id
 )
@@ -474,15 +465,6 @@ left join ended on ended.agent_id = agent.id
 left join received on received.agent_id = agent.id
 order by agent.id;
 
--- name: ListSessionFiles :many
--- Lists the files that the messages of the session's turns named, each with
--- the space of its agent.
-select files.id, agents.space_id
-from turns
-join files on files.turn_id = turns.id
-join agents on agents.id = files.agent_id
-where turns.session_id = @session_id;
-
 -- name: DeleteSessionFiles :exec
 with removed as (
     delete from files using turns where files.turn_id = turns.id and turns.session_id = @session_id
@@ -502,46 +484,24 @@ delete from turn_messages using turns where turn_messages.turn_id = turns.id and
 delete from turns where session_id = @session_id;
 
 -- name: DetachSessions :exec
--- Take the related session rows before releasing storage. This includes
--- forks, which ON DELETE SET NULL would otherwise update after the account.
+-- Lock descendants in a stable order before releasing storage.
 with related as (
     select id from sessions
-    where parent_id = @source::uuid or root_id = @source::uuid or forked_from = @source::uuid
+    where parent_id = @source::uuid or root_id = @source::uuid
     order by id for no key update
 )
 update sessions s set parent_id = nullif(s.parent_id, @source::uuid),
-    root_id = nullif(s.root_id, @source::uuid), forked_from = nullif(s.forked_from, @source::uuid)
+    root_id = nullif(s.root_id, @source::uuid)
 from related where s.id = related.id;
 
 -- name: DeleteSession :exec
--- Retention may have tagged the sandbox under its own name before
--- the session could record its snapshot.
 with removed as (
-    delete from sessions where sessions.id = @id returning id, agent_id, sandbox, sandbox_uid, snapshot
+    delete from sessions where sessions.id = @id returning id, agent_id, sandbox, sandbox_uid
 )
-insert into session_cleanup (session_id, space_id, sandbox, sandbox_uid, snapshot)
-select removed.id, agents.space_id, removed.sandbox, removed.sandbox_uid, coalesce(removed.snapshot, removed.sandbox)
+insert into session_cleanup (session_id, space_id, sandbox, sandbox_uid)
+select removed.id, agents.space_id, removed.sandbox, removed.sandbox_uid
 from removed join agents on agents.id = removed.agent_id
-where removed.sandbox is not null or removed.snapshot is not null;
-
--- name: QueueForkCleanup :many
--- Reserve the first attempt for the caller. Only a temporary tag remains
--- after a successful fork.
-insert into session_cleanup (session_id, space_id, sandbox, sandbox_uid, snapshot, fork_source, file_id, retry_at)
-select @session_id::uuid, @space_id::uuid, nullif(@sandbox::text, ''), nullif(@uid::text, ''),
-       nullif(@tag::text, ''), nullif(@fork_source::text, ''), null::uuid, now() + make_interval(secs => @seconds::float8)
-returning *;
-
--- name: IdentifyForkSandbox :one
--- Give the UID-bound deletion a new ID. A late acknowledgement of
--- the lookup cannot discard a failed deletion.
-with identified as (
-    delete from session_cleanup where session_cleanup.id = @id and fork_source is not null
-    returning session_id, space_id, snapshot, retry_at
-)
-insert into session_cleanup (session_id, space_id, sandbox, sandbox_uid, snapshot, retry_at)
-select session_id, space_id, @name::text, @uid::text, snapshot, retry_at from identified
-returning *;
+where removed.sandbox is not null;
 
 -- name: QueueLateSandbox :exec
 -- Only an ended or deleted session can no longer adopt this actor.
@@ -567,117 +527,6 @@ with done as (
     delete from session_cleanup where id = any(@ids::bigint[]) returning file_id
 )
 delete from file_storage using done where file_storage.file_id = done.file_id;
-
--- name: KeepSnapshot :exec
--- Records the tag that keeps the snapshot of the session's sandbox, for the
--- seconds from now.
-update sessions set snapshot = @snapshot::text, snapshot_until = now() + make_interval(secs => @seconds::float8)
-where id = @id;
-
--- name: ListExpiredSnapshots :many
--- Lists the sessions whose snapshots are no longer kept, the longest expired
--- first.
-select id, snapshot::text as snapshot from sessions
-where snapshot is not null and snapshot_until <= now()
-order by snapshot_until limit @max;
-
--- name: ForgetSnapshot :exec
--- Removes the snapshot from the session if it is still the one.
-update sessions set snapshot = null, snapshot_until = null where id = @id and snapshot = @snapshot::text;
-
--- name: ForkPoint :one
-select coalesce(max(seq), 0)::integer as seq,
-       (count(*) filter (where ended_at is null))::integer as unfinished
-from turns where session_id = @session_id;
-
--- name: ListTurnIDs :many
--- Lists the IDs of the session's turns up to the seq, in order.
-select id from turns where session_id = @session_id and seq <= @seq::integer order by seq;
-
--- name: CreateFork :one
--- Opens a session of the source's agent, with @title or the source's title
--- and the source's usage, that was forked from it.
-insert into sessions (id, agent_id, title, sandbox, sandbox_uid, sandbox_state, owner_issuer, owner_subject, forked_from,
-                      total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens)
-select @id::uuid, source.agent_id, coalesce(sqlc.narg(title)::text, source.title), @sandbox::text, @uid::text, 'asleep',
-       sqlc.narg(owner_issuer)::text, sqlc.narg(owner_subject)::text, source.id, source.total_tokens,
-       source.input_tokens, source.output_tokens, source.thought_tokens, source.cached_read_tokens,
-       source.cached_write_tokens
-from sessions as source where source.id = @source
-returning *;
-
--- name: CopyTurns :exec
--- Copies turns into the session, each under the ID that @to_ids pairs with
--- its ID in @from_ids. Copy the newest first so that older copies do
--- not each replace the session's status.
-insert into turns (id, session_id, seq, state, status_changed_at, created_at, dispatched_at, started_at, cancel_requested_at, ended_at,
-                   waiting_since, waited, stop_reason, failure_reason, failure_message, failure_data,
-                   total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens,
-                   sender_issuer, sender_subject, cancelled_by_issuer, cancelled_by_subject,
-                   record_incomplete, outcome_unknown, copied_after_grant, forgotten_at, forgotten_after)
-select copied.id, @session_id::uuid, turns.seq, turns.state, turns.status_changed_at, turns.created_at, turns.dispatched_at, turns.started_at,
-       turns.cancel_requested_at, turns.ended_at, turns.waiting_since, turns.waited, turns.stop_reason,
-       turns.failure_reason, turns.failure_message, turns.failure_data, turns.total_tokens, turns.input_tokens,
-       turns.output_tokens, turns.thought_tokens, turns.cached_read_tokens, turns.cached_write_tokens,
-       turns.sender_issuer, turns.sender_subject, turns.cancelled_by_issuer, turns.cancelled_by_subject,
-       turns.record_incomplete, turns.outcome_unknown,
-       turns.execution_id is not null or turns.copied_after_grant, turns.forgotten_at, turns.forgotten_after
-from unnest(@from_ids::uuid[]) with ordinality as source(id, n)
-join unnest(@to_ids::uuid[]) with ordinality as copied(id, n) on copied.n = source.n
-join turns on turns.id = source.id
-order by turns.seq desc;
-
--- name: CopyTurnMessages :exec
--- Only a part's URL names a file. Later messages can name the same file again.
-with paths as (
-    select jsonb_object_agg(@file_path::text || source.id::text, @file_path::text || copied.id::text) as urls
-    from unnest(@from_files::uuid[]) with ordinality as source(id, n)
-    join unnest(@to_files::uuid[]) with ordinality as copied(id, n) on copied.n = source.n
-)
-insert into turn_messages (turn_id, message)
-select copied.id, case
-    when paths.urls is not null and jsonb_typeof(m.message::jsonb -> 'parts') = 'array'
-         and jsonb_path_exists(m.message::jsonb, '$.parts[*].url') then (
-        select jsonb_set(m.message::jsonb, '{parts}', jsonb_agg(
-            coalesce(jsonb_set(p.part, '{url}', paths.urls -> (p.part ->> 'url')), p.part)
-            order by p.n))
-        from jsonb_array_elements(m.message::jsonb -> 'parts') with ordinality as p(part, n)
-    )
-    else m.message::jsonb
-end::json
-from unnest(@from_ids::uuid[]) with ordinality as source(id, n)
-join unnest(@to_ids::uuid[]) with ordinality as copied(id, n) on copied.n = source.n
-join turn_messages as m on m.turn_id = source.id
-cross join paths;
-
--- name: CopyTurnItems :exec
-with copies as (
-    select source.id as original, copied.id as copy_id
-    from unnest(@from_ids::uuid[]) with ordinality as source(id, n)
-    join unnest(@to_ids::uuid[]) with ordinality as copied(id, n) on copied.n = source.n
-), items as (
-    insert into turn_items (turn_id, seq, item, message_id, sources)
-    select copy_id, seq, item, message_id, sources from copies join turn_items on turn_id = original
-)
-insert into turn_segments (turn_id, seq, field, generation, start_byte, body, digest)
-select copy_id, seq, field, generation, start_byte, body, digest from copies join turn_segments on turn_id = original;
-
--- name: CopyFiles :exec
--- Copies files under the IDs that @to_ids pairs with theirs, each named first
--- by the turn that @to_turns pairs with its turn.
-insert into files (id, agent_id, name, media_type, size, uploader_issuer, uploader_subject, created_at, turn_id)
-select copied.id, files.agent_id, files.name, files.media_type, files.size, files.uploader_issuer,
-       files.uploader_subject, files.created_at, turned.id
-from unnest(@from_ids::uuid[]) with ordinality as source(id, n)
-join unnest(@to_ids::uuid[]) with ordinality as copied(id, n) on copied.n = source.n
-join files on files.id = source.id
-join unnest(@from_turns::uuid[]) with ordinality as named(id, n) on named.id = files.turn_id
-join unnest(@to_turns::uuid[]) with ordinality as turned(id, n) on turned.n = named.n;
-
--- name: CopySessionMcpServers :exec
-insert into session_mcp_servers (session_id, mcp_server_id, enabled)
-select @to_session::uuid, source.mcp_server_id, source.enabled
-from session_mcp_servers as source where source.session_id = @from_session;
 
 -- name: SetSessionActive :execrows
 -- Queue concurrent submissions on a stable session key. Waiting on the
@@ -1105,7 +954,7 @@ select t.id, t.session_id, t.seq, t.state, t.created_at, t.status_changed_at, t.
        case when @omit_data then 0 else coalesce(octet_length(t.failure_data::text),0) end::int as data_bytes,
        t.total_tokens, t.input_tokens, t.output_tokens, t.thought_tokens, t.cached_read_tokens, t.cached_write_tokens,
        t.sender_issuer, t.sender_subject, t.cancelled_by_issuer, t.cancelled_by_subject, t.record_incomplete,
-       t.forgotten_at, t.forgotten_after, t.control_deadline, t.execution_id, t.copied_after_grant, t.outcome_unknown,
+       t.forgotten_at, t.forgotten_after, t.control_deadline, t.execution_id, t.outcome_unknown,
        t.record_revision, t.last_output_seq, t.recorded_seq, t.generated_bytes, t.parent_turn_id, t.root_turn_id,
        waiting.id as waiting_turn_id, now()::timestamptz as observed_at,
        case when @history and (t.ended_at is not null or sqlc.arg(tasks)::boolean) then coalesce((
@@ -1241,9 +1090,17 @@ where worker_places.token = @token and (workspace_uid is null or exists (select 
 -- for the idle clock. Neither a stale handle nor a late cleanup can
 -- extend the protection of a different sandbox.
 with released as (
-    delete from worker_places
-    where token = sqlc.narg(token)::uuid or (sqlc.narg(token)::uuid is null and expires_at <= now())
-    returning session_id, workspace_uid, expires_at
+    delete from worker_places p
+    where (p.token = sqlc.narg(token)::uuid or (sqlc.narg(token)::uuid is null and p.expires_at <= now()))
+      -- Closing a workspace also touches its session. Lock it first as
+      -- deletion does. A sweep can leave busy sessions for the next pass.
+      and case
+          when sqlc.narg(token)::uuid is null then
+              exists (select 1 from sessions s where s.id = p.session_id for update skip locked)
+          when p.workspace_uid is null then true
+          else exists (select 1 from sessions s where s.id = p.session_id for update)
+      end
+    returning p.session_id, p.workspace_uid, p.expires_at
 ), ends as (
     select session_id, workspace_uid, least(max(expires_at), clock_timestamp()) as used_until
     from released where workspace_uid is not null group by session_id, workspace_uid
@@ -1630,12 +1487,11 @@ join agents on agents.id = sessions.agent_id
 where agents.space_id = @space_id and turns.ended_at is null;
 
 -- name: CountSandboxesOfSpace :one
--- A space keeps its atespace until the sandboxes and tags of deleted
--- sessions are gone too.
+-- Keep the atespace until cleanup has removed the last sandbox.
 select (count(*) + (select count(*) from session_cleanup c where c.space_id = @space_id and c.file_id is null))::bigint
 from sessions
 join agents on agents.id = sessions.agent_id
-where agents.space_id = @space_id and (sessions.sandbox is not null or sessions.snapshot is not null);
+where agents.space_id = @space_id and sessions.sandbox is not null;
 
 -- name: CreateFile :one
 -- Reserve even an empty upload. Either both records commit or neither does.
@@ -1651,8 +1507,8 @@ with decision as (
     from decision where refusal = ''
     returning *
 ), charged as (
-    insert into file_storage (file_id, issuer, subject, bytes, metadata, space_id)
-    select id, coalesce(uploader_issuer, ''), coalesce(uploader_subject, ''), size, sqlc.arg(metadata), sqlc.arg(space_id)::uuid
+    insert into file_storage (file_id, issuer, subject, bytes, metadata)
+    select id, coalesce(uploader_issuer, ''), coalesce(uploader_subject, ''), size, sqlc.arg(metadata)
     from created
 )
 select refusal from decision;
@@ -1691,13 +1547,13 @@ limit @max;
 delete from files where id = @id and turn_id is null
     and (upload_until is null or upload_until <= clock_timestamp());
 
--- name: AllocateStorage :one
+-- name: AllocateTurnStorage :one
 -- A preview avoids generating WAL on every retry after exhaustion.
--- Only the locked check in the creation transaction admits work.
+-- Only the preview supplies a message. Admission uses its stored size.
 select aviary_allocate(sqlc.arg(issuer)::text, sqlc.arg(subject)::text,
-    sqlc.arg(records)::bigint + coalesce(octet_length(sqlc.narg(message)::jsonb::text), 0), sqlc.arg(files)::bigint,
-    sqlc.arg(max_records)::bigint, sqlc.arg(max_files)::bigint, sqlc.arg(action_rate)::bigint, sqlc.arg(byte_rate)::bigint,
-    sqlc.arg(preview)::boolean, sqlc.arg(lock_queue)::boolean)::text as refusal;
+    sqlc.arg(records)::bigint + coalesce(octet_length(sqlc.narg(message)::jsonb::text), 0), 0,
+    sqlc.arg(max_records)::bigint, 0, sqlc.arg(action_rate)::bigint, sqlc.arg(byte_rate)::bigint,
+    sqlc.narg(message)::jsonb is not null, sqlc.arg(lock_queue)::boolean)::text as refusal;
 
 -- name: ChargeTurn :one
 -- Use the bytes actually stored after jsonb normalization.
@@ -1708,55 +1564,3 @@ returning bytes;
 
 -- name: ReleaseFile :exec
 delete from file_storage where file_id = sqlc.arg(file_id);
-
--- name: SizeFork :one
-select (select coalesce(sum(s.bytes), 0) from turn_storage s
-        join turns t on t.id = s.turn_id where t.session_id = sqlc.arg(session_id))::bigint as records,
-       coalesce(sum(f.metadata), 0)::bigint as metadata, coalesce(sum(f.bytes), 0)::bigint as objects
-from file_storage f where f.file_id = any(sqlc.arg(files)::uuid[]);
-
--- name: ReserveFork :exec
-insert into fork_storage (id, issuer, subject, bytes, expires_at)
-values (sqlc.arg(id), sqlc.arg(issuer), sqlc.arg(subject), sqlc.arg(bytes), clock_timestamp() + make_interval(secs => sqlc.arg(seconds)::float8));
-
--- name: ReserveCopies :execrows
-insert into file_storage (file_id, issuer, subject, bytes, metadata, space_id, fork_id)
-select copied.id, sqlc.arg(issuer)::text, sqlc.arg(subject)::text, f.bytes, f.metadata, a.space_id, sqlc.arg(fork_id)::uuid
-from unnest(sqlc.arg(from_files)::uuid[]) with ordinality as source(id, n)
-join unnest(sqlc.arg(to_files)::uuid[]) with ordinality as copied(id, n) on source.n = copied.n
-join file_storage f on f.file_id = source.id
-join files on files.id = source.id
-join agents a on a.id = files.agent_id
-join turns t on t.id = files.turn_id where t.session_id = sqlc.arg(session_id);
-
--- name: RenewFork :execrows
-update fork_storage set expires_at = clock_timestamp() + make_interval(secs => sqlc.arg(seconds)::float8)
-where id = sqlc.arg(id) and expires_at > clock_timestamp();
-
--- name: AdoptFork :execrows
--- This also clears fork_id on the copies. Cleanup cannot claim them
--- after a lost reply to COMMIT.
-delete from fork_storage where id = sqlc.arg(id) and expires_at > clock_timestamp();
-
--- name: CopyTurnStorage :exec
-insert into turn_storage (turn_id, issuer, subject, bytes)
-select copied.id, sqlc.arg(issuer)::text, sqlc.arg(subject)::text, s.bytes
-from unnest(sqlc.arg(from_ids)::uuid[]) with ordinality as source(id, n)
-join unnest(sqlc.arg(to_ids)::uuid[]) with ordinality as copied(id, n) on copied.n = source.n
-join turn_storage s on s.turn_id = source.id;
-
--- name: ExpiredForks :many
-select id from fork_storage where expires_at <= now() order by expires_at limit 100;
-
--- name: AbandonFork :exec
--- Both sibling statements see the files before ON DELETE SET NULL.
--- Only the winner of the DELETE may schedule object removal.
-with abandoned as (
-    delete from fork_storage where fork_storage.id = sqlc.arg(id) and (not sqlc.arg(expired_only)::boolean or expires_at <= now())
-    returning id, issuer, subject, bytes
-), released as (
-    update storage_accounts a set records = a.records - b.bytes from abandoned b
-    where a.issuer = b.issuer and a.subject = b.subject
-)
-insert into session_cleanup (session_id, space_id, file_id)
-select b.id, f.space_id, f.file_id from abandoned b join file_storage f on f.fork_id = b.id;

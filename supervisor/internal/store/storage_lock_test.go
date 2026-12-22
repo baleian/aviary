@@ -43,7 +43,7 @@ func (s supervisor) checkStorage(turns int) {
 		+ coalesce((select sum(octet_length(item::text)) from turn_items), 0)
 		+ coalesce((select sum(octet_length(body)) from turn_segments), 0)
 		+ coalesce((select sum(aviary_receipt_size(r)) from turn_requests r), 0)
-	) and (select records from storage_accounts) = (select sum(bytes + receipts) from turn_storage)
+	) and (select records from storage_accounts) = (select sum(bytes) from turn_storage)
 	from turns`)
 	if len(got) != 1 || got[0] != fmt.Sprintf("%d true", turns) {
 		s.t.Fatalf("turns and matching storage = %v, want %d true", got, turns)
@@ -126,76 +126,65 @@ func TestStorageRequestAndAdmission(t *testing.T) {
 }
 
 func TestStorageDeleteAndChildWrite(t *testing.T) {
-	for _, relation := range []string{"parent", "fork"} {
-		for _, op := range []string{"admit", "finish"} {
-			t.Run(relation+"/"+op, func(t *testing.T) {
-				t.Parallel()
-				st := open(t)
-				other := st.another()
-				owner := store.Person{Issuer: "issuer", Subject: "ada"}
-				agent := st.agentOf("opencode")
-				source, head, _, err := st.CreateSession(ctx, agent.ID, uuid.New(), nil, 500, nil, owner, "")
-				if err != nil {
+	for _, op := range []string{"admit", "finish"} {
+		t.Run(op, func(t *testing.T) {
+			t.Parallel()
+			st := open(t)
+			other := st.another()
+			owner := store.Person{Issuer: "issuer", Subject: "ada"}
+			agent := st.agentOf("opencode")
+			source, head, _, err := st.CreateSession(ctx, agent.ID, uuid.New(), nil, 500, nil, owner, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, _, err := st.CancelTurn(ctx, head.ID, owner, ""); err != nil {
+				t.Fatal(err)
+			}
+			child, turn, _, err := st.CreateSession(ctx, agent.ID, uuid.New(), nil, 500, &source, owner, "")
+			if err != nil || child.Parent != source.ID || child.Root != source.ID {
+				t.Fatal(child, err)
+			}
+			if _, _, err := st.CancelTurn(ctx, turn.ID, owner, ""); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := st.EndSession(ctx, source.ID, ""); err != nil {
+				t.Fatal(err)
+			}
+			next := uuid.New()
+			write := func(live context.Context) error {
+				_, _, err := other.CreateTurn(live, next, child.ID, nil, owner, "", 500)
+				return err
+			}
+			if op == "finish" {
+				if err := write(ctx); err != nil {
 					t.Fatal(err)
 				}
-				if _, _, err := st.CancelTurn(ctx, head.ID, owner, ""); err != nil {
-					t.Fatal(err)
-				}
-				var child store.Session
-				if relation == "fork" {
-					child, err = st.ForkSession(ctx, source.ID, store.Fork{ID: uuid.New(), Seq: 1, Owner: owner, Sandbox: "child", SandboxUID: uuid.NewString()})
-					if err != nil || child.ForkedFrom != source.ID {
-						t.Fatal(child, err)
-					}
-				} else {
-					var turn store.Turn
-					child, turn, _, err = st.CreateSession(ctx, agent.ID, uuid.New(), nil, 500, &source, owner, "")
-					if err != nil || child.Parent != source.ID || child.Root != source.ID {
-						t.Fatal(child, err)
-					}
-					if _, _, err := st.CancelTurn(ctx, turn.ID, owner, ""); err != nil {
-						t.Fatal(err)
-					}
-				}
-				if _, err := st.EndSession(ctx, source.ID, ""); err != nil {
-					t.Fatal(err)
-				}
-				next := uuid.New()
-				write := func(live context.Context) error {
-					_, _, err := other.CreateTurn(live, next, child.ID, nil, owner, "", 500)
+				other.dispatch()
+				other.authorize(next)
+				cp := other.record(next).Checkpoint
+				final := progress(1, 1, []turnrecord.Change{textChange(0, "", "done")})
+				write = func(live context.Context) error {
+					_, err := other.FinishTurnRecord(live, other.writer, cp, &final, store.Outcome{StopReason: "end_turn"})
 					return err
 				}
-				if op == "finish" {
-					if err := write(ctx); err != nil {
-						t.Fatal(err)
-					}
-					other.dispatch()
-					other.authorize(next)
-					cp := other.record(next).Checkpoint
-					final := progress(1, 1, []turnrecord.Change{textChange(0, "", "done")})
-					write = func(live context.Context) error {
-						_, err := other.FinishTurnRecord(live, other.writer, cp, &final, store.Outcome{StopReason: "end_turn"})
-						return err
-					}
+			}
+			st.storageRace(func(live context.Context) error { return st.DeleteSession(live, source.ID) }, write)
+			remaining, err := other.Session(ctx, child.ID)
+			if err != nil || remaining.Parent != uuid.Nil || remaining.Root != uuid.Nil || remaining.EndedAt != nil {
+				t.Fatal(remaining, err)
+			}
+			want := store.TurnQueued
+			if op == "finish" {
+				want = store.TurnCompleted
+				items, err := other.TurnItems(ctx, next)
+				if err != nil || len(items) != 1 || string(items[0]) != `{"type":"message","text":"done"}` {
+					t.Fatalf("final items = %s, %v", items, err)
 				}
-				st.storageRace(func(live context.Context) error { return st.DeleteSession(live, source.ID) }, write)
-				remaining, err := other.Session(ctx, child.ID)
-				if err != nil || remaining.Parent != uuid.Nil || remaining.Root != uuid.Nil || remaining.ForkedFrom != uuid.Nil || remaining.EndedAt != nil {
-					t.Fatal(remaining, err)
-				}
-				want := store.TurnQueued
-				if op == "finish" {
-					want = store.TurnCompleted
-					items, err := other.TurnItems(ctx, next)
-					if err != nil || len(items) != 1 || string(items[0]) != `{"type":"message","text":"done"}` {
-						t.Fatalf("final items = %s, %v", items, err)
-					}
-				}
-				if got := st.turn(next); got.SessionID != child.ID || got.Seq != 2 || got.State != want {
-					t.Fatal(got)
-				}
-				st.checkStorage(2)
-			})
-		}
+			}
+			if got := st.turn(next); got.SessionID != child.ID || got.Seq != 2 || got.State != want {
+				t.Fatal(got)
+			}
+			st.checkStorage(2)
+		})
 	}
 }

@@ -14,7 +14,6 @@ $$;
 -- find attachments and avoid showing stale surface values.
 create table turn_messages (
     turn_id uuid primary key references turns (id),
-    -- Only the original submission claims a key. Forks copy the message.
     submission_key bytea,
     message json not null,
 

@@ -49,8 +49,7 @@ seconds or bytes is a whole number.
 | `runner.batchMilliseconds` | `0` | Milliseconds to group text or thought fragments into one event. `0` sends each fragment as it arrives. |
 | `sandbox.resources` | `limits: {cpu: "2", memory: 2Gi}` | The size of a sandbox on its worker, by its CPU and memory limits, both required. |
 | `sandbox.idleSeconds` | `300` | Seconds before an idle sandbox can sleep, including time waiting for approval. `0` disables idle sleep. A sandbox can still sleep to free worker capacity or while waiting on a [surface](./api/a2a.md#surfaces). |
-| `sandbox.retentionSeconds` | `0` | Seconds of inactivity before a session ends and its sandbox is deleted. The period starts when the session opens, including a [fork](./api/sessions.md#forks), and resets with each new message. `0` disables expiration. |
-| `sandbox.snapshotRetentionSeconds` | `2592000` | Seconds that the snapshot of an ended session's sandbox is kept after the sandbox is deleted, while the session can be [forked](./api/sessions.md#forks). `0`: the snapshot is deleted with the sandbox. |
+| `sandbox.retentionSeconds` | `0` | Seconds of inactivity before a session ends and its sandbox is deleted. The period starts when the session opens and resets with each new message. `0` disables expiration. |
 
 ## Egress
 
@@ -73,7 +72,7 @@ sizes that fit on each active worker. A free place may be too small for
 a particular harness.
 
 Turns waiting for approval count while their sandboxes are awake.
-Terminals, workspace access and forks share the limit. Several uses of
+Terminals and workspace access share the limit. Several uses of
 the same sandbox by one sender count once. The worker limit still
 applies when the queue limit is off.
 
@@ -118,16 +117,15 @@ count toward the sender's limit.
 ### Storage per sender
 
 These limits apply across Supervisors, agents and spaces. Calls between
-agents count toward the original sender. A fork counts toward the caller's
-allowance. Without sign-in, all callers share one allowance. Set a limit
-to `0` to disable it.
+agents count toward the original sender. Without sign-in, all callers share one
+allowance. Set a limit to `0` to disable it.
 
 | Value | Default | What counts |
 | --- | --- | --- |
-| `limits.storageActionsPerMinute` | `1024` | One action per new turn, file upload or session fork. |
-| `limits.storageBytesPerMinute` | `1073741824` | Record and file bytes written, including replacements and copies. |
+| `limits.storageActionsPerMinute` | `1024` | One action per new turn or file upload. |
+| `limits.storageBytesPerMinute` | `1073741824` | Record and file bytes written, including replacements. |
 | `limits.maxRecordBytesPerSender` | `1073741824` | Retained messages, output, requests, failures and file metadata. Includes 4 KiB per turn and 1 KiB per file for overhead. |
-| `limits.maxFileBytesPerSender` | `4294967296` | File bytes, including pending uploads and copies. |
+| `limits.maxFileBytesPerSender` | `4294967296` | File bytes, including pending uploads. |
 
 Both rate limits allow a burst of one minute's worth of work. The
 allowances refill continuously. Deleting data does not replenish them.
