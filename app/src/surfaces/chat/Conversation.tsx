@@ -6,6 +6,7 @@ import {
 import { type ErrorComponentProps, useParams } from "@tanstack/react-router";
 import {
   ArrowDown,
+  CircleStop,
   FileDiff,
   FolderTree,
   PanelRight,
@@ -38,7 +39,7 @@ import {
   useTalk,
   useTerminals,
 } from "../../shell/queries.ts";
-import { actsIn } from "../../shell/roles.ts";
+import { actsIn, isMe, manages } from "../../shell/roles.ts";
 import { useSettings } from "../../shell/settings.ts";
 import { usePanel } from "../../shell/workspace/arrangement.ts";
 import { PanelTools } from "../../shell/workspace/PanelTools.tsx";
@@ -198,9 +199,8 @@ export function Conversation() {
     }
   });
 
-  // Those who act in the session send to it. No one sends to a session
-  // that has ended.
   const mine = actsIn(me, session);
+  const canStop = manages(me, session);
   // On entry, land on the request instead of the queue behind it. Later
   // events leave the reader's scroll position alone.
   const opened = useRef<string | undefined>(undefined);
@@ -374,6 +374,13 @@ export function Conversation() {
           jump={jump}
         />
         <span className={styles.tools}>
+          {canStop && !mine && running && (
+            <IconButton
+              label="Stop"
+              glyph={CircleStop}
+              onClick={() => stop(running.id)}
+            />
+          )}
           <IconButton
             label="Full width"
             glyph={UnfoldHorizontal}
@@ -447,10 +454,10 @@ export function Conversation() {
               <TurnView
                 session={id}
                 turn={pinned}
-                mine={!pinned.sender || pinned.sender.subject === me.subject}
+                mine={!pinned.sender || isMe(me, pinned.sender)}
                 agent={agent?.name ?? "the agent"}
                 left={left.get(pinned.id)}
-                onCancel={mine ? stop : undefined}
+                onCancel={canStop ? stop : undefined}
                 onAnswer={mine ? answer : undefined}
                 onAct={mine ? act : undefined}
                 onReply={mine ? reply : undefined}
@@ -491,7 +498,7 @@ export function Conversation() {
                     ) &&
                     !known.models.has(turn.id)
                   }
-                  mine={!turn.sender || turn.sender.subject === me.subject}
+                  mine={!turn.sender || isMe(me, turn.sender)}
                   agent={agent?.name ?? "the agent"}
                   left={left.get(turn.id)}
                   missingEdit={missingEdits.get(turn.id)}
@@ -501,12 +508,11 @@ export function Conversation() {
                     readying?.turn === turn.id ? readying.state : undefined
                   }
                   stoppedBy={
-                    turn.cancelled_by &&
-                    turn.cancelled_by.subject !== me.subject
+                    turn.cancelled_by && !isMe(me, turn.cancelled_by)
                       ? (turn.cancelled_by.name ?? turn.cancelled_by.subject)
                       : undefined
                   }
-                  onCancel={mine ? stop : undefined}
+                  onCancel={canStop ? stop : undefined}
                   onAnswer={mine ? answer : undefined}
                   onAct={mine && !session.ended_at ? act : undefined}
                   onReply={mine ? reply : undefined}

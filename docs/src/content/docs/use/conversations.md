@@ -81,8 +81,7 @@ aviary shell 0193a8b0-4f1c-7b22-8e6d-91a3c5f7e2b4 -- ls /home/.attachments
 
 A shell wakes a sleeping session and keeps it awake. A shell with no input or
 output for as long as an idle session stays awake closes: open it again to
-go on. Where callers sign in, only a session's owner and administrators open
-shells in it.
+go on. Where callers sign in, only the session owner can open a shell.
 
 ## Copy files out of the sandbox
 

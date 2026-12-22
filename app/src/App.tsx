@@ -9,6 +9,9 @@ import { SignIn } from "./client/signin.ts";
 import { Talk } from "./client/talk.ts";
 import type { Platform } from "./platform/platform.ts";
 import { createAppRouter } from "./routes.tsx";
+import { meQuery } from "./shell/queries.ts";
+import { actsIn } from "./shell/roles.ts";
+import { sessionQuery } from "./surfaces/chat/queries.ts";
 import { SettingsProvider } from "./shell/SettingsProvider.tsx";
 import { draftsFor } from "./surfaces/chat/drafts.ts";
 import { Terminals } from "./surfaces/chat/panels/terminals.ts";
@@ -47,12 +50,15 @@ export function App({
               ),
           ),
         ),
-      // The session takes the title that the harness gives the
-      // conversation, as it takes its first message. The server refuses
-      // those who may not act in the session, and tells the others of the
-      // change.
-      (session, title) =>
-        void api.retitle(session, titleOf(title)).catch(() => {}),
+      (session, title) => {
+        // A new conversation can receive a title before its first read.
+        const known = queryClient.getQueryData(
+          sessionQuery(api, session).queryKey,
+        );
+        const me = queryClient.getQueryData(meQuery(api).queryKey);
+        if (known && me && !actsIn(me, known)) return;
+        void api.retitle(session, titleOf(title)).catch(() => {});
+      },
     );
     // A shell in a session's sandbox, as the person who signed in.
     const terminals = new Terminals((session) =>

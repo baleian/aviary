@@ -63,8 +63,7 @@ type caller struct {
 	session    *store.Session
 	delegation store.Delegation
 	person     *auth.Caller
-	// admin is set for a caller who may do everything.
-	admin bool
+	admin      bool
 }
 
 // kind names the caller's kind, as GET /v1/me and the log tell it.

@@ -20,7 +20,7 @@ export interface Me {
   issuer?: string;
   subject?: string;
   name?: string;
-  // Whether the caller may do everything.
+  // True for administrators and where callers do not sign in.
   admin: boolean;
   // The caller's roles, by the names of the spaces in which it has one.
   roles?: Record<string, Role>;

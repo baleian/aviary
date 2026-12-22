@@ -2,6 +2,7 @@ import { cleanup, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { expect, test, vi } from "vitest";
 import { decide, pacing, say } from "../../example/a2a.ts";
+import { me } from "../../example/installation.ts";
 import { exampleFetch } from "../../example/fetch.ts";
 import { sessions, turns } from "../../example/sessions.ts";
 import type { Fetch } from "../../platform/platform.ts";
@@ -469,6 +470,35 @@ test("lets only its owner write to a session", async () => {
   );
   expect(await screen.findAllByRole("menuitem")).toHaveLength(1);
   expect(screen.getByRole("menuitem", { name: "Fork" })).toBeTruthy();
+});
+
+test("an administrator can stop work in another session without writing to it", async () => {
+  const user = userEvent.setup();
+  const other = sessions.find(
+    (s) => s.title === "Reconcile the ledger for November",
+  )!;
+  const admin = me.admin;
+  me.admin = true;
+  try {
+    open(`/s/payments/chat/${other.id}`);
+    const session = within(
+      await screen.findByRole("region", { name: other.title! }),
+    );
+    expect(session.queryByRole("textbox")).toBeNull();
+    expect(session.queryByRole("button", { name: "Terminal" })).toBeNull();
+    await user.click(session.getByRole("button", { name: "Session menu" }));
+    expect(
+      await screen.findByRole("menuitem", { name: "End session" }),
+    ).toBeTruthy();
+    expect(screen.queryByRole("menuitem", { name: "Rename" })).toBeNull();
+    await user.keyboard("{Escape}");
+    pacing.ms = 50;
+    say(other.id, "Still working", other.owner!);
+    await user.click(await session.findByRole("button", { name: "Stop" }));
+    expect(await session.findByText(/Stopped/)).toBeTruthy();
+  } finally {
+    me.admin = admin;
+  }
 });
 
 test("shows what another client sends to the open session, as the agent answers", async () => {

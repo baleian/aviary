@@ -275,9 +275,7 @@ func (a *api) respondSessions(w http.ResponseWriter, r *http.Request, agents []u
 	default:
 		return invalid("order must be created or active")
 	}
-	// As in mayActIn, only the owner can answer unless the caller may
-	// act in every session. An administrator can still ask for mine alone.
-	if (mine && a.signingIn()) || (needsResponse && !a.everything(r.Context())) {
+	if (mine || needsResponse) && a.signingIn() {
 		listing.Owner = personOf(r.Context())
 		if listing.Owner.IsZero() {
 			return errNotOwner
@@ -303,12 +301,16 @@ func (a *api) respondSessions(w http.ResponseWriter, r *http.Request, agents []u
 }
 
 // errNotOwner refuses to act in a session to a caller who may only read it.
-var errNotOwner = refusal(http.StatusForbidden, "forbidden", "only the session's owner and administrators may do this")
+var errNotOwner = refusal(http.StatusForbidden, "forbidden", "only the session's owner may do this")
 
 // session returns the session that the path names, if the caller may read
 // it: where callers sign in, an editor or a member of its agent's space, or
 // an administrator.
 func (a *api) session(r *http.Request) (store.Session, error) {
+	return a.sessionFor(r, memberRole)
+}
+
+func (a *api) sessionFor(r *http.Request, need role) (store.Session, error) {
 	id, err := pathID(r, "session")
 	if err != nil {
 		return store.Session{}, err
@@ -321,15 +323,21 @@ func (a *api) session(r *http.Request) (store.Session, error) {
 	if err != nil {
 		return store.Session{}, err
 	}
-	return session, a.mayIn(r.Context(), agent.Space, memberRole)
+	return session, a.mayIn(r.Context(), agent.Space, need)
 }
 
-// sessionToAct returns the session that the path names, if the caller may
-// read it, as session does, and act in it, as mayActIn tells.
-func (a *api) sessionToAct(r *http.Request) (store.Session, error) {
-	session, err := a.session(r)
-	if err == nil && !a.mayActIn(r.Context(), session) {
+func (a *api) ownedSession(r *http.Request, need role) (store.Session, error) {
+	session, err := a.sessionFor(r, need)
+	if err == nil && !a.owns(r.Context(), session) {
 		err = errNotOwner
+	}
+	return session, err
+}
+
+func (a *api) sessionToManage(r *http.Request) (store.Session, error) {
+	session, err := a.session(r)
+	if err == nil && !a.mayManage(r.Context(), session) {
+		err = errForbidden
 	}
 	return session, err
 }
@@ -348,7 +356,7 @@ const maxTitle = 200
 // replaceSession gives the session the title of the body, which is a
 // session, and returns it. A client changes nothing else of a session.
 func (a *api) replaceSession(w http.ResponseWriter, r *http.Request) error {
-	session, err := a.sessionToAct(r)
+	session, err := a.ownedSession(r, memberRole)
 	if err != nil {
 		return err
 	}
@@ -366,40 +374,10 @@ func (a *api) replaceSession(w http.ResponseWriter, r *http.Request) error {
 	return a.respondSession(w, r, session)
 }
 
-// errMayNotSet refuses to change the MCP servers of a session to a caller who
-// may read it.
-var errMayNotSet = refusal(http.StatusForbidden, "forbidden",
-	"only administrators, and the session's owner if an editor of the space, change the session's MCP servers")
-
-// sessionToSet returns the session that the path names if the caller may
-// change what its turns use: an administrator, or its owner if an editor of
-// its agent's space, since the MCP servers of the space carry the values
-// that its editors gave them. A member's sessions use their agent's.
-func (a *api) sessionToSet(r *http.Request) (store.Session, error) {
-	session, err := a.session(r)
-	if err != nil {
-		return store.Session{}, err
-	}
-	if !a.mayActIn(r.Context(), session) {
-		return store.Session{}, errMayNotSet
-	}
-	agent, err := a.store.Agent(r.Context(), session.AgentID)
-	if err != nil {
-		return store.Session{}, err
-	}
-	switch err := a.mayIn(r.Context(), agent.Space, editorRole); {
-	case errors.Is(err, errForbidden):
-		return store.Session{}, errMayNotSet
-	case err != nil:
-		return store.Session{}, err
-	}
-	return session, nil
-}
-
 // setSessionMcpServer turns an MCP server of the space on or off for the
 // session's next turns, and returns the session.
 func (a *api) setSessionMcpServer(w http.ResponseWriter, r *http.Request) error {
-	session, err := a.sessionToSet(r)
+	session, err := a.ownedSession(r, editorRole)
 	if err != nil {
 		return err
 	}
@@ -427,7 +405,7 @@ func (a *api) setSessionMcpServer(w http.ResponseWriter, r *http.Request) error 
 // resetSessionMcpServers gives the session's next turns its agent's MCP
 // servers again, and returns the session.
 func (a *api) resetSessionMcpServers(w http.ResponseWriter, r *http.Request) error {
-	session, err := a.sessionToSet(r)
+	session, err := a.ownedSession(r, editorRole)
 	if err != nil {
 		return err
 	}
@@ -441,7 +419,7 @@ func (a *api) resetSessionMcpServers(w http.ResponseWriter, r *http.Request) err
 // session. Ending a session that has ended deletes its sandbox if that
 // failed before.
 func (a *api) endSession(w http.ResponseWriter, r *http.Request) error {
-	session, err := a.sessionToAct(r)
+	session, err := a.sessionToManage(r)
 	if err != nil {
 		return err
 	}
@@ -501,7 +479,7 @@ func (a *api) forkSession(w http.ResponseWriter, r *http.Request) error {
 // its turns with what was said in them, and the files that its messages
 // named. Whoever may end the session may delete its record.
 func (a *api) deleteSession(w http.ResponseWriter, r *http.Request) error {
-	session, err := a.sessionToAct(r)
+	session, err := a.sessionToManage(r)
 	if err != nil {
 		return err
 	}

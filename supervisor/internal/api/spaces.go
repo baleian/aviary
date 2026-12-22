@@ -24,7 +24,7 @@ func noSpace(name string) error {
 }
 
 // listSpaces lists the spaces that the caller sees: those in which it has a
-// role, or every space for a caller who may do everything.
+// role, or every space for administrators and without sign-in.
 func (a *api) listSpaces(w http.ResponseWriter, r *http.Request) error {
 	spaces, err := a.store.Spaces(r.Context())
 	if err != nil {
@@ -46,7 +46,7 @@ func (a *api) listSpaces(w http.ResponseWriter, r *http.Request) error {
 func (a *api) spaceShown(ctx context.Context, space store.Space) (v1.Space, bool) {
 	role := a.roleIn(ctx, space)
 	shown := v1.Space{Name: space.Name, CreatedAt: space.CreatedAt, Role: role.String(), SecretProvider: a.secretProviderOf(space.Name)}
-	return shown, role != noRole || a.everything(ctx)
+	return shown, role != noRole || a.allSpaces(ctx)
 }
 
 // spaceEvents streams what changes in the space, as server-sent events, each

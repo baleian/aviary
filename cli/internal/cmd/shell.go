@@ -34,9 +34,9 @@ When this command's input and output are a terminal, the shell or the command
 runs in one. Otherwise the command reads this command's input and writes to
 its output and error output. aviary shell exits with the command's exit code.
 
-Where callers sign in, only the session's owner and administrators run
-commands in its sandbox. A command with no input or output for as long as an
-idle sandbox stays awake is closed.`,
+Where callers sign in, only the session's owner can run commands in its
+sandbox. A command with no input or output for as long as an idle sandbox
+stays awake is closed.`,
 		Args: cobra.MinimumNArgs(1),
 		RunE: func(command *cobra.Command, args []string) error {
 			if dash := command.ArgsLenAtDash(); dash != -1 && dash != 1 || dash == -1 && len(args) > 1 {

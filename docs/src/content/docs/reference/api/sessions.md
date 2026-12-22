@@ -54,7 +54,7 @@ Both lists apply these filters together before taking a page.
 | --- | --- |
 | `q` | The title, agent name or owner's display name contains the text, or the session ID ends with it. A full ID works too. The search ignores case and surrounding whitespace, treats `%` and `_` literally and leaves messages and tool output out of the search. |
 | `status` | Open sessions with this status. Repeat the parameter to include any of the named statuses. With `ended=true` the list is empty. |
-| `needs_response=true` | Open sessions waiting for an answer the caller may give. Where callers sign in, owners can answer in their sessions and administrators in any. `mine=true` still restricts an administrator to their own sessions. |
+| `needs_response=true` | Open sessions waiting for the caller to answer. With sign-in enabled, this includes only sessions the caller owns. |
 
 A session is `waiting` while a turn waits for an answer, even if another
 message has since joined the queue. Otherwise the newest turn gives the
@@ -211,12 +211,11 @@ server's headers into no request once the server is off. A server that the
 session did not turn on or off follows the agent as the agent's servers
 change.
 
-Where callers sign in, only administrators, and the session's owner if an
-editor of the agent's space, change a session's servers, since the space's
-servers carry the values that its editors gave them: the sessions of a
-member use the agent's. Others who read the session see which are on, and
-are refused with `403 forbidden`. A server that is not in the agent's space
-is `404 not_found`, and a session that has ended is `409 session_ended`.
+With sign-in enabled, changing servers requires both session ownership
+and edit access to the agent's space. Other readers can see which servers
+are on. Attempts to change them return `403 forbidden`. A server outside
+the agent's space returns `404 not_found`. An ended session returns
+`409 session_ended`.
 
 ## Turns
 

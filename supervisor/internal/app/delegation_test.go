@@ -190,14 +190,17 @@ func TestDelegationWorkerLimitsAndAttribution(t *testing.T) {
 		t.Fatal("expected queued child", next.ID)
 	}
 
-	// Bob's approval leaves the work attributed to Alice's request.
+	// Bob can see the delegated request but cannot approve it for Alice.
 	next.Tell("started", started)
 	next.Tell("approval.requested", asks)
-	approver := b.remoteAs(child, token("bob"))
+	reader := b.remoteAs(child, token("bob"))
 	eventually(t, "the child asks for approval", func() bool {
-		return task(t, approver, queued.ID).Status.State == a2a.TaskStateInputRequired
+		return task(t, reader, queued.ID).Status.State == a2a.TaskStateInputRequired
 	})
-	tell(t, approver, answering(t, queued, "1", "once"))
+	if _, err := b.sendAs(token("bob"), child, answering(t, queued, "1", "once")); !errors.Is(err, a2a.ErrUnauthorized) {
+		t.Fatalf("approval by another administrator: %v", err)
+	}
+	tell(t, b.remoteAs(child, alice), answering(t, queued, "1", "once"))
 	if id, option := next.Answered(t); id != "1" || option != "once" {
 		t.Fatal(id, option)
 	}

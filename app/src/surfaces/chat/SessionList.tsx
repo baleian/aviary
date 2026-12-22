@@ -5,7 +5,7 @@ import { Archive, CircleStop, Trash2 } from "lucide-react";
 import { useState } from "react";
 import type { Session } from "../../client/api.ts";
 import { useApi, useMe } from "../../shell/queries.ts";
-import { actsIn } from "../../shell/roles.ts";
+import { actsIn, manages } from "../../shell/roles.ts";
 import { useSettings } from "../../shell/settings.ts";
 import { Dot } from "../../ui/Dot.tsx";
 import { Fork } from "../../ui/glyphs.tsx";
@@ -343,7 +343,6 @@ function More({
   onAsk: (to: "end" | "delete") => void;
 }) {
   const me = useMe();
-  const acts = actsIn(me, session);
   return (
     <MoreMenu
       label="Session menu"
@@ -361,7 +360,7 @@ function More({
               },
             ]
           : [],
-        !acts
+        !manages(me, session)
           ? []
           : session.ended_at
             ? [

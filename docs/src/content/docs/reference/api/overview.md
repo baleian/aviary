@@ -82,7 +82,7 @@ if the installation names one in `auth.cli`.
 | `kind` | `person` for a caller with a token of one of the identity providers, a person or a service. `anyone` where callers do not sign in. |
 | `issuer`, `subject` | The caller's identity provider, and its ID there. |
 | `name` | The caller's name, from the claim that `auth.nameClaim` names, if the token has one. |
-| `admin` | Whether the caller may do everything: an administrator, or anyone where callers do not sign in. |
+| `admin` | True for administrators and when sign-in is disabled. |
 | `roles` | The caller's roles, `editor` or `member`, by the names of the spaces in which it has one. |
 
 ## Who may call what
@@ -101,13 +101,14 @@ a role:
 | An agent's card, a message that begins a session, and uploading a file for a message | The space's editors and members. |
 | `GET /v1/files/{file}` | Who may read the session that named the file, and before a message names it, who uploaded it. |
 | Sessions: listing and reading them, their turns and tasks, and following them, reading the files of their workspaces, and forking them | The space's editors and members. |
-| A session: sending to it, answering its approval requests, cancelling its tasks, titling it, running commands in its sandbox, changing the files of its workspace, ending it and deleting its record | The session's owner. |
-| A session's MCP servers: turning them on and off | The session's owner, if an editor of the space. |
+| Sending messages, answering approval or Surface requests, changing the title, running commands and changing workspace files | The session's owner. |
+| Turning MCP servers on or off for a session | The session's owner with edit access to the space. |
+| Cancelling tasks, ending a session and deleting its record | The session's owner or an administrator. |
 
-Administrators may make every request. What is in a space in which the
-caller has no role is not found (`404 not_found`). A request that only an
-editor or a session's owner may make is refused to the others in the space
-(`403 forbidden`).
+Administrators have editor access in every space. An agent acting for an
+administrator cannot cancel another owner's tasks. Callers without access
+to the space receive `404 not_found`. Callers who can read a resource but
+lack permission to change it receive `403 forbidden`.
 
 ## Concurrent requests
 

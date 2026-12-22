@@ -42,16 +42,14 @@ JSON file, as `aviary agents create -f` takes it.
 
 `enter` on an agent lists its sessions. `n` begins a session, and `enter`
 on a session continues it. Where you sign in, you can read every session of the
-agent, and `m` lists only yours. Only a session's owner and administrators
-write in it, answer its requests, cancel its turns, retitle it and end it:
-for others the conversation is read-only.
+agent, and `m` lists only yours. Only the owner can send messages, answer
+requests and change the title.
 
 `enter` sends a message, and `shift+enter` or `ctrl+j` begins a new line.
-The conversation shows every turn of the session, whoever sends it. A
-message sent while a turn runs waits for it. `ctrl+x` cancels your running
-turn or waiting message, and for an administrator, with no turn of their own,
-another person's running turn. `esc` leaves the conversation, and the turn
-goes on.
+Messages sent during a turn wait in the queue. `ctrl+x` cancels the running
+turn or the latest queued message. Administrators can also cancel turns
+and end sessions owned by others. `esc` leaves the conversation while
+the turn continues.
 
 When a turn shows a preview, press `ctrl+r` to open its details. Use `tab`
 to choose a field or the next page of items. Press `enter` to read or
@@ -71,8 +69,8 @@ removed, and `ctrl+o` shows the changes.
 
 In a conversation:
 
-- `/mcp` picks the MCP servers that the session uses from its next message,
-  for administrators and for the owner if an editor of the space.
+- `/mcp` lets session owners with edit access to the space select MCP servers
+  for the next turn.
 - `/shell` opens a [shell](./conversations.md#open-a-shell-in-the-sandbox)
   in the session's sandbox, in place of the conversation until it exits.
 - `/usage` shows the session's token usage.

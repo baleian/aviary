@@ -1,6 +1,7 @@
 // The agents of the example installation over the A2A protocol, as the API
 // serves them over HTTP+JSON. An agent thinks for a moment, runs a command
 // and says what it was told: enough to see a turn run.
+import { actsIn, manages } from "../shell/roles.ts";
 import { CATALOG } from "../a2ui/shown.ts";
 import type {
   Approval,
@@ -107,6 +108,8 @@ export function converse(url: URL, init?: RequestInit): Response | null {
     // which the agent waits, or else one of the options of a request.
     if (message.taskId) {
       const turn = found(message.taskId);
+      if (turn && !actsIn(me, sessionOf(turn.id)))
+        return refused(403, "Only the owner can answer.");
       const target = message.parts
         .map(
           (part) =>
@@ -129,6 +132,9 @@ export function converse(url: URL, init?: RequestInit): Response | null {
       )?.option;
       return answer(message.taskId, chosen ?? text.trim());
     }
+    const session = sessions.find((s) => s.id === message.contextId);
+    if (session && !actsIn(me, session))
+      return refused(403, "Only the owner can send messages.");
     const sender = { issuer: me.issuer!, subject: me.subject!, name: me.name };
     return stream(begin(agent.id, message.contextId, message, sender));
   }
@@ -136,6 +142,8 @@ export function converse(url: URL, init?: RequestInit): Response | null {
   const turn = of && found(of[1]!);
   if (!of || !turn) return refused(404, "no such task");
   if (of[2] === ":cancel" && method === "POST") {
+    if (!manages(me, sessionOf(turn.id)))
+      return refused(403, "Only the owner or an administrator can cancel.");
     stopped.add(turn.id);
     return Response.json({
       ...task(turn),

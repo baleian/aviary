@@ -3,6 +3,7 @@ import { CircleStop, Pencil, Trash2 } from "lucide-react";
 import { useCallback, useRef, useState } from "react";
 import type { Session } from "../../client/api.ts";
 import { useApi, useMe } from "../../shell/queries.ts";
+import { manages } from "../../shell/roles.ts";
 import { Fork } from "../../ui/glyphs.tsx";
 import { MoreMenu } from "../../ui/MoreMenu.tsx";
 import { sessionTitle } from "../overview/counts.ts";
@@ -11,11 +12,7 @@ import { forkable, useFork, useForking } from "./fork.ts";
 import { keepSession } from "./queries.ts";
 import styles from "./SessionTitle.module.css";
 
-// The title of a session, at the head of its conversation, with a menu
-// beside it. The menu forks the session for whoever reads it, and for those
-// who may act in the session gives it another title and ends it, or deletes
-// what is kept of it once it has ended. busy tells that a turn of the
-// session goes on: the session does not end or fork until then.
+// A session with unfinished turns cannot end or fork.
 export function SessionTitle({
   session,
   space,
@@ -96,7 +93,7 @@ export function SessionTitle({
                 ]
               : []),
           ],
-          !mine
+          !manages(me, session)
             ? []
             : session.ended_at
               ? [

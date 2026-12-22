@@ -50,7 +50,7 @@ function SessionTerminal({ id }: { id: string }) {
   const none = session.ended_at
     ? "The session has ended"
     : !actsIn(me, session)
-      ? "Only the session's owner and administrators open a terminal"
+      ? "Only the session's owner can open a terminal"
       : !session.sandbox || session.sandbox === "lost"
         ? "The session has no sandbox: its next message starts one"
         : undefined;

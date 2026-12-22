@@ -230,6 +230,22 @@ func TestANewSession(t *testing.T) {
 	}
 }
 
+func TestFirstTaskNeedsApproval(t *testing.T) {
+	me := installation()["GET /v1/me"].(v1.Me)
+	me.Admin = true
+	s := newChat(&env{ctx: t.Context(), me: me}, v1.Space{}, v1.Agent{}, v1.Session{})
+	task := taskOf("t1", "s1", 1, a2a.TaskStateWorking, "Clean up", me.Subject)
+	asks, err := structuredinput.NewRequestEvent(task, permission, permissionCall())
+	if err != nil {
+		t.Fatal(err)
+	}
+	task.Status = asks.Status
+	s.apply(&stream{}, task)
+	if s.asking == nil || s.asking.turn.id != "t1" {
+		t.Fatal("the owner missed an approval before the first session update")
+	}
+}
+
 // When the agent's harness asks for permission, the conversation shows the
 // options in place of the input, and sends the one chosen.
 func TestAnApproval(t *testing.T) {
@@ -430,38 +446,60 @@ func TestTheMcpServersOfTheSessionForAMember(t *testing.T) {
 	press(t, a, "enter")
 	typing(t, a, "/mcp")
 	press(t, a, "enter")
-	shows(t, a, "MCP servers: docs, web. Only administrators, and the owner if an editor of the space, change them")
+	shows(t, a, "MCP servers: docs, web. To change them, you must own the session and have edit access to the space.")
 }
 
-// The conversation follows the turns that others send in the session, and
-// a message of one's own waits in the queue below them, until ctrl+x cancels it.
-// The session's events tell how full the context is.
-func TestFollowingOthers(t *testing.T) {
+// An administrator following another owner's work can stop it after
+// confirmation, but cannot send a message or answer a question.
+func TestAdministratorFollowingAnotherSession(t *testing.T) {
 	responses := installation()
 	sessions(responses)
+	me := responses["GET /v1/me"].(v1.Me)
+	me.Admin = true
+	responses["GET /v1/me"] = me
+	session := responses["GET /v1/sessions/s1"].(v1.Session)
+	session.Owner = &v1.Sender{Issuer: me.Issuer, Subject: "mia", Name: "mia"}
+	responses["GET /v1/sessions/s1"] = session
 	responses["GET /v1/sessions/s1/events"] = sse("id: 1-0\nevent: task\n" +
 		`data: {"task": "t3", "seq": 3, "sender": {"issuer": "https://idp.example.com", "subject": "mia", "name": "mia"}}` + "\n\n" +
 		"id: 2-0\nevent: context\n" + `data: {"used": 18342, "size": 258400}` + "\n\n")
+	task := taskOf("t3", "s1", 3, a2a.TaskStateWorking, "And the tests?", "mia")
+	asks, err := structuredinput.NewRequestEvent(task, permission, permissionCall())
+	if err != nil {
+		t.Fatal(err)
+	}
 	agent := newFakeAgent(map[string][]a2a.Event{
-		"follow t3": {
-			taskOf("t3", "s1", 3, a2a.TaskStateWorking, "And the tests?", "mia"),
-			pieceOf("t3", "s1", "Looking at them.", true),
-			nil,
-		},
+		"follow t3": {task, pieceOf("t3", "s1", "Looking at them.", true), asks, nil},
+	})
+	_, a := atReviewer(t, responses, agent)
+	press(t, a, "enter")
+	shows(t, a, "mia › And the tests?", "Looking at them.", "ctrl+x: cancel mia's turn", "context 18k/258k (7%)", "only its owner can write here")
+	typing(t, a, "1")
+	press(t, a, "enter")
+	if len(agent.messages()) != 0 || strings.Contains(screenOf(a), "Allow once") {
+		t.Fatal("administrator could answer in another session")
+	}
+	press(t, a, "ctrl+x")
+	shows(t, a, "Cancel mia's turn?")
+	press(t, a, "y")
+	agent.mu.Lock()
+	defer agent.mu.Unlock()
+	if got := strings.Join(agent.cancelled, ","); got != "t3" {
+		t.Errorf("cancelled %q, want t3", got)
+	}
+}
+
+func TestCancelQueuedMessage(t *testing.T) {
+	responses := installation()
+	sessions(responses)
+	agent := newFakeAgent(map[string][]a2a.Event{
 		"Thanks": {taskOf("t4", "s1", 4, a2a.TaskStateSubmitted, "Thanks", "ada")},
 	})
 	_, a := atReviewer(t, responses, agent)
 	press(t, a, "enter")
-	shows(t, a, "mia › And the tests?", "Looking at them.", "mia's turn runs…", "● awake · context 18k/258k (7%)")
-
 	typing(t, a, "Thanks")
 	press(t, a, "enter")
 	shows(t, a, "ada › Thanks", "◌ queued", "ctrl+x: cancel your queued message")
-	shown := screenOf(a)
-	if strings.Index(shown, "mia › And the tests?") > strings.Index(shown, "ada › Thanks") {
-		t.Errorf("the queued message is not below the turn that runs:\n%s", shown)
-	}
-
 	press(t, a, "ctrl+x")
 	agent.mu.Lock()
 	cancelled := strings.Join(agent.cancelled, ",")
@@ -562,7 +600,7 @@ func TestASessionOfSomeoneElse(t *testing.T) {
 	responses["GET /v1/sessions/s1/events"] = sessionSaid(t, v1.Session{Owner: carol, ID: "s1", AgentID: "a1", Sandbox: "awake"})
 	_, a := atReviewer(t, responses, newFakeAgent(nil))
 	press(t, a, "enter")
-	shows(t, a, "carol's session", "carol's session: only its owner and administrators write here")
+	shows(t, a, "carol's session", "carol's session: only its owner can write here")
 	typing(t, a, "hello")
 	for _, text := range []string{"Write a message", "hello", "ctrl+x", "enter send"} {
 		if strings.Contains(screenOf(a), text) {

@@ -15,10 +15,8 @@ func (a *api) statsScope(r *http.Request) (store.StatsScope, error) {
 	if err != nil {
 		return store.StatsScope{}, err
 	}
-	scope := store.StatsScope{
-		Caller: personOf(r.Context()), Mine: mine && a.signingIn(), AllAnswers: a.everything(r.Context()),
-	}
-	if (scope.Mine || !scope.AllAnswers) && scope.Caller.IsZero() {
+	scope := store.StatsScope{Caller: personOf(r.Context()), Mine: mine && a.signingIn()}
+	if a.signingIn() && scope.Caller.IsZero() {
 		return store.StatsScope{}, errNotOwner
 	}
 	return scope, nil

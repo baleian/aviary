@@ -154,7 +154,7 @@ func (s *agentScreen) update(msg tea.Msg) tea.Cmd {
 		case "t":
 			if at := s.list.index(); at >= 0 {
 				if !actsOn(s.env.me, s.shown[at]) {
-					return s.refuse("retitle")
+					return s.refuse("only the session's owner can rename it.")
 				}
 				return push(titleForm(s.env, s.shown[at]))
 			}
@@ -186,8 +186,8 @@ func (s *agentScreen) update(msg tea.Msg) tea.Cmd {
 			}
 		case "x":
 			if at := s.list.index(); at >= 0 && s.shown[at].EndedAt == nil {
-				if !actsOn(s.env.me, s.shown[at]) {
-					return s.refuse("end")
+				if !manages(s.env.me, s.shown[at]) {
+					return s.refuse("only the session's owner and administrators end it.")
 				}
 				s.confirming = true
 				return asked(`End the session "` + titleOf(s.shown[at]) + `" and delete its sandbox? y ends it, any other key keeps it.`)
@@ -206,10 +206,8 @@ func (s *agentScreen) update(msg tea.Msg) tea.Cmd {
 	return nil
 }
 
-// refuse says that only the session's owner and administrators do what.
-func (s *agentScreen) refuse(what string) tea.Cmd {
-	text := "Refused: only the session's owner and administrators " + what + " it."
-	return func() tea.Msg { return statusMsg{text: text, failed: true} }
+func (s *agentScreen) refuse(reason string) tea.Cmd {
+	return func() tea.Msg { return statusMsg{text: "Refused: " + reason, failed: true} }
 }
 
 // next loads the sessions after the last that the screen has.

@@ -136,11 +136,11 @@ func (s *Store) Sessions(ctx context.Context, agents []uuid.UUID, listing Listin
 }
 
 // StatsScope restricts the counts to the selected agents and, with Mine,
-// the caller's sessions. AllAnswers allows answering other owners' requests.
+// the caller's sessions. Without sign-in every waiting session needs a response.
 type StatsScope struct {
-	Caller           Person
-	Mine, AllAnswers bool
-	Since, Until     *time.Time
+	Caller       Person
+	Mine         bool
+	Since, Until *time.Time
 }
 
 // RecentSession is the part of a session shown in an agent's history strip.
@@ -148,7 +148,7 @@ type RecentSession db.RecentSessionsRow
 
 func (s *Store) RecentSessions(ctx context.Context, agents []uuid.UUID, scope StatsScope, perAgent int) ([]RecentSession, error) {
 	rows, err := s.queries.RecentSessions(ctx, db.RecentSessionsParams{
-		AgentIds: agents, Mine: scope.Mine, AllAnswers: scope.AllAnswers,
+		AgentIds: agents, Mine: scope.Mine, AllAnswers: scope.Caller.IsZero(),
 		Issuer: scope.Caller.Issuer, Subject: scope.Caller.Subject, PerAgent: int32(perAgent),
 	})
 	if err != nil {
@@ -166,7 +166,7 @@ type AgentStats db.SessionStatsRow
 
 func (s *Store) SessionStats(ctx context.Context, agents []uuid.UUID, scope StatsScope) ([]AgentStats, error) {
 	rows, err := s.queries.SessionStats(ctx, db.SessionStatsParams{
-		AgentIds: agents, Mine: scope.Mine, AllAnswers: scope.AllAnswers,
+		AgentIds: agents, Mine: scope.Mine, AllAnswers: scope.Caller.IsZero(),
 		Issuer: scope.Caller.Issuer, Subject: scope.Caller.Subject,
 		Since: scope.Since, Until: scope.Until,
 	})

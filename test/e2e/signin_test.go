@@ -3,6 +3,7 @@ package e2e
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"maps"
 	"net/http"
 	"net/url"
@@ -130,9 +131,7 @@ func TestSignIn(t *testing.T) {
 		}
 	}
 
-	// carol's session is hers. bob, an editor of its space, reads it but does
-	// not end it. The administrator reads it, and sends to it as the
-	// administrator: their messages at once run one after the other.
+	// An editor and an administrator can both follow carol's work.
 	c := talkAs(t, carol, agent)
 	said := "say " + unique("hers")
 	hers := c.run(said)
@@ -174,43 +173,39 @@ func TestSignIn(t *testing.T) {
 	if read := turnOf(t, listed.Tasks[0]); !strings.Contains(read.said(), strings.TrimPrefix(said, "say ")) {
 		t.Errorf("the administrator reads carol's turn as saying %q", read.said())
 	}
-	administrator := meOf(t, alice).Subject
-	joined := &conversation{t: t, agent: agent, remote: administering, session: c.session}
-	following := followSession(t, carol, c.session)
+	subject := meOf(t, carol).Subject
+	following := followSession(t, alice, c.session)
+	join := a2a.NewMessage(a2a.MessageRoleUser, a2a.NewTextPart("say hello"))
+	join.ContextID = c.session
+	if _, err := administering.SendMessage(ctx, &a2a.SendMessageRequest{Message: join}); !errors.Is(err, a2a.ErrUnauthorized) {
+		t.Fatalf("alice sends in carol's session: %v, want permission denied", err)
+	}
+
+	// Only carol's two messages should appear, in order.
 	reply := strings.Repeat("report ", 800) + unique("end")
-	saidByAlice := "say " + reply
-	sentByAlice, sentByCarol := joined.send(saidByAlice), c.send("say "+unique("again"))
-	mine, again := joined.end(sentByAlice.ID), c.end(sentByCarol.ID)
-	if mine.State != "completed" || mine.SessionID != c.session || mine.Sender.Issuer != issuer || mine.Sender.Subject != administrator {
-		t.Errorf("the administrator's turn in carol's session = %+v, want one that the administrator sent", mine)
+	report, next := c.send("say "+reply), c.send("say "+unique("again"))
+	first, again := c.end(report.ID), c.end(next.ID)
+	if first.State != "completed" || again.State != "completed" || again.StartedAt == nil ||
+		first.EndedAt == nil || !again.StartedAt.After(*first.EndedAt) {
+		t.Fatalf("carol's turns did not complete in order: %+v, %+v", first, again)
 	}
-	if again.State != "completed" || again.Sender.Subject != meOf(t, carol).Subject || again.StartedAt == nil || mine.EndedAt == nil || !again.StartedAt.After(*mine.EndedAt) {
-		t.Errorf("carol's turn sent with the administrator's = %+v, want one of carol that began after the administrator's (%+v) ended", again, mine)
-	}
-	// carol is told of both turns as they are queued, with their numbers and
-	// their senders.
-	for _, want := range []struct {
-		task       a2a.TaskID
-		seq        int
-		user, name string
-	}{{sentByAlice.ID, mine.Seq, administrator, "alice"}, {sentByCarol.ID, again.Seq, meOf(t, carol).Subject, "carol"}} {
+	for _, want := range []turn{first, again} {
 		select {
 		case event := <-following:
-			if event.Task != string(want.task) || event.Seq != want.seq || event.Sender == nil || event.Sender.Subject != want.user || event.Sender.Name != want.name {
-				t.Errorf("carol is told %+v, want the task %s of %s", event, want.task, want.name)
+			if event.Task != want.ID || event.Seq != want.Seq || event.Sender == nil ||
+				event.Sender.Issuer != issuer || event.Sender.Subject != subject || event.Sender.Name != "carol" {
+				t.Errorf("alice is told %+v, want carol's task %s", event, want.ID)
 			}
 		case <-time.After(soon):
-			t.Fatalf("carol is not told of the task %s", want.task)
+			t.Fatalf("alice is not told of task %s", want.ID)
 		}
 	}
-	// carol reads what the administrator said, and the answer, in the task's
-	// history.
-	task, err := c.remote.GetTask(ctx, &a2a.GetTaskRequest{ID: sentByAlice.ID})
-	if err != nil || len(task.History) < 2 || task.History[0].Parts[0].Text() != saidByAlice ||
+	task, err := administering.GetTask(ctx, &a2a.GetTaskRequest{ID: report.ID})
+	if err != nil || len(task.History) < 2 || task.History[0].Parts[0].Text() != "say "+reply ||
 		task.History[len(task.History)-1].Role != a2a.MessageRoleAgent {
-		t.Fatalf("carol could not read the administrator's message and answer: %v", err)
+		t.Fatalf("alice could not read carol's message and answer: %v", err)
 	}
-	checkLinkedReply(t, task, reply, carol, dave)
+	checkLinkedReply(t, task, reply, alice, dave)
 
 	// carol's agent calls another agent as carol: the session that it opens
 	// is carol's.
@@ -234,29 +229,28 @@ func TestSignIn(t *testing.T) {
 	helper := createAs(t, bob, "/v1/agents", v1.Agent{
 		Name: "signed-in helper", Harness: harnesses[0], Provider: tokened, Model: "mock", McpServers: []string{web},
 	})
-	// Neither carol, a member who owns the session, nor bob, an editor who
-	// does not, turns a server on in it.
-	for _, test := range []struct{ user, token string }{{"carol", carol}, {"bob", bob}} {
+	// Changing servers requires both ownership and space edit access.
+	for _, test := range []struct{ user, token string }{{"carol", carol}, {"bob", bob}, {"alice", alice}} {
 		if status := requestAs(t, test.token, "PUT", "/v1/sessions/"+c.session+"/mcp-servers/"+web, `{"enabled": true}`, nil); status != http.StatusForbidden {
 			t.Errorf("%s turns a server on in carol's session: status %d, want 403", test.user, status)
 		}
 	}
 	asked := talkAs(t, carol, helper)
-	subject := meOf(t, carol).Subject
 	if whose := asked.run("whose"); !strings.Contains(whose.said(), "the token of "+subject) {
 		t.Errorf("the model of the user's token said %q, want the token of carol, %s", whose.said(), subject)
 	}
 	if heard := asked.run(`use web headers {"names": ["authorization"]}`); !strings.Contains(heard.said(), "authorization: Bearer "+carol) {
 		t.Errorf("the MCP server of the user's token was not sent carol's token: said %q", heard.said())
 	}
-	interjecting := &conversation{t: t, agent: helper, remote: remoteAs(t, alice, helper, a2a.TransportProtocolHTTPJSON), session: asked.session}
-	if whose := interjecting.run("whose"); !strings.Contains(whose.said(), "the token of "+administrator) {
-		t.Errorf("the model of the user's token in the administrator's turn said %q, want the token of the administrator, %s", whose.said(), administrator)
+	administrator := meOf(t, alice).Subject
+	own := talkAs(t, alice, helper).run("whose")
+	if !strings.Contains(own.said(), "the token of "+administrator) {
+		t.Errorf("alice's model did not receive her token: %q", own.said())
 	}
 
 	// The egress gateway's log names the sender of each turn as the user of
 	// its requests.
-	for _, test := range []struct{ turn, user string }{{hers.ID, subject}, {mine.ID, administrator}} {
+	for _, test := range []struct{ turn, user string }{{hers.ID, subject}, {own.ID, administrator}} {
 		eventually(t, soon, "the egress log has no request of the turn "+test.turn, func() bool {
 			for _, line := range egressLog(t) {
 				if line["turn"] == test.turn && line["authority"] == mockHost {
@@ -270,8 +264,7 @@ func TestSignIn(t *testing.T) {
 		})
 	}
 
-	// The sessions from before callers signed in have no owner: the members
-	// of their space read them, and only the administrator acts in them.
+	// Sessions from before sign-in have no owner and remain read-only.
 	var agents v1.Agents
 	if status := requestAs(t, alice, "GET", "/v1/agents?space=default", "", &agents); status != http.StatusOK {
 		t.Fatalf("the administrator lists the agents: status %d", status)
@@ -287,8 +280,10 @@ func TestSignIn(t *testing.T) {
 			if status := requestAs(t, carol, "GET", "/v1/sessions/"+sessions[0], "", &read); status != http.StatusOK || read.Owner != nil {
 				t.Errorf("carol gets a session from before sign-in: status %d, owner %+v, want none", status, read.Owner)
 			}
-			if status := requestAs(t, carol, "PUT", "/v1/sessions/"+sessions[0], `{"title": "mine"}`, nil); status != http.StatusForbidden {
-				t.Errorf("carol titles a session from before sign-in: status %d, want 403", status)
+			for _, token := range []string{carol, alice} {
+				if status := requestAs(t, token, "PUT", "/v1/sessions/"+sessions[0], `{"title": "mine"}`, nil); status != http.StatusForbidden {
+					t.Errorf("title an ownerless session: status %d, want 403", status)
+				}
 			}
 			break
 		}

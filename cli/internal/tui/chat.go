@@ -157,6 +157,10 @@ type (
 
 func newChat(e *env, space v1.Space, agent v1.Agent, session v1.Session) *chatScreen {
 	ctx, stop := context.WithCancel(e.ctx)
+	// The first task can ask for approval before the first session event.
+	if me := e.me; session.ID == "" && me.Kind == "person" {
+		session.Owner = &v1.Sender{Issuer: me.Issuer, Subject: me.Subject, Name: me.Name}
+	}
 	input := textarea.New()
 	input.ShowLineNumbers = false
 	input.Placeholder = "Write a message"
@@ -194,12 +198,8 @@ func (s *chatScreen) repaint() {
 	s.refresh(false)
 }
 
-// acts reports whether the caller may send to the session, answer and
-// cancel its turns, title it and end it: where callers do not sign in, an
-// administrator or the session's owner, or anyone for a session that is not
-// begun.
 func (s *chatScreen) acts() bool {
-	return s.session.ID == "" || actsOn(s.env.me, s.session)
+	return actsOn(s.env.me, s.session)
 }
 
 // over reports that the session has ended, or that its agent is gone, which
@@ -479,7 +479,7 @@ func (s *chatScreen) key(msg tea.KeyPressMsg) tea.Cmd {
 	case "esc":
 		return back
 	case "ctrl+x":
-		if !s.acts() {
+		if !manages(s.env.me, s.session) {
 			return nil
 		}
 		return s.cancel()
@@ -564,7 +564,7 @@ func (s *chatScreen) key(msg tea.KeyPressMsg) tea.Cmd {
 func (s *chatScreen) recall(by int) bool {
 	var sent []string
 	for _, b := range s.blocks {
-		if b.said != "" && !slices.ContainsFunc(b.excerpts, func(r v1.Excerpt) bool { return r.Item == 0 && r.Field == "message" }) && b.issuer == s.env.me.Issuer && b.subject == s.env.me.Subject {
+		if b.said != "" && !slices.ContainsFunc(b.excerpts, func(r v1.Excerpt) bool { return r.Item == 0 && r.Field == "message" }) && s.own(b) {
 			sent = append(sent, b.said)
 		}
 	}
@@ -671,11 +671,11 @@ func (s *chatScreen) run(text string) (tea.Cmd, bool) {
 	arg = strings.TrimSpace(arg)
 	switch {
 	case name == "/title" && !s.acts():
-		return told("Refused: only the session's owner and administrators retitle it."), true
+		return told("Refused: only the session's owner can rename it."), true
 	case name == "/shell" && arg == "":
 		switch {
 		case !s.acts():
-			return told("Refused: only the session's owner and administrators open a shell in its sandbox."), true
+			return told("Refused: only the session's owner can open a shell in its sandbox."), true
 		case s.session.ID == "":
 			return told("The first message begins the session: then it has a sandbox."), true
 		}
@@ -743,14 +743,12 @@ func (s *chatScreen) lastAnswer() string {
 	return ""
 }
 
-// cancel cancels the person's turn that runs, or else the one that waits in
-// the queue. Where there is none, an administrator may cancel the turn of
-// another person that runs, after being asked.
+// Confirm before stopping another owner's turn.
 func (s *chatScreen) cancel() tea.Cmd {
 	b, own := s.cancelable()
 	switch {
 	case b == nil || s.remote == nil:
-		return told("No turn of yours to cancel.")
+		return told("No turn to cancel.")
 	case own:
 		return s.cancelTurn(b)
 	}
@@ -774,53 +772,31 @@ func (s *chatScreen) cancelTurn(b *turnBlock) tea.Cmd {
 	})
 }
 
-// cancelable returns the turn that ctrl+x cancels, and whether it is the
-// person's own: their turn that runs, or else the one that waits in the
-// queue, or else, for an administrator, the newest turn of another person
-// that runs.
+// Prefer the running turn, then the newest queued message.
 func (s *chatScreen) cancelable() (*turnBlock, bool) {
-	if b := s.mine(); b != nil {
-		return b, true
+	if !manages(s.env.me, s.session) {
+		return nil, false
 	}
-	if s.env.me.Admin {
-		for _, b := range slices.Backward(s.blocks) {
-			if b.id != "" && b.state == v1.TurnRunning {
-				return b, false
-			}
-		}
-	}
-	return nil, false
-}
-
-// own reports whether the session is the caller's, or has no owner that is
-// told.
-func (s *chatScreen) ownSession() bool {
-	return s.session.ID == "" || s.env.me.Kind != "person" || s.session.Owner == nil || ownsSession(s.env.me, s.session)
-}
-
-// own reports whether the turn is the person's.
-func (s *chatScreen) own(b *turnBlock) bool {
-	return b.issuer == s.env.me.Issuer && b.subject == s.env.me.Subject
-}
-
-// mine returns the person's newest turn that runs, or else the newest one
-// that waits in the queue, or nil.
-func (s *chatScreen) mine() *turnBlock {
 	var queued *turnBlock
 	for _, b := range slices.Backward(s.blocks) {
-		if b.id == "" || b.issuer != s.env.me.Issuer || b.subject != s.env.me.Subject {
+		if b.id == "" {
 			continue
 		}
 		switch b.state {
 		case v1.TurnRunning:
-			return b
+			return b, s.acts()
 		case v1.TurnQueued:
 			if queued == nil {
 				queued = b
 			}
 		}
 	}
-	return queued
+	return queued, s.acts()
+}
+
+// own reports whether the turn is the person's.
+func (s *chatScreen) own(b *turnBlock) bool {
+	return b.issuer == s.env.me.Issuer && b.subject == s.env.me.Subject
 }
 
 // send sends what the input holds as a message.
@@ -994,7 +970,7 @@ func (s *chatScreen) busyAt() (string, time.Time) {
 		switch {
 		case b.state != v1.TurnRunning || s.asking != nil && s.asking.turn.id == b.id:
 			continue
-		case b.issuer == s.env.me.Issuer && b.subject == s.env.me.Subject:
+		case s.own(b):
 			return "Working…", firstTime(b.started, b.created, b.seen)
 		case b.sender == "":
 			return "Another turn runs…", firstTime(b.started, b.created, b.seen)
@@ -1148,7 +1124,7 @@ func (s *chatScreen) head(width int) string {
 	right := mutedStyle.Render("new") + " "
 	if s.session.ID != "" {
 		prefix := ""
-		if !s.ownSession() {
+		if !s.acts() && s.session.Owner != nil {
 			prefix = mutedStyle.Render(whose(s.session) + " session · ")
 		}
 		right = prefix + sessionState(s.session, s.sandboxState(), s.window, false) + " "
@@ -1196,7 +1172,7 @@ func (s *chatScreen) bottom(width int) string {
 		if name := ownerOf(s.session); name != "" {
 			lead = name + "'s session"
 		}
-		return " " + mutedStyle.Render(lead+": only its owner and administrators write here")
+		return " " + mutedStyle.Render(lead+": only its owner can write here")
 	}
 	var menu []string
 	for _, c := range s.matching() {
@@ -1253,7 +1229,7 @@ func (s *chatScreen) hints() []hint {
 	if len(s.matching()) > 0 {
 		hints = append([]hint{{"tab", "complete"}}, hints...)
 	}
-	if does := s.cancels(); does != "" && s.acts() {
+	if does := s.cancels(); does != "" {
 		hints = append(hints, hint{"ctrl+x", does})
 	}
 	return append(hints, esc, hint{"ctrl+c", "quit"})

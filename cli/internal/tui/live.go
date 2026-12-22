@@ -565,7 +565,7 @@ func (s *chatScreen) apply(st *stream, event a2a.Event) tea.Cmd {
 			*b = *next
 		} else if eventType == "tool.call" || eventType == "tool.update" {
 			b.tool(data, event.Metadata)
-		} else if title := b.apply(eventType, data); title != "" {
+		} else if title := b.apply(eventType, data); title != "" && s.acts() {
 			// The screen takes the title that the harness gives.
 			cmds = append(cmds, s.retitle(title))
 		}
@@ -597,11 +597,10 @@ func (s *chatScreen) apply(st *stream, event a2a.Event) tea.Cmd {
 // ask shows the approval request that the status of a turn asks, if it
 // asks one, and else hides the one that the turn asked.
 func (s *chatScreen) ask(b *turnBlock, task a2a.TaskInfoProvider, status a2a.TaskStatus) {
-	q := questionOf(b, task, status)
 	if !s.acts() {
-		// The owner and administrators answer.
 		return
 	}
+	q := questionOf(b, task, status)
 	switch {
 	case q == nil:
 		if s.asking != nil && s.asking.turn.id == b.id {

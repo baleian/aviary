@@ -4,6 +4,7 @@ import { ChevronDown, Plug, Search, SlidersHorizontal } from "lucide-react";
 import { useRef, useState } from "react";
 import type { Agent, McpServer, Session } from "../../client/api.ts";
 import { useApi, useMe, useSpace } from "../../shell/queries.ts";
+import { actsIn } from "../../shell/roles.ts";
 import { Icon } from "../../ui/Icon.tsx";
 import menu from "../../ui/menu.module.css";
 import { Switch } from "../../ui/Switch.tsx";
@@ -32,13 +33,10 @@ export function Servers({
   const api = useApi();
   const me = useMe();
   const role = useSpace()?.role;
-  // Session administrators and owners with edit access can manage servers
-  // from either the composer or the session panel.
   const changes =
     !session.ended_at &&
-    (me.kind === "anyone" ||
-      me.admin ||
-      (session.owner?.subject === me.subject && role === "editor"));
+    actsIn(me, session) &&
+    (me.kind === "anyone" || me.admin || role === "editor");
   const queryClient = useQueryClient();
   const [open, setOpen] = useState(false);
   const [find, setFind] = useState("");

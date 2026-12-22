@@ -40,23 +40,8 @@ function Reply({ text, loading }: { text: string; loading: boolean }) {
   return <Prose text={loading && shown.startsWith(text) ? shown : text} />;
 }
 
-// A turn: the message that began it, and then what the agent said, with
-// what it thought and did before each thing that it said folded into a
-// line. mine tells whether the person who reads sent the message.
-// readying tells how the session's sandbox is readied for the turn, while
-// it is, and stoppedBy who stopped the turn, if it was someone else than
-// the person who reads. onCancel takes the message of a turn back that
-// still waits for its turn, and onAnswer answers a request of a turn with
-// one of its options: both for those who may act in the session. So is
-// onAgain, which sends the message of a turn that failed or waited too
-// long again, and onAct and onReply, which answer on a surface that the
-// agent drew, or press its button after the turn. Each is told the turn.
-// onFork forks the session from the turn, its last. A turn that completed
-// copies what the agent said last. agent is the agent's name, and left the
-// data that people left on the turn's surfaces with buttons that they
-// pressed after it, by surface. A turn that is given what it was given
-// before is not drawn again: a conversation is drawn anew for every piece
-// that one of its turns is told.
+// Each streaming update redraws the conversation. Keep unchanged turns
+// memoized and pass cancellation separately from the owner's input actions.
 export const TurnView = memo(function TurnView({
   turn: original,
   retryItems,

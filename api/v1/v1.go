@@ -54,8 +54,7 @@ type Me struct {
 	Issuer  string `json:"issuer,omitempty"`
 	Subject string `json:"subject,omitempty"`
 	Name    string `json:"name,omitempty"`
-	// Admin reports whether the caller may do everything: an administrator
-	// of the installation, or anyone where callers do not sign in.
+	// Admin is true for administrators and where callers do not sign in.
 	Admin bool `json:"admin"`
 	// Roles are the caller's roles in spaces, by the spaces' names: "editor"
 	// or "member". A space in which the caller has none is not named.
@@ -327,9 +326,9 @@ type Session struct {
 	// SnapshotUntil is, for a session that has ended, until when the
 	// snapshot of its sandbox is kept, from which it can be forked.
 	SnapshotUntil *time.Time `json:"snapshot_until,omitempty"`
-	// Owner is who opened the session, where callers sign in. Only the
-	// owner and administrators send to the session, answer and cancel its
-	// turns, title it and end it.
+	// Owner is the only caller who can send messages or answer requests
+	// where callers sign in. Administrators can also cancel turns and end
+	// or delete the session.
 	Owner *Sender `json:"owner,omitempty"`
 	// LastTurn is the session's newest turn.
 	LastTurn *Turn `json:"last_turn,omitempty"`

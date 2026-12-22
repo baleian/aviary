@@ -109,9 +109,9 @@ func routine(t *testing.T, st supervisor, session uuid.UUID) {
 		_, err = st.Sessions(ctx, []uuid.UUID{opened.AgentID}, listing)
 		must("Sessions", err)
 	}
-	_, err = st.SessionStats(ctx, []uuid.UUID{opened.AgentID}, store.StatsScope{AllAnswers: true})
+	_, err = st.SessionStats(ctx, []uuid.UUID{opened.AgentID}, store.StatsScope{})
 	must("SessionStats", err)
-	_, err = st.RecentSessions(ctx, []uuid.UUID{opened.AgentID}, store.StatsScope{AllAnswers: true}, 20)
+	_, err = st.RecentSessions(ctx, []uuid.UUID{opened.AgentID}, store.StatsScope{}, 20)
 	must("RecentSessions", err)
 	_, err = st.SandboxCounts(ctx)
 	must("SandboxCounts", err)

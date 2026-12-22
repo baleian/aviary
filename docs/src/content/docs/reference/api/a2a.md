@@ -65,9 +65,8 @@ on which it waits.
   agent, and the task's `contextId` is the session's ID. A message with the
   `contextId` of a session of the agent is the session's next message: if
   a turn of the session has not ended, the new task waits for it as
-  `TASK_STATE_SUBMITTED`. Where callers [sign in](../../operate/sign-in.md#sessions), the
-  session's owner and administrators send it, and each turn runs as its
-  sender.
+  `TASK_STATE_SUBMITTED`. Where callers [sign in](../../operate/sign-in.md#sessions),
+  only the session's owner can send messages and answer requests.
 - **The content.** The message's parts reach the agent's harness in order,
   as ACP content: a text as text; a file's bytes, `raw`, as an image or a
   sound by its media type, and else as a resource; a file that a client
@@ -309,7 +308,7 @@ reason.
 | `task_response_busy` | Server error | The Supervisor could not return the task data. Retry reads later. |
 | `turn_ended` | `UnsupportedOperationError`, `TaskNotCancelableError` | The task has ended. |
 | `chain_too_deep` | `UnsupportedOperationError` | The agent that sends the message is in a session as deep in a chain of agents as `limits.maxAgentDepth` allows. |
-| `forbidden` | Permission denied | Where callers [sign in](../../operate/sign-in.md#sessions), the caller is not the context's owner or an administrator, and so does not send to it, answer its tasks or cancel them. It reads them. |
+| `forbidden` | Permission denied | Only the session owner can send messages or answer requests. [Administrators](./overview.md#who-may-call-what) can also cancel tasks. |
 
 If a message, answer or cancellation returns `task_response_busy`, it
 may already have taken effect. Call `GetTask` with the `taskId` in the

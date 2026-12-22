@@ -10,6 +10,7 @@ import {
   type Turn,
   waitingTurn,
 } from "../client/api.ts";
+import { actsIn, manages } from "../shell/roles.ts";
 import { ended } from "../client/turn.ts";
 import { forbidden, type Handler, notFound, refused } from "./answer.ts";
 import { changed, follow, tell } from "./events.ts";
@@ -688,6 +689,7 @@ export const attend: Handler = (url, init) => {
   if (method === "GET" && part === "events")
     return follow(session, init?.signal);
   if (method === "PUT" && !part) {
+    if (!actsIn(me, session)) return forbidden();
     const { title } = JSON.parse(String(init?.body)) as { title?: string };
     if (title) session.title = title;
     else delete session.title;
@@ -695,6 +697,7 @@ export const attend: Handler = (url, init) => {
     return Response.json(session);
   }
   if (method === "DELETE" && !part) {
+    if (!manages(me, session)) return forbidden();
     if ((turns.get(session.id) ?? []).some((turn) => !ended(turn))) {
       return refused(409, "session_busy", "a turn of the session runs");
     }
@@ -715,7 +718,7 @@ export const attend: Handler = (url, init) => {
     return fork(session, title);
   }
   if (method === "DELETE" && part === "record") {
-    if (!me.admin && session.owner?.subject !== me.subject) return forbidden();
+    if (!manages(me, session)) return forbidden();
     if (!session.ended_at) {
       return refused(409, "session_not_ended", "the session has not ended");
     }
@@ -790,7 +793,11 @@ function serve(
 ): Response {
   const agent = agents.find((other) => other.id === session.agent_id);
   if (!agent) return notFound("no such session");
-  if (me.roles?.[agent.space] !== "editor") return forbidden();
+  if (
+    !actsIn(me, session) ||
+    (!me.admin && me.roles?.[agent.space] !== "editor")
+  )
+    return forbidden();
   if (session.ended_at) {
     return refused(409, "session_ended", "the session has ended");
   }
@@ -822,13 +829,7 @@ function serve(
 }
 
 function needsResponse(s: Session) {
-  return (
-    !!waitingTurn(s) &&
-    !s.ended_at &&
-    (me.admin ||
-      me.kind === "anyone" ||
-      (s.owner?.issuer === me.issuer && s.owner?.subject === me.subject))
-  );
+  return !!waitingTurn(s) && !s.ended_at && actsIn(me, s);
 }
 
 function summary(s: Session): SessionSummary {

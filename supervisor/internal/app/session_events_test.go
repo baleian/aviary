@@ -167,10 +167,8 @@ func ends(t *testing.T, told <-chan sessionEvent) {
 	}
 }
 
-// A session's events tell each turn as it is queued in the session, with its
-// sender and the sender's name where callers sign in: also the turns that
-// others send. A new client gets only what comes after it, and one that
-// comes back with the ID of the last event that it got gets what followed.
+// A member following the session sees new turns with the owner's identity
+// and can resume after the last event they received.
 func TestSessionEvents(t *testing.T) {
 	t.Parallel()
 	i, issuer := signingIn(t)
@@ -189,40 +187,40 @@ func TestSessionEvents(t *testing.T) {
 	given := s.service.TurnWith(t, string(first.ID))
 	given.Tell("started", started)
 
-	told := s.followSession(owner, first.ContextID, "")
-	behind := tell(t, administering, saying(first.ContextID, "and me"))
+	told := s.followSession(member, first.ContextID, "")
+	behind := tell(t, owning, saying(first.ContextID, "one more"))
 	again := tell(t, owning, saying(first.ContextID, "again"))
-	adas := nextEvent(t, told)
-	if adas.told.Task != string(behind.ID) || adas.told.Seq != 2 || adas.told.Sender == nil ||
-		*adas.told.Sender != (v1.Sender{Issuer: issuer.URL, Subject: "ada", Name: "Ada"}) {
-		t.Errorf("the first event = %+v, want the administrator's turn", adas)
+	second := nextEvent(t, told)
+	if second.told.Task != string(behind.ID) || second.told.Seq != 2 || second.told.Sender == nil ||
+		*second.told.Sender != (v1.Sender{Issuer: issuer.URL, Subject: "mia", Name: "Mia"}) {
+		t.Errorf("the first event = %+v, want the owner's turn", second)
 	}
 	if mias := nextEvent(t, told); mias.told.Task != string(again.ID) || mias.told.Seq != 3 || mias.told.Sender == nil || mias.told.Sender.Name != "Mia" {
 		t.Errorf("the second event = %+v, want mia's turn", mias)
 	}
-	if later := nextEvent(t, s.followSession(owner, first.ContextID, adas.id)); later.told.Task != string(again.ID) {
+	if later := nextEvent(t, s.followSession(member, first.ContextID, second.id)); later.told.Task != string(again.ID) {
 		t.Errorf("the event after the first, for a client that comes back = %+v, want mia's turn", later)
 	}
 
 	// A queued turn has no output stream. Its record names the sender.
 	read := task(t, administering, behind.ID)
 	record, _ := read.Metadata[activity].(map[string]any)
-	if sender, _ := record["sender"].(map[string]any); sender["name"] != "Ada" || sender["subject"] != "ada" {
-		t.Errorf("the record of the administrator's turn names %v as its sender, want Ada", record["sender"])
+	if sender, _ := record["sender"].(map[string]any); sender["name"] != "Mia" || sender["subject"] != "mia" {
+		t.Errorf("the record of the owner's turn names %v as its sender, want Mia", record["sender"])
 	}
 	// The record names the sender as the sender's latest message names it.
-	renamed := issuer.TokenWith(t, map[string]any{"sub": "ada", "preferred_username": "Ada L.", "groups": []string{"aviary-admins"}})
+	renamed := issuer.TokenWith(t, map[string]any{"sub": "mia", "preferred_username": "Mia L.", "groups": []string{"team-a"}})
 	tell(t, s.remoteAs(agent.ID, renamed), saying(first.ContextID, "renamed"))
 	read = task(t, administering, behind.ID)
 	record, _ = read.Metadata[activity].(map[string]any)
-	if sender, _ := record["sender"].(map[string]any); sender["name"] != "Ada L." {
-		t.Errorf("the record of the administrator's turn names %v as its sender after a rename, want Ada L.", record["sender"])
+	if sender, _ := record["sender"].(map[string]any); sender["name"] != "Mia L." {
+		t.Errorf("the record of the owner's turn names %v as its sender after a rename, want Mia L.", record["sender"])
 	}
 
 	// Every member of the space follows the session, and sees whose it is.
 	// Others do not see it.
 	sessionTold(t, s.followSession(member, first.ContextID, ""), func(session v1.Session) bool {
-		return session.Owner != nil && *session.Owner == (v1.Sender{Issuer: issuer.URL, Subject: "mia", Name: "Mia"})
+		return session.Owner != nil && *session.Owner == (v1.Sender{Issuer: issuer.URL, Subject: "mia", Name: "Mia L."})
 	})
 	if status, _ := s.requestAs(stranger, "GET", "/v1/sessions/"+first.ContextID+"/events", "", nil); status != http.StatusNotFound {
 		t.Errorf("a stranger follows the session: status %d, want 404", status)

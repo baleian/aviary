@@ -57,7 +57,7 @@ in Keycloak's tokens. To name one person, use the claim `sub`.
 
 | Role | Given by | Can |
 | --- | --- | --- |
-| Administrator | `auth.admins` | Everything, in every space and every session. |
+| Administrator | `auth.admins` | Edit every space, cancel tasks and end or delete sessions. |
 | Editor of a space | The Space's `editors` | Register, change and delete the space's agents, model providers and MCP servers, talk to its agents, and read all their sessions. |
 | Member of a space | The Space's `members` | See the space's agents, model providers and MCP servers, talk to the agents, and read all their sessions. |
 
@@ -85,19 +85,13 @@ helps to check that a rule matches as you meant.
 
 ## Sessions
 
-A session belongs to whoever sent its first message. The editors and
-members of its agent's space read it and follow it, including what each
-turn fetched with its sender's token. Only its owner and administrators can
-send to it, answer its approval requests, cancel its turns and end it. A
-turn's record names who answered and who cancelled.
+Only the session owner can send messages, answer requests, run commands
+and change workspace files. Administrators can also cancel tasks, end
+sessions and delete their records.
 
-Each turn runs as the person who sent it: requests that take
-[users' tokens](#users-tokens) carry that person's token, the egress log
-names them, and their agent calls other agents as them.
-
-Everyone who sends to a session shares its sandbox: its files and what the
-harness remembers, including what an earlier turn fetched with another
-person's token. The agent is not told who sent each message.
+Space members and editors can read and follow all sessions in the space.
+This includes files and output that an agent fetched with the owner's
+token. A turn's record identifies who answered or cancelled it.
 
 ## Users' tokens
 
@@ -129,7 +123,8 @@ brings a new token.
 `securitySchemes`. Reading the card takes a token too.
 
 **Agents** in sandboxes call other agents as the sender of their turn, with
-the sender's roles. Once the sender's token expires, those calls are refused
+the sender's space roles. An administrator's agent cannot cancel another
+owner's tasks. Once the sender's token expires, those calls are refused
 until the sender's next message.
 
 `GET /healthz`, `GET /readyz`, `GET /v1/auth` and the metrics port take no token.

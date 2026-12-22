@@ -28,11 +28,9 @@ auth:
   #   - url: https://idp.example.com/realms/company
   #     audiences: [aviary]
   issuers: []
-  # The installation's administrators, who may do everything: callers whose
-  # tokens have one of the values in the claim of one of these rules. A claim
-  # is named as in the token, or by its dotted path if it is nested, such as
-  # realm_access.roles. Other callers may do what their roles in spaces let
-  # them: see spaces below. For example:
+  # Administrators can edit every space and stop or delete other users'
+  # sessions. A rule matches when the token's claim contains one of its
+  # values. Use a dotted path for nested claims such as realm_access.roles.
   #   - claim: groups
   #     values: [aviary-admins]
   admins: []
