@@ -12,7 +12,7 @@ import (
 	"aviary/supervisor/internal/store"
 )
 
-// A follower reserves a turn locally from before the claim until after
+// A follower reserves one stream locally from before the claim until after
 // release. Its ID belongs to this attempt, so a late Leave cannot release
 // a later lease held by the same Supervisor.
 type follower struct {
@@ -31,6 +31,10 @@ func (d *Driver) lease() time.Duration {
 }
 
 func (d *Driver) follow(ctx context.Context, turnID uuid.UUID) {
+	d.followWith(ctx, turnID, d.run)
+}
+
+func (d *Driver) followWith(ctx context.Context, turnID uuid.UUID, run func(context.Context, *follower)) {
 	d.mu.Lock()
 	if d.following[turnID] != nil || ctx.Err() != nil {
 		d.mu.Unlock()
@@ -70,7 +74,7 @@ func (d *Driver) follow(ctx context.Context, turnID uuid.UUID) {
 	d.inflight.Go(func() {
 		defer d.release(ctx, f)
 		defer cancel(nil)
-		d.run(following, f)
+		run(following, f)
 		// A renewal can return after a normal release. Report a loss
 		// only when it actually stopped the follower.
 		if context.Cause(following) == store.ErrChanged {

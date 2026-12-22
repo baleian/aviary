@@ -1,0 +1,258 @@
+package store
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"strconv"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+)
+
+type ActivityEvent struct {
+	Seq  int64
+	Name string
+	Body json.RawMessage
+}
+
+type envelope struct {
+	Harness uuid.UUID `json:"harness_id"`
+	Work    *struct {
+		Start int64
+		Turn  uuid.UUID `json:"turn_id"`
+	}
+	Data json.RawMessage
+}
+
+var ErrActivityLimit = errors.New("session output grant exhausted")
+
+// SaveActivity fences the whole batch. Only the returned position may be
+// acknowledged to the Runner. Message patches and chunks stay in wire order.
+func (s *Store) SaveActivity(ctx context.Context, r Receiver, events []ActivityEvent) (Receiver, error) {
+	if len(events) == 0 {
+		return r, nil
+	}
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return r, err
+	}
+	defer tx.Rollback(ctx)
+	var turn uuid.UUID
+	var required int64
+	// Use the same lock order as prompt completion and session deletion.
+	// In particular the first grant must see whether the prompt has settled.
+	err = tx.QueryRow(ctx, `with parent as (
+		select id from sessions where id = $1 and ended_at is null for no key update
+		)
+		select turn_id, required_through from session_receivers r join parent p on p.id = r.session_id
+		where session_id = $1 and stream_id = $2 and control_seq = $3 and through = $4 and listening and harness_id = $5
+		for update of r`,
+		r.Session, r.ID, r.Control, r.Through, r.Harness).Scan(&turn, &required)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return r, ErrChanged
+	}
+	if err != nil {
+		return r, err
+	}
+
+	ended := false
+	charges := make(map[int64]uuid.UUID)
+	totals := make(map[uuid.UUID]Generation)
+	rows := make([][]any, 0, len(events))
+	for _, event := range events {
+		var e envelope
+		if event.Seq != r.Through+1 || json.Unmarshal(event.Body, &e) != nil || e.Harness == uuid.Nil {
+			return r, ErrChanged
+		}
+		if ended || e.Harness != r.Harness && event.Seq > required {
+			return r, ErrChanged
+		}
+		ended = e.Harness == r.Harness && event.Name == "harness.ended"
+		origin := turn
+		var work *int64
+		if e.Work != nil {
+			if e.Work.Start <= 0 || e.Work.Start > event.Seq {
+				return r, ErrChanged
+			}
+			work = &e.Work.Start
+			if e.Work.Turn != uuid.Nil {
+				origin = e.Work.Turn
+			} else if e.Work.Start == event.Seq {
+				charges[e.Work.Start] = turn
+			} else if existing, ok := charges[e.Work.Start]; ok {
+				origin = existing
+			} else {
+				// An unassigned work keeps its original cap across later prompts.
+				err = tx.QueryRow(ctx, `select charged_to from session_work where session_id = $1 and stream_id = $2 and start_seq = $3`, r.Session, r.ID, e.Work.Start).Scan(&origin)
+				if err != nil {
+					return r, err
+				}
+				charges[e.Work.Start] = origin
+			}
+		}
+		rows = append(rows, []any{r.Session, r.ID, event.Seq, e.Harness, work, event.Name, []byte(event.Body)})
+		g := totals[origin]
+		g.Events++
+		g.Bytes += int64(len(event.Name) + len(event.Body))
+		totals[origin] = g
+		if e.Harness == r.Harness && !ended {
+			if err := projectActivity(ctx, tx, r, event, e, origin); err != nil {
+				return r, err
+			}
+		}
+		r.Through++
+	}
+	for id, usage := range totals {
+		if err := chargeActivity(ctx, tx, r.Session, id, usage); err != nil {
+			return r, err
+		}
+	}
+	_, err = tx.CopyFrom(ctx, pgx.Identifier{"session_events"}, []string{"session_id", "stream_id", "seq", "harness_id", "work", "name", "body"}, pgx.CopyFromRows(rows))
+	if err != nil {
+		return r, err
+	}
+	if ended {
+		if _, err = tx.Exec(ctx, `select aviary_lose_activity($1)`, r.Session); err != nil {
+			return r, err
+		}
+	}
+	err = tx.QueryRow(ctx, `update session_receivers r set through = $2, recover_by = case when $2 < required_through then recover_by end,
+		busy = exists (select from session_work where session_id = r.session_id and ended_at is null)
+		or exists (select from session_questions where session_id = r.session_id and outcome is null),
+		tail_until = case when not $3 then now()+interval '2 seconds' end
+		where r.session_id = $1 returning busy, recover_by`, r.Session, r.Through, ended).Scan(&r.Busy, &r.RecoverBy)
+	if err != nil {
+		return r, err
+	}
+	if _, err = tx.Exec(ctx, `select aviary_release_generation($1, false)`, r.Session); err != nil {
+		return r, err
+	}
+	r.CatchingUp = r.Through < required
+	return r, tx.Commit(ctx)
+}
+
+func chargeActivity(ctx context.Context, tx pgx.Tx, session, turn uuid.UUID, g Generation) error {
+	var root uuid.UUID
+	var first bool
+	err := tx.QueryRow(ctx, `insert into session_generation as g(turn_id, session_id, root_id, events, bytes)
+		select id, session_id, coalesce(root_turn_id, id), $3, $4 from turns
+		where id = $1 and session_id = $2 and execution_id is not null and $3::bigint <= $5 and $4::bigint <= $6
+		on conflict (turn_id) do update set events = g.events+$3, bytes = g.bytes+$4
+		where not g.settled and g.events+$3 <= $5 and g.bytes+$4 <= $6
+		returning root_id, events = $3`, turn, session, g.Events, g.Bytes, MaxTurnEvents, MaxTurnBytes).Scan(&root, &first)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrActivityLimit
+	}
+	if err != nil {
+		return err
+	}
+	if first {
+		// A new root has a foreground grant only while the prompt is open.
+		tag, err := tx.Exec(ctx, `insert into delegation_budgets as b(root_id, calls, outstanding)
+		select $1, 0, case when ended_at is null then 2 else 1 end from turns where id = $6
+		on conflict (root_id) do update set outstanding = b.outstanding+1
+		where b.events+(b.outstanding+b.unconfirmed+1)*$2::bigint <= $4
+		and b.bytes+(b.outstanding+b.unconfirmed+1)*$3::bigint <= $5`,
+			root, MaxTurnEvents, MaxTurnBytes, MaxTurnEvents*rootGrants, MaxTurnBytes*rootGrants, turn)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() != 1 {
+			return ErrActivityLimit
+		}
+	}
+	_, err = tx.Exec(ctx, `select aviary_output($1, $2, 0)`, turn, g.Bytes)
+	return err
+}
+
+func projectActivity(ctx context.Context, tx pgx.Tx, r Receiver, event ActivityEvent, e envelope, origin uuid.UUID) error {
+	switch event.Name {
+	case "subagent.update":
+		return updateChild(ctx, tx, r, event.Seq, e, origin)
+	case "approval.requested", "approval.resolved":
+		var data struct {
+			ID, Outcome string
+			Option      string `json:"option_id"`
+		}
+		if json.Unmarshal(e.Data, &data) != nil {
+			return ErrChanged
+		}
+		seq, err := strconv.ParseInt(data.ID, 10, 64)
+		if err != nil || seq < 1 {
+			return ErrChanged
+		}
+		if event.Name == "approval.requested" {
+			if seq != event.Seq {
+				return ErrChanged
+			}
+			var work *int64
+			if e.Work != nil {
+				work = &e.Work.Start
+			}
+			_, err = tx.Exec(ctx, `insert into session_questions(session_id, stream_id, request_seq, work) values ($1, $2, $3, $4)`, r.Session, r.ID, seq, work)
+			return err
+		}
+		tag, err := tx.Exec(ctx, `update session_questions set outcome = $4
+		where session_id = $1 and stream_id = $2 and request_seq = $3 and outcome is null
+		and ($4 = 'cancelled' or ($4 = 'selected' and option_id = $5))`, r.Session, r.ID, seq, data.Outcome, data.Option)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() != 1 {
+			return ErrChanged
+		}
+	}
+	return nil
+}
+
+func updateChild(ctx context.Context, tx pgx.Tx, r Receiver, seq int64, e envelope, origin uuid.UUID) error {
+	var data struct {
+		Child        string `json:"sessionId"`
+		Title        *string
+		Capabilities json.RawMessage
+		State        struct{ State, StopReason string }
+	}
+	if json.Unmarshal(e.Data, &data) != nil || data.Child == "" {
+		return ErrChanged
+	}
+	var cancel *bool
+	if data.Capabilities != nil {
+		var caps struct{ Cancel *struct{} }
+		if json.Unmarshal(data.Capabilities, &caps) != nil {
+			return ErrChanged
+		}
+		supported := caps.Cancel != nil
+		cancel = &supported
+	}
+	var title *string
+	var supported bool
+	err := tx.QueryRow(ctx, `insert into session_children as c(session_id, harness_id, child, title, cancellable)
+		values ($1, $2, $3, $4, coalesce($5, false))
+		on conflict (session_id, harness_id, md5(child)) do update
+		set title = coalesce($4, c.title), cancellable = coalesce($5, c.cancellable)
+		where c.child = $3 returning title, cancellable`, r.Session, r.Harness, data.Child, data.Title, cancel).Scan(&title, &supported)
+	if err != nil || e.Work == nil {
+		return err
+	}
+	state := data.State.State
+	if e.Work.Start == seq {
+		if state != "running" && state != "requires_action" {
+			return ErrChanged
+		}
+		_, err = tx.Exec(ctx, `insert into session_work(session_id, stream_id, start_seq, turn_id, child, title, cancellable, state, charged_to)
+		values ($1, $2, $3, $4, $5, $6, $7, $8, $9)`, r.Session, r.ID, seq, optionalID(e.Work.Turn), data.Child, title, supported, state, origin)
+		return err
+	}
+	tag, err := tx.Exec(ctx, `update session_work set title = $5, cancellable = $6, state = coalesce(nullif($7, ''), state),
+		stop_reason = nullif($8, ''), ended_at = case when $7 = 'idle' then now() end
+		where session_id = $1 and stream_id = $2 and start_seq = $3 and child = $4 and ended_at is null
+		and turn_id is not distinct from $9`, r.Session, r.ID, e.Work.Start, data.Child, title, supported, state, data.State.StopReason, optionalID(e.Work.Turn))
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() != 1 {
+		return ErrChanged
+	}
+	return nil
+}

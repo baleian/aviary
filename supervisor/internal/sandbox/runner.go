@@ -82,6 +82,7 @@ type OutputLimit struct {
 // for a turn whose instructions, environment or MCP servers differ from those
 // that the running harness started with.
 type Turn struct {
+	SessionEvents bool `json:"session_events,omitempty"`
 	// Prompt is the user's message as the harness is given it: ACP content
 	// blocks, in order.
 	Prompt []json.RawMessage `json:"prompt"`

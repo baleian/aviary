@@ -1,0 +1,451 @@
+package driver
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+
+	"aviary/supervisor/internal/sandbox"
+	"aviary/supervisor/internal/store"
+	"aviary/supervisor/internal/store/storetest"
+)
+
+type sessionCommand struct {
+	Writer               sandbox.SessionWriter
+	After, Through, Work int64
+	Request              string
+	Option               string `json:"option_id"`
+}
+
+func TestSessionActivityHandoff(t *testing.T) {
+	i := install(t, func(c *Config) { c.SessionEvents = true })
+	i.service.KeepProcesses()
+	pos := store.SessionPosition{ID: uuid.New(), Harness: uuid.New()}
+	calls := make(chan sessionCommand, 128)
+	events := make(chan string, 10)
+	i.service.SessionControl = func(w http.ResponseWriter, req *http.Request, op string, body json.RawMessage) {
+		var c sessionCommand
+		if err := json.Unmarshal(body, &c); err != nil {
+			t.Error(err)
+			return
+		}
+		if op == "confirm_session" {
+			w.WriteHeader(204)
+			return
+		}
+		select {
+		case calls <- c:
+		case <-req.Context().Done():
+			return
+		}
+		switch op {
+		case "session_events":
+			w.Header().Set("Content-Type", "text/event-stream")
+			w.WriteHeader(200)
+			w.(http.Flusher).Flush()
+			for {
+				select {
+				case event := <-events:
+					if _, err := fmt.Fprint(w, event); err != nil {
+						return
+					}
+					w.(http.Flusher).Flush()
+				case <-req.Context().Done():
+					return
+				}
+			}
+		case "stop_work":
+			// The first response is lost. Even a successful retry is not an idle event.
+			if c.Writer.ControlSeq == 1 {
+				w.WriteHeader(503)
+				return
+			}
+			w.WriteHeader(204)
+		default:
+			w.WriteHeader(204)
+		}
+	}
+	next := func(min int64, match func(sessionCommand) bool) sessionCommand {
+		t.Helper()
+		timeout := time.After(5 * time.Second)
+		for {
+			select {
+			case c := <-calls:
+				if c.Writer.ControlSeq >= min && match(c) {
+					return c
+				}
+			case <-timeout:
+				t.Fatal("session command not received")
+			}
+		}
+	}
+	d, stop := i.supervisor()
+	session := i.session(store.Agent{})
+	turn := i.send(d, session, "start A and B")
+	given := i.service.Turn(t)
+	if !given.SessionEvents {
+		t.Fatal("missing opt-in")
+	}
+	given.Tell("started", map[string]any{"harness_session_id": "s", "session_stream": pos})
+	opening := next(1, func(c sessionCommand) bool { return c.After == 0 })
+	if opening.Writer.SessionID != session.ID || opening.Writer.StreamID != pos.ID || opening.Writer.ControlSeq != 1 {
+		t.Fatal(opening)
+	}
+	send := func(work int, name, data string) {
+		pos.Through++
+		events <- fmt.Sprintf("id: %d\nevent: %s\ndata: "+`{"harness_id":%q,"session_id":"s","work":{"start":%d,"turn_id":%q},"data":%s}`+"\n\n", pos.Through, name, pos.Harness, work, turn.ID, data)
+	}
+	send(1, "subagent.update", `{"sessionId":"A","capabilities":{"cancel":{}},"state":{"state":"running"}}`)
+	send(2, "subagent.update", `{"sessionId":"B","state":{"state":"running"}}`)
+	given.Tell("finished", map[string]any{"stop_reason": "end_turn", "session_stream": pos})
+	if result := i.ended(turn.ID); result.State != store.TurnCompleted {
+		t.Fatal(result)
+	}
+	if err := d.CancelWork(ctx, store.ActivityID{Session: session.ID, Stream: pos.ID, Seq: 1}, session.Owner, false); err != nil {
+		t.Fatal(err)
+	}
+	next(1, func(c sessionCommand) bool { return c.Work == 1 })
+	stop()
+	i.service.Drain(given.Sandbox)
+	d.evacuate(ctx)
+	if i.sessionOf(session.ID).SandboxState != store.SandboxAsleep {
+		t.Fatal("evacuation did not put the runner to sleep")
+	}
+	d, _ = i.supervisor()
+	next(2, func(c sessionCommand) bool { return c.After == 2 })
+	next(2, func(c sessionCommand) bool { return c.Work == 1 })
+	second := i.send(d, session, "continue")
+	foreground := i.service.Turn(t)
+	foreground.Tell("started", map[string]any{"harness_session_id": "s", "session_stream": pos})
+	send(1, "subagent.update", `{"sessionId":"A","state":{"state":"idle","stopReason":"cancelled"}}`)
+	send(2, "approval.requested", `{"id":"4","options":[{"id":"once"}]}`)
+	i.eventually("background approval committed", func() bool { r, err := i.store.Receiver(ctx, session.ID); return err == nil && r.Through == 4 })
+	if err := d.AnswerActivity(ctx, store.ActivityID{Session: session.ID, Stream: pos.ID, Seq: 4}, session.Owner, "once"); err != nil {
+		t.Fatal(err)
+	}
+	next(2, func(c sessionCommand) bool { return c.Request == "4" && c.Option == "once" })
+	send(2, "approval.resolved", `{"id":"4","outcome":"selected","option_id":"once"}`)
+	send(2, "message.delta", `{"text":"done"}`)
+	send(2, "subagent.update", `{"sessionId":"B","state":{"state":"idle","stopReason":"end_turn"}}`)
+	foreground.Tell("finished", map[string]any{"stop_reason": "end_turn", "session_stream": pos})
+	if result := i.ended(second.ID); result.State != store.TurnCompleted {
+		t.Fatal(result)
+	}
+	if i.service.Activations() != 2 {
+		t.Fatal("reactivated a prompt on takeover")
+	}
+	if total, err := i.store.RootGeneration(ctx, turn.ID); err != nil || total.Events != 9 {
+		t.Fatal(total, err)
+	}
+}
+
+func (i *installation) holdSessionEvents() chan<- string {
+	output := make(chan string, 1)
+	i.service.SessionControl = func(w http.ResponseWriter, req *http.Request, op string, _ json.RawMessage) {
+		if op != "session_events" {
+			w.WriteHeader(204)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.(http.Flusher).Flush()
+		for {
+			select {
+			case event := <-output:
+				fmt.Fprint(w, event)
+				w.(http.Flusher).Flush()
+			case <-req.Context().Done():
+				return
+			}
+		}
+	}
+	return output
+}
+
+func TestMissingSessionPrefix(t *testing.T) {
+	i := install(t, func(c *Config) { c.SessionEvents = true; c.CancelGrace = 300 * time.Millisecond })
+	i.holdSessionEvents()
+	d, _ := i.supervisor()
+	session := i.session(store.Agent{})
+	turn := i.send(d, session, "missing child update")
+	given := i.service.Turn(t)
+	pos := store.SessionPosition{ID: uuid.New(), Harness: uuid.New()}
+	given.Tell("started", map[string]any{"harness_session_id": "s", "session_stream": pos})
+	pos.Through = 1
+	given.Tell("finished", map[string]any{"stop_reason": "end_turn", "session_stream": pos})
+	if got := i.ended(turn.ID); got.State != store.TurnCompleted {
+		t.Fatal(got)
+	}
+	if _, err := i.store.Receiver(ctx, session.ID); !errors.Is(err, store.ErrNotFound) {
+		t.Fatal(err)
+	}
+	if i.service.Activations() != 1 {
+		t.Fatal("reactivated after session loss")
+	}
+	later := i.send(d, session, "next")
+	if got := i.ended(later.ID); !failed(got, store.FailureSandboxLost) || i.service.Activations() != 1 {
+		t.Fatal(got)
+	}
+}
+
+func TestSessionPrefixAfterTurnTimeout(t *testing.T) {
+	t.Run("delayed", func(t *testing.T) { timedOutParent(t, true) })
+	t.Run("missing", func(t *testing.T) { timedOutParent(t, false) })
+}
+
+func timedOutParent(t *testing.T, delayed bool) {
+	t.Parallel()
+	i := install(t, func(c *Config) {
+		c.SessionEvents = true
+		c.MaxTurn = 400 * time.Millisecond
+		c.CancelGrace = 1500 * time.Millisecond
+	})
+	i.service.Room(2)
+	output := i.holdSessionEvents()
+	d, stop := i.supervisor()
+	session := i.session(store.Agent{})
+	session.Owner = store.Person{Issuer: "local", Subject: "alice"}
+	turn := i.send(d, session, "start a child")
+	given := i.service.Turn(t)
+	pos := store.SessionPosition{ID: uuid.New(), Harness: uuid.New()}
+	given.Tell("started", map[string]any{"harness_session_id": "s", "session_stream": pos})
+	pos.Through = 1
+	given.Tell("finished", map[string]any{"stop_reason": "end_turn", "session_stream": pos})
+	var deadline time.Time
+	i.eventually("session prefix requested", func() bool {
+		r, err := i.store.Receiver(ctx, session.ID)
+		if err != nil || !r.CatchingUp || r.RecoverBy == nil {
+			return false
+		}
+		deadline = *r.RecoverBy
+		return true
+	})
+	if end := i.ended(turn.ID); !failed(end, store.FailureTimedOut) || time.Now().After(deadline) {
+		t.Fatal("parent must time out before session recovery", end.State, end.Failure, deadline)
+	}
+	stop()
+	r, err := i.store.Receiver(ctx, session.ID)
+	if err != nil || r.Retirable || !r.CatchingUp || r.RecoverBy == nil || !r.RecoverBy.Equal(deadline) {
+		t.Fatalf("lost pending prefix after parent timeout: %+v %v", r, err)
+	}
+	// Force a placement attempt between the timeout and the first child event.
+	d = i.driverWithLog(i.log)
+	other := &store.Session{AgentID: session.AgentID, Owner: session.Owner}
+	next := i.send(d, other, "same sender, another session")
+	d.dispatch(t.Context())
+	if got := i.turn(next.ID); got.State != store.TurnQueued || i.sandbox(other) != "" {
+		t.Fatal("second session dispatched before recovery", got.State)
+	}
+	i.start(d)
+	if delayed {
+		child := func(seq int, state string) {
+			output <- fmt.Sprintf("id: %d\nevent: subagent.update\ndata: "+`{"harness_id":%q,"session_id":"s","work":{"start":1,"turn_id":%q},"data":{"sessionId":"child","state":%s}}`+"\n\n", seq, pos.Harness, turn.ID, state)
+		}
+		child(1, `{"state":"running"}`)
+		i.eventually("delayed child recovered", func() bool {
+			got, err := i.store.Receiver(ctx, session.ID)
+			if errors.Is(err, store.ErrNotFound) {
+				t.Fatal("receiver retired without the child")
+			}
+			return err == nil && got.Through == 1 && got.Busy && !got.CatchingUp && got.RecoverBy == nil
+		})
+		if parent, err := i.store.SandboxCaller(ctx, session.ID); err != nil || parent.Parent != turn.ID {
+			t.Fatal(parent, err)
+		}
+		if got := i.turn(next.ID); got.State != store.TurnQueued || i.service.Activations() != 1 {
+			t.Fatal("second session started alongside the recovered child", got.State)
+		}
+		child(2, `{"state":"idle","stopReason":"end_turn"}`)
+	}
+	i.eventually("session receiver settled", func() bool {
+		got, err := i.store.Receiver(ctx, session.ID)
+		if errors.Is(err, store.ErrNotFound) {
+			return true
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !delayed && (got.RecoverBy == nil || !got.RecoverBy.Equal(deadline)) {
+			t.Fatal("changed recovery deadline", got)
+		}
+		return false
+	})
+	if !delayed && time.Now().Before(deadline) {
+		t.Fatal("receiver retired before recovery deadline")
+	}
+	// Trigger the next placement pass without waiting for the periodic retry.
+	d.Wake()
+	b := i.service.Turn(t)
+	if b.ID != next.ID.String() {
+		t.Fatal("unexpected activation", b.ID)
+	}
+	stream := store.SessionPosition{ID: uuid.New(), Harness: uuid.New()}
+	b.Tell("started", map[string]any{"harness_session_id": "other", "session_stream": stream})
+	b.Tell("finished", map[string]any{"stop_reason": "end_turn", "session_stream": stream})
+	if got := i.ended(next.ID); got.State != store.TurnCompleted {
+		t.Fatal("worker place not released", got.State)
+	}
+	if !delayed {
+		later := i.send(d, session, "next")
+		if got := i.ended(later.ID); !failed(got, store.FailureSandboxLost) {
+			t.Fatal("missing prefix did not fence the sandbox", got.State, got.Failure)
+		}
+	}
+	if i.service.Activations() != 2 {
+		t.Fatal("unexpected activation")
+	}
+}
+
+func TestSessionReceiverDuringSleep(t *testing.T) {
+	t.Run("approval after suspend reply", func(t *testing.T) { sleepingReceiver(t, false) })
+	t.Run("surface before suspend reply", func(t *testing.T) { sleepingReceiver(t, true) })
+}
+
+func sleepingReceiver(t *testing.T, surface bool) {
+	t.Parallel()
+	i := install(t, func(c *Config) {
+		c.SessionEvents = true
+		c.SurfaceAwake = time.Millisecond
+	})
+	i.service.KeepProcesses()
+	var subscriptions atomic.Int32
+	cut := make(chan struct{}, 1)
+	i.service.SessionControl = func(w http.ResponseWriter, req *http.Request, op string, _ json.RawMessage) {
+		if op != "session_events" {
+			w.WriteHeader(204)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.(http.Flusher).Flush()
+		subscriptions.Add(1)
+		select {
+		case <-cut:
+		case <-req.Context().Done():
+		}
+	}
+	d := i.driverWithLog(i.log)
+	sleep := blockedSleep{i.service, make(chan string), make(chan struct{})}
+	if surface {
+		d.sandboxes = sleep
+	}
+	stop := i.start(d)
+	session := i.session(store.Agent{})
+	turn := i.send(d, session, "wait for user input")
+	given := i.service.Turn(t)
+	pos := store.SessionPosition{ID: uuid.New(), Harness: uuid.New()}
+	given.Tell("started", map[string]any{"harness_session_id": "s", "session_stream": pos})
+	i.eventually("session subscription", func() bool { return subscriptions.Load() == 1 })
+	if surface {
+		given.Tell("surface.update", map[string]any{"id": "form", "message": map[string]string{"name": "mail"}})
+		given.Tell("surface.waiting", map[string]string{"id": "form", "request": "1"})
+		sleep.expect(t, given.Sandbox)
+	} else {
+		given.Tell("approval.requested", asks)
+		i.eventually("approval", func() bool { return i.turn(turn.ID).WaitingSince != nil })
+		actor := i.sessionOf(session.ID)
+		if err := d.suspend(ctx, session.ID, actor.Sandbox, actor.SandboxUID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cut <- struct{}{}
+	i.left(d, session.ID)
+	close(sleep.reply)
+	i.eventually("sleep recorded", func() bool { return i.sessionOf(session.ID).SandboxState == store.SandboxAsleep })
+	stop()
+	// Simulate a wait longer than the recovery window, followed by takeover.
+	storetest.Exec(t, i.database, "update session_receivers set recover_by = now()-interval '1 minute' where recover_by is not null")
+	i.supervisor()
+	if surface {
+		i.answer(turn.ID, "1", json.RawMessage(`{"text":"yes"}`))
+		if id, body := given.Replied(t); id != "1" || string(body) != `{"text":"yes"}` {
+			t.Fatal(id, string(body))
+		}
+		given.Tell("surface.answered", map[string]string{"id": "form", "request": "1", "text": "yes"})
+	} else {
+		i.answer(turn.ID, "1", nil)
+		if request, option := given.Answered(t); request != "1" || option != "once" {
+			t.Fatal(request, option)
+		}
+		given.Tell("approval.resolved", map[string]string{"id": "1", "outcome": "selected", "option_id": "once"})
+	}
+	i.eventually("session subscription resumes", func() bool {
+		r, err := i.store.Receiver(ctx, session.ID)
+		if errors.Is(err, store.ErrNotFound) {
+			t.Fatal("session lost after normal sleep")
+		}
+		return err == nil && r.ID == pos.ID && r.RecoverBy == nil && subscriptions.Load() == 2
+	})
+	given.Tell("finished", map[string]any{"stop_reason": "end_turn", "session_stream": pos})
+	if end := i.ended(turn.ID); end.State != store.TurnCompleted || i.service.Activations() != 1 {
+		t.Fatal(end)
+	}
+}
+
+func TestDispatchReusesBackgroundPlace(t *testing.T) {
+	t.Parallel()
+	i := install(t, func(c *Config) { c.SessionEvents = true })
+	i.service.Room(2)
+	output := i.holdSessionEvents()
+	d, stop := i.supervisor()
+	a := i.session(store.Agent{})
+	a.Owner = store.Person{Issuer: "local", Subject: "alice"}
+	b := &store.Session{AgentID: a.AgentID, Owner: a.Owner}
+
+	warm := i.send(d, b, "warm up")
+	runner := i.service.Turn(t)
+	idle := store.SessionPosition{ID: uuid.New(), Harness: uuid.New()}
+	runner.Tell("started", map[string]any{"harness_session_id": "b", "session_stream": idle})
+	runner.Tell("finished", map[string]any{"stop_reason": "end_turn", "session_stream": idle})
+	if i.ended(warm.ID).State != store.TurnCompleted {
+		t.Fatal("warmup failed")
+	}
+	i.eventually("B released its place", func() bool {
+		_, err := i.store.Receiver(ctx, b.ID)
+		return errors.Is(err, store.ErrNotFound)
+	})
+
+	first := i.send(d, a, "start a child")
+	runner = i.service.Turn(t)
+	pos := store.SessionPosition{ID: uuid.New(), Harness: uuid.New()}
+	runner.Tell("started", map[string]any{"harness_session_id": "a", "session_stream": pos})
+	output <- fmt.Sprintf("id: 1\nevent: subagent.update\ndata: "+`{"harness_id":%q,"session_id":"a","work":{"start":1,"turn_id":%q},"data":{"sessionId":"child","state":{"state":"running"}}}`+"\n\n", pos.Harness, first.ID)
+	pos.Through = 1
+	runner.Tell("finished", map[string]any{"stop_reason": "end_turn", "session_stream": pos})
+	if i.ended(first.ID).State != store.TurnCompleted {
+		t.Fatal("parent failed")
+	}
+	stop()
+	if i.sessionOf(a.ID).SandboxState != store.SandboxAwake || i.sessionOf(b.ID).SandboxState != store.SandboxAwake {
+		t.Fatal("expected both sandboxes to be awake")
+	}
+	d = i.driverWithLog(i.log)
+	blocked := i.send(d, b, "needs a place")
+	reuse := i.send(d, a, "continue alongside the child")
+	behind := i.send(d, a, "later")
+	for _, id := range []uuid.UUID{b.ID, a.ID} {
+		room, err := i.store.HasWorkerRoom(ctx, a.Owner, id, 1)
+		if err != nil || room != (id == a.ID) {
+			t.Fatal(id, room, err)
+		}
+	}
+	i.start(d)
+	for _, want := range []store.Turn{reuse, behind} {
+		foreground := i.service.Turn(t)
+		if foreground.ID != want.ID.String() || i.turn(blocked.ID).State != store.TurnQueued {
+			t.Fatal("wrong dispatch order", foreground.ID)
+		}
+		if want.ID == reuse.ID && i.turn(behind.ID).State != store.TurnQueued {
+			t.Fatal("overlapping prompts in the same session")
+		}
+		foreground.Tell("started", map[string]any{"harness_session_id": "a", "session_stream": pos})
+		foreground.Tell("finished", map[string]any{"stop_reason": "end_turn", "session_stream": pos})
+		if i.ended(want.ID).State != store.TurnCompleted {
+			t.Fatal("follow-up failed")
+		}
+	}
+}

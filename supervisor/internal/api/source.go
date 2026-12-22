@@ -21,9 +21,9 @@ func (a *api) sourceSession(r *http.Request) (store.Session, error) {
 	ctx := r.Context()
 	who := callerOf(ctx)
 	if who.session != nil {
-		t, err := a.store.RunningTurn(ctx, who.session.ID)
-		if errors.Is(err, store.ErrNotFound) || err == nil && t.ID != who.delegation.Parent {
-			return store.Session{}, errNoRunningTurn
+		origin, err := a.store.SandboxCaller(ctx, who.session.ID)
+		if errors.Is(err, store.ErrNotFound) || err == nil && origin != who.delegation {
+			return store.Session{}, errNoActiveWork
 		}
 		if err != nil {
 			return store.Session{}, err

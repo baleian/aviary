@@ -17,6 +17,7 @@ func TestNextTurnsSharesEachGroupBeforeLimit(t *testing.T) {
 	t.Parallel()
 	st := open(t)
 	agent := st.agentOf("opencode")
+	var lastAlice uuid.UUID
 	for _, awake := range []bool{false, true} {
 		for _, who := range []string{"alice", "alice", "alice", "bob"} {
 			session, _, _, err := st.CreateSession(ctx, agent.ID, uuid.New(), nil, 0, nil, store.Person{Issuer: "issuer", Subject: who}, "")
@@ -25,8 +26,20 @@ func TestNextTurnsSharesEachGroupBeforeLimit(t *testing.T) {
 			}
 			if awake {
 				st.sandbox(session.ID, uuid.NewString(), store.SandboxAwake)
+				if who == "alice" {
+					lastAlice = session.ID
+				}
 			}
 		}
+	}
+	// Alice can continue on her most recently queued sandbox even at her limit.
+	last, err := st.Session(ctx, lastAlice)
+	if err != nil {
+		t.Fatal(err)
+	}
+	token, err := st.ReserveWorkspace(ctx, last.Owner, last.ID, last.SandboxUID, 1, time.Minute)
+	if err != nil || token == uuid.Nil {
+		t.Fatal(token, err)
 	}
 	got, err := st.NextTurns(ctx, 2)
 	if err != nil || len(got) != 4 {
@@ -36,10 +49,24 @@ func TestNextTurnsSharesEachGroupBeforeLimit(t *testing.T) {
 	for _, next := range got {
 		if st.turn(next.TurnID).Sender.Subject == "bob" {
 			count[next.SandboxState]++
+		} else if next.SandboxState == store.SandboxAwake && next.SessionID != last.ID {
+			t.Fatal("missed a reusable worker place", next.SessionID)
 		}
 	}
 	if count[""] != 1 || count[store.SandboxAwake] != 1 {
 		t.Fatalf("Bob's candidates: %v, want one per group", count)
+	}
+	if err := st.ReleaseWorkerPlace(ctx, token); err != nil {
+		t.Fatal(err)
+	}
+	ordinary, err := st.NextTurns(ctx, 2)
+	if err != nil || len(ordinary) != 4 {
+		t.Fatal(ordinary, err)
+	}
+	for _, next := range ordinary {
+		if next.SessionID == last.ID {
+			t.Fatal("released place still preferred")
+		}
 	}
 }
 

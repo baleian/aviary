@@ -393,19 +393,19 @@ func TestHandoffDuringPreparation(t *testing.T) {
 	if _, err := st.GrantTurn(ctx, st.writer, claimed, st.grant(id), time.Minute); !errors.Is(err, store.ErrChanged) {
 		t.Fatalf("late start: %v", err)
 	}
-	if _, err := st.RunningTurn(ctx, session); !errors.Is(err, store.ErrNotFound) {
+	if _, err := st.SandboxCaller(ctx, session); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("sandbox may act before authorization: %v", err)
 	}
 	if _, err := other.GrantTurn(ctx, other.writer, current, st.grant(id), time.Minute); err != nil {
 		t.Fatal(err)
 	}
-	if running, err := st.RunningTurn(ctx, session); err != nil || running.ID != id || running.StartedAt != nil {
+	if running, err := st.SandboxCaller(ctx, session); err != nil || running.Parent != id || st.turn(id).StartedAt != nil {
 		t.Fatalf("authorized turn = %+v, %v", running, err)
 	}
 	if _, _, err := st.CancelTurn(ctx, id, store.Person{}, ""); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := other.RunningTurn(ctx, session); !errors.Is(err, store.ErrNotFound) {
+	if _, err := other.SandboxCaller(ctx, session); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("sandbox may act after cancellation: %v", err)
 	}
 }
@@ -543,7 +543,7 @@ func TestConcurrentGrantAndCancel(t *testing.T) {
 	if ok, err := st.CanActivate(ctx, from, grant, time.Minute); err != nil || ok {
 		t.Fatalf("activation after cancellation: %t, %v", ok, err)
 	}
-	if _, err := other.RunningTurn(ctx, grant.SessionID); !errors.Is(err, store.ErrNotFound) {
+	if _, err := other.SandboxCaller(ctx, grant.SessionID); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("turn still authorized after cancellation: %v", err)
 	}
 }
@@ -563,7 +563,7 @@ func TestQuarantineRevokesTurnAccess(t *testing.T) {
 	other := st.another()
 	check := func(phase string, want error) {
 		t.Helper()
-		_, a2a := other.RunningTurn(ctx, session)
+		_, a2a := other.SandboxCaller(ctx, session)
 		_, _, provider := other.RunningProvider(ctx, session)
 		_, _, mcp := other.RunningMcpServer(ctx, session, server.ID)
 		if !errors.Is(a2a, want) || !errors.Is(provider, want) || !errors.Is(mcp, want) {
@@ -594,7 +594,7 @@ func TestStoppingRetainsTheGrantAndUnknownOutcome(t *testing.T) {
 	if _, err := st.RequestStop(ctx, turn.Checkpoint, store.StopDecision{Failure: failure, Deadline: time.Now().Add(time.Minute), ControlSeq: turn.Checkpoint.Revision()}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.RunningTurn(ctx, turn.SessionID); !errors.Is(err, store.ErrNotFound) {
+	if _, err := st.SandboxCaller(ctx, turn.SessionID); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("access while stopping: %v", err)
 	}
 	if _, err := st.RequestStop(ctx, turn.Checkpoint, store.StopDecision{Failure: failure, Deadline: time.Now().Add(time.Minute), ControlSeq: turn.Checkpoint.Revision()}); !errors.Is(err, store.ErrChanged) {

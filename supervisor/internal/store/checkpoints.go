@@ -226,11 +226,12 @@ func writeCheckpoint(ctx context.Context, queries *db.Queries, from, next TurnCh
 // edits to earlier items. Digest and GeneratedBytes are cumulative and
 // include events that leave LastOutput unchanged.
 type TurnProgress struct {
+	SessionStream       *SessionPosition
 	Through, LastOutput uint64
 	GeneratedBytes      int64
 	Digest              [32]byte
 	Items               []turnrecord.Change
-	// RecoveryDeadline bounds outstanding replay, delivery or shutdown when a wait opens.
+	// RecoveryDeadline bounds session catch-up at startup or outstanding work when a wait opens.
 	RecoveryDeadline *time.Time
 	RunnerStopping   bool
 }

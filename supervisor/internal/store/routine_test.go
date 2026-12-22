@@ -57,8 +57,8 @@ func routine(t *testing.T, st supervisor, session uuid.UUID) {
 	must("NextTurns", err)
 	_, err = st.ExpireTurns(ctx, time.Hour)
 	must("ExpireTurns", err)
-	_, err = st.RunningTurn(ctx, session)
-	must("RunningTurn", err)
+	_, err = st.SandboxCaller(ctx, session)
+	must("SandboxCaller", err)
 	_, _, err = st.RunningProvider(ctx, session)
 	must("RunningProvider", err)
 	if _, _, err = st.RunningMcpServer(ctx, session, uuid.New()); !errors.Is(err, store.ErrNotFound) {
@@ -151,9 +151,14 @@ func routine(t *testing.T, st supervisor, session uuid.UUID) {
 // have ended, nor the history of a session or of its agent.
 func TestRoutineSkipsEndedRecords(t *testing.T) {
 	t.Parallel()
-	database := storetest.New(t)
-	session := seedHistory(t, database, 2000)
-	reads := indexReads(t, database, func(st supervisor) { routine(t, st, session) })
+	st := open(t)
+	session := seedHistory(t, st.database, 2000)
+	// Keep old row versions visible regardless of other tests running in parallel.
+	tx := st.hold("set transaction isolation level repeatable read")
+	if _, err := tx.Exec(ctx, "select pg_current_snapshot()"); err != nil {
+		t.Fatal(err)
+	}
+	reads := indexReads(t, st.database, func(reader supervisor) { routine(t, reader, session) })
 	if reads > 500 {
 		t.Errorf("the routine read %d index entries, want at most 500", reads)
 	}

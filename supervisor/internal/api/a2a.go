@@ -309,7 +309,7 @@ func (h a2aHandler) accept(ctx context.Context, request *a2a.SendMessageRequest,
 	// A retry can reach a limit or find an upload already claimed
 	// before the transaction gets to the unique key.
 	switch err {
-	case store.ErrSubmitted, errNoFile, store.ErrSessionEnded, store.ErrStorageRate, store.ErrStorageFull, store.ErrWorkerLimit:
+	case store.ErrSubmitted, store.ErrDelegation, errNoFile, store.ErrSessionEnded, store.ErrStorageRate, store.ErrStorageFull, store.ErrWorkerLimit:
 		turn, err = h.previousSubmission(ctx, in, message, err)
 	}
 	if err != nil {
@@ -319,10 +319,15 @@ func (h a2aHandler) accept(ctx context.Context, request *a2a.SendMessageRequest,
 }
 
 func (h a2aHandler) submit(ctx context.Context, in *store.Submission, message *a2a.Message, blocking bool, caller uuid.UUID) (store.Turn, error) {
+	// Even without a unique parent, a retry can find an existing task
+	// and wait for it. Check the caller's place before taking that path.
 	if blocking {
 		if err := h.driver.CheckDelegation(ctx, in.Sender, caller, in.SessionID); err != nil {
 			return store.Turn{}, err
 		}
+	}
+	if caller != uuid.Nil && in.Delegation.Parent == uuid.Nil {
+		return store.Turn{}, store.ErrDelegation
 	}
 	var err error
 	in.Files, err = h.filesOf(ctx, message, in.SessionID)

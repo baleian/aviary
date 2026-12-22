@@ -53,7 +53,7 @@ const (
 	maxDelegations = 64
 )
 
-var ErrDelegation = errors.New("the calling turn has stopped or exhausted its delegation budget")
+var ErrDelegation = errors.New("a new delegation requires one active parent with enough remaining budget")
 
 var ErrSubmitted = errors.New("message ID already submitted")
 
@@ -618,7 +618,7 @@ func forget(ctx context.Context, q *db.Queries, turn db.StartTurnRow, remembered
 	return q.ForgetTurns(ctx, db.ForgetTurnsParams{SessionID: turn.SessionID, After: after, Before: turn.Seq})
 }
 
-// Origin identifies a sandbox request. Only a turn can act for the owner.
+// Origin identifies a sandbox request. TurnID is zero without a unique caller.
 type Origin struct {
 	TurnID    uuid.UUID
 	SessionID uuid.UUID
@@ -628,18 +628,17 @@ type Origin struct {
 	Owner     Person
 }
 
-// RunningTurn returns the turn on whose behalf the sandbox may act.
-func (s *Store) RunningTurn(ctx context.Context, sessionID uuid.UUID) (Turn, error) {
-	row, err := s.queries.RunningTurn(ctx, sessionID)
+// SandboxCaller authenticates active work. Only a unique origin can
+// supply the parent and root for a new delegation.
+func (s *Store) SandboxCaller(ctx context.Context, sessionID uuid.UUID) (Delegation, error) {
+	row, err := s.queries.SandboxCaller(ctx, sessionID)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return Turn{}, ErrNotFound
+		return Delegation{}, ErrNotFound
 	}
-	return turnFrom(row), err
+	return Delegation{Parent: row.Parent, Root: row.Root}, err
 }
 
-// RunningProvider returns the turn that runs in the session, and the provider
-// of the model of the turn's agent. It returns ErrNotFound if no turn runs in
-// the session.
+// RunningProvider authenticates the session while a prompt or background work is active.
 func (s *Store) RunningProvider(ctx context.Context, sessionID uuid.UUID) (Origin, Provider, error) {
 	row, err := s.queries.RunningProvider(ctx, sessionID)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -655,9 +654,7 @@ func (s *Store) RunningProvider(ctx context.Context, sessionID uuid.UUID) (Origi
 	}, provider, err
 }
 
-// RunningMcpServer returns the turn that runs in the session, and the MCP
-// server with the ID. It returns ErrNotFound if no turn runs in the session,
-// or if the server is not on in the session, as SessionMcpServers has it.
+// RunningMcpServer also requires the server to be enabled for the session.
 func (s *Store) RunningMcpServer(ctx context.Context, sessionID, serverID uuid.UUID) (Origin, McpServer, error) {
 	row, err := s.queries.RunningMcpServer(ctx, db.RunningMcpServerParams{SessionID: sessionID, ServerID: serverID})
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -673,11 +670,8 @@ func (s *Store) RunningMcpServer(ctx context.Context, sessionID, serverID uuid.U
 	}, server, err
 }
 
-// SandboxOrigin returns the session's sandbox, its agent and the agent's
-// space, and the session's turn that has left the queue and has not ended, if
-// there is one, with its sender. held reports whether a person's command uses
-// the sandbox, as UseSandbox records. It returns ErrNotFound if there is no
-// such session.
+// SandboxOrigin attributes sandbox traffic to the session owner while a
+// turn or background work is active. held reports workspace use.
 func (s *Store) SandboxOrigin(ctx context.Context, sessionID uuid.UUID) (origin Origin, held bool, err error) {
 	row, err := s.queries.SandboxOrigin(ctx, sessionID)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -687,8 +681,8 @@ func (s *Store) SandboxOrigin(ctx context.Context, sessionID uuid.UUID) (origin 
 		return Origin{}, false, err
 	}
 	origin = Origin{SessionID: sessionID, AgentID: row.AgentID, Space: row.Space, Sandbox: row.Sandbox}
-	if row.TurnID != nil {
-		origin.TurnID = *row.TurnID
+	if row.Active {
+		origin.TurnID = row.TurnID
 		origin.Owner = storedPerson(row.OwnerIssuer, row.OwnerSubject)
 	}
 	return origin, row.Held, nil

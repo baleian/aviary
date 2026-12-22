@@ -34,14 +34,18 @@ func (e Execution) valid() bool {
 }
 
 type command struct {
-	Prepare        *preparation    `json:"prepare,omitempty"`
-	Activate       *Execution      `json:"activate,omitempty"`
-	Inspect        *Execution      `json:"inspect,omitempty"`
-	Adopt          *Execution      `json:"adopt,omitempty"`
-	Stop           *Execution      `json:"stop,omitempty"`
-	AnswerApproval *approvalAnswer `json:"answer_approval,omitempty"`
-	AnswerSurface  *surfaceAnswer  `json:"answer_surface,omitempty"`
-	Events         *replay         `json:"events,omitempty"`
+	SessionEvents         *sessionReplay  `json:"session_events,omitempty"`
+	ConfirmSession        *sessionCommit  `json:"confirm_session,omitempty"`
+	AnswerSessionApproval *sessionAnswer  `json:"answer_session_approval,omitempty"`
+	StopWork              *workStop       `json:"stop_work,omitempty"`
+	Prepare               *preparation    `json:"prepare,omitempty"`
+	Activate              *Execution      `json:"activate,omitempty"`
+	Inspect               *Execution      `json:"inspect,omitempty"`
+	Adopt                 *Execution      `json:"adopt,omitempty"`
+	Stop                  *Execution      `json:"stop,omitempty"`
+	AnswerApproval        *approvalAnswer `json:"answer_approval,omitempty"`
+	AnswerSurface         *surfaceAnswer  `json:"answer_surface,omitempty"`
+	Events                *replay         `json:"events,omitempty"`
 }
 
 type preparation struct {

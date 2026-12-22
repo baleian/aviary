@@ -115,8 +115,12 @@ func (r *Runner) Replay(ctx context.Context, e Execution, after int64, each func
 	if !e.valid() || after < 0 {
 		return &ControlError{Reason: InvalidRequest}
 	}
+	return r.stream(ctx, command{Events: &replay{e, after}}, after, nil, each)
+}
+
+func (r *Runner) stream(ctx context.Context, cmd command, after int64, opened func(), each func(Event) error) error {
 	return r.readEvents(ctx, uint64(after), each, func(ctx context.Context) (*http.Response, error) {
-		answer, err := r.sendControl(ctx, command{Events: &replay{e, after}})
+		answer, err := r.sendControl(ctx, cmd)
 		if err != nil {
 			return nil, err
 		}
@@ -124,6 +128,9 @@ func (r *Runner) Replay(ctx context.Context, e Execution, after int64, each func
 		if answer.StatusCode != http.StatusOK || err != nil || kind != "text/event-stream" {
 			answer.Body.Close()
 			return nil, errInvalidControl
+		}
+		if opened != nil {
+			opened()
 		}
 		return answer, nil
 	})
@@ -140,7 +147,7 @@ func (r *Runner) sendControl(ctx context.Context, cmd command) (*http.Response, 
 	}
 	r.name(req)
 	req.Header.Set("Content-Type", "application/json")
-	if cmd.Events != nil {
+	if cmd.Events != nil || cmd.SessionEvents != nil {
 		req.Header.Set("Accept", "text/event-stream")
 	}
 	// Do not let the transport replay a command or redirect its input to

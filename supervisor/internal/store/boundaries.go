@@ -40,6 +40,11 @@ func (s *Store) StartTurnRecord(ctx context.Context, writer uuid.UUID, from Turn
 			return TurnCheckpoint{}, 0, err
 		}
 	}
+	if progress.SessionStream != nil {
+		if err := startReceiver(ctx, tx, turn.SessionID, from.turnID, *progress.SessionStream, progress.RecoveryDeadline); err != nil {
+			return TurnCheckpoint{}, 0, err
+		}
+	}
 	if err := forget(ctx, q, turn, remembered); err != nil {
 		return TurnCheckpoint{}, 0, err
 	}
@@ -57,6 +62,11 @@ func (s *Store) FinishTurnRecord(ctx context.Context, writer uuid.UUID, from Tur
 	next, items, err := from.prepare(writer, progress)
 	if err != nil {
 		return Turn{}, err
+	}
+	if progress != nil && progress.SessionStream != nil {
+		if err := s.checkSessionPosition(ctx, from.turnID, *progress.SessionStream); err != nil {
+			return Turn{}, err
+		}
 	}
 	params := endParams(from.turnID, writer, outcome)
 	params.Revision, params.PreviousSeq = from.revision, int64(from.RecordedSeq)

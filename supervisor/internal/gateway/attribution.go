@@ -182,10 +182,8 @@ func destination(request *extprocv3.ProcessingRequest) (to sandbox.Host, read bo
 	return to, true, nil
 }
 
-// origin returns the dynamic metadata for the requests of the session's
-// sandbox, which has the ID. It names no turn, and no person, while none runs
-// or while a person's command uses the sandbox, since the requests may then
-// be the command's.
+// Workspace commands can also originate requests from the sandbox.
+// Attribute a turn only when a single origin is known.
 func (s *Service) origin(ctx context.Context, id string, sessionID uuid.UUID) (*structpb.Struct, error) {
 	release, err := s.store.SandboxRequest(ctx, sessionID)
 	if err != nil {
@@ -202,8 +200,10 @@ func (s *Service) origin(ctx context.Context, id string, sessionID uuid.UUID) (*
 		return nil, errNotTheSandbox
 	}
 	fields := map[string]any{"session": sessionID.String(), "agent": origin.AgentID.String(), "space": origin.Space}
-	if origin.TurnID != uuid.Nil && !held {
-		fields["turn"] = origin.TurnID.String()
+	if !held {
+		if origin.TurnID != uuid.Nil {
+			fields["turn"] = origin.TurnID.String()
+		}
 		if !origin.Owner.IsZero() {
 			fields["user"], fields["issuer"] = origin.Owner.Subject, origin.Owner.Issuer
 		}

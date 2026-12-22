@@ -366,7 +366,7 @@ func TestReplacementCannotReceiveGrantedCommands(t *testing.T) {
 	if current.State != store.TurnRunning || !current.Quarantined || current.ExecutionID != g.ExecutionID || i.service.Woken(g.Sandbox) != 0 {
 		t.Fatalf("replacement was used or turn released: %+v", current)
 	}
-	if _, err := i.store.RunningTurn(ctx, session.ID); !errors.Is(err, store.ErrNotFound) {
+	if _, err := i.store.SandboxCaller(ctx, session.ID); !errors.Is(err, store.ErrNotFound) {
 		t.Fatal("actor still authorized")
 	}
 

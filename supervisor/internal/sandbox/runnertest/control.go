@@ -43,6 +43,13 @@ func (rn *Runner) command(w http.ResponseWriter, r *http.Request) {
 	var raw json.RawMessage
 	for op, raw = range commands {
 	}
+	switch op {
+	case "session_events", "stop_work", "confirm_session", "answer_session_approval":
+		if rn.runners.SessionControl != nil {
+			rn.runners.SessionControl(w, r, op, raw)
+			return
+		}
+	}
 	var cmd struct {
 		execution
 		Target       execution `json:"execution"`

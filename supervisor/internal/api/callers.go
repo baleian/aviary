@@ -174,7 +174,7 @@ func (r *recorder) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 	return http.NewResponseController(r.ResponseWriter).Hijack()
 }
 
-// A sandbox can only call agents over A2A during a running turn.
+// A sandbox can only call agents over A2A while its session has active work.
 // When sign-in is enabled it acts for the session owner.
 func (a *api) identify(next http.Handler) http.Handler {
 	return handler(func(w http.ResponseWriter, r *http.Request) error {
@@ -184,12 +184,12 @@ func (a *api) identify(next http.Handler) http.Handler {
 			return nil
 		}
 		if r.Header.Get(gateway.SandboxHeader) != "" {
-			session, running, err := a.sandboxSession(r)
+			session, origin, err := a.sandboxSession(r)
 			if err != nil {
 				return err
 			}
 			who.session = &session
-			who.delegation = running.Delegate()
+			who.delegation = origin
 			if !strings.HasPrefix(r.URL.Path, "/a2a/") {
 				return errOnlyA2A
 			}

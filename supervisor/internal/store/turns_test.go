@@ -1085,8 +1085,8 @@ func TestOrigins(t *testing.T) {
 	}
 	running := func() error {
 		_, _, err := st.RunningProvider(ctx, session.ID)
-		if _, other := st.RunningTurn(ctx, session.ID); !errors.Is(other, err) {
-			t.Errorf("RunningTurn: %v, but RunningProvider: %v", other, err)
+		if _, other := st.SandboxCaller(ctx, session.ID); !errors.Is(other, err) {
+			t.Errorf("SandboxCaller: %v, but RunningProvider: %v", other, err)
 		}
 		return err
 	}
@@ -1108,8 +1108,8 @@ func TestOrigins(t *testing.T) {
 	st.authorize(first.ID)
 	want.Sandbox = "session-" + session.ID.String()
 	unknown.Sandbox = want.Sandbox
-	if running, err := st.RunningTurn(ctx, session.ID); err != nil || running.ID != first.ID {
-		t.Errorf("RunningTurn = %s, %v, want %s", running.ID, err, first.ID)
+	if running, err := st.SandboxCaller(ctx, session.ID); err != nil || running.Parent != first.ID {
+		t.Errorf("SandboxCaller = %s, %v, want %s", running.Parent, err, first.ID)
 	}
 	if origin, of, err := st.RunningProvider(ctx, session.ID); err != nil || origin != want || of.ID != provider.ID || of.URL != provider.URL {
 		t.Errorf("RunningProvider = %+v, %+v, %v, want %+v and the agent's provider", origin, of, err, want)

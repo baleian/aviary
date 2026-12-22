@@ -2,8 +2,11 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -110,6 +113,18 @@ func TestDelegationLimitAndRetry(t *testing.T) {
 	parent.Tell("finished", finished)
 }
 
+func (s *supervisor) delegationAgents(token string) (string, string) {
+	s.t.Helper()
+	var provider v1.Provider
+	s.requestAs(token, "POST", "/v1/providers", `{"name":"models","url":"https://models.example.com/v1"}`, &provider)
+	agent := func(name string) string {
+		var agent v1.Agent
+		s.requestAs(token, "POST", "/v1/agents", `{"name":"`+name+`","harness":"opencode","model":"a-model","provider":"`+provider.ID+`"}`, &agent)
+		return agent.ID
+	}
+	return agent("parent"), agent("child")
+}
+
 func TestDelegationWorkerLimitsAndAttribution(t *testing.T) {
 	i, issuer := signingIn(t)
 	i.service.Room(2)
@@ -123,14 +138,7 @@ func TestDelegationWorkerLimitsAndAttribution(t *testing.T) {
 		return issuer.TokenWith(t, map[string]any{"sub": subject, "groups": []string{"aviary-admins"}})
 	}
 	alice := token("alice")
-	var provider v1.Provider
-	a.requestAs(alice, "POST", "/v1/providers", `{"name":"models","url":"https://models.example.com/v1"}`, &provider)
-	agent := func(name string) string {
-		var agent v1.Agent
-		a.requestAs(alice, "POST", "/v1/agents", `{"name":"`+name+`","harness":"opencode","model":"a-model","provider":"`+provider.ID+`"}`, &agent)
-		return agent.ID
-	}
-	parent, child := agent("parent"), agent("child")
+	parent, child := a.delegationAgents(alice)
 	head := tell(t, a.remoteAs(parent, alice), saying("", "delegate"))
 	running := i.service.Turn(t)
 	if running.ID != string(head.ID) {
@@ -253,4 +261,107 @@ func TestDelegationWorkerLimitsAndAttribution(t *testing.T) {
 		t.Fatal("blocking call did not complete")
 	}
 	running.Tell("finished", finished)
+}
+
+func TestDelegationDuringBackgroundWork(t *testing.T) {
+	t.Run("running", func(t *testing.T) { overlappingDelegation(t, false) })
+	t.Run("queued", func(t *testing.T) { overlappingDelegation(t, true) })
+}
+
+func overlappingDelegation(t *testing.T, queued bool) {
+	t.Parallel()
+	actors := authtest.New(t)
+	i, issuer := signingIn(t)
+	if queued {
+		i.service.Room(2)
+	} else {
+		i.service.Room(3)
+	}
+	i.config.SandboxAPI, i.config.MaxAgentDepth, i.config.SessionEvents = sandboxURL, 2, true
+	i.tokens = auth.NewSandboxes(actors.URL, actors.Keys, sandboxURL, actors.Client())
+	pos := store.SessionPosition{ID: uuid.New(), Harness: uuid.New()}
+	output := make(chan string, 1)
+	i.service.SessionControl = func(w http.ResponseWriter, req *http.Request, op string, _ json.RawMessage) {
+		if op != "session_events" {
+			w.WriteHeader(204)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.(http.Flusher).Flush()
+		select {
+		case data := <-output:
+			fmt.Fprint(w, data)
+			w.(http.Flusher).Flush()
+		case <-req.Context().Done():
+		}
+		<-req.Context().Done()
+	}
+	s := i.supervisor()
+	alice := issuer.TokenWith(t, map[string]any{"sub": "alice", "groups": []string{"aviary-admins"}})
+	a, b := s.delegationAgents(alice)
+	direct := s.remoteAs(a, alice)
+	first := tell(t, direct, saying("", "start"))
+	parent := i.service.TurnWith(t, string(first.ID))
+	parent.Tell("started", map[string]any{"harness_session_id": "s", "session_stream": pos})
+	token := actors.Token(t, "actor/"+atespace+"/"+parent.Sandbox, sandboxURL)
+	message := saying("", "delegate")
+	child := tell(t, s.sandboxRemote(b, token), message)
+	if !queued {
+		runner := i.service.TurnWith(t, string(child.ID))
+		runner.Tell("started", started)
+		defer runner.Tell("finished", finished)
+	}
+	output <- fmt.Sprintf("id: 1\nevent: subagent.update\ndata: "+`{"harness_id":%q,"session_id":"s","work":{"start":1,"turn_id":%q},"data":{"sessionId":"A","state":{"state":"running"}}}`+"\n\n", pos.Harness, first.ID)
+	pos.Through = 1
+	parent.Tell("finished", map[string]any{"stop_reason": "end_turn", "session_stream": pos})
+	eventually(t, "parent completes", func() bool { return task(t, direct, first.ID).Status.State == a2a.TaskStateCompleted })
+	second := tell(t, direct, saying(first.ContextID, "continue"))
+	next := i.service.TurnWith(t, string(second.ID))
+	next.Tell("started", map[string]any{"harness_session_id": "s", "session_stream": pos})
+	defer next.Tell("finished", map[string]any{"stop_reason": "end_turn", "session_stream": pos})
+	for _, binding := range []a2a.TransportProtocol{a2a.TransportProtocolHTTPJSON, a2a.TransportProtocolJSONRPC} {
+		t.Run(string(binding), func(t *testing.T) {
+			client := s.remoteVia(b, binding, fromSandbox{token, httpClient.Transport})
+			if got := task(t, client, child.ID); got.ID != child.ID {
+				t.Fatal(got)
+			}
+			sub := receiving(t, client.SubscribeToTask(t.Context(), &a2a.SubscribeToTaskRequest{ID: child.ID}))
+			if got := expect[*a2a.Task](sub); got.ID != child.ID {
+				t.Fatal(got)
+			}
+			if retry := tell(t, client, message); retry.ID != child.ID {
+				t.Fatal("duplicate delegation", retry.ID)
+			}
+			_, err := client.SendMessage(t.Context(), &a2a.SendMessageRequest{Message: saying(child.ContextID, "another turn"), Config: &a2a.SendMessageConfig{ReturnImmediately: true}})
+			if codeOf(err) != "delegation_limit" {
+				t.Fatal("ambiguous delegation", err)
+			}
+			if !queued {
+				return
+			}
+			// This parent's foreground and background work share its only
+			// place. A synchronous retry cannot wait for the queued child.
+			timed, cancel := context.WithTimeout(t.Context(), time.Second)
+			defer cancel()
+			result, err := client.SendMessage(timed, &a2a.SendMessageRequest{Message: message})
+			if result != nil || codeOf(err) != "task_response_busy" || !strings.Contains(err.Error(), string(child.ID)) {
+				t.Fatalf("blocking retry: %v, %v", result, err)
+			}
+		})
+	}
+	if !queued {
+		return
+	}
+	pending, err := s.store.NextTurns(t.Context(), 10)
+	if err != nil || len(pending) != 1 || pending[0].TurnID.String() != string(child.ID) {
+		t.Fatal("expected just the original child", pending, err)
+	}
+	client := s.sandboxRemote(b, token)
+	if _, err := client.CancelTask(t.Context(), &a2a.CancelTaskRequest{ID: child.ID}); err != nil {
+		t.Fatal(err)
+	}
+	result, err := client.SendMessage(t.Context(), &a2a.SendMessageRequest{Message: message})
+	if got, ok := result.(*a2a.Task); err != nil || !ok || got.ID != child.ID || got.Status.State != a2a.TaskStateCanceled {
+		t.Fatal("retry after cancellation", result, err)
+	}
 }

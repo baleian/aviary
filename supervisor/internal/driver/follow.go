@@ -202,6 +202,10 @@ func (d *Driver) track(ctx context.Context, r *run) (*store.Turn, error) {
 			var result *store.Turn
 			result, err = d.apply(read, &c)
 			done()
+			if errors.Is(err, store.ErrSessionLost) {
+				r.giveUp(store.Failure{Reason: store.FailureSandboxLost, Message: err.Error()})
+				continue
+			}
 			if result != nil {
 				return result, nil
 			}

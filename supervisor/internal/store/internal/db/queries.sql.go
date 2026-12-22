@@ -116,6 +116,8 @@ func (q *Queries) AllocateTurnStorage(ctx context.Context, arg AllocateTurnStora
 const beginSandboxSleep = `-- name: BeginSandboxSleep :one
 update sessions set sandbox_sleep_lease_until = clock_timestamp() + make_interval(secs => $1::float8)
 where sessions.id = $2 and sandbox_uid = $3::text and sessions.ended_at is null and sandbox_state = 'awake'
+  and not exists (select from session_receivers r where r.session_id = sessions.id
+                  and (r.busy or r.tail_until > now() or r.recover_by is not null or r.listening and r.through < r.required_through))
   and not exists (select 1 from worker_places p where p.session_id = sessions.id
                   and p.workspace_uid = sessions.sandbox_uid and p.expires_at > clock_timestamp())
   and (sandbox_sleep_lease_until is null or sandbox_sleep_lease_until <= clock_timestamp())
@@ -198,6 +200,8 @@ select exists (
       and t.state = 'running' and t.execution_id = $4::uuid and t.ended_at is null
       and t.cancel_requested_at is null and t.failure_reason is null and t.started_at is null
       and t.recorded_seq = 0 and s.id = $5 and s.sandbox = $6::text and s.sandbox_uid = $7::text
+      and not exists (select from session_receivers r where r.session_id = s.id and r.sandbox_uid = s.sandbox_uid
+                      and r.lost_at is not null)
       and clock_timestamp() < t.dispatched_at + make_interval(secs => $8::float8)
 )
 `
@@ -1454,6 +1458,8 @@ func (q *Queries) EndSandboxSleep(ctx context.Context, arg EndSandboxSleepParams
 const endSession = `-- name: EndSession :one
 update sessions set ended_at = now(), end_reason = nullif($1::text, '')
 where sessions.id = $2
+  and ($1::text <> 'expired' or not exists (
+      select from session_receivers r where r.session_id = sessions.id and r.listening))
   and not exists (select 1 from turns where turns.session_id = sessions.id and turns.ended_at is null)
 returning id, agent_id, owner_issuer, owner_subject, title, created_at, active_at, ended_at, end_reason, parent_id, root_id, depth, sandbox, sandbox_uid, sandbox_state, sandbox_version, sandbox_used_until, sandbox_sleep_lease_until, total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens
 `
@@ -2564,11 +2570,16 @@ with actor as (
     where s.id = $3 and s.sandbox = $4::text and s.sandbox_uid = $5::text
       and s.ended_at is null
     for share
+), receiver as materialized (
+    select r.lost_at from session_receivers r join actor on actor.id = r.session_id
+    where r.sandbox_uid = $5::text
+    for share of r
 ), ready as (
     select t.id, t.dispatched_at from turns t join actor on actor.id = t.session_id
     where t.id = $6 and t.writer_id = $7::uuid and t.record_revision = $8
       and t.state = 'dispatching' and t.ended_at is null and t.cancel_requested_at is null
       and t.started_at is null and t.recorded_seq = 0
+      and not exists (select from receiver where lost_at is not null)
     for no key update of t
 )
 update turns set state = 'running', execution_id = $1::uuid, record_revision = record_revision + 1
@@ -2618,11 +2629,8 @@ func (q *Queries) HasUnfinishedTurn(ctx context.Context, sessionID uuid.UUID) (b
 
 const hasWorkerRoom = `-- name: HasWorkerRoom :one
 with occupied as (
-    select p.session_id from worker_places p
-    where p.issuer = $3::text and p.subject = $4::text and p.expires_at > now()
-      and (p.workspace_uid is null or exists (
-          select 1 from sessions w where w.id = p.session_id and w.sandbox_uid = p.workspace_uid
-          and w.sandbox_state <> 'lost' and w.ended_at is null))
+    select p.session_id from held_worker_places p
+    where p.issuer = $3::text and p.subject = $4::text
     union
     select t.session_id from turns t join sessions s on s.id = t.session_id
     where t.sender_issuer = $3::text and t.sender_subject = $4::text
@@ -2668,6 +2676,8 @@ left join lateral (select turns.id, turns.state, turns.sender_issuer, turns.send
 left join lateral (select turns.ended_at from turns
                    where turns.session_id = sessions.id order by turns.seq desc limit 1) as last on true
 where sessions.sandbox is not null and sessions.sandbox_state = 'awake'
+  and not exists (select from session_receivers r where r.session_id = sessions.id
+                  and (r.busy or r.tail_until > now() or r.recover_by is not null or r.listening and r.through < r.required_through))
   and ($1::text = '' or (oldest.sender_issuer = $2::text and oldest.sender_subject = $1::text
                              and oldest.waiting_since is not null))
   and (oldest.id is null or ($3::boolean and oldest.state = 'queued' and oldest.sender_subject is not null
@@ -4440,8 +4450,14 @@ with eligible as (
            coalesce(sessions.sandbox_uid, '') as sandbox_uid, coalesce(sessions.sandbox_state, '') as sandbox_state,
            coalesce(spaces.atespace, '')::text as atespace, next.since::timestamptz as queued_since,
            turns.sender_issuer, turns.sender_subject, coalesce(sessions.sandbox_state = 'awake', false) as awake,
-           row_number() over (partition by coalesce(sessions.sandbox_state = 'awake', false), turns.sender_issuer, turns.sender_subject
-                              order by next.since, turns.id) as round
+           -- Dispatch skips a sender after a refusal. Try its reusable places first.
+           row_number() over (
+               partition by coalesce(sessions.sandbox_state = 'awake', false), turns.sender_issuer, turns.sender_subject
+               order by case when sessions.sandbox_state = 'awake' and turns.sender_subject is not null then
+                   exists (select from held_worker_places p where p.session_id = turns.session_id
+                           and p.issuer = turns.sender_issuer and p.subject = turns.sender_subject)
+               else false end desc, next.since, turns.id
+           ) as round
     from turns
     cross join lateral (select greatest(turns.created_at, max(earlier.ended_at)) as since from turns earlier
                         where earlier.session_id = turns.session_id and earlier.seq < turns.seq) as next
@@ -4930,7 +4946,7 @@ with caller as (
     join sessions source on source.id = t.session_id
     join sessions target on target.id = $2::uuid
     where t.id = $8::uuid and coalesce(t.root_turn_id, t.id) = $1::uuid
-      and t.state = 'running' and t.failure_reason is null and t.cancel_requested_at is null
+      and source.ended_at is null and aviary_caller(source.id) = t.id
       and source.owner_issuer is not distinct from target.owner_issuer
       and source.owner_subject is not distinct from target.owner_subject
 ), active as (
@@ -4938,10 +4954,17 @@ with caller as (
     where c.session_id <> $2::uuid and t.state = 'running'
       and t.failure_reason is null and t.cancel_requested_at is null
     for share of t
+), background as (
+    select r.session_id from session_receivers r join caller c on r.session_id = c.session_id
+    where r.busy and r.listening and c.session_id <> $2::uuid
+      and exists (select from session_work w where w.session_id = r.session_id
+                  and w.ended_at is null and w.turn_id = c.id)
+    for share of r
 )
 insert into delegation_budgets as b (root_id)
 select $1::uuid
-where exists (select from active) or exists (select from caller where session_id = $2::uuid)
+where exists (select from active) or exists (select from background)
+   or exists (select from caller where session_id = $2::uuid)
 on conflict (root_id) do update
 set calls = b.calls + 1, outstanding = b.outstanding + 1
 where b.calls < $3::integer
@@ -5101,9 +5124,9 @@ func (q *Queries) ResolveTurnRequest(ctx context.Context, arg ResolveTurnRequest
 
 const rootGeneration = `-- name: RootGeneration :one
 select count(*) as executions,
-       coalesce(sum(recorded_seq), 0)::bigint as events,
-       coalesce(sum(generated_bytes), 0)::bigint as bytes
-from turns
+       coalesce(sum(recorded_seq + coalesce(g.events, 0)), 0)::bigint as events,
+       coalesce(sum(generated_bytes + coalesce(g.bytes, 0)), 0)::bigint as bytes
+from turns left join session_generation g on turns.id = g.turn_id
 where execution_id is not null
   and ((id = $1::uuid and root_turn_id is null) or root_turn_id = $1)
 `
@@ -5122,11 +5145,11 @@ func (q *Queries) RootGeneration(ctx context.Context, root uuid.UUID) (RootGener
 }
 
 const runningMcpServer = `-- name: RunningMcpServer :one
-select turns.id as turn_id, sessions.agent_id, coalesce(sessions.sandbox, '')::text as sandbox, spaces.name as space,
+with caller as materialized (select aviary_caller($1::uuid)::uuid as id)
+select caller.id as turn_id, sessions.agent_id, coalesce(sessions.sandbox, '')::text as sandbox, spaces.name as space,
        sessions.owner_issuer, sessions.owner_subject,
        mcp_servers.id, mcp_servers.space_id, mcp_servers.name, mcp_servers.transport, mcp_servers.url, mcp_servers.headers, mcp_servers.auth, mcp_servers.command, mcp_servers.args, mcp_servers.env, mcp_servers.created_at, mcp_servers.updated_at
-from turns
-join sessions on sessions.id = turns.session_id
+from sessions cross join caller
 join agents on agents.id = sessions.agent_id
 join spaces on spaces.id = agents.space_id
 join mcp_servers on mcp_servers.space_id = agents.space_id
@@ -5134,8 +5157,7 @@ left join agent_mcp_servers on agent_mcp_servers.agent_id = sessions.agent_id
   and agent_mcp_servers.mcp_server_id = mcp_servers.id
 left join session_mcp_servers on session_mcp_servers.session_id = sessions.id
   and session_mcp_servers.mcp_server_id = mcp_servers.id
-where turns.session_id = $1 and turns.ended_at is null and turns.state = 'running'
-  and turns.cancel_requested_at is null and turns.failure_reason is null
+where sessions.id = $1 and sessions.ended_at is null and caller.id is not null
   and mcp_servers.id = $2
   and coalesce(session_mcp_servers.enabled, agent_mcp_servers.agent_id is not null)
 `
@@ -5155,10 +5177,7 @@ type RunningMcpServerRow struct {
 	McpServer    McpServer
 }
 
-// Returns the session's running turn, its agent and the agent's space, the
-// session owner, and the MCP server, if the server is on in the session: if
-// the agent uses it and the session did not turn it off, or the session
-// turned it on.
+// A session override takes precedence over the agent's MCP configuration.
 func (q *Queries) RunningMcpServer(ctx context.Context, arg RunningMcpServerParams) (RunningMcpServerRow, error) {
 	row := q.db.QueryRow(ctx, runningMcpServer, arg.SessionID, arg.ServerID)
 	var i RunningMcpServerRow
@@ -5186,16 +5205,15 @@ func (q *Queries) RunningMcpServer(ctx context.Context, arg RunningMcpServerPara
 }
 
 const runningProvider = `-- name: RunningProvider :one
-select turns.id as turn_id, sessions.agent_id, coalesce(sessions.sandbox, '')::text as sandbox, spaces.name as space,
+with caller as materialized (select aviary_caller($1::uuid)::uuid as id)
+select caller.id as turn_id, sessions.agent_id, coalesce(sessions.sandbox, '')::text as sandbox, spaces.name as space,
        sessions.owner_issuer, sessions.owner_subject,
        providers.id, providers.space_id, providers.name, providers.url, providers.headers, providers.auth, providers.api_key, providers.api_key_sealed, providers.api_key_ref, providers.created_at, providers.updated_at
-from turns
-join sessions on sessions.id = turns.session_id
+from sessions cross join caller
 join agents on agents.id = sessions.agent_id
 join spaces on spaces.id = agents.space_id
 join providers on providers.id = agents.provider_id
-where turns.session_id = $1 and turns.ended_at is null and turns.state = 'running'
-  and turns.cancel_requested_at is null and turns.failure_reason is null
+where sessions.id = $1 and sessions.ended_at is null and caller.id is not null
 `
 
 type RunningProviderRow struct {
@@ -5208,9 +5226,8 @@ type RunningProviderRow struct {
 	Provider     Provider
 }
 
-// Returns the session's running turn, its agent and the agent's space, the
-// session owner, and the provider of the agent's model. An index of the
-// turns that have not ended serves it.
+// A session can use its owner's credentials even when several turns could
+// have made the call. Only an unambiguous caller may delegate.
 func (q *Queries) RunningProvider(ctx context.Context, sessionID uuid.UUID) (RunningProviderRow, error) {
 	row := q.db.QueryRow(ctx, runningProvider, sessionID)
 	var i RunningProviderRow
@@ -5236,63 +5253,6 @@ func (q *Queries) RunningProvider(ctx context.Context, sessionID uuid.UUID) (Run
 	return i, err
 }
 
-const runningTurn = `-- name: RunningTurn :one
-select id, session_id, seq, sender_issuer, sender_subject, parent_turn_id, root_turn_id, state, status_changed_at, created_at, dispatched_at, started_at, ended_at, waiting_since, waited, execution_id, dispatched_awake, cancel_requested_at, cancelled_by_issuer, cancelled_by_subject, control_deadline, stop_control_seq, writer_id, record_revision, recorded_seq, last_output_seq, generated_bytes, record_digest, record_incomplete, replay_through, replay_finished, outcome_unknown, stop_reason, failure_reason, failure_message, failure_data, forgotten_at, forgotten_after, total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens from turns
-where session_id = $1 and ended_at is null and state = 'running' and cancel_requested_at is null and failure_reason is null
-`
-
-func (q *Queries) RunningTurn(ctx context.Context, sessionID uuid.UUID) (Turn, error) {
-	row := q.db.QueryRow(ctx, runningTurn, sessionID)
-	var i Turn
-	err := row.Scan(
-		&i.ID,
-		&i.SessionID,
-		&i.Seq,
-		&i.SenderIssuer,
-		&i.SenderSubject,
-		&i.ParentTurnID,
-		&i.RootTurnID,
-		&i.State,
-		&i.StatusChangedAt,
-		&i.CreatedAt,
-		&i.DispatchedAt,
-		&i.StartedAt,
-		&i.EndedAt,
-		&i.WaitingSince,
-		&i.Waited,
-		&i.ExecutionID,
-		&i.DispatchedAwake,
-		&i.CancelRequestedAt,
-		&i.CancelledByIssuer,
-		&i.CancelledBySubject,
-		&i.ControlDeadline,
-		&i.StopControlSeq,
-		&i.WriterID,
-		&i.RecordRevision,
-		&i.RecordedSeq,
-		&i.LastOutputSeq,
-		&i.GeneratedBytes,
-		&i.RecordDigest,
-		&i.RecordIncomplete,
-		&i.ReplayThrough,
-		&i.ReplayFinished,
-		&i.OutcomeUnknown,
-		&i.StopReason,
-		&i.FailureReason,
-		&i.FailureMessage,
-		&i.FailureData,
-		&i.ForgottenAt,
-		&i.ForgottenAfter,
-		&i.TotalTokens,
-		&i.InputTokens,
-		&i.OutputTokens,
-		&i.ThoughtTokens,
-		&i.CachedReadTokens,
-		&i.CachedWriteTokens,
-	)
-	return i, err
-}
-
 const sameMessage = `-- name: SameMessage :one
 select (message::jsonb = $1::jsonb)::boolean as same from turn_messages where turn_id = $2
 `
@@ -5309,16 +5269,39 @@ func (q *Queries) SameMessage(ctx context.Context, arg SameMessageParams) (bool,
 	return same, err
 }
 
+const sandboxCaller = `-- name: SandboxCaller :one
+with caller as materialized (select aviary_caller($1::uuid)::uuid as id)
+select caller.id as parent, coalesce(t.root_turn_id, caller.id)::uuid as root
+from caller left join turns t on t.id = caller.id
+where caller.id is not null
+`
+
+type SandboxCallerRow struct {
+	Parent uuid.UUID
+	Root   uuid.UUID
+}
+
+// An active session can still read its tasks without a unique parent.
+func (q *Queries) SandboxCaller(ctx context.Context, sessionID uuid.UUID) (SandboxCallerRow, error) {
+	row := q.db.QueryRow(ctx, sandboxCaller, sessionID)
+	var i SandboxCallerRow
+	err := row.Scan(&i.Parent, &i.Root)
+	return i, err
+}
+
 const sandboxOrigin = `-- name: SandboxOrigin :one
 select coalesce(sessions.sandbox, '')::text as sandbox, sessions.agent_id, spaces.name as space,
        exists (select 1 from worker_places p where p.session_id = sessions.id
                and p.workspace_uid = sessions.sandbox_uid and p.expires_at > now()) as held,
-       turns.id as turn_id,
+       coalesce(case when r.session_id is null then turns.id else aviary_caller(sessions.id) end,
+                '00000000-0000-0000-0000-000000000000')::uuid as turn_id,
+       (turns.id is not null or r.session_id is not null)::boolean as active,
        sessions.owner_issuer, sessions.owner_subject
 from sessions
 join agents on agents.id = sessions.agent_id
 join spaces on spaces.id = agents.space_id
 left join turns on turns.session_id = sessions.id and turns.ended_at is null and turns.state <> 'queued'
+left join session_receivers r on r.session_id = sessions.id and r.listening and (r.busy or r.tail_until > now())
 where sessions.id = $1
 `
 
@@ -5327,15 +5310,14 @@ type SandboxOriginRow struct {
 	AgentID      uuid.UUID
 	Space        string
 	Held         bool
-	TurnID       *uuid.UUID
+	TurnID       uuid.UUID
+	Active       bool
 	OwnerIssuer  *string
 	OwnerSubject *string
 }
 
-// Returns the session's sandbox, its agent and the agent's space, whether a
-// person's command uses the sandbox, and the session's turn that has left the
-// queue and has not ended, if there is one, with the session owner. The unique index
-// of such turns serves the join.
+// Attribute a sandbox request to the dispatched turn unless background
+// work makes it necessary to reconcile more than one possible origin.
 func (q *Queries) SandboxOrigin(ctx context.Context, sessionID uuid.UUID) (SandboxOriginRow, error) {
 	row := q.db.QueryRow(ctx, sandboxOrigin, sessionID)
 	var i SandboxOriginRow
@@ -5345,6 +5327,7 @@ func (q *Queries) SandboxOrigin(ctx context.Context, sessionID uuid.UUID) (Sandb
 		&i.Space,
 		&i.Held,
 		&i.TurnID,
+		&i.Active,
 		&i.OwnerIssuer,
 		&i.OwnerSubject,
 	)
