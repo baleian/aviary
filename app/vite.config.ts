@@ -105,7 +105,13 @@ export default defineConfig(({ command, mode }) => {
       },
     },
     server: { proxy: api ? { "/v1": passOn, "/a2a": passOn } : undefined },
-    test: { environment: "happy-dom", setupFiles: ["src/test.setup.ts"] },
+    test: {
+      environment: "happy-dom",
+      setupFiles: ["src/test.setup.ts"],
+      // Some tests walk through a whole screen, which takes seconds while
+      // the other files run beside them.
+      testTimeout: 15_000,
+    },
   };
 });
 
