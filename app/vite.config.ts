@@ -104,7 +104,12 @@ export default defineConfig(({ command, mode }) => {
         },
       },
     },
-    server: { proxy: api ? { "/v1": passOn, "/a2a": passOn } : undefined },
+    server: {
+      proxy: api ? { "/v1": passOn, "/a2a": passOn } : undefined,
+      // A test compares the app's catalog with the one that agents are told
+      // of, which is outside the app.
+      fs: mode === "test" ? { allow: [".", "../runner/a2ui"] } : undefined,
+    },
     test: {
       environment: "happy-dom",
       setupFiles: ["src/test.setup.ts"],

@@ -1,6 +1,44 @@
-import { Image as Picture } from "lucide-react";
+import {
+  CatchBoundary,
+  type ErrorComponentProps,
+} from "@tanstack/react-router";
+import { Image as Picture, TriangleExclamationPoint } from "lucide-react";
+import type { ReactNode } from "react";
 import { Icon as Glyph } from "../ui/Icon.tsx";
+import { useStanding } from "./standing.tsx";
 import styles from "./surface.module.css";
+
+// Broken tells that part of a surface could not be drawn as its agent drew
+// it.
+export function Broken({ reason }: { reason: string }) {
+  return (
+    <details className={styles.broken}>
+      <summary>
+        <Glyph glyph={TriangleExclamationPoint} size={14} />
+        Part of this could not be shown
+      </summary>
+      <pre>{reason}</pre>
+    </details>
+  );
+}
+
+// Contained puts Broken in the place of a component that cannot be drawn, so
+// that the rest of the surface and the page stay. The agent's next update
+// draws the component again.
+export function Contained({ children }: { children: ReactNode }) {
+  const { version } = useStanding();
+  return (
+    <CatchBoundary getResetKey={() => version} errorComponent={NotDrawn}>
+      {children}
+    </CatchBoundary>
+  );
+}
+
+function NotDrawn({ error }: ErrorComponentProps) {
+  return (
+    <Broken reason={error instanceof Error ? error.message : String(error)} />
+  );
+}
 
 // What stands in for a picture, a video or a sound that is not loaded.
 export function Missing({

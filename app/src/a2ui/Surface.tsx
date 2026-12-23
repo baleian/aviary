@@ -4,7 +4,6 @@ import {
   MessageProcessor,
   type ProcessableMessage,
 } from "@a2ui/web_core";
-import { TriangleExclamationPoint } from "lucide-react";
 import {
   type Ref,
   useEffect,
@@ -14,8 +13,8 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
-import { Icon } from "../ui/Icon.tsx";
 import { CATALOGS } from "./catalog.ts";
+import { Broken } from "./parts.tsx";
 import { StandingContext } from "./standing.tsx";
 import styles from "./surface.module.css";
 
@@ -33,8 +32,8 @@ export type OnAction = (
 ) => Promise<boolean>;
 
 // Feed holds a surface's message processor and what it has been given: a
-// store outside React, which the surface reads. It tells when the surface is
-// created and when a message fails.
+// store outside React, which the surface reads. It tells when it has
+// processed messages.
 class Feed {
   readonly processor = new MessageProcessor<ReactCatalogComponent>(CATALOGS);
   error?: string;
@@ -44,10 +43,6 @@ class Feed {
   private readonly submitted = new WeakSet<object>();
   private version = 0;
   private readonly listeners = new Set<() => void>();
-
-  constructor() {
-    this.processor.model.onSurfaceCreated.subscribe(() => this.changed());
-  }
 
   subscribe = (listener: () => void) => {
     this.listeners.add(listener);
@@ -87,14 +82,13 @@ class Feed {
       try {
         this.processor.processMessages([message as ProcessableMessage]);
       } catch (failure) {
-        if (this.error === undefined) {
-          this.error = failure instanceof Error ? failure.message : "";
-          this.changed();
-        }
+        this.error ??= failure instanceof Error ? failure.message : "";
       }
     }
     this.seen = count;
     this.left = JSON.stringify(this.data(id) ?? null);
+    this.version++;
+    for (const listener of this.listeners) listener();
   }
 
   // label returns the text of a button of the surface, if it has text.
@@ -133,11 +127,6 @@ class Feed {
     return this.processor.model.surfacesMap.get(id)?.dataModel.get("/") as
       Record<string, unknown> | undefined;
   }
-
-  private changed() {
-    this.version++;
-    for (const listener of this.listeners) listener();
-  }
 }
 
 // SurfaceHandle tells a surface's data, if a person has changed it since its
@@ -174,7 +163,7 @@ export function Surface({
     feed.take(id, messages, edits);
     return feed;
   });
-  useSyncExternalStore(feed.subscribe, feed.snapshot);
+  const version = useSyncExternalStore(feed.subscribe, feed.snapshot);
   useLayoutEffect(() => {
     feed.take(id, messages, edits);
   });
@@ -222,7 +211,7 @@ export function Surface({
     return feed.error === undefined ? null : <Broken reason={feed.error} />;
   }
   return (
-    <StandingContext.Provider value={{ busy, locked }}>
+    <StandingContext.Provider value={{ busy, locked, version }}>
       <div className={styles.surface} data-surface={id}>
         <A2uiSurface surface={surface} />
         {refused && (
@@ -233,19 +222,5 @@ export function Surface({
         {feed.error !== undefined && <Broken reason={feed.error} />}
       </div>
     </StandingContext.Provider>
-  );
-}
-
-// Broken tells that part of a surface could not be drawn as its agent drew
-// it.
-function Broken({ reason }: { reason: string }) {
-  return (
-    <details className={styles.broken}>
-      <summary>
-        <Icon glyph={TriangleExclamationPoint} size={14} />
-        Part of this could not be shown
-      </summary>
-      <pre>{reason}</pre>
-    </details>
   );
 }

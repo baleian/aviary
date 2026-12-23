@@ -300,6 +300,14 @@ root = Column([Text("Deploy to"), TextField("Environment", $/env)])
                 "<a2ui>\nsurface(\"other\", update=true)\n$/x = 1\n</a2ui>",
                 "this turn has no surface \"other\"",
             ),
+            (
+                "<a2ui>\nsurface(\"c\")\nroot = Chart(\"line\", decimals=280)\n</a2ui>",
+                "decimals",
+            ),
+            (
+                "<a2ui>\nsurface(\"c\")\nroot = Stat(\"Cost\", 3, format=\"currency\", currency=\"dollars\")\n</a2ui>",
+                "currency",
+            ),
             ("{\"version\": \"1.0\"}", "not JSON"),
             ("<a2ui>\n</a2ui>", "root"),
         ] {

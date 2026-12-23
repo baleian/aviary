@@ -27,24 +27,36 @@ export const HowSchema = {
 export function show(value: number, how: How = {}, compact = false): string {
   if (!Number.isFinite(value)) return "–";
   const big = compact && Math.abs(value) >= 10000;
+  // Intl throws at more decimals than it can write, and at a currency that
+  // is not a code.
+  const decimals =
+    how.decimals != null && how.decimals >= 0 && how.decimals <= 20
+      ? how.decimals
+      : undefined;
   const options: Intl.NumberFormatOptions = {
     notation: big ? "compact" : "standard",
-    maximumFractionDigits:
-      how.decimals ?? (big ? 1 : Math.abs(value) < 10 ? 2 : 1),
+    maximumFractionDigits: decimals ?? (big ? 1 : Math.abs(value) < 10 ? 2 : 1),
   };
   switch (how.format) {
     case "percent":
       return new Intl.NumberFormat("en-US", {
         style: "percent",
-        maximumFractionDigits: how.decimals ?? 1,
+        maximumFractionDigits: decimals ?? 1,
       }).format(value);
-    case "currency":
-      return new Intl.NumberFormat("en-US", {
+    case "currency": {
+      const currency = how.currency ?? "USD";
+      const written = {
         ...options,
-        style: "currency",
-        currency: how.currency ?? "USD",
-        maximumFractionDigits: how.decimals ?? (big ? 1 : 0),
-      }).format(value);
+        maximumFractionDigits: decimals ?? (big ? 1 : 0),
+      };
+      return /^[a-z]{3}$/i.test(currency)
+        ? new Intl.NumberFormat("en-US", {
+            ...written,
+            style: "currency",
+            currency,
+          }).format(value)
+        : `${new Intl.NumberFormat("en-US", written).format(value)} ${currency}`;
+    }
     case "duration":
       return value < 1000
         ? `${Math.round(value)} ms`

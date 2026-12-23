@@ -7,14 +7,18 @@ import {
 } from "react";
 
 // What a surface's components share: busy is the component whose action is
-// being sent, and locked keeps every input and button of the surface as it
-// is.
+// being sent, locked keeps every input and button of the surface as it is,
+// and version changes with each update from the agent.
 export interface Standing {
   busy?: string;
   locked: boolean;
+  version: number;
 }
 
-export const StandingContext = createContext<Standing>({ locked: false });
+export const StandingContext = createContext<Standing>({
+  locked: false,
+  version: 0,
+});
 
 export function useStanding(): Standing {
   return useContext(StandingContext);
