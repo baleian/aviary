@@ -1,0 +1,36 @@
+import { useMemo } from "react";
+import type { Block } from "../../../client/api.ts";
+import { Carried } from "../files/Carried.tsx";
+import { given } from "../files/shown.ts";
+import styles from "./TurnView.module.css";
+
+// What the agent gave that is not text: what it gave whole, as a picture,
+// a card each, and what it only says the place of, by its name. of tells
+// the pieces from those of other items.
+export function Given({ pieces, of }: { pieces: Block[]; of: string }) {
+  const files = useMemo(
+    () =>
+      pieces.flatMap((piece, index) => given(piece, `${of}:${index}`) ?? []),
+    [pieces, of],
+  );
+  const named = pieces.filter((piece) => !given(piece, ""));
+  return (
+    <>
+      {files.length > 0 && <Carried files={files} side="start" />}
+      {named.map((piece, index) => {
+        const name = piece.title || piece.name || piece.uri || piece.type;
+        return (
+          <p key={index} className={styles.state}>
+            {piece.uri && /^https?:/.test(piece.uri) ? (
+              <a href={piece.uri} target="_blank" rel="noreferrer">
+                {name}
+              </a>
+            ) : (
+              name
+            )}
+          </p>
+        );
+      })}
+    </>
+  );
+}
