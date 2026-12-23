@@ -72,9 +72,9 @@ sizes that fit on each active worker. A free place may be too small for
 a particular harness.
 
 Turns waiting for approval count while their sandboxes are awake.
-Terminals and workspace access share the limit. Several uses of
-the same sandbox by one sender count once. The worker limit still
-applies when the queue limit is off.
+Background work counts until it has ended. Terminals and workspace
+access share the limit. Several uses of the same sandbox by one sender
+count once. The worker limit still applies when the queue limit is off.
 
 ## Limits
 
@@ -104,10 +104,10 @@ background work. Have the agent send long logs to a file.
 
 One request can make up to 64 calls to other tasks, including calls from
 those tasks and calls into existing sessions. The request and its tasks
-share 262,144 events and 256 MiB. Each queued or running turn reserves
-a full turn's allowance. A confirmed end releases the unused part.
-Aviary rejects a call with `delegation_limit` if it cannot reserve that
-allowance or the calling turn has stopped.
+share 262,144 events and 256 MiB. Each queued or running turn reserves a
+full turn's allowance. A confirmed end releases the unused part. Aviary
+rejects a call with [`delegation_limit`](./api/a2a.md#errors) if it
+cannot reserve that allowance.
 
 ### Per-sender limit
 

@@ -48,6 +48,8 @@ drives it over the [Agent Client Protocol](https://agentclientprotocol.com)
   then `idle` when it finishes. The runner reuses the harness across
   turns. A change to the model, instructions, MCP servers or surface
   support waits for active work to finish before restarting the harness.
+  After a failed turn the runner restarts the harness and resumes the
+  session, unless background work is active and the harness still runs.
 - **Events.** Send messages and thoughts as chunks, tool calls and their
   updates, plans, titles and context usage through `session/update`.
   Include token usage in the v1 prompt response or the v2 idle update.
@@ -56,12 +58,14 @@ drives it over the [Agent Client Protocol](https://agentclientprotocol.com)
   when enabled. With ACP v2 it tracks child sessions and
   [background terminals](https://agentclientprotocol.com/protocol/v2/prompt-lifecycle#background-work).
   Send a subagent's `title` and a terminal's `command`, by which people
-  tell them apart. Keep reporting each terminal until its
+  tell them apart. Report a terminal with `terminal_update` before a tool
+  call refers to it, and keep reporting it until its
   `terminal_update` includes `exitStatus`, even after the tool returns or
   another turn starts. Send the last output before reporting the exit.
   Missing exits can keep the sandbox awake. While background work is
   active, `show` cannot identify its caller and refuses new calls.
-- **Parent replies.** In v2, echo each accepted prompt as a `user_message`
+- **Parent replies.** With v1, what the parent says between turns is not
+  shown. In v2, echo each accepted prompt as a `user_message`
   with the same `messageId` as the insertion response. Report `running` when
   the parent starts a follow-up on its own and `idle` when it finishes.
   Send `running` before waiting for the model. If the gateway looks up a

@@ -133,12 +133,12 @@ sandbox:
   # required.
   resources:
     limits: {cpu: "2", memory: 2Gi}
-  # Seconds without a running turn after which a session is put to sleep: its
-  # sandbox leaves its worker, and a snapshot keeps its processes, their memory
-  # and its files. The next turn wakes it on a worker with room. A turn that
-  # has waited this long for a person's answer sleeps too, until the answer.
-  # 0 disables idle sleep. Worker pressure, worker shutdown and surface
-  # waits can still put a sandbox to sleep.
+  # Seconds without a running turn or background work after which a session is
+  # put to sleep: its sandbox leaves its worker, and a snapshot keeps its
+  # processes, their memory and its files. The next turn wakes it on a worker
+  # with room. A turn that has waited this long for a person's answer sleeps
+  # too, until the answer. 0 disables idle sleep. Worker pressure, worker
+  # shutdown and surface waits can still put a sandbox to sleep.
   idleSeconds: 300
   # Seconds of inactivity before a session ends and its sandbox is deleted.
   # Each new message starts a new period. 0 disables expiration.

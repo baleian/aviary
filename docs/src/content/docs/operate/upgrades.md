@@ -10,6 +10,10 @@ snapshots from incompatible builds.
 For compatible releases, run `helm upgrade`. The chart applies database
 migrations before the new Supervisors start.
 
+If the migrations fail with `predates this build's migrations`, the release
+cannot use the database: give it an empty schema. Helm refuses values that
+the chart no longer has, so remove them first.
+
 ## How the migrations run
 
 `aviary-supervisor migrate` applies the migrations that the database does

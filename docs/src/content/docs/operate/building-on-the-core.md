@@ -65,14 +65,18 @@ A client that knows only A2A can read each task's `history` with
 
 ## Who sent what out
 
-The egress gateway's [log](./egress.md#the-log) names the turn, session and
-agent of every connection and request that leaves a sandbox, and the turn's
-sender where callers sign in. Otherwise, the application's own records of
-who sent each message name the user.
+The egress gateway's [log](./egress.md#the-log) names the session and
+agent of every connection and request that leaves a sandbox, the turn if
+only one can have caused it, and the session's owner where callers sign
+in. Otherwise, the application's own records of who sent each message
+name the user.
 
 ## Metrics
 
 The [metrics](../reference/metrics.md) are by harness, not by agent or
 team. To charge teams for tokens, read the
 [usage](../reference/api/sessions.md) of each session, which sums its
-turns', and add it up by your own records.
+turns', and add it up by your own records. It leaves out what agents use
+between turns, as in
+[follow-ups](../reference/api/sessions.md#follow-ups): take that from
+the provider's records.

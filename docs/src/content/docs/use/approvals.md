@@ -11,8 +11,8 @@ read files, write them and run commands in its sandbox without asking.
 The sandbox can sleep while you decide. Your answer wakes it. Time spent
 waiting for you does not count against the turn's time limit.
 
-A subagent can also ask after its turn has ended. You can go on talking to
-the agent before you answer.
+A subagent can also ask after its turn has ended. The sandbox then stays
+awake, and you can go on talking to the agent before you answer.
 
 ## Answer
 

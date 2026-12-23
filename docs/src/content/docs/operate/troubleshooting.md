@@ -58,6 +58,10 @@ waited for, such as a worker with room or the harness image, which a worker
 pulls the first time it runs it. Raise the startup limit in
 [Limits](../reference/configuration.md#limits) if images are large.
 
+"Waiting for session activity" means that the agent has changed while its
+[background work](../reference/api/sessions.md#background-work) goes on. Stop
+the work, or send the message again once it has ended.
+
 ## Turns fail with `harness_error`
 
 The harness could not start, or the model provider refused its requests.

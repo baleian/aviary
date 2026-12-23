@@ -1403,7 +1403,7 @@
     {
       "type": "table",
       "title": "Requests that leave the sandboxes",
-      "description": "What the sandboxes sent out, from the egress gateway's log: each connection that it passed through unread, by host, and each request that it read, by host and path, with the space, user, agent, session and turn that it was for. Between turns, and while a person's command runs in the sandbox, it names no turn and no user. Requests that the gateway refused are left out.",
+      "description": "What the sandboxes sent out, from the egress gateway's log: each connection that it passed through unread, by host, and each request that it read, by host and path, with the space, user, agent, session and turn that it was for. Traffic of background work can have a user and no turn. When no turn or background work goes on, and while a person's command runs in the sandbox, it names neither. Requests that the gateway refused are left out.",
       "id": 91,
       "gridPos": {"h": 12, "w": 24, "x": 0, "y": 78},
       "datasource": {"type": "loki", "uid": "${logs}"},

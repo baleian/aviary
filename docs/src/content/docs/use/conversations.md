@@ -46,6 +46,9 @@ An agent can leave a command or a subagent running when its turn ends, such
 as a development server, and you can go on talking to it. Once that work
 ends, the agent can tell you the result without another message from you.
 
+A change of the agent's model, instructions or MCP servers takes effect once
+that work has ended, and a message that you send before then waits for it.
+
 You can stop one piece of work while the rest goes on. Ending the session
 stops all of it. Over the API, see
 [Background work](../reference/api/sessions.md#background-work).

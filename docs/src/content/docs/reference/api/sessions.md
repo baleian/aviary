@@ -338,6 +338,12 @@ snapshot, or when it reports more than its
 then restarts the harness, which continues the conversation, and stops any
 command that still runs.
 
+A turn after a change of the agent's model, instructions or MCP servers needs
+a new harness, and so does one from a client that shows
+[surfaces](./a2a.md#surfaces) after one that does not, or the other way. It
+waits until the background work has ended, and fails with `startup_timed_out`
+after `limits.maxStartupSeconds`.
+
 A session's `background` counts what goes on:
 
 | Field in `background` | What it tells |
@@ -409,8 +415,9 @@ that direction.
 Subagents and follow-ups have the events of a turn, such as `message.delta`
 and `tool.call`, as the
 [activity extension](../extensions/activity/v1.md#the-events-of-a-stream)
-describes them. Pieces of text with the same `message_id` belong to one
-message. A list leaves out the fields of a tool call that are over 8 KiB and
+describes them. A tool call can begin with a `tool.update`: take the first
+event with a new `id` as its start. Pieces of text with the same `message_id`
+belong to one message. A list leaves out the fields of a tool call that are over 8 KiB and
 gives their sizes in `omitted`. `GET …/work/{work}/events/{seq}` returns the
 event with these fields.
 
@@ -433,7 +440,8 @@ harness has to end the work (`confirm_by`).
 
 The work has stopped once it has an `ended_at`. If it goes on after
 `confirm_by`, send the request again. `409 cancel_unsupported` means that
-the harness cannot stop this work by itself.
+the harness cannot stop this work by itself. A follow-up that is still being
+written when a turn starts stops only with that turn.
 
 ### Approvals of background work
 

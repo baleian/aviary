@@ -65,6 +65,10 @@ A chain of agents calling each other holds at most `limits.maxAgentDepth`
 agents below the session that a client opened; with `0`, no agent can open a
 session with another.
 
+An agent can start a task with another only while Aviary can tell which turn
+calls. It cannot in a [follow-up](../reference/api/sessions.md#follow-ups),
+nor while a background command or the work of another turn goes on.
+
 If the API is also exposed outside the cluster over HTTPS, a sandbox that
 calls that address is treated as any other caller: authenticate callers
 there.
@@ -85,14 +89,16 @@ names whom the traffic is for:
 
 - `session` and `agent`;
 - `space`: the agent's [space](./spaces.md);
-- `turn`: the running turn;
-- `user` and `issuer`: the turn's sender, where callers
+- `turn`: the turn, if only one can have caused the traffic;
+- `user` and `issuer`: the session's owner, where callers
   [sign in](./sign-in.md#sessions).
 
-Between turns, and while a person's command such as a
+Traffic of [background work](../reference/api/sessions.md#background-work)
+can have a user and no turn. When no turn or background work goes on, and
+while a person's command such as a
 [shell](../use/conversations.md#open-a-shell-in-the-sandbox) runs in the
-sandbox and briefly after, lines name no turn and no sender: the traffic may
-not be the turn's.
+sandbox and briefly after, lines name neither: the traffic may not be the
+agent's.
 
 If no Supervisor can say whom traffic is for, the connection fails. The
 lines go to the standard output of the `envoy` container of the

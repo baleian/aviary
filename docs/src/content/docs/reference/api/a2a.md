@@ -121,6 +121,9 @@ stop and normally waits for the turn to end. If Aviary cannot confirm
 the stop, it can return a [quarantined task](#tasks) still in
 `TASK_STATE_WORKING`.
 
+[Background work](./sessions.md#background-work) goes on when its task is
+cancelled. It is lost if Aviary has to stop the turn by force.
+
 Cancelling a cancelled task returns it. Cancelling a task that ended
 another way returns `TaskNotCancelableError` (`turn_ended`).
 
@@ -238,7 +241,8 @@ The agent draws only in a turn whose message says that its sender shows
 that catalog: in its `metadata`, or else in that of one of its `data`
 parts, the extension's `a2uiRendererCapabilities` list it for version
 `1.0`. A turn of any other message, such as one from a client that does not
-show surfaces, has the agent answer in text.
+show surfaces, has the agent answer in text. The agent cannot draw either while
+the session has [background work](./sessions.md#background-work).
 
 ```json
 {"a2uiRendererCapabilities": {"1.0": {"supportedCatalogIds": ["urn:aviary:a2ui:v1"]}}}
@@ -305,7 +309,7 @@ reason.
 | `request_busy` | Server error | The operation could not start. Retry later. |
 | `queue_full` | Server error | The shared queue is full. |
 | `sender_queue_full` | Server error | The sender reached the [per-sender limit](../configuration.md#per-sender-limit). |
-| `delegation_limit` | Server error | The calling turn has stopped or cannot reserve another task within the [turn output limits](../configuration.md#turn-output). Aviary has not created a task. |
+| `delegation_limit` | Server error | The calling turn has stopped, cannot reserve another task within the [turn output limits](../configuration.md#turn-output), or cannot be told from the session's background work. Aviary has not created a task. |
 | `sender_worker_full` | Server error | An agent cannot wait for another task within the sender's [worker limit](../configuration.md#workers). Aviary has not created a task. |
 | `storage_rate` | Server error | The sender reached a [creation rate limit](../configuration.md#storage-per-sender). Retry the message later. |
 | `storage_full` | Server error | The message exceeds the sender's [storage allowance](../configuration.md#storage-per-sender). Free space before retrying. |
