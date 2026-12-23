@@ -20,10 +20,12 @@ import (
 	"github.com/a2aproject/a2a-go/v2/a2asrv"
 	"github.com/google/uuid"
 
+	v1 "aviary/api/v1"
 	"aviary/supervisor/internal/capacity"
 	"aviary/supervisor/internal/driver"
 	"aviary/supervisor/internal/events/memory"
 	"aviary/supervisor/internal/store"
+	"aviary/supervisor/internal/store/storetest"
 )
 
 func pageHeld(t *testing.T, q *taskResponses) bool {
@@ -645,4 +647,48 @@ func TestSharedHistoryBudget(t *testing.T) {
 		t.Fatal("page budget leaked", err)
 	}
 	release()
+}
+
+// The turns take what the responses after them fill, and are listed without
+// their events when there is no room for those.
+func TestFollowUpsWithoutRoom(t *testing.T) {
+	database := storetest.New(t)
+	ctx, st, turn, _ := recordedTurnIn(t, database)
+	stream := uuid.New()
+	storetest.Exec(t, database, `insert into session_work (session_id, stream_id, start_seq, charged_to, parent, cancellable, state, id)
+		values ($1, $2, 1, $3, 's', false, 'running', gen_random_uuid())`, turn.SessionID, stream, turn.ID)
+	body := `{"data":{"text":"` + strings.Repeat("x", 200<<10) + `"}}`
+	storetest.Exec(t, database, `insert into session_events (session_id, stream_id, seq, harness_id, work, name, body)
+		values ($1, $2, 1, $2, 1, 'message.delta', $3)`, turn.SessionID, stream, []byte(body))
+	h := answerHandler(st, memory.New())
+	alice := store.Person{Issuer: "test", Subject: "alice"}
+	for _, test := range []struct {
+		name string
+		left int64
+		has  bool
+	}{{"with room", taskBytes + int64(len(body)), true}, {"a byte short", taskBytes + int64(len(body)) - 1, false}} {
+		t.Run(test.name, func(t *testing.T) {
+			free, err := h.responses.pages.Acquire(ctx, alice, historyBytes-test.left, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			req := httptest.NewRequestWithContext(fromPerson(ctx, alice), "GET", "/v1/sessions/"+turn.SessionID.String()+"/turns", nil)
+			req.SetPathValue("session", turn.SessionID.String())
+			w := httptest.NewRecorder()
+			handler(h.listTurns).ServeHTTP(w, req)
+			var listed v1.Turns
+			if err := json.Unmarshal(w.Body.Bytes(), &listed); err != nil || w.Code != 200 || len(listed.Turns) != 1 || len(listed.Turns[0].FollowUps) != 1 {
+				t.Fatal(w.Code, w.Body.String(), err)
+			}
+			if events := listed.Turns[0].FollowUps[0].Events; (events != nil) != test.has {
+				t.Errorf("listed with events %v, want %v", events != nil, test.has)
+			}
+			free()
+			all, err := h.responses.pages.Acquire(ctx, alice, historyBytes, 0)
+			if err != nil {
+				t.Fatal("page budget leaked", err)
+			}
+			all()
+		})
+	}
 }

@@ -294,13 +294,13 @@ func (s *Store) WorkEvents(ctx context.Context, id ActivityID, position int64, l
 
 // LastEvents returns the last events of each of the works, up to a page in
 // all, which the last ones of the works fill first, and up to a quarter of a
-// page for each.
-func (s *Store) LastEvents(ctx context.Context, session uuid.UUID, works []Work) (map[uuid.UUID][]WorkEvent, error) {
+// page for each. admit reserves room for all of them as the first is read.
+func (s *Store) LastEvents(ctx context.Context, session uuid.UUID, works []Work, admit func(bytes int) error) (map[uuid.UUID][]WorkEvent, error) {
 	ids, streams, starts := make([]uuid.UUID, len(works)), make([]uuid.UUID, len(works)), make([]int64, len(works))
 	for i, w := range works {
 		ids[i], streams[i], starts[i] = w.ID, w.Stream, w.Seq
 	}
-	rows, err := s.pool.Query(ctx, `select id, seq, name, received_at, body from (
+	rows, err := s.pool.Query(ctx, `select sum(size) over (), id, seq, name, received_at, body from (
 			select listed.n, listed.id, last.*, sum(last.size) over (order by listed.n desc, last.seq desc) as total
 			from unnest($2::uuid[], $3::uuid[], $4::bigint[]) with ordinality as listed(id, stream, start, n)
 			cross join lateral (
@@ -315,11 +315,17 @@ func (s *Store) LastEvents(ctx context.Context, session uuid.UUID, works []Work)
 		return nil, err
 	}
 	found := map[uuid.UUID][]WorkEvent{}
+	var total int
 	var id uuid.UUID
 	var e WorkEvent
 	var body []byte
-	_, err = pgx.ForEachRow(rows, []any{&id, &e.Seq, &e.Name, &e.At, &body}, func() error {
+	_, err = pgx.ForEachRow(rows, []any{&total, &id, &e.Seq, &e.Name, &e.At, &body}, func() error {
 		var err error
+		if len(found) == 0 {
+			if err = admit(total); err != nil {
+				return err
+			}
+		}
 		if e.Data, err = eventData(body); err == nil {
 			found[id] = append(found[id], e)
 		}

@@ -52,7 +52,7 @@ func (a *api) turnPage(w http.ResponseWriter, r *http.Request, session uuid.UUID
 	}
 	var followed pageReservation
 	defer followed.freePage()
-	after, err := a.followUpsOf(ctx, session, ids, uuid.Max, followUps, followed.admit(ctx, a.responses, 1))
+	after, err := a.followUpsOf(ctx, session, ids, uuid.Max, followUps, &followed)
 	if err != nil {
 		return err
 	}

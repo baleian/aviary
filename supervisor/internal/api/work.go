@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 
 	v1 "aviary/api/v1"
+	"aviary/supervisor/internal/capacity"
 	"aviary/supervisor/internal/store"
 )
 
@@ -483,19 +484,22 @@ func withoutLarge(data json.RawMessage) (json.RawMessage, map[string]int, error)
 
 // followUpsOf returns, for each of the turns that has any, what the agent said
 // and did by itself after it: the last responses before the one with the ID,
-// up to limit, with the last events of each that there is room for.
+// up to limit, with the last events of each that there is room for. room keeps
+// what they take until the caller frees it.
 func (a *api) followUpsOf(ctx context.Context, session uuid.UUID, turns []uuid.UUID, before uuid.UUID, limit int,
-	admit func(bytes int) error) (map[uuid.UUID]v1.FollowUps, error) {
+	room *pageReservation) (map[uuid.UUID]v1.FollowUps, error) {
 	// One more than the limit tells whether there are earlier ones.
 	works, err := a.store.Responses(ctx, session, turns, before, limit+1)
 	if err != nil || len(works) == 0 {
 		return nil, err
 	}
-	if err := admit(store.WorkPageBytes); err != nil {
-		return nil, err
-	}
-	events, err := a.store.LastEvents(ctx, session, works)
-	if err != nil {
+	events, err := a.store.LastEvents(ctx, session, works, func(bytes int) error {
+		var err error
+		room.finish, err = a.responses.pages.Acquire(ctx, personOf(ctx), int64(bytes), 0)
+		return err
+	})
+	// The turns are not refused for what a client can read on its own.
+	if err != nil && !errors.Is(err, capacity.ErrBusy) {
 		return nil, err
 	}
 	shown, err := a.worksShown(ctx, works)
@@ -550,7 +554,7 @@ func (a *api) listFollowUps(w http.ResponseWriter, r *http.Request) error {
 	}
 	var reservation pageReservation
 	defer reservation.freePage()
-	listed, err := a.followUpsOf(ctx, session.ID, []uuid.UUID{turn}, before, limit, reservation.admit(ctx, a.responses, 1))
+	listed, err := a.followUpsOf(ctx, session.ID, []uuid.UUID{turn}, before, limit, &reservation)
 	if err != nil {
 		return err
 	}

@@ -533,7 +533,12 @@ func TestFollowUps(t *testing.T) {
 	}
 	list(last[0].ID, 100, starts[:7]...)
 	all := list(uuid.Max, 100, starts...)
-	found, err := s.LastEvents(ctx, session, all)
+	var admitted []int
+	admit := func(bytes int) error {
+		admitted = append(admitted, bytes)
+		return nil
+	}
+	found, err := s.LastEvents(ctx, session, all, admit)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -547,12 +552,17 @@ func TestFollowUps(t *testing.T) {
 			total += len(e.Data)
 		}
 	}
-	if total > store.WorkPageBytes {
-		t.Errorf("read %d bytes", total)
+	// It asks once, for what it reads: the data with a little around each.
+	if len(admitted) != 1 || admitted[0] < total || admitted[0] > min(total+8<<10, store.WorkPageBytes) {
+		t.Errorf("read %d bytes with room for %v", total, admitted)
+	}
+	full := errors.New("no room")
+	if found, err := s.LastEvents(ctx, session, all, func(int) error { return full }); err != full || len(found) != 0 {
+		t.Errorf("without room, read %d responses: %v", len(found), err)
 	}
 	// Alone, one that is too large has its end, and a small one all of it.
 	for i, want := range []int{3, 1} {
-		found, err := s.LastEvents(ctx, session, all[i:i+1])
+		found, err := s.LastEvents(ctx, session, all[i:i+1], admit)
 		if err != nil || len(found[all[i].ID]) != want {
 			t.Errorf("response %d alone has %d events, want %d: %v", i+1, len(found[all[i].ID]), want, err)
 		}
