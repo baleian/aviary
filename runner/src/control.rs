@@ -49,6 +49,9 @@ pub enum Command {
     StopWork {
         writer: SessionWriter,
         work: usize,
+        // Repeated with the command until it is confirmed. Another one means
+        // that a person asked again.
+        attempt: u64,
     },
     AnswerSessionApproval {
         writer: SessionWriter,
@@ -88,7 +91,9 @@ impl Command {
             } if request_number(request).is_none() || option_id.is_empty() => {
                 return Err(Rejection::InvalidRequest);
             }
-            Self::StopWork { work: 0, .. } => return Err(Rejection::InvalidRequest),
+            Self::StopWork { work: 0, .. } | Self::StopWork { attempt: 0, .. } => {
+                return Err(Rejection::InvalidRequest);
+            }
             Self::StopWork { writer, .. }
             | Self::SessionEvents { writer, .. }
             | Self::ConfirmSession { writer, .. }

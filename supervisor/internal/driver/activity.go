@@ -178,6 +178,11 @@ func (d *Driver) receiveOnce(ctx context.Context, f *follower, r *store.Receiver
 			return err
 		}
 	}
+	// A previous writer can have stopped before it told of its last events.
+	saved := make(chan struct{}, 1)
+	poke(saved)
+	defer close(saved)
+	go d.announceOutput(ctx, r.Session, saved)
 	attached := time.Now()
 	check := time.NewTicker(d.config.Sweep)
 	defer check.Stop()
@@ -234,10 +239,28 @@ func (d *Driver) receiveOnce(ctx context.Context, f *follower, r *store.Receiver
 				return err
 			}
 			*r = next
+			poke(saved)
 			if err = runner.ConfirmSession(ctx, w, r.Through); err != nil {
 				return err
 			}
 		}
+	}
+}
+
+// outputPace is how often clients are told of more output at most.
+const outputPace = 250 * time.Millisecond
+
+// announceOutput tells of the events saved so far each time that saved
+// signals, until it is closed. The log can be slow without holding up the
+// receiver.
+func (d *Driver) announceOutput(ctx context.Context, session uuid.UUID, saved <-chan struct{}) {
+	for range saved {
+		tell, done := context.WithTimeout(context.WithoutCancel(ctx), storeTimeout)
+		if err := d.events.AnnounceOutput(tell, session); err != nil && ctx.Err() == nil {
+			slog.WarnContext(ctx, "announce output", "session", session, "error", err)
+		}
+		done()
+		time.Sleep(outputPace)
 	}
 }
 
@@ -276,7 +299,7 @@ func (d *Driver) deliverActivity(ctx context.Context, runner *sandbox.Runner, w 
 	for _, cmd := range commands {
 		send, done := context.WithDeadline(ctx, cmd.Until)
 		if cmd.Option == "" {
-			err = runner.StopWork(send, w, cmd.Seq)
+			err = runner.StopWork(send, w, cmd.Seq, cmd.Until)
 		} else {
 			err = runner.AnswerSessionApproval(send, w, cmd.Seq, cmd.Option)
 		}

@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -144,9 +145,19 @@ func handoff(t *testing.T) {
 		budget, err := cluster.PolicyV1().PodDisruptionBudgets(system).Get(ctx, "aviary-supervisor", metav1.GetOptions{})
 		return err == nil && budget.Status.CurrentHealthy == 2 && budget.Status.DisruptionsAllowed == 1
 	})
-	c := talk(t, agentOf(t, harnesses[0]))
-	// A harness can make an additional model request to name a new session.
-	c.run("say ready")
+	// Background work outlives the Supervisor too, where a harness reports it.
+	var c *conversation
+	var children []v1.Work
+	word := unique("child")
+	for _, harness := range harnesses {
+		c = talk(t, agentOf(t, harness))
+		// A harness can make an additional model request to name a new session.
+		c.run("say ready")
+		if tracked := workOf(t, c.session, false).Tracked; tracked != nil && *tracked {
+			children = twoSubagents(t, c, word)
+			break
+		}
+	}
 	words := unique("start") + strings.Repeat(" word", 24) + " " + unique("end")
 	message := a2a.NewMessage(a2a.MessageRoleUser, a2a.NewTextPart("drawl "+words))
 	task := c.tell(message)
@@ -217,6 +228,10 @@ func handoff(t *testing.T) {
 		t.Fatalf("the model received %d requests for %q, want 1", calls, words)
 	}
 	t.Logf("completed %s after %s with one model call", task.ID, time.Since(start))
+	if children != nil {
+		stopFirst(t, c, children)
+		finishSecond(t, c, children, word)
+	}
 	if next := c.run("say next"); next.Seq != end.Seq+1 || strings.TrimSpace(next.said()) != "next" {
 		t.Fatalf("unexpected next turn: %+v", next)
 	}
@@ -302,34 +317,47 @@ func files(t *testing.T) {
 	}
 }
 
-// A child needs both a live sandbox and access to its model after
-// the prompt has returned. An idle peer gives us a real sleep cycle.
+// What a turn leaves running goes on beside the next turns, and keeps its
+// sandbox awake while that of an idle session sleeps. A client follows it
+// over the API and stops one piece alone. The agent goes on by itself when
+// the other has ended.
 func background(t *testing.T, harness string) {
 	agent := agentOf(t, harness)
 	peer := talk(t, agent)
 	peer.run("say idle")
 	flag, status := execute(t, peer.session, false, "sh", "-ec", `test -n "$AVIARY_HARNESS_COMMAND"; if test "${AVIARY_ACP_VERSION:-1}" = 2; then echo 2; else echo "${AVIARY_ACP_SUBAGENTS:-0}"; fi`)
+	if flag != "0\n" && flag != "1\n" && flag != "2\n" {
+		t.Fatalf("read image declaration: %q %s", flag, status)
+	}
+	if tracked := workOf(t, peer.session, false).Tracked; tracked == nil || *tracked != (flag != "0\n") {
+		t.Fatalf("the image declares %q, and the session reports its background work: %v", flag, tracked)
+	}
 	if flag == "0\n" {
 		t.Skip("image does not declare ACP subagents")
 	}
-	if flag != "1\n" && flag != "2\n" {
-		t.Fatalf("read image declaration: %q %s", flag, status)
-	}
-	waitForStart := func(c *conversation) {
-		if out, status := execute(t, c.session, false, "sh", "-c", "timeout 20 sh -c 'until test -e started; do sleep 0.2; done' && echo started"); out != "started\n" {
-			t.Fatalf("background work did not start: %q %s", out, status)
-		}
-	}
 	var shell *conversation
+	var command v1.Work
+	var read int64
 	if flag == "2\n" {
 		shell = talk(t, agent)
-		shell.run("terminal touch started; until test -e ready; do sleep 0.2; done; touch finished")
-		waitForStart(shell)
+		began := shell.run("terminal echo up; until test -e ready; do sleep 0.2; done; echo down")
+		eventually(t, soon, "the output of the background command is not listed", func() bool {
+			work := workOf(t, shell.session, false).Work
+			if len(work) != 1 {
+				return false
+			}
+			command = work[0]
+			var printed string
+			printed, read = toldBy(t, shell.session, command, 0)
+			return strings.Contains(printed, "up")
+		})
+		if command.Kind != v1.WorkTerminal || command.State != v1.WorkRunning || command.TurnID != began.ID || !strings.Contains(command.Title, "echo up") {
+			t.Errorf("the background command is listed as %+v", command)
+		}
 	}
 	c := talk(t, agent)
 	word := unique("child")
-	first := c.run("background run touch started; until test -e ready; do sleep 0.2; done; echo " + word)
-	waitForStart(c)
+	children := twoSubagents(t, c, word)
 	eventually(t, 2*time.Minute, "idle peer did not sleep", func() bool {
 		return sessionOf(t, peer.session).Sandbox == "asleep"
 	})
@@ -340,31 +368,98 @@ func background(t *testing.T, harness string) {
 		if reply := shell.run("say second"); strings.TrimSpace(reply.said()) != "second" {
 			t.Fatalf("unexpected reply during terminal work: %+v", reply)
 		}
-		if out, status := execute(t, shell.session, false, "sh", "-c", "touch ready && timeout 20 sh -c 'until test -e finished; do sleep 0.2; done' && echo finished"); out != "finished\n" {
-			t.Fatalf("terminal did not finish: %q %s", out, status)
+		execute(t, shell.session, false, "touch", "ready")
+		eventually(t, soon, "the background command did not end", func() bool {
+			ended := workOf(t, shell.session, true).Work
+			return len(ended) == 1 && ended[0].ID == command.ID
+		})
+		if printed, _ := toldBy(t, shell.session, command, read); !strings.Contains(printed, "down") || strings.Contains(printed, "up") {
+			t.Errorf("the command then printed %q", printed)
 		}
 	}
 	if sessionOf(t, c.session).Sandbox != "awake" {
 		t.Fatal("the sandbox slept with an active child")
 	}
-	if next := c.run("say second"); next.Seq != first.Seq+1 || strings.TrimSpace(next.said()) != "second" {
-		t.Fatalf("unexpected overlapping reply: %+v", next)
-	}
-	if out, status := execute(t, c.session, false, "sh", "-c", "touch ready && echo ready"); out != "ready\n" {
-		t.Fatalf("release child: %q %s", out, status)
-	}
-	eventually(t, soon, "no model response to the child after the second turn", func() bool {
-		for _, line := range logOf(t, "aviary-e2e", "app.kubernetes.io/name=mock-llm", "mock-llm") {
-			if text, ok := line["text"].(string); ok && strings.HasSuffix(strings.TrimSpace(text), word) {
-				return true
-			}
-		}
-		return false
+
+	words := unique("talk") + strings.Repeat(" word", 12)
+	task := c.send("drawl " + words)
+	eventually(t, patience, "the next turn did not begin to answer", func() bool {
+		began, err := c.remote.GetTask(ctx, &a2a.GetTaskRequest{ID: task.ID})
+		return err == nil && len(began.Artifacts) > 0
 	})
-	if shell != nil {
-		eventually(t, 2*time.Minute, "sandbox stayed awake after terminal exit", func() bool {
-			return sessionOf(t, shell.session).Sandbox == "asleep"
+	stopFirst(t, c, children)
+	if next := c.end(task.ID); next.State != "completed" || strings.Join(strings.Fields(next.said()), " ") != words {
+		t.Fatalf("the turn during which a subagent was stopped: %+v", next)
+	}
+	finishSecond(t, c, children, word)
+	if flag == "2\n" {
+		eventually(t, soon, "the agent did not go on after its subagent", func() bool {
+			var turns v1.Turns
+			request(t, "GET", "/v1/sessions/"+c.session+"/turns?turn="+string(task.ID), "", &turns)
+			return len(turns.Turns) == 1 && slices.ContainsFunc(turns.Turns[0].FollowUps, func(w v1.Work) bool {
+				return w.EndedAt != nil && w.StopReason == "end_turn" && w.Events != nil && len(w.Events.Events) > 0
+			})
 		})
+	}
+	eventually(t, 2*time.Minute, "a sandbox stayed awake after its work ended", func() bool {
+		return sessionOf(t, c.session).Sandbox == "asleep" && (shell == nil || sessionOf(t, shell.session).Sandbox == "asleep")
+	})
+	if session := sessionOf(t, c.session); session.Background != nil {
+		t.Errorf("work goes on in a session that sleeps: %+v", session.Background)
+	}
+}
+
+// twoSubagents has the agent start a subagent in each of two turns, and
+// returns them as the session lists them. The first runs until it is stopped,
+// and the second until finishSecond, and then says the word.
+func twoSubagents(t *testing.T, c *conversation, word string) []v1.Work {
+	t.Helper()
+	turns := []turn{
+		c.run("background run until test -e never; do sleep 0.2; done"),
+		c.run("background run until test -e ready; do sleep 0.2; done; echo " + word),
+	}
+	var work []v1.Work
+	eventually(t, soon, "the subagents are not listed", func() bool {
+		work = workOf(t, c.session, false).Work
+		return len(work) == 2
+	})
+	for i, child := range work {
+		if child.Kind != v1.WorkSubagent || child.State != v1.WorkRunning || child.TurnID != turns[i].ID || !child.Cancellable {
+			t.Fatalf("subagent %d is listed as %+v", i+1, child)
+		}
+	}
+	return work
+}
+
+// stopFirst stops the first subagent alone, which every client is told.
+func stopFirst(t *testing.T, c *conversation, children []v1.Work) {
+	t.Helper()
+	events := follow(t, "/v1/sessions/"+c.session+"/events")
+	toldOf(t, events, "background", children[0].ID)
+	var stopped v1.Work
+	if status := request(t, "POST", "/v1/sessions/"+c.session+"/work/"+children[0].ID+"/cancel", "", &stopped); status != http.StatusOK || stopped.Cancel == nil {
+		t.Fatalf("stop a subagent: status %d, %+v", status, stopped)
+	}
+	toldOf(t, events, "work", `"stop_reason":"cancelled"`)
+	if ended := workOf(t, c.session, true).Work; len(ended) != 1 || ended[0].ID != children[0].ID || ended[0].State != v1.WorkEnded {
+		t.Fatalf("after the first subagent was stopped, the session lists as ended: %+v", ended)
+	}
+	if left := workOf(t, c.session, false).Work; len(left) != 1 || left[0].ID != children[1].ID || left[0].State != v1.WorkRunning {
+		t.Fatalf("after the first subagent was stopped, the session lists: %+v", left)
+	}
+}
+
+// finishSecond lets the second subagent end, and reads what it said.
+func finishSecond(t *testing.T, c *conversation, children []v1.Work, word string) {
+	t.Helper()
+	_, read := toldBy(t, c.session, children[1], 0)
+	execute(t, c.session, false, "touch", "ready")
+	eventually(t, soon, "the second subagent did not end", func() bool {
+		ended := workOf(t, c.session, true).Work
+		return len(ended) == 2 && ended[0].ID == children[1].ID && ended[0].StopReason == "end_turn"
+	})
+	if said, _ := toldBy(t, c.session, children[1], read); !strings.Contains(said, word) {
+		t.Fatalf("the second subagent said %q, want %s", said, word)
 	}
 }
 

@@ -419,7 +419,11 @@ const B: &str = r#"update {"sessionUpdate":"subagent_update","sessionId":"B","ti
 const CANCELLED: &str = r#"update {"sessionUpdate":"subagent_update","sessionId":"A","state":{"state":"idle","stopReason":"cancelled"}}"#;
 
 fn stop(writer: &Value, work: u64) -> Value {
-    json!({"stop_work":{"writer":writer,"work":work}})
+    stop_again(writer, work, 1)
+}
+
+fn stop_again(writer: &Value, work: u64, attempt: u64) -> Value {
+    json!({"stop_work":{"writer":writer,"work":work,"attempt":attempt}})
 }
 
 #[tokio::test]
@@ -460,18 +464,25 @@ async fn cancelling_one_child_leaves_its_sibling_and_the_next_prompt_running() {
     let notice = next(&mut receipts, 5, "message.delta").await;
     assert_eq!(notice["session_id"], "A");
     assert_eq!(notice["data"]["text"], "cancel received");
+    // Asked once more after the first request went unconfirmed.
+    assert_eq!(
+        runner.control(stop_again(&current, 1, 2)).await.status(),
+        StatusCode::NO_CONTENT
+    );
+    let notice = next(&mut receipts, 6, "message.delta").await;
+    assert_eq!(notice["data"]["text"], "cancel received");
     assert_eq!(
         status(&runner, json!({"inspect":second})).await["waiting"],
         json!(["1"])
     );
     runner.answer(&second, "1", "once").await;
-    let late = next(&mut receipts, 6, "message.delta").await;
+    let late = next(&mut receipts, 7, "message.delta").await;
     assert_eq!(late["session_id"], "A");
     assert_eq!(late["data"]["text"], "cancelled");
-    let idle = next(&mut receipts, 7, "subagent.update").await;
+    let idle = next(&mut receipts, 8, "subagent.update").await;
     assert_eq!(idle["work"]["start"], 1);
     assert_eq!(idle["data"]["state"]["stopReason"], "cancelled");
-    let sibling = next(&mut receipts, 8, "message.delta").await;
+    let sibling = next(&mut receipts, 9, "message.delta").await;
     assert_eq!(sibling["session_id"], "B");
     assert_eq!(sibling["work"]["start"], 2);
     assert_eq!(sibling["data"]["text"], "continuing");
@@ -839,7 +850,143 @@ async fn v2_prompt_waits_for_insertion_and_the_matching_idle() {
 }
 
 #[tokio::test]
-async fn v2_retries_only_a_refused_terminal_stop() {
+async fn v2_stops_a_response_only_while_no_prompt_has_joined_it() {
+    let home = Home::new();
+    let mut command = runner(&home);
+    command.env("AVIARY_ACP_VERSION", "2");
+    command.env("FAKE_HARNESS_STOP_MS", "300");
+    let runner = start(command).await;
+    let joined = submit(&runner, 1, "join ask-for parent").await;
+    let mut log = runner.replay(&joined, 0).await;
+    let started = log.until("started").await;
+    let writer = writer(&started, 1);
+    log.until("approval.requested").await;
+    let mut stream = follow(&runner, &writer, 0).await;
+    let response = next(&mut stream, 1, "parent.running").await;
+    assert_eq!(response["data"], json!({"capabilities":{"cancel":{}}}));
+    next(&mut stream, 2, "message.delta").await;
+    refused(&runner, stop(&writer, 1), "cancel_unsupported").await;
+    runner.answer(&joined, "1", "once").await;
+    assert_eq!(
+        ending(&runner.events(&joined).await).data["stop_reason"],
+        "end_turn"
+    );
+    let end = next(&mut stream, 3, "parent.idle").await;
+    assert_eq!(end["data"], json!({"stopReason":"end_turn"}));
+
+    let alone = submit(
+        &runner,
+        2,
+        concat!(
+            "say first ; after ",
+            r#"update {"sessionUpdate":"state_update","state":"running"} ; ask-for alone"#,
+        ),
+    )
+    .await;
+    runner.events(&alone).await;
+    let response = next(&mut stream, 4, "parent.running").await;
+    let question = next(&mut stream, 5, "approval.requested").await;
+    assert_eq!(question["work"], response["work"]);
+    // Nobody can answer what it asked any more. The harness gets each request
+    // once, however often it is repeated.
+    for attempt in [1, 1, 2, 2] {
+        assert_eq!(
+            runner
+                .control(stop_again(&writer, 4, attempt))
+                .await
+                .status(),
+            StatusCode::NO_CONTENT
+        );
+    }
+    let closed = next(&mut stream, 6, "approval.resolved").await;
+    assert_eq!(closed["work"], response["work"]);
+    assert_eq!(closed["data"], json!({"id":"5","outcome":"cancelled"}));
+    let (said, idle) = until_idle(&mut stream, 7).await;
+    assert_eq!(said, "cancelled[told to stop 2 times]");
+    assert_eq!(idle["work"], response["work"]);
+    assert_eq!(idle["data"], json!({"stopReason":"cancelled"}));
+}
+
+async fn until_idle(stream: &mut Following, first: u64) -> (String, Value) {
+    let mut said = String::new();
+    for seq in first.. {
+        let event = stream.next().await.expect("session event");
+        assert_eq!(event.seq, seq);
+        if event.name == "parent.idle" {
+            return (said, event.data);
+        }
+        assert_eq!(event.name, "message.delta");
+        said += event.data["data"]["text"].as_str().unwrap();
+    }
+    unreachable!()
+}
+
+#[tokio::test]
+async fn v2_refuses_what_a_response_asks_while_it_stops() {
+    let home = Home::new();
+    let mut command = runner(&home);
+    command.env("AVIARY_ACP_VERSION", "2");
+    let runner = start(command).await;
+    let first = submit(
+        &runner,
+        1,
+        concat!(
+            "say first ; after ",
+            r#"update {"sessionUpdate":"state_update","state":"running"} ; "#,
+            "deaf ; ask-for one ; ask-for another ; ",
+            r#"update {"sessionUpdate":"state_update","state":"idle","stopReason":"cancelled"}"#,
+        ),
+    )
+    .await;
+    let log = runner.events(&first).await;
+    let writer = writer(&log[0], 1);
+    let mut stream = follow(&runner, &writer, 0).await;
+    next(&mut stream, 1, "parent.running").await;
+    next(&mut stream, 2, "approval.requested").await;
+    assert_eq!(
+        runner.control(stop(&writer, 1)).await.status(),
+        StatusCode::NO_CONTENT
+    );
+    next(&mut stream, 3, "approval.resolved").await;
+    assert_eq!(until_idle(&mut stream, 4).await.0, "cancelledcancelled");
+}
+
+#[tokio::test]
+async fn v2_closes_what_a_response_asked_with_the_turn_that_joined_it() {
+    let home = Home::new();
+    let mut command = runner(&home);
+    command.env("AVIARY_ACP_VERSION", "2");
+    let runner = start(command).await;
+    let first = submit(
+        &runner,
+        1,
+        concat!(
+            "say first ; after ",
+            r#"update {"sessionUpdate":"state_update","state":"running"} ; ask-for alone"#,
+        ),
+    )
+    .await;
+    let log = runner.events(&first).await;
+    let old = writer(&log[0], 1);
+    let mut stream = follow(&runner, &old, 0).await;
+    let response = next(&mut stream, 1, "parent.running").await;
+    next(&mut stream, 2, "approval.requested").await;
+    drop(stream);
+
+    let joined = submit(&runner, 2, "join drawl one two three four five six").await;
+    let mut log = runner.replay(&joined, 0).await;
+    let new = writer(&log.until("started").await, 2);
+    let mut stream = follow(&runner, &new, 2).await;
+    next(&mut stream, 3, "message.delta").await;
+    log.until("message.delta").await;
+    runner.cancel(&joined).await;
+    let closed = next(&mut stream, 4, "approval.resolved").await;
+    assert_eq!(closed["work"], response["work"]);
+    assert_eq!(closed["data"], json!({"id":"2","outcome":"cancelled"}));
+}
+
+#[tokio::test]
+async fn v2_repeats_a_terminal_stop_only_if_refused_or_asked_again() {
     let home = Home::new();
     let mut command = runner(&home);
     command.env("AVIARY_ACP_VERSION", "2");
@@ -874,6 +1021,12 @@ async fn v2_retries_only_a_refused_terminal_stop() {
         runner.control(stop(&current, 1)).await.status(),
         StatusCode::NO_CONTENT
     );
+    assert_eq!(
+        runner.control(stop_again(&current, 1, 2)).await.status(),
+        StatusCode::NO_CONTENT
+    );
+    let receipt = next(&mut replay, 4, "terminal.output").await;
+    assert_eq!(receipt["data"]["data"], "c3RvcA==");
     let finish = submit(
         &runner,
         2,
@@ -882,9 +1035,9 @@ async fn v2_retries_only_a_refused_terminal_stop() {
     .await;
     assert_eq!(
         ending(&runner.events(&finish).await).data["session_stream"]["through"],
-        4
+        5
     );
-    next(&mut replay, 4, "terminal.update").await;
+    next(&mut replay, 5, "terminal.update").await;
 }
 
 #[tokio::test]

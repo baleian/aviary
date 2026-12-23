@@ -71,6 +71,8 @@ func activity(pos store.SessionPosition, seq int64, work int, turn uuid.UUID, na
 	return store.ActivityEvent{Seq: seq, Name: name, Body: json.RawMessage(fmt.Sprintf(`{"harness_id":%q,"session_id":"parent"%s,"data":%s}`, pos.Harness, key, data))}
 }
 
+func anySize(int) error { return nil }
+
 func (s supervisor) saveActivity(r store.Receiver, events ...store.ActivityEvent) store.Receiver {
 	s.t.Helper()
 	saved, err := s.SaveActivity(ctx, r, events)
@@ -142,7 +144,7 @@ func TestSessionActivity(t *testing.T) {
 	if err := s.AnswerActivity(ctx, id, bob, "allow", time.Minute); !errors.Is(err, store.ErrNotFound) {
 		t.Fatal(err)
 	}
-	if err := s.AnswerActivity(ctx, id, alice, "bad", time.Minute); !errors.Is(err, store.ErrChanged) {
+	if err := s.AnswerActivity(ctx, id, alice, "bad", time.Minute); !errors.Is(err, store.ErrNoOption) {
 		t.Fatal(err)
 	}
 	if err := s.AnswerActivity(ctx, id, alice, "allow", time.Minute); err != nil {
@@ -204,9 +206,9 @@ func TestSessionActivity(t *testing.T) {
 	if pending, err := s.ActivityCommands(ctx, next); err != nil || len(pending) != 0 {
 		t.Fatal(pending, err)
 	}
-	id.Seq = 5
-	if got, size, err := s.ActivityRange(ctx, id, 500, 1000); err != nil || size != len(body.Body) || string(got) != string(body.Body[500:1500]) {
-		t.Fatal(size, err)
+	events, _, err := s.WorkEvents(ctx, id, 4, false, 1, anySize)
+	if err != nil || len(events) != 1 || events[0].Seq != 5 || !strings.Contains(string(events[0].Data), strings.Repeat("X", 80000)) {
+		t.Fatal(len(events), err)
 	}
 	if usage, err := s.RootGeneration(ctx, first.ID); err != nil || usage.Events != 8 || usage.Bytes < 80000 {
 		t.Fatal(usage, err)

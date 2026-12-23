@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -13,9 +14,9 @@ import (
 )
 
 type controlExamples struct {
-	Commands   []json.RawMessage
-	Statuses   []json.RawMessage
-	Rejections []struct {
+	Commands, SessionCommands []json.RawMessage
+	Statuses                  []json.RawMessage
+	Rejections                []struct {
 		Status int
 		Body   json.RawMessage
 	}
@@ -71,16 +72,24 @@ func TestControlCommands(t *testing.T) {
 		{AnswerSurface: &surfaceAnswer{next, "10", json.RawMessage(`{"text":"Send","action":{"name":"send"}}`)}},
 		{Stop: &next},
 	}
-	if len(commands) != len(cases.Commands) {
+	writer := SessionWriter{first.Owner.SessionID, uuid.MustParse("44444444-4444-4444-8444-444444444444"), first.Owner.ControlSeq}
+	sessionCommands := []command{
+		{SessionEvents: &sessionReplay{writer, 8}},
+		{ConfirmSession: &sessionCommit{writer, 12}},
+		{AnswerSessionApproval: &sessionAnswer{writer, "11", "once"}},
+		{StopWork: &workStop{writer, 9, 1798102805000000}},
+	}
+	if len(commands) != len(cases.Commands) || len(sessionCommands) != len(cases.SessionCommands) {
 		t.Fatal("command examples are incomplete")
 	}
-	for i, cmd := range commands {
+	examples := slices.Concat(cases.Commands, cases.SessionCommands)
+	for i, cmd := range slices.Concat(commands, sessionCommands) {
 		got, err := json.Marshal(cmd)
 		if err != nil {
 			t.Fatal(err)
 		}
 		var want bytes.Buffer
-		if err := json.Compact(&want, cases.Commands[i]); err != nil {
+		if err := json.Compact(&want, examples[i]); err != nil {
 			t.Fatal(err)
 		}
 		if !bytes.Equal(got, want.Bytes()) {

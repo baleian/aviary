@@ -259,13 +259,21 @@ impl Runner {
                 activity.confirm(through)?;
                 return Ok(Outcome::Accepted);
             }
-            Command::StopWork { writer, work } => {
+            Command::StopWork {
+                writer,
+                work,
+                attempt,
+            } => {
+                let prompting = session
+                    .current
+                    .as_ref()
+                    .is_some_and(|turn| turn.phase != Phase::Ended);
                 let activity = session
                     .activity
                     .as_mut()
                     .ok_or(Rejection::ExecutionMissing)?;
                 activity.authorize(writer)?;
-                activity.cancel(work)?;
+                activity.cancel(work, attempt, prompting)?;
                 return Ok(Outcome::Accepted);
             }
             Command::AnswerSessionApproval {

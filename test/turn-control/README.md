@@ -84,6 +84,7 @@ message outside a prompt can have no work or turn.
 In ACP v2, `parent.running` starts an autonomous parent response.
 Keep the harness available until `parent.idle` with the same `work.start`,
 even if the terminal has already exited. A new prompt can join that run.
+The final event has the `stopReason` and `error` that the harness gave.
 
 Keep ACP message updates as patches. In each outer session,
 `session.message` updates the message with that `messageId` and
@@ -102,11 +103,17 @@ A `harness.ended` event closes any outstanding work and requests for that
 harness with an unknown outcome. Never replay the commands that started them.
 
 Use `stop_work` with `work.start` to cancel one activity. A 204 response
-means the Runner sent the cancellation or already requested it. For an
-ACP child, wait for the parent's `subagent.update` with `idle` and
+means the Runner sent the cancellation or already requested it. `attempt`
+tells the two apart: the Runner passes each attempt on once, however often
+the command is repeated. Send another one only to ask again, after the
+first was not confirmed in time. For an ACP child, wait for the parent's `subagent.update` with `idle` and
 `stopReason` of `cancelled`. A normal completion can win the race.
 A child session can run again with a different start position. Never
 substitute a parent cancellation for an unsupported child cancellation.
+
+`stop_work` also stops an autonomous parent response, and leaves the
+background work running. While a prompt is under way it gets
+`cancel_unsupported`, because ACP would cancel both. Stop the prompt instead.
 
 For a background terminal use the same `work.start` across prompts and
 writer changes. The initial `terminal.update` identifies the terminal by
@@ -116,9 +123,8 @@ the output and `terminal.output` appends the bytes in `data.data`. Decode
 each base64 segment separately. Send `stop_work` only when the terminal
 advertises `capabilities.cancel`. Wait for a non-null `exitStatus` even
 after cancellation. An empty status confirms exit without giving a cause.
-If the adapter refuses the request, the next delivery can try again until
-the original confirmation deadline. An outstanding or accepted request
-suppresses repeat sends.
+If the adapter refuses the request, the next delivery of the same attempt
+sends it again. An outstanding or accepted request suppresses that.
 
 ## Status
 

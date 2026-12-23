@@ -103,6 +103,10 @@ func (a *api) sessionsShown(ctx context.Context, sessions ...store.Session) ([]v
 	if err != nil {
 		return nil, err
 	}
+	background, err := a.store.Background(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
 	names := map[store.Person]string{}
 	shown := make([]v1.Session, len(sessions))
 	for i, session := range sessions {
@@ -122,6 +126,9 @@ func (a *api) sessionsShown(ctx context.Context, sessions ...store.Session) ([]v
 			if shown[i].LastTurn.CancelledBy, err = a.cancellerShown(ctx, *turn, names); err != nil {
 				return nil, err
 			}
+		}
+		if goes, ok := background[session.ID]; ok {
+			shown[i].Background = new(v1.Background(goes))
 		}
 		for _, server := range on[session.ID] {
 			shown[i].McpServers = append(shown[i].McpServers, v1.SessionMcpServer{ID: server.ID.String(), Name: server.Name})
@@ -475,8 +482,9 @@ func (a *api) listTurns(w http.ResponseWriter, r *http.Request) error {
 }
 
 // sessionEvents streams the session's events, as server-sent events: first
-// the session as it is, then a session event each time that it changes, a
-// task event as each turn of the session is queued, with its sender where
+// the session and its background work as they are, then a session, work or
+// approval event each time that one changes, an output event as work has more
+// events, a task event as each turn of the session is queued, with its sender where
 // callers sign in, a context event as the session's harness tells how full
 // its context is, a sandbox event as the session's sandbox is readied for a
 // turn, and a resources event as a turn's runner tells how much of the
@@ -533,17 +541,27 @@ func (a *api) sessionEvents(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
+	begins := []told{first}
+	if !first.last {
+		background, err := a.backgroundTold(ctx, session.ID)
+		if err != nil {
+			return err
+		}
+		begins = append(begins, background)
+	}
+	for _, name := range []string{"context", "sandbox", "resources"} {
+		if event, ok := newest[name]; ok {
+			begins = append(begins, event)
+		}
+	}
 	finishLookup(ctx)
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(http.StatusOK)
 	flusher, _ := w.(http.Flusher)
 	// The status is sent, so errors only end the stream.
-	if writeEvent(w, "", first) != nil || first.last {
-		return nil
-	}
-	for _, name := range []string{"context", "sandbox", "resources"} {
-		if event, ok := newest[name]; ok && writeEvent(w, "", event) != nil {
+	for _, event := range begins {
+		if writeEvent(w, "", event) != nil || event.last {
 			return nil
 		}
 	}

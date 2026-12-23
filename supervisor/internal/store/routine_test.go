@@ -133,6 +133,19 @@ func routine(t *testing.T, st supervisor, session uuid.UUID) {
 	must("Name", err)
 	_, err = st.TurnHarness(ctx, turn.ID)
 	must("TurnHarness", err)
+	_, err = st.OpenWork(ctx, session)
+	must("OpenWork", err)
+	if _, err = st.LastResponse(ctx, session); !errors.Is(err, store.ErrNotFound) {
+		must("LastResponse", err)
+	}
+	_, err = st.OpenApprovals(ctx, session)
+	must("OpenApprovals", err)
+	_, err = st.TracksWork(ctx, session)
+	must("TracksWork", err)
+	_, err = st.Responses(ctx, session, []uuid.UUID{turn.ID, behind.ID}, uuid.Max, 10)
+	must("Responses", err)
+	_, err = st.Background(ctx, []uuid.UUID{session})
+	must("Background", err)
 	_, _, err = st.CancelTurn(ctx, behind.ID, store.Person{}, "")
 	must("CancelTurn", err)
 	_, err = st.EndSession(ctx, session, "")
@@ -158,7 +171,7 @@ func TestRoutineSkipsEndedRecords(t *testing.T) {
 	if _, err := tx.Exec(ctx, "select pg_current_snapshot()"); err != nil {
 		t.Fatal(err)
 	}
-	reads := indexReads(t, st.database, func(reader supervisor) { routine(t, reader, session) })
+	reads := indexReads(t, st.database, []string{"sessions", "turns"}, func(reader supervisor) { routine(t, reader, session) })
 	if reads > 500 {
 		t.Errorf("the routine read %d index entries, want at most 500", reads)
 	}
@@ -183,7 +196,7 @@ func testTaskPageReads(t *testing.T, held bool) {
 	}
 	pages := func(label string, total, completed, waiting int) int {
 		t.Helper()
-		reads := indexReads(t, st.database, func(reader supervisor) {
+		reads := indexReads(t, st.database, []string{"sessions", "turns"}, func(reader supervisor) {
 			checkTaskPage(t, reader, opened, nil, total)
 			checkTaskPage(t, reader, opened, []string{store.TurnCompleted}, completed)
 			checkTaskPage(t, reader, opened, []string{store.Waiting}, waiting)
@@ -277,7 +290,9 @@ func seedHistory(t *testing.T, database string, history int) uuid.UUID {
 	return long
 }
 
-func indexReads(t *testing.T, database string, run func(supervisor)) int {
+// indexReads returns how many index entries of the tables run reads. It must
+// use an index of each and scan none of them.
+func indexReads(t *testing.T, database string, tables []string, run func(supervisor)) int {
 	t.Helper()
 	stats, err := pgx.Connect(ctx, database)
 	if err != nil {
@@ -294,8 +309,8 @@ func indexReads(t *testing.T, database string, run func(supervisor)) int {
 			var indexed, scans, entries int
 			err := stats.QueryRow(ctx, `
 				select count(*) filter (where idx_scan > 0), sum(seq_scan),
-				       (select sum(idx_tup_read) from pg_stat_user_indexes where relname in ('sessions', 'turns'))
-				from pg_stat_user_tables where relname in ('sessions', 'turns')`).Scan(&indexed, &scans, &entries)
+				       (select sum(idx_tup_read) from pg_stat_user_indexes where relname = any($1))
+				from pg_stat_user_tables where relname = any($1)`, tables).Scan(&indexed, &scans, &entries)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -304,8 +319,8 @@ func indexReads(t *testing.T, database string, run func(supervisor)) int {
 					return 0
 				}
 			} else if scans > 0 {
-				t.Fatalf("read sessions or turns from end to end %d times", scans)
-			} else if indexed == 2 && entries > 0 {
+				t.Fatalf("read one of %v from end to end %d times", tables, scans)
+			} else if indexed == len(tables) && entries > 0 {
 				return entries
 			}
 			if time.Now().After(deadline) {

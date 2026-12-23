@@ -6,11 +6,13 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	credprovider "go.ate.dev/substrate/api/credprovider/v1"
 
 	"aviary/supervisor/internal/gateway"
@@ -22,8 +24,25 @@ import (
 type sessionCommand struct {
 	Writer               sandbox.SessionWriter
 	After, Through, Work int64
+	Attempt              int64
 	Request              string
 	Option               string `json:"option_id"`
+}
+
+// saved returns the session event as the store has it, or "" if it has none.
+func (i *installation) saved(stream uuid.UUID, seq int64) string {
+	i.t.Helper()
+	conn, err := pgx.Connect(ctx, i.database)
+	if err != nil {
+		i.t.Fatal(err)
+	}
+	defer conn.Close(ctx)
+	var body string
+	err = conn.QueryRow(ctx, "select convert_from(body, 'UTF8') from session_events where stream_id = $1 and seq = $2", stream, seq).Scan(&body)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		i.t.Fatal(err)
+	}
+	return body
 }
 
 func TestSessionActivityHandoff(t *testing.T) {
@@ -210,11 +229,7 @@ func TestShortPromptDuringSessionFollowUp(t *testing.T) {
 	}
 	body := fmt.Sprintf(`{"harness_id":%q,"session_id":"s","data":{"text":"child finished"}}`, pos.Harness)
 	output <- "id: 3\nevent: message.delta\ndata: " + body + "\n\n"
-	id := store.ActivityID{Session: session.ID, Stream: pos.ID, Seq: 3}
-	i.eventually("parent follow-up persisted without another prompt", func() bool {
-		got, _, err := i.store.ActivityRange(ctx, id, 0, len(body))
-		return err == nil && string(got) == body
-	})
+	i.eventually("parent follow-up persisted without another prompt", func() bool { return i.saved(pos.ID, 3) == body })
 }
 
 func TestSetupChangeDuringActivityHandoff(t *testing.T) {
@@ -561,6 +576,7 @@ func TestTerminalStopAndParentFollowUp(t *testing.T) {
 	events := i.holdSessionEvents()
 	serve := i.service.SessionControl
 	var stops atomic.Int32
+	var attempts sync.Map
 	i.service.SessionControl = func(w http.ResponseWriter, req *http.Request, op string, body json.RawMessage) {
 		if op == "stop_work" {
 			var c sessionCommand
@@ -568,8 +584,13 @@ func TestTerminalStopAndParentFollowUp(t *testing.T) {
 				t.Error(c, err)
 			}
 			stops.Add(1)
+			attempts.Store(c.Attempt, true)
 		}
 		serve(w, req, op, body)
+	}
+	asked := func() (count int) {
+		attempts.Range(func(any, any) bool { count++; return true })
+		return count
 	}
 	d, stop := i.supervisor()
 	session := i.session(store.Agent{})
@@ -592,6 +613,14 @@ func TestTerminalStopAndParentFollowUp(t *testing.T) {
 	}
 	// The Runner acknowledges delivery before the adapter can refuse it.
 	i.eventually("redelivered before exit", func() bool { return stops.Load() >= 2 })
+	if asked() != 1 {
+		t.Fatal("a repeated command looks like another request")
+	}
+	storetest.Exec(t, i.database, "update session_work set confirm_by = now()")
+	if err := d.CancelWork(ctx, id, session.Owner, false); err != nil {
+		t.Fatal(err)
+	}
+	i.eventually("asked again", func() bool { return asked() == 2 })
 	send(1, "terminal.update", `{"terminalId":"job","exitStatus":{}}`)
 	send(3, "parent.running", "{}")
 	i.eventually("parent running", func() bool {
@@ -611,9 +640,8 @@ func TestTerminalStopAndParentFollowUp(t *testing.T) {
 		r, err := i.store.Receiver(ctx, session.ID)
 		return err == nil && r.Through == 5 && !r.Busy
 	})
-	id.Seq = 4
-	if data, _, err := i.store.ActivityRange(ctx, id, 0, 4096); err != nil || !strings.Contains(string(data), "late") {
-		t.Fatal(string(data), err)
+	if data := i.saved(pos.ID, 4); !strings.Contains(data, "late") {
+		t.Fatal(data)
 	}
 }
 
@@ -721,9 +749,8 @@ func delayedParent(t *testing.T, child bool) {
 	send(work, uuid.Nil, "message.delta", `{"text":"late reply"}`)
 	send(work, uuid.Nil, "parent.idle", "{}")
 	saved()
-	id := store.ActivityID{Session: session.ID, Stream: pos.ID, Seq: work + 1}
-	if data, _, err := i.store.ActivityRange(ctx, id, 0, 4096); err != nil || !strings.Contains(string(data), "late reply") {
-		t.Fatal(string(data), err)
+	if data := i.saved(pos.ID, work+1); !strings.Contains(data, "late reply") {
+		t.Fatal(data)
 	}
 	if r, err := i.store.Receiver(ctx, session.ID); err != nil || r.Busy || r.AwaitingModel {
 		t.Fatal("parent did not settle", r, err)

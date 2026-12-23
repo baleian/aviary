@@ -91,8 +91,8 @@ func (s *supervisor) followSession(token, session, after string) <-chan sessionE
 }
 
 // nextEvent returns the next task, context or resources event of a session's
-// stream. The session events, which tell the session as it changes, and the
-// sandbox events are skipped.
+// stream. The session and background events, which tell how the session is, and
+// the sandbox events are skipped.
 func nextEvent(t *testing.T, told <-chan sessionEvent) sessionEvent {
 	t.Helper()
 	deadline := time.After(patience)
@@ -102,7 +102,7 @@ func nextEvent(t *testing.T, told <-chan sessionEvent) sessionEvent {
 			if !open {
 				t.Fatal("the session's stream ended")
 			}
-			if event.name != "session" && event.name != "sandbox" {
+			if event.name != "session" && event.name != "background" && event.name != "sandbox" {
 				return event
 			}
 		case <-deadline:

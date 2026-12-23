@@ -471,8 +471,14 @@ impl Harness {
                 if late {
                     answer(id, json!({"messageId":"input"}));
                 }
-                if !after.is_empty() {
-                    self.turn(&session, after);
+                if !after.is_empty()
+                    && let Ending::Stopped(reason @ "cancelled") = self.turn(&session, after)
+                    && self.v2
+                {
+                    self.update(
+                        &session,
+                        json!({"sessionUpdate":"state_update","state":"idle","stopReason":reason}),
+                    );
                 }
                 (self.cancels, self.deaf) = previous;
                 if self.leaving {

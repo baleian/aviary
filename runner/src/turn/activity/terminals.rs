@@ -22,7 +22,8 @@ pub(super) struct Terminal {
     command: Option<String>,
     output: Vec<u8>,
     cancel: bool,
-    stopping: Option<Arc<AtomicBool>>,
+    // The last attempt to stop it, unless the harness refused that.
+    stopping: Option<(u64, Arc<AtomicBool>)>,
     pub(super) work: Option<Work>,
 }
 
@@ -35,7 +36,11 @@ impl Terminal {
 }
 
 impl Activity {
-    pub(super) fn cancel_terminal(&mut self, start: usize) -> Result<bool, Rejection> {
+    pub(super) fn cancel_terminal(
+        &mut self,
+        start: usize,
+        attempt: u64,
+    ) -> Result<bool, Rejection> {
         let Some(((session, id), terminal)) = self
             .terminals
             .iter_mut()
@@ -46,7 +51,7 @@ impl Activity {
         if terminal
             .stopping
             .as_ref()
-            .is_some_and(|v| v.load(Ordering::Relaxed))
+            .is_some_and(|(last, sent)| *last == attempt && sent.load(Ordering::Relaxed))
         {
             return Ok(true);
         }
@@ -69,7 +74,7 @@ impl Activity {
                 Ok(())
             })
             .map_err(|_| Rejection::NotActive)?;
-        terminal.stopping = Some(stopping);
+        terminal.stopping = Some((attempt, stopping));
         Ok(true)
     }
 }

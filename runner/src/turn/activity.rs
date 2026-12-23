@@ -9,14 +9,16 @@ use agent_client_protocol::v1::schema::{
     PermissionOptionId, RequestPermissionOutcome, RequestPermissionResponse,
     SelectedPermissionOutcome, SessionId, StateUpdate, SubagentUpdate,
 };
-use agent_client_protocol::v2::schema::TerminalId;
+use agent_client_protocol::v2::schema::{StopReason, TerminalId};
 use futures::future::{AbortHandle, AbortRegistration};
 use serde::Serialize;
 use serde_json::{Value, json};
 use tokio::sync::watch;
 use uuid::{NonNilUuid, Uuid};
 
-use super::{Approval, Event, REQUESTED, RESOLVED, Runner, SessionWriter, generation::Limit};
+use super::{
+    Approval, Event, Origin, REQUESTED, RESOLVED, Runner, SessionWriter, generation::Limit,
+};
 use crate::control::Rejection;
 use crate::event;
 mod terminals;
@@ -37,7 +39,16 @@ struct Child {
     work: Option<Work>,
     // A permission request can be answered before the first state arrives.
     asked_before_state: bool,
-    stopping: bool,
+    // The last attempt to stop it that the harness got.
+    stopping: Option<u64>,
+}
+
+// A response that the harness began without a prompt.
+struct Parent {
+    session: SessionId,
+    work: Work,
+    // As for a child, or 0 for the cancellation of a prompt that joined it.
+    stopping: Option<u64>,
 }
 
 struct Question {
@@ -55,7 +66,7 @@ pub(super) struct Activity {
     bytes: usize,
     limit: Limit,
     harness: Option<Peer>,
-    parent: Option<(SessionId, Work)>,
+    parent: Option<Parent>,
     children: HashMap<SessionId, Child>,
     terminals: HashMap<(SessionId, TerminalId), Terminal>,
     questions: BTreeMap<usize, Question>,
@@ -254,8 +265,8 @@ impl Activity {
             self.children.get(from).and_then(|c| c.work).or_else(|| {
                 self.parent
                     .as_ref()
-                    .filter(|(id, _)| id == from)
-                    .map(|(_, w)| *w)
+                    .filter(|p| p.session == *from)
+                    .map(|p| p.work)
             }),
             name,
             data,
@@ -281,7 +292,7 @@ impl Activity {
                 cancel: false,
                 work: None,
                 asked_before_state: false,
-                stopping: false,
+                stopping: None,
             }
         });
         if child.parent != *from {
@@ -304,20 +315,20 @@ impl Activity {
         }
         let work = child.work;
         if idle {
-            self.cancel_questions(id);
+            self.cancel_questions(id, 0);
             if let Some(child) = self.children.get_mut(id) {
                 child.work = None;
                 child.asked_before_state = false;
-                child.stopping = false;
+                child.stopping = None;
             }
         }
         self.record(from, work, "subagent.update", json!(update))
     }
 
-    fn cancel_questions(&mut self, session: &SessionId) {
+    fn cancel_questions(&mut self, session: &SessionId, since: usize) {
         let requests: Vec<_> = self
             .questions
-            .iter()
+            .range(since..)
             .filter(|(_, q)| q.session == *session)
             .map(|(&id, _)| id)
             .collect();
@@ -326,12 +337,50 @@ impl Activity {
         }
     }
 
-    pub(super) fn accepts_requests(&self, from: &SessionId) -> bool {
-        self.children.get(from).is_some_and(|c| !c.stopping)
+    pub(super) fn accepts_requests(&self, from: &SessionId, origin: Origin) -> bool {
+        match origin {
+            Origin::Parent => !self.parent.as_ref().is_some_and(|p| p.stopping.is_some()),
+            Origin::Child => self
+                .children
+                .get(from)
+                .is_some_and(|c| c.stopping.is_none()),
+            Origin::Prompt | Origin::Untracked => false,
+        }
     }
 
-    pub(super) fn cancel(&mut self, start: usize) -> Result<(), Rejection> {
-        if self.cancel_terminal(start)? {
+    // ACP cancels a response together with the prompt that has joined it.
+    pub(super) fn response_cancelled(&mut self) {
+        let Some(parent) = &mut self.parent else {
+            return;
+        };
+        parent.stopping.get_or_insert(0);
+        let (session, start) = (parent.session.clone(), parent.work.start);
+        self.cancel_questions(&session, start);
+    }
+
+    pub(super) fn cancel(
+        &mut self,
+        start: usize,
+        attempt: u64,
+        prompting: bool,
+    ) -> Result<(), Rejection> {
+        if self.cancel_terminal(start, attempt)? {
+            return Ok(());
+        }
+        if let Some(parent) = self.parent.as_mut().filter(|p| p.work.start == start) {
+            // ACP would cancel a prompt that has joined the response with it.
+            if prompting {
+                return Err(Rejection::CancelUnsupported);
+            }
+            if parent.stopping != Some(attempt) {
+                self.harness
+                    .as_ref()
+                    .ok_or(Rejection::NotActive)?
+                    .cancel(&parent.session)
+                    .map_err(|_| Rejection::NotActive)?;
+                parent.stopping = Some(attempt);
+                self.response_cancelled();
+            }
             return Ok(());
         }
         let (id, child) = self
@@ -339,7 +388,7 @@ impl Activity {
             .iter_mut()
             .find(|(_, c)| c.work.is_some_and(|w| w.start == start))
             .ok_or(Rejection::NotActive)?;
-        if child.stopping {
+        if child.stopping == Some(attempt) {
             return Ok(());
         }
         if !child.cancel {
@@ -351,8 +400,8 @@ impl Activity {
             .ok_or(Rejection::NotActive)?
             .cancel(&id)
             .map_err(|_| Rejection::NotActive)?;
-        child.stopping = true;
-        self.cancel_questions(&id);
+        child.stopping = Some(attempt);
+        self.cancel_questions(&id, 0);
         Ok(())
     }
 
@@ -477,23 +526,34 @@ impl Runner {
 
     // Only autonomous runs need a separate hold. A prompt joining one
     // must not release it until the parent actually reports idle.
-    pub fn parent_running(&self, from: &SessionId, running: bool) -> bool {
-        let mut session = self.session.lock().unwrap();
+    pub fn parent_running(&self, from: &SessionId) -> bool {
+        let mut session = self.session.lock().expect("session lock poisoned");
         let Some(a) = &mut session.activity else {
             return true;
         };
-        if running {
-            let work = Work {
-                start: a.through() + 1,
-                turn_id: None,
-            };
-            a.parent = Some((from.clone(), work));
-            a.record(from, Some(work), "parent.running", json!({}))
-        } else if let Some((_, work)) = a.parent.take() {
-            a.record(from, Some(work), "parent.idle", json!({}))
-        } else {
-            true
-        }
+        let work = Work {
+            start: a.through() + 1,
+            turn_id: None,
+        };
+        a.parent = Some(Parent {
+            session: from.clone(),
+            work,
+            stopping: None,
+        });
+        let data = json!({"capabilities":{"cancel":{}}});
+        a.record(from, Some(work), "parent.running", data)
+    }
+
+    pub fn parent_idle(&self, from: &SessionId, reason: Option<&StopReason>) -> bool {
+        let mut session = self.session.lock().expect("session lock poisoned");
+        let Some(a) = &mut session.activity else {
+            return true;
+        };
+        let Some(parent) = a.parent.take() else {
+            return true;
+        };
+        let data = reason.map_or_else(|| json!({}), |reason| json!(reason));
+        a.record(from, Some(parent.work), "parent.idle", data)
     }
 
     pub fn session_update(&self, from: &SessionId, name: &'static str, data: Value) -> bool {

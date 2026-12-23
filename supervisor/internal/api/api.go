@@ -116,6 +116,11 @@ func New(ctx context.Context, st *store.Store, ev *events.Streams, dr *driver.Dr
 	var changes sync.WaitGroup
 	changes.Go(func() { st.WatchChanges(ctx, a.watching.note, a.watching.listening) })
 	changes.Go(func() { a.tellChanges(ctx) })
+	changes.Go(func() {
+		ev.WatchOutputs(ctx, func(session uuid.UUID) {
+			a.watching.note(store.Change{Kind: outputKind, ID: session, Session: session})
+		})
+	})
 	if callers.Spaces != nil {
 		callers.Spaces.Watch(func(name string) { a.spaceDeclared(ctx, name) })
 	}
@@ -168,6 +173,12 @@ func New(ctx context.Context, st *store.Store, ev *events.Streams, dr *driver.Dr
 	mux.Handle("GET /v1/sessions/{session}/turns", handler(a.listTurns))
 	mux.Handle("GET /v1/sessions/{session}/turns/{turn}/items", handler(a.moreItems))
 	mux.Handle("GET /v1/sessions/{session}/turns/{turn}/source", handler(a.readSource))
+	mux.Handle("GET /v1/sessions/{session}/turns/{turn}/follow-ups", handler(a.listFollowUps))
+	mux.Handle("GET /v1/sessions/{session}/work", handler(a.listWork))
+	mux.Handle("GET /v1/sessions/{session}/work/{work}/events", handler(a.workEvents))
+	mux.Handle("GET /v1/sessions/{session}/work/{work}/events/{seq}", handler(a.workEvent))
+	mux.Handle("POST /v1/sessions/{session}/work/{work}/cancel", handler(a.cancelWork))
+	mux.Handle("POST /v1/sessions/{session}/approvals/{approval}", handler(a.answerApproval))
 	mux.Handle("GET /v1/sessions/{session}/events", handler(a.sessionEvents))
 	mux.Handle("GET /v1/sessions/{session}/exec", handler(a.exec))
 	mux.Handle("GET /v1/sessions/{session}/workspace", handler(a.listWorkspace))
@@ -261,6 +272,20 @@ func queryNumber(r *http.Request, name string, absent, most int) (int, error) {
 		return 0, invalid(name + " must be a number from 1 to " + strconv.Itoa(most))
 	}
 	return number, nil
+}
+
+// queryPosition returns the named query parameter, a position in a log, or
+// absent if it is not set.
+func queryPosition(r *http.Request, name string, absent int64) (int64, error) {
+	value := r.URL.Query().Get(name)
+	if value == "" {
+		return absent, nil
+	}
+	position, err := strconv.ParseInt(value, 10, 64)
+	if err != nil || position < 0 {
+		return 0, invalid(name + " must be the number of an event")
+	}
+	return position, nil
 }
 
 // queryID returns the named query parameter as a UUID, or absent if it is

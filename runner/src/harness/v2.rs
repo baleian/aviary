@@ -378,7 +378,8 @@ impl Updates {
                     match state {
                         acp::StateUpdate::Idle(idle) if p.running => {
                             p.running = false;
-                            if !report.runner.parent_running(&session, false) {
+                            let reason = idle.stop_reason.as_ref();
+                            if !report.runner.parent_idle(&session, reason) {
                                 return Ok(false);
                             }
                             if report.in_prompt.swap(false, Ordering::AcqRel) {
@@ -395,7 +396,7 @@ impl Updates {
                             if p.pending.is_some() && p.message.is_some() {
                                 report.in_prompt.store(true, Ordering::Release);
                             } else {
-                                return Ok(report.runner.parent_running(&session, true));
+                                return Ok(report.runner.parent_running(&session));
                             }
                         }
                         _ => {}

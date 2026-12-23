@@ -55,10 +55,11 @@ drives it over the [Agent Client Protocol](https://agentclientprotocol.com)
   [v1 subagents](https://agentclientprotocol.com/protocol/v1/subagents)
   when enabled. With ACP v2 it tracks child sessions and
   [background terminals](https://agentclientprotocol.com/protocol/v2/prompt-lifecycle#background-work).
-  Keep reporting each terminal until its `terminal_update` includes
-  `exitStatus`, even after the tool returns or another turn starts.
-  Send the last output before reporting the exit. Missing exits can keep
-  the sandbox awake. While background work is
+  Send a subagent's `title` and a terminal's `command`, by which people
+  tell them apart. Keep reporting each terminal until its
+  `terminal_update` includes `exitStatus`, even after the tool returns or
+  another turn starts. Send the last output before reporting the exit.
+  Missing exits can keep the sandbox awake. While background work is
   active, `show` cannot identify its caller and refuses new calls.
 - **Parent replies.** In v2, echo each accepted prompt as a `user_message`
   with the same `messageId` as the insertion response. Report `running` when

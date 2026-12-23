@@ -130,6 +130,10 @@ func (s *Store) SaveActivity(ctx context.Context, r Receiver, events []ActivityE
 		if _, err = tx.Exec(ctx, `select aviary_lose_activity($1)`, r.Session); err != nil {
 			return r, err
 		}
+		// Lock the session's status before the owner's storage, as turns do.
+		if _, err = tx.Exec(ctx, `set constraints questions_changed immediate`); err != nil {
+			return r, err
+		}
 	}
 	err = tx.QueryRow(ctx, `update session_receivers r set through = $2, recover_by = case when $2 < required_through then recover_by end,
 		busy = exists (select from session_work where session_id = r.session_id and ended_at is null)
@@ -186,19 +190,29 @@ func projectActivity(ctx context.Context, tx pgx.Tx, r Receiver, event ActivityE
 	case "parent.running", "parent.idle":
 		// Autonomous activity has no known parent prompt. It holds the same
 		// receiver and generation as other work, without delegating authority.
-		if e.Work == nil || e.Work.Turn != uuid.Nil || e.Session == "" {
+		var data struct {
+			StopReason   string
+			Capabilities struct{ Cancel *struct{} }
+		}
+		if e.Work == nil || e.Work.Turn != uuid.Nil || e.Session == "" || json.Unmarshal(e.Data, &data) != nil {
 			return ErrChanged
 		}
 		if event.Name == "parent.running" {
 			if e.Work.Start != event.Seq {
 				return ErrChanged
 			}
-			_, err := tx.Exec(ctx, `insert into session_work(session_id, stream_id, start_seq, charged_to, parent, cancellable, state)
-                values ($1,$2,$3,$4,$5,false,'running')`, r.Session, r.ID, event.Seq, origin, e.Session)
+			id, err := uuid.NewV7()
+			if err != nil {
+				return err
+			}
+			_, err = tx.Exec(ctx, `insert into session_work(session_id, stream_id, start_seq, id, charged_to, parent, cancellable, state)
+				values ($1, $2, $3, $4, $5, $6, $7, 'running')`,
+				r.Session, r.ID, event.Seq, id, origin, e.Session, data.Capabilities.Cancel != nil)
 			return err
 		}
-		tag, err := tx.Exec(ctx, `update session_work set state='idle',ended_at=now()
-            where session_id=$1 and stream_id=$2 and start_seq=$3 and parent=$4 and ended_at is null`, r.Session, r.ID, e.Work.Start, e.Session)
+		tag, err := tx.Exec(ctx, `update session_work set state = 'idle', stop_reason = nullif($5, ''), ended_at = now()
+			where session_id = $1 and stream_id = $2 and start_seq = $3 and parent = $4 and ended_at is null`,
+			r.Session, r.ID, e.Work.Start, e.Session, data.StopReason)
 		if err == nil && tag.RowsAffected() != 1 {
 			return ErrChanged
 		}
@@ -225,7 +239,12 @@ func projectActivity(ctx context.Context, tx pgx.Tx, r Receiver, event ActivityE
 			if e.Work != nil {
 				work = &e.Work.Start
 			}
-			_, err = tx.Exec(ctx, `insert into session_questions(session_id, stream_id, request_seq, work) values ($1, $2, $3, $4)`, r.Session, r.ID, seq, work)
+			id, err := uuid.NewV7()
+			if err != nil {
+				return err
+			}
+			_, err = tx.Exec(ctx, `insert into session_questions(session_id, stream_id, request_seq, id, work) values ($1, $2, $3, $4, $5)`,
+				r.Session, r.ID, seq, id, work)
 			return err
 		}
 		tag, err := tx.Exec(ctx, `update session_questions set outcome = $4
@@ -245,6 +264,7 @@ func updateChild(ctx context.Context, tx pgx.Tx, r Receiver, seq int64, e envelo
 	var data struct {
 		Child        string `json:"sessionId"`
 		Title        json.RawMessage
+		Description  json.RawMessage
 		Capabilities json.RawMessage
 		State        json.RawMessage
 	}
@@ -252,8 +272,9 @@ func updateChild(ctx context.Context, tx pgx.Tx, r Receiver, seq int64, e envelo
 		return ErrChanged
 	}
 	// Subagent updates are patches. Only an explicit null clears a field.
-	var title *string
-	if data.Title != nil && json.Unmarshal(data.Title, &title) != nil {
+	var title, description *string
+	if data.Title != nil && json.Unmarshal(data.Title, &title) != nil ||
+		data.Description != nil && json.Unmarshal(data.Description, &description) != nil {
 		return ErrChanged
 	}
 	var status struct{ State, StopReason string }
@@ -274,11 +295,14 @@ func updateChild(ctx context.Context, tx pgx.Tx, r Receiver, seq int64, e envelo
 		cancel = &supported
 	}
 	var supported bool
-	err := tx.QueryRow(ctx, `insert into session_children as c(session_id, harness_id, child, title, cancellable)
-		values ($1, $2, $3, $4, coalesce($5, false))
+	err := tx.QueryRow(ctx, `insert into session_children as c(session_id, harness_id, child, title, description, cancellable)
+		values ($1, $2, $3, $4, $5, coalesce($6, false))
 		on conflict (session_id, harness_id, md5(child)) do update
-		set title = case when $6 then excluded.title else c.title end, cancellable = coalesce($5, c.cancellable)
-		where c.child = $3 returning title, cancellable`, r.Session, r.Harness, data.Child, title, cancel, data.Title != nil).Scan(&title, &supported)
+		set title = case when $7 then excluded.title else c.title end,
+		description = case when $8 then excluded.description else c.description end,
+		cancellable = coalesce($6, c.cancellable)
+		where c.child = $3 returning title, description, cancellable`, r.Session, r.Harness, data.Child, title, description, cancel,
+		data.Title != nil, data.Description != nil).Scan(&title, &description, &supported)
 	if err != nil || e.Work == nil {
 		return err
 	}
@@ -287,14 +311,19 @@ func updateChild(ctx context.Context, tx pgx.Tx, r Receiver, seq int64, e envelo
 		if state != "running" && state != "requires_action" {
 			return ErrChanged
 		}
-		_, err = tx.Exec(ctx, `insert into session_work(session_id, stream_id, start_seq, turn_id, child, title, cancellable, state, charged_to)
-		values ($1, $2, $3, $4, $5, $6, $7, $8, $9)`, r.Session, r.ID, seq, optionalID(e.Work.Turn), data.Child, title, supported, state, origin)
+		id, err := uuid.NewV7()
+		if err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, `insert into session_work(session_id, stream_id, start_seq, id, turn_id, child, title, description, cancellable, state, charged_to)
+		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`, r.Session, r.ID, seq, id, optionalID(e.Work.Turn), data.Child, title, description, supported, state, origin)
 		return err
 	}
 	tag, err := tx.Exec(ctx, `update session_work set title = $5, cancellable = $6, state = coalesce(nullif($7, ''), state),
-		stop_reason = nullif($8, ''), ended_at = case when $7 = 'idle' then now() end
+		stop_reason = nullif($8, ''), ended_at = case when $7 = 'idle' then now() end, description = $10
 		where session_id = $1 and stream_id = $2 and start_seq = $3 and child = $4 and ended_at is null
-		and turn_id is not distinct from $9`, r.Session, r.ID, e.Work.Start, data.Child, title, supported, state, status.StopReason, optionalID(e.Work.Turn))
+		and turn_id is not distinct from $9`, r.Session, r.ID, e.Work.Start, data.Child, title, supported, state, status.StopReason,
+		optionalID(e.Work.Turn), description)
 	if err != nil {
 		return err
 	}
@@ -329,10 +358,14 @@ func updateTerminal(ctx context.Context, tx pgx.Tx, r Receiver, seq int64, e env
 		if exited {
 			return false, ErrChanged
 		}
-		_, err := tx.Exec(ctx, `insert into session_work(session_id, stream_id, start_seq, turn_id, charged_to,
+		id, err := uuid.NewV7()
+		if err != nil {
+			return false, err
+		}
+		_, err = tx.Exec(ctx, `insert into session_work(session_id, stream_id, start_seq, id, turn_id, charged_to,
 			terminal_session, terminal_id, title, cancellable, state)
-			values ($1,$2,$3,$4,$5,$6,$7,$8,$9,'running')`,
-			r.Session, r.ID, seq, optionalID(e.Work.Turn), origin, e.Session, patch.TerminalID, title, caps.Cancel != nil)
+			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'running')`,
+			r.Session, r.ID, seq, id, optionalID(e.Work.Turn), origin, e.Session, patch.TerminalID, title, caps.Cancel != nil)
 		return false, err
 	}
 	if !exited && patch.Capabilities == nil && patch.Command == nil {

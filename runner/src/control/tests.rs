@@ -247,9 +247,12 @@ fn session_commands_share_one_writer() {
         matches!(parse(2), Command::AnswerSessionApproval { writer, request, option_id }
         if writer == target && request == "11" && option_id == "once")
     );
-    assert!(matches!(parse(3),Command::StopWork {writer,work:9} if writer==target));
+    assert!(
+        matches!(parse(3), Command::StopWork { writer, work: 9, attempt: 1798102805000000 } if writer == target)
+    );
     for invalid in [
-        json!({"stop_work":{"writer":target,"work":0}}),
+        json!({"stop_work":{"writer":target,"work":0,"attempt":1}}),
+        json!({"stop_work":{"writer":target,"work":9,"attempt":0}}),
         json!({"session_events":{"writer":target,"after":-1}}),
         json!({"confirm_session":{"writer":target,"through":1,"turn_id":1}}),
         json!({"answer_session_approval":{"writer":target,"request":"01","option_id":"once"}}),

@@ -667,10 +667,11 @@ impl Runner {
             .collect();
         let approval = Approval { options, responder };
         if origin != Origin::Prompt {
-            let Some(activity) = session.activity.as_mut().filter(|a| {
-                origin == Origin::Parent
-                    || (origin == Origin::Child && a.accepts_requests(&request.session_id))
-            }) else {
+            let Some(activity) = session
+                .activity
+                .as_mut()
+                .filter(|a| a.accepts_requests(&request.session_id, origin))
+            else {
                 return approval.cancel().map(|_| true);
             };
             return Ok(activity.request(request.session_id, data, approval));
@@ -904,14 +905,19 @@ impl Runner {
         notify: impl FnOnce() -> Result<(), AcpError>,
     ) -> Result<(), AcpError> {
         let mut session = self.session.lock().expect("session lock poisoned");
-        let Some(turn) = session
-            .current
+        let Session {
+            current, activity, ..
+        } = &mut *session;
+        let Some(turn) = current
             .as_mut()
             .filter(|turn| turn.phase == Phase::Stopping)
         else {
             return Ok(());
         };
         notify()?;
+        if let Some(activity) = activity {
+            activity.response_cancelled();
+        }
         turn.report();
         let sent = turn.cancel_pending("The turn was stopped.");
         keep(&turn.before());

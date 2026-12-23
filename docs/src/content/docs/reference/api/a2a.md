@@ -145,7 +145,9 @@ reports the turn's [execution status](./sessions.md#execution).
 
 - **`artifacts`** includes the agent's reply in the `response` artifact.
   If the parent agent starts reporting the result of earlier background
-  work during this turn, `response` can include that result.
+  work during this turn, `response` can include that result. What it
+  reports after the turn is a [follow-up](./sessions.md#follow-ups), which
+  no task has.
   Text messages are separated by a blank line. Other parts carry bytes
   (`raw`), links (`url`) or structured content (`data`). A list of tasks
   includes artifacts only when requested with `includeArtifacts`.

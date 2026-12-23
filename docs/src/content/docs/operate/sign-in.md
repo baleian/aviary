@@ -86,8 +86,8 @@ helps to check that a rule matches as you meant.
 ## Sessions
 
 Only the session owner can send messages, answer requests, run commands
-and change workspace files. Administrators can also cancel tasks, end
-sessions and delete their records.
+and change workspace files. Administrators can also cancel tasks, stop
+background work, end sessions and delete their records.
 
 Space members and editors can read and follow all sessions in the space.
 This includes files and output that an agent fetched with the owner's

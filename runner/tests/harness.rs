@@ -1924,7 +1924,7 @@ async fn cancel_streaming_child(session: &Sitting) {
             break;
         }
     }
-    let stop = json!({"stop_work":{"writer":writer,"work":work["start"]}});
+    let stop = json!({"stop_work":{"writer":writer,"work":work["start"],"attempt":1}});
     assert_eq!(
         session.runner.control(stop).await.status(),
         StatusCode::NO_CONTENT
@@ -2011,7 +2011,8 @@ echo "$1-done"
                    do sleep 0.1; done; ! flock -n first.lock true",
     )
     .await;
-    let stop = json!({"stop_work":{"writer":writer,"work":first_child["work"]["start"]}});
+    let stop =
+        json!({"stop_work":{"writer":writer,"work":first_child["work"]["start"],"attempt":1}});
     assert_eq!(
         session.runner.control(stop).await.status(),
         StatusCode::NO_CONTENT
@@ -2125,7 +2126,7 @@ echo "$1-done"
         .await;
     };
     workspace("until test -e first.started && test -e next.started; do sleep .1; done; ! flock -n first.lock true").await;
-    let stop = json!({"stop_work":{"writer":writer,"work":start.seq}});
+    let stop = json!({"stop_work":{"writer":writer,"work":start.seq,"attempt":1}});
     let response = session.runner.control(stop).await;
     let cancel = data["capabilities"]["cancel"].is_object();
     if cancel {

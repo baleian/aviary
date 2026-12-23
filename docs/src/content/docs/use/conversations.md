@@ -40,10 +40,20 @@ A session runs one turn at a time: a message that comes while a turn runs
 waits for it. Turns also wait for room on a worker: see
 [Capacity](../operate/capacity.md).
 
+## Background work
+
+An agent can leave a command or a subagent running when its turn ends, such
+as a development server, and you can go on talking to it. Once that work
+ends, the agent can tell you the result without another message from you.
+
+You can stop one piece of work while the rest goes on. Ending the session
+stops all of it. Over the API, see
+[Background work](../reference/api/sessions.md#background-work).
+
 ## Sleeping sessions
 
-A session with no running turn is put to sleep after five minutes by
-default, or sooner when another session needs its room. A snapshot holds its
+A session with no running turn or background work is put to sleep after five
+minutes by default, or sooner when another session needs its room. A snapshot holds its
 sandbox, which then uses no CPU or memory. The next message wakes it, and
 the harness continues where it left off.
 
@@ -91,7 +101,7 @@ Where callers [sign in](../operate/sign-in.md#sessions), the list has the
 sessions of everyone in the agent's space, and `--mine` only yours.
 
 Save any workspace files you need before ending a session. Ending it
-deletes the sandbox and its files. An installation can also end idle
+deletes the sandbox and its files, and stops background work. An installation can also end idle
 sessions automatically. See
 [When sessions end](../operate/storage.md#when-sessions-end).
 

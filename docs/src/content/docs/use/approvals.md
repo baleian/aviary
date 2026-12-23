@@ -11,12 +11,16 @@ read files, write them and run commands in its sandbox without asking.
 The sandbox can sleep while you decide. Your answer wakes it. Time spent
 waiting for you does not count against the turn's time limit.
 
+A subagent can also ask after its turn has ended. You can go on talking to
+the agent before you answer.
+
 ## Answer
 
 Choose an option such as "Allow once" or "Reject". If several requests
 are open, answer each separately. The first answer to each request stands.
 
 To handle approvals in your application, see
-[Approvals in the A2A reference](../reference/api/a2a.md#approvals).
-You can also answer in `aviary chat` or the
+[Approvals in the A2A reference](../reference/api/a2a.md#approvals) and
+[Approvals of background work](../reference/api/sessions.md#approvals-of-background-work).
+You can also answer a turn's requests in `aviary chat` or the
 [terminal UI](./terminal-ui.md#talk-to-an-agent).

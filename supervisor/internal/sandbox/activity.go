@@ -3,6 +3,7 @@ package sandbox
 import (
 	"context"
 	"strconv"
+	"time"
 
 	"github.com/google/uuid"
 )
@@ -31,8 +32,9 @@ type sessionAnswer struct {
 }
 
 type workStop struct {
-	Writer SessionWriter `json:"writer"`
-	Work   int64         `json:"work"`
+	Writer  SessionWriter `json:"writer"`
+	Work    int64         `json:"work"`
+	Attempt int64         `json:"attempt"`
 }
 
 func (r *Runner) SessionEvents(ctx context.Context, writer SessionWriter, after int64, opened func(), each func(Event) error) error {
@@ -43,8 +45,11 @@ func (r *Runner) ConfirmSession(ctx context.Context, writer SessionWriter, throu
 	return r.acknowledge(ctx, command{ConfirmSession: &sessionCommit{writer, through}})
 }
 
-func (r *Runner) StopWork(ctx context.Context, writer SessionWriter, work int64) error {
-	return r.acknowledge(ctx, command{StopWork: &workStop{writer, work}})
+// StopWork asks the harness to stop the work. The command can be repeated
+// until the request's deadline, by which the Runner tells it from a later
+// request.
+func (r *Runner) StopWork(ctx context.Context, writer SessionWriter, work int64, deadline time.Time) error {
+	return r.acknowledge(ctx, command{StopWork: &workStop{writer, work, deadline.UnixMicro()}})
 }
 
 func (r *Runner) AnswerSessionApproval(ctx context.Context, writer SessionWriter, seq int64, option string) error {

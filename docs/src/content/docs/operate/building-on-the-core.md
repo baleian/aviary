@@ -47,13 +47,18 @@ session's conversation:
 1. List its turns with
    [`GET /v1/sessions/{session}/turns`](../reference/api/sessions.md#turns),
    newest first, a page at a time. Each has the message that began it and
-   what the agent said, thought and called. A turn that the agent no longer
-   remembers, such as after its sandbox went back to an earlier snapshot,
-   has [`forgotten_at`](../reference/api/sessions.md#what-the-agent-forgets).
+   what the agent said, thought and called, and
+   [what it said by itself](../reference/api/sessions.md#follow-ups)
+   afterwards. A turn that the agent no longer remembers, such as after its
+   sandbox went back to an earlier snapshot, has
+   [`forgotten_at`](../reference/api/sessions.md#what-the-agent-forgets).
 2. Follow a running turn over A2A with `SubscribeToTask`, or send with
    `SendStreamingMessage`, and ask for the
    [activity extension](../reference/extensions/activity/v1.md) to see its
    events as they come.
+3. Follow what goes on beside the turns, such as
+   [background work](../reference/api/sessions.md#background-work), with
+   [`GET /v1/sessions/{session}/events`](../reference/api/sessions.md#events).
 
 A client that knows only A2A can read each task's `history` with
 `ListTasks`.
