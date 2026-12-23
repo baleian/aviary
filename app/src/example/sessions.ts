@@ -8,11 +8,12 @@ import {
   type SessionSummary,
   type ToolCall,
   type Turn,
-  waitingTurn,
+  waits,
 } from "../client/api.ts";
 import { actsIn, manages } from "../shell/roles.ts";
 import { ended } from "../client/turn.ts";
 import { forbidden, type Handler, notFound, refused } from "./answer.ts";
+import { attendBeside, backgroundOf, furnish, goOn } from "./background.ts";
 import { changed, follow, tell } from "./events.ts";
 import { agents, id, mcpServers, me, spaces } from "./installation.ts";
 import { discount, draft, latency, rollout, signups } from "./surfaces.ts";
@@ -419,7 +420,10 @@ const opened: Record<string, Opened[]> = {
     ["reviewer", "PR #482 리뷰: 캐시 무효화", 68, ada, [said("PR #482를 리뷰해줘.", "캐시 키에 테넌트 ID가 빠져 있습니다. 다른 테넌트의 값이 나올 수 있어요.")]],
     ["qa-runner", "Why is the checkout test flaky on CI?", 81, ada, [["Why is the checkout test flaky on CI?", [], "queued"]]],
     ["docs-writer", "Draft the December release notes", 202, ada, [said("Draft the December release notes.", "The draft is in `notes/2026-12.md`: three features, eleven fixes.")]],
-    ["backend-engineer", "Add a /healthz probe to the worker", 273, ada, [said("Add a /healthz probe to the worker.", "Added. It answers 200 once the queue is connected.")]],
+    ["backend-engineer", "Add a /healthz probe to the worker", 273, ada, [
+      said("Add a /healthz probe to the worker.", "Added. It answers 200 once the queue is connected."),
+      said("개발 서버와 테스트 감시는 띄워 두고, 다른 서비스에도 같은 문제가 있는지 서브에이전트로 봐줘.", "둘 다 띄워 두었고, 서비스마다 서브에이전트를 보냈습니다. 끝나는 대로 알려 드리겠습니다."),
+    ]],
     ["incident-scribe", "지난주 장애 타임라인 정리", 300, ada, [said("지난주 장애 타임라인을 정리해줘.", "타임라인을 `incidents/2026-w49.md`에 정리했습니다.")]],
     ["reviewer", "Review: rate limiter for the public API", 1510, others[0]!, [said("Review the rate limiter for the public API.", "The limiter counts per IP, which a shared NAT will trip. Count per API key instead.")]],
     ["backend-engineer", "Bump the payment SDK to v4", 1570, ada, [["Bump the payment SDK to v4.", [{ type: "mcp_unsupported", servers: [{ id: id(6, 3, 0), name: "issue-tracker", transport: "sse" }] }, ...work("The changelog first.", { ...run("go get example.com/payments/v4", "go: example.com/payments/v4@v4.0.0: reading https://proxy.example.com/example.com/payments/v4/@v/v4.0.0.mod: 410 Gone"), status: "failed" })], "failed"]]],
@@ -578,6 +582,8 @@ export const sessions: Session[] = Object.entries(opened).flatMap(
     }),
 );
 
+for (const session of sessions) furnish(session, turns.get(session.id)!);
+
 // Attends to the requests about sessions: lists them, reads one with its
 // turns or follows its events, gives one a title, ends it, deletes
 // what is kept of one that has ended, and turns the MCP servers of its next
@@ -650,7 +656,12 @@ export const attend: Handler = (url, init) => {
     /^\/v1\/sessions\/([^/]+)(?:\/(turns|events|record|mcp-servers)(?:\/([^/]+))?)?$/.exec(
       pathname,
     );
-  if (!asked) return null;
+  if (!asked) {
+    const of = pathname.startsWith("/v1/sessions/") && pathname.split("/")[3];
+    const session = sessions.find((other) => other.id === of);
+    const told = session && (turns.get(session.id) ?? []);
+    return told ? attendBeside(session, told, url, init) : null;
+  }
   const [, named, part, server] = asked;
   const session = sessions.find((other) => other.id === named);
   if (!session) return notFound("no such session");
@@ -670,8 +681,10 @@ export const attend: Handler = (url, init) => {
       .slice(0, Number(searchParams.get("limit") ?? 20));
     return Response.json({ turns: page });
   }
-  if (method === "GET" && part === "events")
-    return follow(session, init?.signal);
+  if (method === "GET" && part === "events") {
+    goOn(session, init?.signal);
+    return follow(session, backgroundOf(session), init?.signal);
+  }
   if (method === "PUT" && !part) {
     if (!actsIn(me, session)) return forbidden();
     const { title } = JSON.parse(String(init?.body)) as { title?: string };
@@ -757,7 +770,7 @@ function serve(
 }
 
 function needsResponse(s: Session) {
-  return !!waitingTurn(s) && !s.ended_at && actsIn(me, s);
+  return waits(s) && !s.ended_at && actsIn(me, s);
 }
 
 function summary(s: Session): SessionSummary {
@@ -769,7 +782,7 @@ function summary(s: Session): SessionSummary {
     active_at: s.active_at,
     status: s.ended_at
       ? "ended"
-      : waitingTurn(s)
+      : waits(s)
         ? "waiting"
         : state === "running" || state === "queued" || state === "failed"
           ? state

@@ -37,9 +37,10 @@ export class Screen {
   }
   focused = false;
   readonly #host: HTMLElement;
-  readonly #told: Told;
+  readonly #told?: Told;
+  full = false;
 
-  constructor(host: HTMLElement, told: Told) {
+  constructor(host: HTMLElement, told?: Told) {
     this.#host = host;
     this.#told = told;
   }
@@ -56,16 +57,21 @@ export class Screen {
     this.#host.textContent = "";
   }
 
+  replace(output: Uint8Array[]) {
+    this.reset();
+    for (const bytes of output) this.write(bytes);
+  }
+
   dispose() {}
 
   type(text: string) {
-    this.#told.typed(text);
+    this.#told?.typed(text);
   }
 
   resize(columns: number, rows: number) {
     this.columns = columns;
     this.rows = rows;
-    this.#told.sized(columns, rows);
+    this.#told?.sized(columns, rows);
     for (const change of this.#listeners) change();
   }
 }
@@ -73,7 +79,10 @@ export class Screen {
 // The screens that were made, the newest last.
 export const screens: Screen[] = [];
 
-export async function screenIn(host: HTMLElement, told: Told): Promise<Screen> {
+export async function screenIn(
+  host: HTMLElement,
+  told?: Told,
+): Promise<Screen> {
   const screen = new Screen(host, told);
   screens.push(screen);
   return screen;

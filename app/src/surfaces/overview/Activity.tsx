@@ -170,6 +170,7 @@ const says: Record<State, string> = {
   needs: "waits for you",
   waits: "waits for an answer",
   running: "runs",
+  background: "runs in the background",
   queued: "waits in the queue",
   failed: "failed",
   idle: "ended its turn",
@@ -198,6 +199,8 @@ function Event({
           <Dot state="running" silent />
         ) : state === "failed" ? (
           <Dot state="failed" silent />
+        ) : state === "background" ? (
+          <Dot state="well" silent />
         ) : state === "queued" || state === "waits" ? (
           <Dot state="queued" silent />
         ) : (

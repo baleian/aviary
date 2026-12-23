@@ -4,6 +4,13 @@ import type { Context, Resources, Session, Turn } from "../../client/api.ts";
 import { follow } from "../../client/events.ts";
 import { ended } from "../../client/turn.ts";
 import { useApi, useMe, useTalk } from "../../shell/queries.ts";
+import {
+  endBackground,
+  heard,
+  keepApproval,
+  keepBackground,
+  keepWork,
+} from "./background.ts";
 import { keepSession, turnsQuery } from "./queries.ts";
 
 // A sandbox that is readied for a turn: it starts, or it wakes.
@@ -20,9 +27,9 @@ const waits = (turn: Turn) => turn.waiting && !ended(turn);
 // Follows what the server tells of the session, of a space, for as long
 // as the session is open here and has not ended: the session as it
 // changes, the turns that are queued, which are followed, those of other
-// clients too, how full its context is, how much of its sandbox's CPU and
-// memory is in use, and how its sandbox is readied. A stream that is over
-// goes on from the last event that it told.
+// clients too, what goes on beside the turns, how full its context is, how
+// much of its sandbox's CPU and memory is in use, and how its sandbox is
+// readied. A stream that is over goes on from the last event that it told.
 export function useSessionEvents(space: string, session: Session) {
   const api = useApi();
   const queryClient = useQueryClient();
@@ -54,13 +61,24 @@ export function useSessionEvents(space: string, session: Session) {
             void queryClient.invalidateQueries({ queryKey });
           }
           // The stream of a session that has ended ends with it.
-          if (event.session.ended_at) aborter.abort();
+          if (event.session.ended_at) {
+            endBackground(queryClient, id);
+            aborter.abort();
+          }
         } else if (event.type === "task") {
           void talk.follow(agent, id, event.task);
         } else if (event.type === "context") {
           queryClient.setQueryData(contextKey(id), event.context);
         } else if (event.type === "resources") {
           queryClient.setQueryData(resourcesKey(id), event.resources);
+        } else if (event.type === "background") {
+          keepBackground(queryClient, id, event.background);
+        } else if (event.type === "work") {
+          keepWork(queryClient, id, event.work);
+        } else if (event.type === "approval") {
+          keepApproval(queryClient, id, event.approval);
+        } else if (event.type === "output") {
+          heard(queryClient, id);
         } else {
           const { task: turn, state } = event;
           queryClient.setQueryData<Readying | null>(

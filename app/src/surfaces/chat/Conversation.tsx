@@ -9,6 +9,7 @@ import {
   CircleStop,
   FileDiff,
   FolderTree,
+  Activity,
   PanelRight,
   SquareTerminal,
   UnfoldHorizontal,
@@ -50,14 +51,17 @@ import { Mark } from "../../ui/Mark.tsx";
 import sheet from "../../ui/sheet.module.css";
 import { agentsQuery } from "../agents/queries.ts";
 import { sessionTitle } from "../overview/counts.ts";
+import { useBackground, useWorkActions } from "./background.ts";
 import { Composer } from "./Composer.tsx";
 import styles from "./Conversation.module.css";
 import { useReadying, useSessionEvents } from "./events.ts";
 import { requestQuery, sessionQuery, turnsQuery } from "./queries.ts";
 import { Servers } from "./Servers.tsx";
 import { SessionTitle } from "./SessionTitle.tsx";
-import { useTurns } from "./turns.ts";
+import { seekTurn, useSoughtTurn, useTurns } from "./turns.ts";
 import { TurnIndex } from "./TurnIndex.tsx";
+import { Asking } from "./turn/Asking.tsx";
+import { FollowUps } from "./turn/FollowUps.tsx";
 import { about, verbOf } from "./turn/tool.ts";
 import { TurnView } from "./turn/TurnView.tsx";
 
@@ -86,6 +90,10 @@ export function Conversation() {
   const pinned = missing ? request.data : undefined;
   useSessionEvents(space, session);
   const readying = useReadying(id);
+  const { work, approvals, responses } = useBackground(id);
+  const beside = work.filter((one) => !one.ended_at).length;
+  const responding = responses.findLast((one) => !one.ended_at);
+  const { stop: stopWork, answer: answerWork } = useWorkActions(id);
 
   // The turns that go on are followed, those of other clients too.
   const agentId = session.agent_id;
@@ -122,6 +130,14 @@ export function Conversation() {
     }
   }, [api, queryClient, talk, id, told]);
 
+  // A turn is followed without the responses that the agent began by itself
+  // after it, which it was read with.
+  const withFollowUps = new Map(
+    read
+      .filter((turn) => turn.follow_ups?.length)
+      .map((turn) => [turn.id, turn]),
+  );
+
   // The thread stays at its end while the person is there, as more is
   // said, and where they are once they have gone up. Reading earlier turns
   // keeps what they were reading where it was: as far from the end.
@@ -151,6 +167,12 @@ export function Conversation() {
     track(scrolled);
     article.focus({ preventScroll: true });
   };
+  const toEnd = () => {
+    const scrolled = thread.current!;
+    scrolled.scrollTop = scrolled.scrollHeight;
+    track(scrolled);
+    scrolled.focus({ preventScroll: true });
+  };
   // How far from the end the person was when they asked for earlier turns,
   // and how many pages of turns there were then.
   const asked = useRef<{ fromEnd: number; pages: number } | null>(null);
@@ -172,7 +194,9 @@ export function Conversation() {
     asked.current = null;
   }, [id]);
   // It stays at its end too as its size changes, as when a panel opens
-  // under it. height is how tall it was when that was last seen to.
+  // under it, and as what it shows grows by itself, as a response that no
+  // turn waits for does. height is how tall it was when that was last seen
+  // to.
   const height = useRef(0);
   useEffect(() => {
     const scrolled = thread.current!;
@@ -182,6 +206,7 @@ export function Conversation() {
       else if (scrolled.clientHeight) track(scrolled);
     });
     sized.observe(scrolled);
+    sized.observe(scrolled.firstElementChild!);
     return () => sized.disconnect();
   }, [track]);
   useLayoutEffect(() => {
@@ -197,6 +222,19 @@ export function Conversation() {
     }
   });
 
+  // Another panel may name a turn that has not been read yet.
+  const sought = useSoughtTurn(id);
+  useLayoutEffect(() => {
+    if (!sought) return;
+    const there = shown.some((turn) => turn.id === sought);
+    if (there) jump(sought);
+    else if (turns.hasNextPage && !turns.isFetchNextPageError) {
+      if (!turns.isFetchingNextPage) earlier();
+      return;
+    }
+    seekTurn(queryClient, id);
+  });
+
   const mine = actsIn(me, session);
   const canStop = manages(me, session);
   // On entry, land on the request instead of the queue behind it. Later
@@ -209,10 +247,14 @@ export function Conversation() {
       jump(waiting, true);
   });
   const running = pinned ?? shown.find((turn) => turn.state === "running");
-  const current = running && activity(running);
+  const asking = approvals.some((approval) => !approval.option_id);
+  const needs = running?.waiting || asking;
+  const current =
+    running && !(needs && !running.waiting) ? activity(running) : undefined;
   const busy = !!waiting || shown.some((turn) => !ended(turn));
   const [info, toggleInfo] = usePanel("session");
   const [changes, toggleChanges] = usePanel("changes");
+  const [background, toggleBackground] = usePanel("background");
   const [terminal, toggleTerminal] = usePanel("terminal");
   const [files, toggleFiles] = usePanel("files");
   const [{ width }, change] = useSettings();
@@ -231,6 +273,13 @@ export function Conversation() {
     (turn: string) => void talk.stop(agentId, id, turn),
     [talk, agentId, id],
   );
+  // A turn that runs is what the person stops, before a response that the
+  // agent began by itself.
+  const stopping = running
+    ? () => stop(running.id)
+    : responding?.cancellable
+      ? () => void stopWork(responding)
+      : undefined;
   const answer = useCallback(
     (turn: string, request: string, option: string) =>
       talk.answer(agentId, id, turn, request, option),
@@ -328,26 +377,37 @@ export function Conversation() {
           </div>
           <div className={styles.subtitle}>
             {agent && <span className={styles.agent}>{agent.name}</span>}
-            {session.ended_at ? (
-              <span>Ended</span>
-            ) : (
-              running && (
-                <button
-                  type="button"
-                  className={styles.live}
-                  data-waiting={running.waiting || undefined}
-                  onClick={() => jump(running.id, true)}
-                  title={
-                    current
-                      ? "Jump to current work · " + current
-                      : "Jump to current work"
-                  }
-                >
-                  <Dot silent state={running.waiting ? "waiting" : "running"} />
-                  {running.waiting ? "Needs input" : "Running"}
-                  {current && <span>· {current}</span>}
-                </button>
-              )
+            {session.ended_at && <span>Ended</span>}
+            {!session.ended_at && (running || responding || asking) && (
+              <button
+                type="button"
+                className={styles.live}
+                data-waiting={needs || undefined}
+                onClick={() =>
+                  running && (running.waiting || !asking)
+                    ? jump(running.id, true)
+                    : toEnd()
+                }
+                title={
+                  current
+                    ? "Jump to current work · " + current
+                    : "Jump to current work"
+                }
+              >
+                <Dot silent state={needs ? "waiting" : "running"} />
+                {needs ? "Needs input" : "Running"}
+                {current && <span>· {current}</span>}
+              </button>
+            )}
+            {beside > 0 && (
+              <button
+                type="button"
+                className={styles.beside}
+                onClick={() => !background && toggleBackground()}
+              >
+                <Dot silent state="well" />
+                {beside} in background
+              </button>
             )}
           </div>
         </div>
@@ -361,12 +421,8 @@ export function Conversation() {
           jump={jump}
         />
         <span className={styles.tools}>
-          {canStop && !mine && running && (
-            <IconButton
-              label="Stop"
-              glyph={CircleStop}
-              onClick={() => stop(running.id)}
-            />
+          {canStop && !mine && stopping && (
+            <IconButton label="Stop" glyph={CircleStop} onClick={stopping} />
           )}
           <IconButton
             label="Full width"
@@ -381,6 +437,12 @@ export function Conversation() {
             glyph={FileDiff}
             pressed={changes}
             onClick={toggleChanges}
+          />
+          <IconButton
+            label="Background"
+            glyph={Activity}
+            pressed={background}
+            onClick={toggleBackground}
           />
           {(shell || terminal) && (
             <IconButton
@@ -513,6 +575,14 @@ export function Conversation() {
                       : undefined
                   }
                 />
+                {(withFollowUps.has(turn.id) ||
+                  responses.some((one) => one.turn_id === turn.id)) && (
+                  <FollowUps
+                    session={id}
+                    turn={withFollowUps.get(turn.id) ?? turn}
+                    told={responses}
+                  />
+                )}
                 {forgotten(shown, index) > 0 && (
                   <p className={styles.forgotten}>
                     The agent no longer remembers{" "}
@@ -523,19 +593,22 @@ export function Conversation() {
                 )}
               </Fragment>
             ))}
+            {approvals.length > 0 && (
+              <div className={styles.asks}>
+                {approvals.map((approval) => (
+                  <Asking
+                    key={approval.id}
+                    approval={approval}
+                    work={work.find((one) => one.id === approval.work_id)}
+                    onAnswer={mine ? answerWork : undefined}
+                  />
+                ))}
+              </div>
+            )}
           </div>
         </div>
         {awayFrom === id && (
-          <button
-            type="button"
-            className={styles.latest}
-            onClick={() => {
-              const scrolled = thread.current!;
-              scrolled.scrollTop = scrolled.scrollHeight;
-              track(scrolled);
-              scrolled.focus({ preventScroll: true });
-            }}
-          >
+          <button type="button" className={styles.latest} onClick={toEnd}>
             <Icon glyph={ArrowDown} size={14} /> Back to latest
           </button>
         )}
@@ -551,7 +624,7 @@ export function Conversation() {
             await talk.send(session.agent_id, id, message);
           }}
           onAttach={(file) => api.upload(session.agent_id, file)}
-          onStop={running && (() => stop(running.id))}
+          onStop={stopping}
           lead={<Servers space={space} session={session} agent={agent} />}
         />
       )}

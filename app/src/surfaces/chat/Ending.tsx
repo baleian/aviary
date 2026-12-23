@@ -30,6 +30,7 @@ export function Ending({
   const queryClient = useQueryClient();
   const navigate = useNavigate();
   const shown = useParams({ strict: false }).session;
+  const running = session?.background?.running ?? 0;
   const which =
     named && session ? `“${sessionTitle(session)}”` : "this session";
   return (
@@ -53,7 +54,11 @@ export function Ending({
       }}
     >
       {to === "end"
-        ? "This deletes its sandbox and workspace files. You can still read the conversation."
+        ? `This deletes its sandbox and workspace files${
+            running > 0
+              ? `, and stops ${running === 1 ? "the task" : `the ${running} tasks`} in the background`
+              : ""
+          }. You can still read the conversation.`
         : "This permanently deletes its messages and attachments."}
     </Confirm>
   );

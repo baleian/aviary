@@ -221,9 +221,10 @@ function keep(turn: Turn): Turn {
   told[told.findIndex((other) => other.id === turn.id)] = turn;
   const newest = told.at(-1)!;
   session.active_at = newest.created_at;
-  session.sandbox = told.some((other) => other.state === "running")
-    ? "awake"
-    : "asleep";
+  session.sandbox =
+    session.background || told.some((other) => other.state === "running")
+      ? "awake"
+      : "asleep";
   const { message: _, items: __, sender: ___, ...last } = newest;
   session.last_turn = last;
   const waiting = told.find((other) => other.waiting && !ended(other));

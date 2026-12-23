@@ -3,18 +3,27 @@ import {
   type Session,
   type SessionCounts,
   type SessionSummary,
-  waitingTurn,
+  waits,
 } from "../../client/api.ts";
 
 // How a session is, for an overview: it waits for the person's answer or
-// for another's, a turn of it runs or waits in the queue, its newest turn
-// failed, it is open with nothing going on, or it has ended.
+// for another's, its agent answers or a turn waits in the queue, its newest
+// turn failed, only work beside the turns goes on, it is open with nothing
+// going on, or it has ended.
 export type State =
-  "needs" | "waits" | "running" | "queued" | "failed" | "idle" | "ended";
+  | "needs"
+  | "waits"
+  | "running"
+  | "queued"
+  | "failed"
+  | "background"
+  | "idle"
+  | "ended";
 
 export const stateLabels: Record<State, string> = {
   idle: "Idle",
   running: "Running",
+  background: "In background",
   queued: "Queued",
   needs: "Needs you",
   waits: "Waiting on others",
@@ -31,12 +40,12 @@ export function sessionTitle(session: Pick<Session, "id" | "title">) {
 // theirs to give then.
 export function stateOf(session: Session, acts: boolean): State {
   if (session.ended_at) return "ended";
-  const turn = session.last_turn;
-  if (waitingTurn(session)) return acts ? "needs" : "waits";
-  if (turn?.state === "running") return "running";
+  const { last_turn: turn, background } = session;
+  if (waits(session)) return acts ? "needs" : "waits";
+  if (turn?.state === "running" || background?.responding) return "running";
   if (turn?.state === "queued") return "queued";
   if (turn?.state === "failed") return "failed";
-  return "idle";
+  return background?.running ? "background" : "idle";
 }
 
 // Recent sessions are links, independent of the period and of the exact
@@ -131,7 +140,7 @@ export function happened(
         at:
           state === "ended"
             ? session.ended_at!
-            : ((state === "idle" || state === "failed"
+            : ((state === "idle" || state === "background" || state === "failed"
                 ? turn?.ended_at
                 : undefined) ?? session.active_at),
       };

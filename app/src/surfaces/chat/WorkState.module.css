@@ -1,0 +1,12 @@
+.state {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  color: var(--ink-2);
+
+  &[data-dot="waiting"] {
+    color: var(--canary-ink);
+    font-weight: 550;
+  }
+}

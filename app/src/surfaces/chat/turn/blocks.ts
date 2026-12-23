@@ -100,7 +100,7 @@ function trailsOf(items: Item[], incomplete: Set<Item>) {
 // the texts right before it that nothing comes between.
 export function lastSaid(
   said: Said[],
-  previews: Set<Item>,
+  previews?: Set<Item>,
 ): string | undefined {
   const texts = said.map((block) =>
     !Array.isArray(block) && block.type === "message"
@@ -115,7 +115,7 @@ export function lastSaid(
     if (
       !Array.isArray(block) &&
       block.type === "message" &&
-      previews.has(block.item)
+      previews?.has(block.item)
     )
       return undefined;
   }

@@ -129,6 +129,11 @@ test("tells what happens in a session: the turns that are queued, how its sandbo
   const events = await api.sessionEvents(session.id, undefined, aborter.signal);
   // The session as it is, first.
   expect((await events.next()).value).toEqual({ type: "session", session });
+  // Then what goes on beside its turns.
+  expect((await events.next()).value).toMatchObject({
+    type: "background",
+    background: { work: [], approvals: [] },
+  });
   const by = { issuer: "idp", subject: "jiwoo", name: "Jiwoo Han" };
   const turn = say(session.id, "And in Rust?", by);
   const told: SessionEvent[] = [];

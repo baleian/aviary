@@ -1,0 +1,303 @@
+import { act, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { beforeEach, expect, test, vi } from "vitest";
+import { say } from "../../example/a2a.ts";
+import {
+  add,
+  backgroundOf,
+  begin,
+  beside,
+  listed,
+  told,
+} from "../../example/background.ts";
+import { happened } from "../../example/events.ts";
+import { exampleFetch } from "../../example/fetch.ts";
+import { sessions, turns } from "../../example/sessions.ts";
+import { hold, open } from "../../testing.tsx";
+
+// Nothing is laid out here: all counts as in view.
+beforeEach(() => vi.stubGlobal("IntersectionObserver", undefined));
+
+const titled = (title: string) =>
+  sessions.find((session) => session.title === title)!;
+const tickets = () => titled("Sort this morning's tickets");
+
+// A session whose harness tells what it does between turns, with what the
+// agent can say by itself after its newest turn.
+function lunch() {
+  const session = titled("점심 메뉴 추천");
+  const turn = turns.get(session.id)!.at(-1)!;
+  beside.set(session.id, { kept: [], approvals: [], tracked: true });
+  const respond = (ended?: string) =>
+    begin(session.id, {
+      kind: "response",
+      turn_id: turn.id,
+      turn_seq: turn.seq,
+      started_at: new Date().toISOString(),
+      ...(ended ? { ended_at: ended } : { cancellable: true }),
+    });
+  return { session, turn, respond };
+}
+
+test("adds what the agent says by itself after the turn that it follows, as it says it, and stops that", async () => {
+  const user = userEvent.setup();
+  const { session, respond } = lunch();
+  const sent: string[] = [];
+  open(`/s/default/chat/${session.id}`, {
+    send: (input, init) => {
+      const { pathname } = new URL(String(input));
+      if (pathname.endsWith("/cancel")) sent.push(pathname);
+      return exampleFetch(input, init);
+    },
+  });
+  const region = within(
+    await screen.findByRole("region", { name: session.title! }),
+  );
+  await region.findByText("점심 뭐 먹지?");
+  expect(region.queryByRole("button", { name: "Stop" })).toBeNull();
+
+  const response = respond();
+  const says = (text: string) => {
+    add(response, "message.delta", { text, message_id: "a" });
+    act(() => happened(session.id, "output", {}));
+  };
+  act(() => told(session, response));
+  const followUp = within(
+    await region.findByRole("article", { name: "Follow-up" }),
+  );
+  expect(followUp.getByText("Working")).toBeTruthy();
+  says("칼국숫집은 ");
+  expect(await followUp.findByText("칼국숫집은")).toBeTruthy();
+  says("열두 시부터 붐빕니다.");
+  expect(
+    await followUp.findByText("칼국숫집은 열두 시부터 붐빕니다."),
+  ).toBeTruthy();
+
+  await user.click(region.getByRole("button", { name: "Stop" }));
+  expect(sent).toEqual([
+    `/v1/sessions/${session.id}/work/${response.work.id}/cancel`,
+  ]);
+  expect(await followUp.findByText("Stopped")).toBeTruthy();
+  expect(region.queryByRole("button", { name: "Stop" })).toBeNull();
+
+  // The next message comes after it.
+  say(session.id, "그럼 냉면", session.owner!);
+  const next = await region.findByText("그럼 냉면");
+  expect(
+    followUp.getByText("Stopped").compareDocumentPosition(next) &
+      Node.DOCUMENT_POSITION_FOLLOWING,
+  ).toBeTruthy();
+});
+
+test("tells that a follow-up did not stop in time, and stops it again", async () => {
+  const user = userEvent.setup();
+  const { session, respond } = lunch();
+  const { work } = respond();
+  work.cancel = {
+    at: new Date(Date.now() - 60_000).toISOString(),
+    confirm_by: new Date(Date.now() - 30_000).toISOString(),
+  };
+  open(`/s/default/chat/${session.id}`);
+  const followUp = within(
+    await screen.findByRole("article", { name: "Follow-up" }),
+  );
+  expect(followUp.getByText("Stop not confirmed")).toBeTruthy();
+  await user.click(screen.getByRole("button", { name: "Stop" }));
+  expect(await followUp.findByText("Stopped")).toBeTruthy();
+});
+
+test("reads the earlier of many that follow one turn", async () => {
+  const user = userEvent.setup();
+  const { session, respond } = lunch();
+  for (let at = 1; at <= 14; at++) {
+    const response = respond(new Date().toISOString());
+    add(response, "message.delta", { text: `알림 ${at}.`, message_id: "a" });
+  }
+  listed(session.id, turns.get(session.id)!);
+  open(`/s/default/chat/${session.id}`);
+  const region = within(
+    await screen.findByRole("region", { name: session.title! }),
+  );
+  const names = () =>
+    region
+      .getAllByRole("article", { name: "Follow-up" })
+      .map((one) => /알림 \d+\./.exec(one.textContent!)![0]);
+  expect(await region.findByText("알림 14.")).toBeTruthy();
+  expect(names()).toHaveLength(10);
+  expect(names()[0]).toBe("알림 5.");
+  await user.click(region.getByRole("button", { name: "Earlier follow-ups" }));
+  await waitFor(() => expect(names()).toHaveLength(14));
+  expect(names()[0]).toBe("알림 1.");
+  expect(
+    region.queryByRole("button", { name: "Earlier follow-ups" }),
+  ).toBeNull();
+});
+
+test("reads what a follow-up said that the turns had no room for", async () => {
+  const { session, respond } = lunch();
+  const ended = () => respond(new Date().toISOString());
+  add(ended(), "message.delta", { text: "먼저 끝난 일.", message_id: "a" });
+  add(ended(), "message.delta", {
+    text: "가".repeat(400_000),
+    message_id: "a",
+  });
+  listed(session.id, turns.get(session.id)!);
+  const [first] = turns.get(session.id)!.at(-1)!.follow_ups!;
+  expect(first!.events).toBeUndefined();
+  const comes = new Map<Element, () => void>();
+  vi.stubGlobal(
+    "IntersectionObserver",
+    class {
+      readonly #seen: IntersectionObserverCallback;
+      constructor(seen: IntersectionObserverCallback) {
+        this.#seen = seen;
+      }
+      observe(element: Element) {
+        const entry = { isIntersecting: true } as IntersectionObserverEntry;
+        const self = this as unknown as IntersectionObserver;
+        comes.set(element, () => this.#seen([entry], self));
+      }
+      disconnect() {}
+    },
+  );
+  const reads: string[] = [];
+  open(`/s/default/chat/${session.id}`, {
+    send: (input, init) => {
+      const { pathname } = new URL(String(input));
+      if (pathname.endsWith("/events") && pathname.includes("/work/"))
+        reads.push(pathname);
+      return exampleFetch(input, init);
+    },
+  });
+  // It is read as the person comes to it, and not all at once.
+  const [followUp] = await screen.findAllByRole("article", {
+    name: "Follow-up",
+  });
+  expect(within(followUp!).getByText("Loading…")).toBeTruthy();
+  expect(reads).toEqual([]);
+  act(() => comes.get(followUp!)!());
+  expect(await screen.findByText("먼저 끝난 일.")).toBeTruthy();
+  expect(reads).toHaveLength(1);
+});
+
+test("keeps what the agent said by itself as it goes on to the next", async () => {
+  const { session, respond } = lunch();
+  const never = hold();
+  let read = false;
+  open(`/s/default/chat/${session.id}`, {
+    send: async (input, init) => {
+      if (/\/turns$/.test(new URL(String(input)).pathname)) {
+        // The window has them without reading the turns again.
+        if (read) await never.pending;
+        read = true;
+      }
+      return exampleFetch(input, init);
+    },
+  });
+  await screen.findByText("점심 뭐 먹지?");
+  for (const text of ["첫 일이 끝났습니다.", "다음 일도 끝났습니다."]) {
+    const response = respond();
+    add(response, "message.delta", { text, message_id: "a" });
+    act(() => told(session, response));
+    expect(await screen.findByText(text)).toBeTruthy();
+    Object.assign(response.work, {
+      state: "ended",
+      ended_at: new Date().toISOString(),
+    });
+    act(() => told(session, response));
+  }
+  expect(screen.getByText("첫 일이 끝났습니다.")).toBeTruthy();
+  expect(screen.getAllByRole("article", { name: "Follow-up" })).toHaveLength(2);
+});
+
+test("shows what the agent said by itself while no stream told of it", async () => {
+  const { session, respond } = lunch();
+  open(`/s/default/chat/${session.id}`);
+  await screen.findByText("점심 뭐 먹지?");
+  const missed = respond(new Date().toISOString());
+  add(missed, "message.delta", { text: "그사이 끝난 일.", message_id: "a" });
+  const response = respond();
+  listed(session.id, turns.get(session.id)!);
+  // The next stream begins with the response that goes on.
+  act(() => happened(session.id, "background", backgroundOf(session)));
+  expect(await screen.findByText("그사이 끝난 일.")).toBeTruthy();
+  expect(screen.getAllByText("Working")).toHaveLength(1);
+
+  // It ends as the stream is cut again, with nothing after it.
+  Object.assign(response.work, {
+    state: "ended",
+    ended_at: new Date().toISOString(),
+  });
+  listed(session.id, turns.get(session.id)!);
+  act(() =>
+    happened(session.id, "background", {
+      ...backgroundOf(session),
+      response: undefined,
+    }),
+  );
+  await waitFor(() => expect(screen.queryByText("Working")).toBeNull());
+  expect(screen.getAllByRole("article", { name: "Follow-up" })).toHaveLength(2);
+});
+
+test.each(["chat", "overview"])(
+  "answers what background work asks in the %s",
+  async (place) => {
+    const user = userEvent.setup();
+    const { id } = tickets();
+    open(`/s/support/${place === "chat" ? `chat/${id}` : place}`);
+    const asked = await screen.findByRole("group", {
+      name: "Waits for an answer",
+    });
+    expect(
+      within(asked).getByText("Find what the login tickets have in common"),
+    ).toBeTruthy();
+    await user.click(within(asked).getByRole("button", { name: "Reject" }));
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("group", { name: "Waits for an answer" }),
+      ).toBeNull(),
+    );
+    await waitFor(() => expect(tickets().background).toBeUndefined());
+    if (place === "chat") {
+      expect(
+        await screen.findByText(/Without the status page I cannot say why/),
+      ).toBeTruthy();
+    }
+  },
+);
+
+test("sends an answer again only if the harness did not take it in time", async () => {
+  const user = userEvent.setup();
+  const { id } = tickets();
+  const approval = beside.get(id)!.approvals[0]!;
+  const answered = (seconds: number) =>
+    Object.assign(approval, {
+      option_id: "allow",
+      answered_at: new Date(Date.now() + (seconds - 30) * 1000).toISOString(),
+      confirm_by: new Date(Date.now() + seconds * 1000).toISOString(),
+    });
+  answered(30);
+  open(`/s/support/chat/${id}`);
+  await screen.findByRole("group", { name: "Waits for an answer" });
+  const enabled = () =>
+    within(screen.getByRole("group", { name: "Waits for an answer" }))
+      .getAllByRole<HTMLButtonElement>("button")
+      .filter((button) => !button.disabled)
+      .map((button) => button.textContent);
+  expect(enabled()).toEqual([]);
+  answered(-1);
+  act(() => happened(id, "approval", approval));
+  expect(await screen.findByText(/The answer was not confirmed/)).toBeTruthy();
+  expect(enabled()).toEqual(["Allow once"]);
+  await user.click(screen.getByRole("button", { name: "Allow once" }));
+  expect(await screen.findByText(/All 15 login tickets/)).toBeTruthy();
+});
+
+test("shows what background work asks to those who may not answer", async () => {
+  tickets().owner = { issuer: "idp", subject: "jiwoo", name: "Jiwoo Han" };
+  open(`/s/support/chat/${tickets().id}`);
+  const asked = await screen.findByRole("group", {
+    name: "Waits for an answer",
+  });
+  expect(within(asked).queryByRole("button")).toBeNull();
+});

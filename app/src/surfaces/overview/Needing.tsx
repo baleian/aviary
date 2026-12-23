@@ -1,13 +1,15 @@
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import type { Approval, Session } from "../../client/api.ts";
+import { type Approval, type Session, waitingTurn } from "../../client/api.ts";
 import { unanswered } from "../../client/turn.ts";
 import { useApi, useTalk } from "../../shell/queries.ts";
 import { Icon } from "../../ui/Icon.tsx";
 import { Inbox } from "lucide-react";
+import { approvalsQuery, useWorkActions } from "../chat/background.ts";
 import { requestQuery } from "../chat/queries.ts";
 import { Ask } from "../chat/turn/Ask.tsx";
+import { Asking } from "../chat/turn/Asking.tsx";
 import { ago, sessionTitle } from "./counts.ts";
 import styles from "./Overview.module.css";
 
@@ -67,7 +69,8 @@ export function Needing({
   );
 }
 
-// Read exactly the waiting task, regardless of how many messages followed it.
+// Read exactly the waiting task, regardless of how many messages followed it,
+// or what the session's work asks beside its turns.
 function Waits({
   space,
   session,
@@ -77,9 +80,18 @@ function Waits({
   session: Session;
   agent: string;
 }) {
+  const api = useApi();
   const talk = useTalk();
-  const task = useQuery(requestQuery(useApi(), session));
+  const inTurn = waitingTurn(session) !== undefined;
+  const task = useQuery({ ...requestQuery(api, session), enabled: inTurn });
+  const beside = useQuery({
+    ...approvalsQuery(api, session.id),
+    enabled: !inTurn,
+  });
+  const { answer } = useWorkActions(session.id);
+  const { isPending, isError } = inTurn ? task : beside;
   const turn = task.data;
+  const approval = beside.data?.approvals.find((one) => !one.option_id);
   const request = turn?.items?.find(
     (item, index): item is Approval =>
       unanswered(item) && !turn.excerpts?.some((ref) => ref.item === index + 1),
@@ -96,10 +108,10 @@ function Waits({
         </Link>
         <span className={styles.time}>{ago(session.active_at)}</span>
       </p>
-      {task.isPending && <p>Loading request…</p>}
-      {!task.isPending && !request && (
+      {isPending && <p>Loading request…</p>}
+      {!isPending && !request && !approval && (
         <p>
-          {task.isError && "Could not load the request."}
+          {isError && "Could not load the request."}
           <Link
             className={styles.respond}
             to="/s/$space/chat/$session"
@@ -112,6 +124,7 @@ function Waits({
       {turn && request && (
         <Ask
           key={`${turn.id}:${request.id}`}
+          card
           request={request}
           onAnswer={(option) =>
             talk.answer(
@@ -122,6 +135,15 @@ function Waits({
               option,
             )
           }
+        />
+      )}
+      {approval && (
+        <Asking
+          key={approval.id}
+          approval={approval}
+          work={beside.data?.work.find((one) => one.id === approval.work_id)}
+          card
+          onAnswer={answer}
         />
       )}
     </li>

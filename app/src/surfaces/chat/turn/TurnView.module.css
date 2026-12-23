@@ -77,6 +77,16 @@
   }
 }
 
+/* What an agent told another one, among what it said. */
+.sent[data-out] {
+  align-items: flex-start;
+  margin-left: 0;
+  & .bubble {
+    border-radius: 15px 15px 15px 4px;
+    background: var(--fill);
+  }
+}
+
 .from,
 .under {
   display: flex;

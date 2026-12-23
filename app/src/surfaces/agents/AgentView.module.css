@@ -196,7 +196,8 @@
   [data-state="failed"]::before {
     background: var(--red);
   }
-  [data-state="running"]::before {
+  [data-state="running"]::before,
+  [data-state="background"]::before {
     background: var(--green);
   }
 }

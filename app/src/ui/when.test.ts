@@ -1,6 +1,15 @@
 // @vitest-environment node
 import { expect, test } from "vitest";
-import { amount } from "./when.ts";
+import { amount, lasted } from "./when.ts";
+
+test("writes how long something took in two units", () => {
+  const from = "2026-01-01T00:00:00Z";
+  expect(
+    ["00:00:48", "00:01:12", "00:59:59", "01:00:00", "15:05:09"].map((at) =>
+      lasted(from, `2026-01-01T${at}Z`),
+    ),
+  ).toEqual(["48s", "1m 12s", "59m 59s", "1h 0m", "15h 5m"]);
+});
 
 test("writes a number of tokens in a few characters", () => {
   expect(

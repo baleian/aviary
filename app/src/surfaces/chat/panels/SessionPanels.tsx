@@ -2,6 +2,7 @@ import {
   FileCode2,
   FileDiff,
   FolderTree,
+  Activity,
   MessageSquare,
   PanelRight,
   SquareTerminal,
@@ -12,6 +13,7 @@ import { Conversation } from "../Conversation.tsx";
 import { FilePanel } from "../sandbox/FilePanel.tsx";
 import { FilesPanel } from "../sandbox/FilesPanel.tsx";
 import { OpenFilesOf } from "../sandbox/OpenFiles.tsx";
+import { Background } from "./Background.tsx";
 import { Changes } from "./Changes.tsx";
 import { SessionInfo } from "./SessionInfo.tsx";
 import { Terminal } from "./Terminal.tsx";
@@ -25,10 +27,10 @@ function automatic(width: number, open?: string[]) {
     open ?? (wide ? ["chat", "changes", "session"] : ["chat", "session"]);
   const template =
     wide && names.includes("changes")
-      ? "chat|file|changes,terminal|session,files"
+      ? "chat|file|changes,background,terminal|session,files"
       : width >= 1440
-        ? "chat,terminal|file,changes|session,files"
-        : "chat,terminal,file|changes|session,files";
+        ? "chat,terminal|file,changes,background|session,files"
+        : "chat,terminal,file|changes,background|session,files";
   return arranged(template, names, "chat");
 }
 
@@ -63,6 +65,16 @@ export function SessionPanels() {
             minHeight: 260,
             heightShare: 47,
             panel: <Changes />,
+            width: 640,
+            flexible: true,
+          },
+          background: {
+            title: "Background",
+            icon: Activity,
+            minWidth: 320,
+            minHeight: 240,
+            heightShare: 40,
+            panel: <Background />,
             width: 640,
             flexible: true,
           },

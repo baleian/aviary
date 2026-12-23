@@ -14,6 +14,7 @@ import {
   type Session,
   type SessionFilters,
   waitingTurn,
+  waits,
 } from "../../client/api.ts";
 import { owns } from "../../shell/roles.ts";
 
@@ -250,7 +251,7 @@ export function refreshFilters(
   space: string,
   changes: ReadonlyMap<string, Session>,
 ) {
-  const waiting = [...changes.values()].some(waitingTurn);
+  const waiting = [...changes.values()].some(waits);
   void client.invalidateQueries({
     queryKey: ["sessions", { space }],
     predicate: (query) => {
@@ -298,9 +299,17 @@ export function dropSession(queryClient: QueryClient, id: string) {
       };
     },
   );
-  queryClient.removeQueries({ queryKey: ["session", id] });
-  queryClient.removeQueries({ queryKey: ["turns", id] });
-  queryClient.removeQueries({ queryKey: ["waiting", id] });
+  for (const read of [
+    "session",
+    "turns",
+    "waiting",
+    "background",
+    "ended-work",
+    "output",
+    "work-events",
+  ]) {
+    queryClient.removeQueries({ queryKey: [read, id] });
+  }
 }
 
 // Whether a comes before b in a list: the one that got a message later.

@@ -1,0 +1,184 @@
+import type { Excerpt, Turn, WorkEvent, WorkEvents } from "./api.ts";
+import { after } from "./turn.ts";
+
+// What was read of the events of a work: those from the position first to
+// last, in order, and whether there are some before them.
+export interface Told {
+  events: readonly WorkEvent[];
+  first?: number;
+  last?: number;
+  earlier: boolean;
+}
+
+// The last events of a work, or those before a position, as they were read.
+export function toldBy({ events, first, last, more }: WorkEvents): Told {
+  return { events, first, last, earlier: more === true };
+}
+
+// Both, of which the second goes on where the first ends.
+export function joined(before: Told, next: Told): Told {
+  if (next.last === undefined) return before;
+  if (before.last === undefined) return { ...next, earlier: before.earlier };
+  return {
+    events: [...before.events, ...next.events],
+    first: before.first,
+    last: next.last,
+    earlier: before.earlier,
+  };
+}
+
+// A stretch of what an agent said and did, after a message between it and
+// another agent if one came first: it has the items of a turn.
+export interface Stretch {
+  message?: { id: string; text: string; sent: boolean };
+  turn: Turn;
+  // The message that the last piece of text is of.
+  piece?: string;
+}
+
+const blank: Turn = {
+  id: "",
+  seq: 0,
+  state: "running",
+  created_at: "",
+  message: { messageId: "", role: "ROLE_USER", parts: [] },
+};
+
+// The stretches after the events. self is the agent's ID, by which the
+// messages that it sent are told from those that it got.
+export function continued(
+  stretches: readonly Stretch[],
+  events: readonly WorkEvent[],
+  self?: string,
+): readonly Stretch[] {
+  const all = stretches.length > 0 ? [...stretches] : [{ turn: blank }];
+  for (const event of events) {
+    const { type, data } = event;
+    if (type === "session.message" || type === "session.message_chunk") {
+      converse(all, event, self);
+      continue;
+    }
+    // A call that began before a message goes on where it began.
+    const tool = type === "tool.call" || type === "tool.update";
+    const place = tool
+      ? all.findLastIndex((one) => callAt(one.turn, data.id) >= 0)
+      : -1;
+    const at = place < 0 ? all.length - 1 : place;
+    const { turn, piece, ...stretch } = all[at]!;
+    const text = type === "message.delta" || type === "thought.delta";
+    const id = text ? (data.message_id as string | undefined) : piece;
+    all[at] = {
+      ...stretch,
+      piece: id,
+      turn: after(
+        turn,
+        {
+          type,
+          // A piece of another message begins an item.
+          data: text && id !== piece ? { ...data, begins: true } : data,
+          excerpts: tool ? left(turn, event) : undefined,
+        },
+        event.at,
+      ),
+    };
+  }
+  return all;
+}
+
+function callAt(turn: Turn, id: unknown): number {
+  return (turn.items ?? []).findLastIndex(
+    (item) => item.type === "tool_call" && item.id === id,
+  );
+}
+
+// What the list left out of a call, as a turn has it: the event with the
+// whole field is the generation.
+function left(turn: Turn, { seq, data, omitted }: WorkEvent): Excerpt[] {
+  const at = callAt(turn, data.id);
+  const item = (at < 0 ? (turn.items?.length ?? 0) : at) + 1;
+  return Object.entries(omitted ?? {}).map(([field, size]) => ({
+    turn_id: turn.id,
+    item,
+    field,
+    generation: seq,
+    end: size,
+    format: "json",
+  }));
+}
+
+// A message between two agents begins a stretch. The same message told
+// again has another text, or more of it.
+function converse(all: Stretch[], { type, data }: WorkEvent, self?: string) {
+  const id = String(data.messageId);
+  const blocks = [data.content].flat() as (
+    { type?: string; text?: string } | null | undefined
+  )[];
+  const text = blocks.map((block) => block?.text ?? "").join("");
+  const at = all.findLastIndex((one) => one.message?.id === id);
+  if (at < 0) {
+    const sent = self !== undefined && data.senderSessionId === self;
+    all.push({ message: { id, text, sent }, turn: blank });
+    return;
+  }
+  const { message, ...stretch } = all[at]!;
+  all[at] = {
+    ...stretch,
+    message: {
+      ...message!,
+      text:
+        type === "session.message_chunk"
+          ? message!.text + text
+          : data.content === undefined
+            ? message!.text
+            : text,
+    },
+  };
+}
+
+// What an event has a command's screen print, and whether that takes the
+// place of what the screen shows.
+export function printed({
+  type,
+  data,
+}: WorkEvent): { bytes: Uint8Array; anew: boolean } | undefined {
+  if (type === "terminal.output") {
+    return { bytes: bytesOf(data.data), anew: false };
+  }
+  if (type !== "terminal.update" || data.output === undefined) return undefined;
+  const output = data.output as { data?: string } | null;
+  return { bytes: bytesOf(output?.data), anew: true };
+}
+
+function bytesOf(base64: unknown): Uint8Array {
+  if (typeof base64 !== "string") return new Uint8Array();
+  return Uint8Array.from(atob(base64), (letter) => letter.charCodeAt(0));
+}
+
+// How much a window keeps of what a command printed, in characters of
+// base64.
+const kept = 6 * 1024 * 1024;
+
+// What was read of a command's events without those that show no more: what
+// came before its output began anew, and the oldest of a very long output.
+export function recent(told: Told, limit = kept): Told {
+  let from = told.events.length;
+  let size = 0;
+  while (from > 0) {
+    const { type, data } = told.events[from - 1]!;
+    const output =
+      type === "terminal.output"
+        ? data.data
+        : (data.output as { data?: string } | null | undefined)?.data;
+    size += typeof output === "string" ? output.length : 0;
+    if (size > limit && from < told.events.length) break;
+    from--;
+    if (type === "terminal.update" && data.output !== undefined) {
+      return from === 0 && !told.earlier
+        ? told
+        : { ...told, events: told.events.slice(from), earlier: false };
+    }
+  }
+  if (from === 0) return told;
+  const events = told.events.slice(from);
+  return { ...told, events, first: events[0]!.seq, earlier: true };
+}

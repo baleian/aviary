@@ -1,0 +1,370 @@
+import {
+  type InfiniteData,
+  infiniteQueryOptions,
+  type QueryClient,
+  queryOptions,
+  skipToken,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
+import { useEffect, useRef } from "react";
+import {
+  type Api,
+  pageSize,
+  type SessionWork,
+  type Turn,
+  type Work,
+  type WorkApproval,
+  type WorkEvent,
+} from "../../client/api.ts";
+import {
+  continued,
+  joined,
+  recent,
+  type Stretch,
+  type Told,
+  toldBy,
+} from "../../client/work.ts";
+import { useApi } from "../../shell/queries.ts";
+import { usePast } from "../../ui/now.ts";
+
+const openKey = (session: string) => ["background", session];
+const endedKey = (session: string) => ["ended-work", session];
+const heardKey = (session: string) => ["output", session];
+const eventsKey = (session: string, work: string) => [
+  "work-events",
+  session,
+  work,
+];
+
+// What goes on in a session beside its turns, as the window has it: its open
+// requests, its work that goes on or that ended since, and in order, without
+// a gap, the last responses that the agent began by itself.
+export interface Beside extends Omit<SessionWork, "response"> {
+  responses: readonly Work[];
+}
+const none: Beside = { work: [], approvals: [], responses: [] };
+
+// What a work is called: a command as it was run, and a subagent as its
+// harness names it.
+export function nameOf(work: Work): string {
+  return (
+    work.title?.trim() ||
+    work.description?.trim() ||
+    (work.kind === "terminal" ? "Command" : "Subagent")
+  );
+}
+
+// Whether the work can be asked to stop: again too, if it did not in the
+// time that the harness had.
+export function useStoppable(work: Work): boolean {
+  const late = usePast(work.cancel?.confirm_by);
+  return !work.ended_at && !!work.cancellable && (!work.cancel || late);
+}
+
+// What goes on in the session beside its turns, as its stream told last.
+export function useBackground(session: string): Beside {
+  return (
+    useQuery<Beside>({ queryKey: openKey(session), queryFn: skipToken }).data ??
+    none
+  );
+}
+
+// The session's commands and subagents that have ended, the last first, a
+// page at a time.
+export const endedQuery = (api: Api, session: string) =>
+  infiniteQueryOptions({
+    queryKey: endedKey(session),
+    queryFn: ({ pageParam, signal }) =>
+      api.endedWork(session, pageParam, signal),
+    initialPageParam: undefined as string | undefined,
+    getNextPageParam: ({ work }) =>
+      work.length === pageSize.work ? work.at(-1)!.id : undefined,
+  });
+
+// Keeps what goes on in the session as its stream tells it when it begins.
+// What ended while no stream told it is read again.
+export function keepBackground(
+  client: QueryClient,
+  session: string,
+  { response, ...told }: SessionWork,
+) {
+  const { work, responses } =
+    client.getQueryData<Beside>(openKey(session)) ?? none;
+  const missed = missesResponse(client, session, responses, response);
+  client.setQueryData<Beside>(openKey(session), {
+    ...told,
+    work: once([...told.work, ...work.filter((one) => one.ended_at)]),
+    responses: withResponse(missed ? [] : responses, response),
+  });
+  if (missed) void client.invalidateQueries({ queryKey: ["turns", session] });
+  void client.invalidateQueries({ queryKey: endedKey(session) });
+  heard(client, session);
+}
+
+// Whether the session had responses that no stream told of. One that is new
+// to the window can have come after others, and one that went on has ended if
+// it is not the last any more. The turns have them all.
+function missesResponse(
+  client: QueryClient,
+  session: string,
+  had: readonly Work[],
+  last?: Work,
+): boolean {
+  if (had.some((one) => !one.ended_at && one.id !== last?.id)) return true;
+  if (!last || had.some((one) => one.id === last.id)) return false;
+  const read = client.getQueryData<InfiniteData<Turn[]>>(["turns", session]);
+  return !read?.pages.some((page) =>
+    page.some((turn) => turn.follow_ups?.some((one) => one.id === last.id)),
+  );
+}
+
+// The responses with another one, or with one of them as it is now. One that
+// has ended does not change.
+export function withResponse(
+  all: readonly Work[],
+  one?: Work,
+): readonly Work[] {
+  const had = all.find((other) => other.id === one?.id);
+  if (!one || had?.ended_at) return all;
+  return [...all.filter((other) => other !== had), { ...had, ...one }].sort(
+    (a, b) => (a.id < b.id ? -1 : 1),
+  );
+}
+
+// Nothing goes on in a session that has ended.
+export function endBackground(client: QueryClient, session: string) {
+  const { tracked } = client.getQueryData<Beside>(openKey(session)) ?? none;
+  keepBackground(client, session, { tracked, work: [], approvals: [] });
+}
+
+// Keeps a work of the session as it is now.
+export function keepWork(client: QueryClient, session: string, work: Work) {
+  client.setQueryData<Beside>(openKey(session), (was = none) =>
+    work.kind === "response"
+      ? { ...was, responses: withResponse(was.responses, work) }
+      : { ...was, work: once([work, ...was.work]) },
+  );
+}
+
+// Each work once, as the first of the list has it: what goes on in the order
+// in which it began, and then what ended, the last first.
+export function once(all: readonly Work[]): Work[] {
+  const each = new Map<string, Work>();
+  for (const work of all) if (!each.has(work.id)) each.set(work.id, work);
+  const end = ({ ended_at }: Work) => (ended_at ? Date.parse(ended_at) : NaN);
+  return [...each.values()].sort((a, b) => {
+    if (!a.ended_at !== !b.ended_at) return a.ended_at ? 1 : -1;
+    const began = a.id < b.id ? -1 : 1;
+    return a.ended_at ? end(b) - end(a) || -began : began;
+  });
+}
+
+// Keeps a request of the session as it is now, until it is closed.
+export function keepApproval(
+  client: QueryClient,
+  session: string,
+  approval: WorkApproval,
+) {
+  client.setQueryData<Beside>(openKey(session), (was = none) => {
+    const others = was.approvals.filter((other) => other.id !== approval.id);
+    return {
+      ...was,
+      approvals: approval.outcome
+        ? others
+        : [...others, approval].toSorted((a, b) => (a.id < b.id ? -1 : 1)),
+    };
+  });
+}
+
+// Counts that the session's work has more events: what shows some of them
+// reads on.
+export function heard(client: QueryClient, session: string) {
+  client.setQueryData<number>(heardKey(session), (count = 0) => count + 1);
+}
+
+// Stops a work of the session, or answers one of its requests. What the
+// server answers is as old as its request: the stream may have told since
+// that the work ended, or that the request is closed.
+export function useWorkActions(session: string) {
+  const api = useApi();
+  const client = useQueryClient();
+  const now = () => client.getQueryData<Beside>(openKey(session)) ?? none;
+  return {
+    stop: async (work: Work) => {
+      const asked = await api.cancelWork(session, work.id);
+      const { work: all, responses } = now();
+      if (
+        [...all, ...responses].some(
+          (other) => other.id === asked.id && !other.ended_at,
+        )
+      ) {
+        keepWork(client, session, asked);
+      }
+    },
+    answer: async (approval: string, option: string) => {
+      const answered = await api.answerApproval(session, approval, option);
+      if (now().approvals.some((other) => other.id === answered.id)) {
+        keepApproval(client, session, answered);
+      }
+    },
+  };
+}
+
+// The requests of a session that no turn waits for, with the work that
+// asks, where the session itself is not open.
+export const approvalsQuery = (api: Api, session: string) =>
+  queryOptions({
+    queryKey: ["waiting", session, "background"],
+    queryFn: ({ signal }) => api.work(session, signal),
+  });
+
+// What the events of a command tell of it, beside what it printed.
+export interface Command {
+  // As a list of work does not have it if it is long.
+  command?: string;
+  cwd?: string;
+  exitStatus?: { exitCode?: number | null; signal?: string | null } | null;
+}
+
+// What a window has of a work's events, and what they come to: what an
+// agent said and did, or of a command, what is known beside its output.
+export interface Read extends Told {
+  stretches: readonly Stretch[];
+  command: Command;
+  // How much the server had told of when they were read, and whether the
+  // work had ended by then, when there are no more after them.
+  heard?: number;
+  whole: boolean;
+}
+
+function readBy(told: Told, work: Work, was?: Read, count?: number): Read {
+  const terminal = work.kind === "terminal";
+  const all = was ? joined(was, told) : told;
+  return {
+    ...(terminal ? recent(all) : all),
+    command: commandIn(told.events, was?.command),
+    stretches: terminal
+      ? []
+      : continued(was?.stretches ?? [], told.events, work.subagent_id),
+    heard: count,
+    whole: work.ended_at !== undefined,
+  };
+}
+
+function commandIn(events: readonly WorkEvent[], was: Command = {}): Command {
+  return events.reduce((known, { type, data }) => {
+    if (type !== "terminal.update") return known;
+    const { command, cwd, exitStatus } = data as Command;
+    return {
+      command: command ?? known.command,
+      cwd: cwd ?? known.cwd,
+      exitStatus: exitStatus ?? known.exitStatus,
+    };
+  }, was);
+}
+
+function known(command: Command): Command {
+  return Object.fromEntries(
+    Object.entries(command).filter(([, value]) => value != null),
+  );
+}
+
+// The events of the work, once they are wanted: the last of them, and those
+// that come while it goes on, which are read when the server says that there
+// are more, one request at a time. earlier reads those before them, and whole
+// reads what the list left out of one of them.
+export function useWorkEvents(session: string, work: Work, wanted = true) {
+  const api = useApi();
+  const client = useQueryClient();
+  const queryKey = eventsKey(session, work.id);
+  const over = work.ended_at !== undefined;
+  const count = useQuery({
+    queryKey: heardKey(session),
+    queryFn: skipToken as typeof skipToken | (() => number),
+    // What has ended is read once more, whatever else goes on.
+    select: (count) => (over ? undefined : count),
+  }).data;
+  const given = work.events;
+  const { data, error, isFetching, refetch } = useQuery<Read>({
+    queryKey,
+    queryFn: async ({ signal }) => {
+      for (;;) {
+        const was = client.getQueryData<Read>(queryKey);
+        const page = await api.workEvents(
+          session,
+          work.id,
+          was?.last === undefined ? {} : { after: was.last },
+          signal,
+        );
+        // Earlier events may have been read meanwhile.
+        const now = client.getQueryData<Read>(queryKey);
+        const told = toldBy(page);
+        if (was?.last === undefined || !now) {
+          return readBy(told, work, undefined, count);
+        }
+        const read = readBy({ ...told, earlier: false }, work, now, count);
+        if (!page.more) return read;
+        client.setQueryData(queryKey, { ...read, whole: false });
+      }
+    },
+    enabled: false,
+    structuralSharing: false,
+    initialData: given && (() => readBy(toldBy(given), work)),
+  });
+  const due =
+    wanted && (!data || (!data.whole && (over || data.heard !== count)));
+  // A failed request is made again once there is more to read.
+  const tried = useRef<{ count?: number; over: boolean }>(undefined);
+  useEffect(() => {
+    if (!due || isFetching) return;
+    const same = tried.current?.count === count && tried.current?.over === over;
+    if (error && same) return;
+    tried.current = { count, over };
+    void refetch();
+  }, [due, isFetching, error, refetch, count, over]);
+
+  return {
+    read: data,
+    error: data ? undefined : error,
+    retry: () => void refetch(),
+    earlier: async () => {
+      const { first } = client.getQueryData<Read>(queryKey) ?? {};
+      if (first === undefined) return;
+      const page = await api.workEvents(session, work.id, { before: first });
+      client.setQueryData<Read>(queryKey, (now) => {
+        if (!now || now.first !== first) return now;
+        const all = joined(toldBy(page), now);
+        return {
+          ...now,
+          ...all,
+          command: { ...commandIn(page.events), ...known(now.command) },
+          stretches:
+            work.kind === "terminal"
+              ? []
+              : continued([], all.events, work.subagent_id),
+        };
+      });
+    },
+    whole: async (seq: number) => {
+      const event = await api.workEvent(session, work.id, seq);
+      client.setQueryData<Read>(queryKey, (now) => {
+        if (!now) return now;
+        const events = now.events.map((other): WorkEvent => {
+          if (other.seq !== seq) return other;
+          // Nothing is left out of these fields any more.
+          const fields = Object.keys(other.omitted ?? {});
+          return {
+            ...event,
+            omitted: Object.fromEntries(fields.map((field) => [field, 0])),
+          };
+        });
+        return {
+          ...now,
+          events,
+          stretches: continued([], events, work.subagent_id),
+        };
+      });
+    },
+  };
+}

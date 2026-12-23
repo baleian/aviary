@@ -88,6 +88,26 @@
   }
 }
 
+/* How much goes on beside the turns: it opens the panel that shows it. */
+.beside {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  height: 20px;
+  padding: 0 4px;
+  border: 0;
+  border-radius: var(--r-chip);
+  background: none;
+  color: var(--ink-2);
+  font: inherit;
+  font-variant-numeric: tabular-nums;
+  &:hover {
+    background: var(--fill);
+    color: var(--ink-1);
+  }
+}
+
 /* What opens the panels beside the conversation, at the end of the head. */
 .tools {
   display: flex;
@@ -151,6 +171,14 @@
   padding: 4px 32px 40px;
 }
 
+/* What work beside the turns asks, after all that was said. */
+.asks {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  margin-top: 24px;
+}
+
 /* Under the turns that the agent remembers no longer: a line across. */
 .forgotten {
   display: flex;
@@ -198,7 +226,8 @@
     gap: 0;
   }
   .tools > button:first-child,
-  .live span {
+  .live span,
+  .subtitle:has(.live):has(.beside) .agent {
     display: none;
   }
   .avatar {
@@ -207,6 +236,7 @@
 }
 @container conversation (max-width:500px) {
   .avatar,
+  .beside,
   .tools::before {
     display: none;
   }
