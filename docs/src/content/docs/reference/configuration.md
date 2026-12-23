@@ -97,6 +97,11 @@ and report the outcome. Sustained bursts slow down. If the output does
 not fit, the turn fails with `output_limit`. Check the recorded work
 before asking the agent to continue.
 
+What [background work](./api/sessions.md#background-work) reports, such as
+a command's output, counts toward a second allowance of the same size for
+the turn that started it. When it is used up, the session loses its
+background work. Have the agent send long logs to a file.
+
 One request can make up to 64 calls to other tasks, including calls from
 those tasks and calls into existing sessions. The request and its tasks
 share 262,144 events and 256 MiB. Each queued or running turn reserves

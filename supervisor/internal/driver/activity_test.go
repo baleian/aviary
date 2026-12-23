@@ -309,9 +309,49 @@ func TestMissingSessionPrefix(t *testing.T) {
 	if i.service.Activations() != 1 {
 		t.Fatal("reactivated after session loss")
 	}
-	later := i.send(d, session, "next")
-	if got := i.ended(later.ID); !failed(got, store.FailureSandboxLost) || i.service.Activations() != 1 {
-		t.Fatal(got)
+	// The process that could not be reconciled is replaced, and the one after
+	// it is followed as usual.
+	pos = store.SessionPosition{ID: uuid.New(), Harness: uuid.New()}
+	for _, fresh := range []bool{true, false} {
+		later := i.send(d, session, "next")
+		given := i.service.Turn(t)
+		if given.Fresh != fresh {
+			t.Fatal("fresh harness", given.Fresh)
+		}
+		given.Tell("started", map[string]any{"harness_session_id": "s", "session_stream": pos})
+		given.Tell("finished", map[string]any{"stop_reason": "end_turn", "session_stream": pos})
+		if got := i.ended(later.ID); got.State != store.TurnCompleted {
+			t.Fatal(got)
+		}
+	}
+}
+
+// The snapshot that a crashed sandbox goes back to has a stream that ends
+// before what the Supervisor saved of it.
+func TestWorkEndsWithTheCrashOfItsSandbox(t *testing.T) {
+	i := install(t, func(c *Config) { c.Sweep = 20 * time.Millisecond })
+	output := i.holdSessionEvents()
+	d, _ := i.supervisor()
+	session := i.session(store.Agent{})
+	turn := i.send(d, session, "start a server")
+	given := i.service.Turn(t)
+	pos := store.SessionPosition{ID: uuid.New(), Harness: uuid.New()}
+	given.Tell("started", map[string]any{"harness_session_id": "s", "session_stream": pos})
+	output <- fmt.Sprintf("id: 1\nevent: terminal.update\ndata: {\"harness_id\":%q,\"session_id\":\"s\",\"work\":{\"start\":1,\"turn_id\":%q},\"data\":{\"terminalId\":\"T\",\"command\":\"serve\"}}\n\n", pos.Harness, turn.ID)
+	pos.Through = 1
+	given.Tell("finished", map[string]any{"stop_reason": "end_turn", "session_stream": pos})
+	i.ended(turn.ID)
+
+	i.service.Crash(given.Sandbox, "out of memory")
+	i.eventually("the work is given up at once", func() bool {
+		_, err := i.store.Receiver(ctx, session.ID)
+		return errors.Is(err, store.ErrNotFound)
+	})
+	i.eventually("the sandbox is reverted", func() bool { return i.service.State(given.Sandbox) == sandbox.Asleep })
+	next := i.send(d, session, "and then")
+	given = i.service.Turn(t)
+	if given.ID != next.ID.String() || !given.Fresh {
+		t.Fatalf("next turn = %+v", given)
 	}
 }
 
@@ -412,14 +452,14 @@ func timedOutParent(t *testing.T, delayed bool) {
 	if got := i.ended(next.ID); got.State != store.TurnCompleted {
 		t.Fatal("worker place not released", got.State)
 	}
-	if !delayed {
-		later := i.send(d, session, "next")
-		if got := i.ended(later.ID); !failed(got, store.FailureSandboxLost) {
-			t.Fatal("missing prefix did not fence the sandbox", got.State, got.Failure)
-		}
-	}
 	if i.service.Activations() != 2 {
 		t.Fatal("unexpected activation")
+	}
+	if !delayed {
+		later := i.send(d, session, "next")
+		if got := i.service.Turn(t); got.ID != later.ID.String() || !got.Fresh {
+			t.Fatal("missing prefix did not fence the harness", got.ID, got.Fresh)
+		}
 	}
 }
 
@@ -883,7 +923,7 @@ func TestTakeoverAfterRecoveryDeadline(t *testing.T) {
 		t.Fatal("resumed the job after its deadline")
 	}
 	next := b.send(d, b.session, "next")
-	if got := b.ended(next.ID); !failed(got, store.FailureSandboxLost) {
-		t.Fatal(got.State, got.Failure)
+	if got := b.service.Turn(t); got.ID != next.ID.String() || !got.Fresh {
+		t.Fatal("the job would go on beside the turn", got.ID, got.Fresh)
 	}
 }

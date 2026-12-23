@@ -131,6 +131,8 @@ func (rn *Runner) Gone() {
 // Turn is a turn given to a fake runner, which the test drives.
 type Turn struct {
 	SessionEvents bool `json:"session_events"`
+	// Fresh reports whether the turn needs a new harness.
+	Fresh bool `json:"-"`
 	// Sandbox is the name of the runner's sandbox.
 	Sandbox string `json:"-"`
 	ID      string `json:"-"`

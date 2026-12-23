@@ -292,7 +292,20 @@ impl Runner {
                 activity.resolve(id, Some(&option_id));
                 return Ok(Outcome::Accepted);
             }
-            Command::Prepare { owner, input } => session.prepare(owner, *input)?,
+            Command::Prepare {
+                owner,
+                input,
+                fresh,
+            } => {
+                let status = session.prepare(owner, *input)?;
+                if fresh
+                    && matches!(status.state, State::Prepared)
+                    && let Some(activity) = session.activity.take()
+                {
+                    activity.abandon();
+                }
+                status
+            }
             Command::Activate(execution) => match session.target(execution, false)? {
                 Target::Current(turn) => turn.status(),
                 Target::Pending(pending) if blocked && pending.start.is_some() => {

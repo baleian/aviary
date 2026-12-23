@@ -19,7 +19,7 @@ func (s supervisor) prepareActivity(session uuid.UUID) (uuid.UUID, store.TurnChe
 	s.queue(session)
 	id := s.dispatch().TurnID
 	from, grant := s.claim(id, s.writer), s.grant(id)
-	if ok, err := s.PrepareSession(ctx, id, s.writer, grant.SandboxUID, []byte("same")); err != nil || !ok {
+	if ok, _, err := s.PrepareSession(ctx, id, s.writer, grant.SandboxUID, []byte("same")); err != nil || !ok {
 		s.t.Fatal(ok, err)
 	}
 	return id, from, grant
@@ -135,9 +135,6 @@ func TestSessionActivity(t *testing.T) {
 	}
 	if idle, err := s.BeginReclaim(ctx, session, first.SandboxUID, time.Minute); err != nil || !idle.IsZero() {
 		t.Fatal(idle, err)
-	}
-	if _, err := s.ExpireSession(ctx, session, time.Now()); !errors.Is(err, store.ErrSessionBusy) {
-		t.Fatal(err)
 	}
 
 	id := store.ActivityID{Session: session, Stream: pos.ID, Seq: 3}
@@ -405,20 +402,20 @@ func TestSessionPrefixAcrossHandoff(t *testing.T) {
 	s.queue(session)
 	id := s.dispatch().TurnID
 	s.claim(id, s.writer)
-	if accepted, err := s.PrepareSession(ctx, id, s.writer, first.SandboxUID, []byte("new setup")); err != nil || accepted {
+	if accepted, _, err := s.PrepareSession(ctx, id, s.writer, first.SandboxUID, []byte("new setup")); err != nil || accepted {
 		t.Fatal(accepted, err)
 	}
 	other.saveActivity(next, activity(pos, 3, 1, first.ID, "subagent.update", `{"sessionId":"A","state":{"state":"idle","stopReason":"end_turn"}}`))
 	// The parent may still follow up after the last child reports idle.
 	storetest.Exec(t, s.database, "update session_receivers set tail_until = now() + interval '1 minute'")
-	if accepted, err := s.PrepareSession(ctx, id, s.writer, first.SandboxUID, []byte("new setup")); err != nil || accepted {
+	if accepted, _, err := s.PrepareSession(ctx, id, s.writer, first.SandboxUID, []byte("new setup")); err != nil || accepted {
 		t.Fatal("replaced a harness before its follow-up", accepted, err)
 	}
-	if accepted, err := s.PrepareSession(ctx, id, s.writer, first.SandboxUID, []byte("same")); err != nil || !accepted {
+	if accepted, _, err := s.PrepareSession(ctx, id, s.writer, first.SandboxUID, []byte("same")); err != nil || !accepted {
 		t.Fatal("blocked a compatible prompt", accepted, err)
 	}
 	storetest.Exec(t, s.database, "update session_receivers set tail_until = now()")
-	if accepted, err := s.PrepareSession(ctx, id, s.writer, first.SandboxUID, []byte("new setup")); err != nil || !accepted {
+	if accepted, _, err := s.PrepareSession(ctx, id, s.writer, first.SandboxUID, []byte("new setup")); err != nil || !accepted {
 		t.Fatal(accepted, err)
 	}
 }
@@ -475,6 +472,124 @@ func TestSessionLossDuringStartup(t *testing.T) {
 				t.Fatal("receiver replaced on the same sandbox", err)
 			}
 		})
+	}
+}
+
+func TestSessionRecoversOnTheSameSandbox(t *testing.T) {
+	t.Parallel()
+	s := open(t)
+	session := s.session()
+	pos := store.SessionPosition{ID: uuid.New(), Harness: uuid.New()}
+	first := s.startActivity(session, pos)
+	r := s.saveActivity(s.claimActivity(session), activity(pos, 1, 1, first.ID, "subagent.update", `{"sessionId":"child","state":{"state":"running"}}`))
+	if err := s.finishActivity(first, r.SessionPosition); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.LoseActivity(ctx, session, "another sandbox"); err != nil {
+		t.Fatal(err)
+	}
+	if kept, err := s.Receiver(ctx, session); err != nil || !kept.Busy {
+		t.Fatal("lost the work of another sandbox", kept, err)
+	}
+	for range 2 {
+		if err := s.LoseActivity(ctx, session, first.SandboxUID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := rows(t, s.database, "select state from session_work"); got[0] != "unknown" {
+		t.Fatal(got)
+	}
+
+	id, from, grant := s.prepareActivity(session)
+	// Until the turn starts, every attempt needs a fresh harness.
+	if ready, fresh, err := s.PrepareSession(ctx, id, s.writer, grant.SandboxUID, []byte("same")); err != nil || !ready || !fresh {
+		t.Fatal(ready, fresh, err)
+	}
+	if _, err := s.GrantTurn(ctx, s.writer, from, grant, time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	// The harness can reach its servers before it reports the session.
+	if caller, err := s.SandboxCaller(ctx, session); err != nil || caller.Parent != id {
+		t.Fatal(caller, err)
+	}
+	turn, err := s.FollowTurn(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	next := store.SessionPosition{ID: uuid.New(), Harness: uuid.New()}
+	turn.Checkpoint, _, err = s.StartTurnRecord(ctx, s.writer, turn.Checkpoint, store.TurnProgress{Through: 1, LastOutput: 1, GeneratedBytes: 100, SessionStream: &next}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r = s.saveActivity(s.claimActivity(session), activity(next, 1, 1, id, "subagent.update", `{"sessionId":"child","state":{"state":"running"}}`))
+	if err := s.finishActivity(turn, r.SessionPosition); err != nil {
+		t.Fatal(err)
+	}
+	last, _, _ := s.prepareActivity(session)
+	if ready, fresh, err := s.PrepareSession(ctx, last, s.writer, grant.SandboxUID, []byte("same")); err != nil || !ready || fresh {
+		t.Fatal("replaced a harness that is followed", ready, fresh, err)
+	}
+}
+
+func TestSessionExpiresWithItsWork(t *testing.T) {
+	t.Parallel()
+	s := open(t)
+	session := s.session()
+	pos := store.SessionPosition{ID: uuid.New(), Harness: uuid.New()}
+	turn := s.startActivity(session, pos)
+	r := s.saveActivity(s.claimActivity(session), activity(pos, 1, 1, turn.ID, "subagent.update", `{"sessionId":"child","state":{"state":"running"}}`))
+	if _, err := s.ExpireSession(ctx, session, time.Now()); !errors.Is(err, store.ErrSessionBusy) {
+		t.Fatal("expired during a turn", err)
+	}
+	if err := s.finishActivity(turn, r.SessionPosition); err != nil {
+		t.Fatal(err)
+	}
+	if ended, err := s.ExpireSession(ctx, session, time.Now()); err != nil || ended.EndedAt == nil {
+		t.Fatal(ended.EndedAt, err)
+	}
+	if got := rows(t, s.database, "select state from session_work"); got[0] != "unknown" {
+		t.Fatal(got)
+	}
+}
+
+func TestWorkToldAfterItsTurnSettled(t *testing.T) {
+	t.Parallel()
+	s := open(t)
+	session := s.session()
+	pos := store.SessionPosition{ID: uuid.New(), Harness: uuid.New()}
+	first := s.startActivity(session, pos)
+	r := s.saveActivity(s.claimActivity(session), activity(pos, 1, 1, first.ID, "subagent.update", `{"sessionId":"child","state":{"state":"running"}}`))
+	if err := s.finishActivity(first, r.SessionPosition); err != nil {
+		t.Fatal(err)
+	}
+	second := s.startActivity(session, r.SessionPosition)
+	r = s.saveActivity(r, activity(pos, 2, 1, first.ID, "subagent.update", `{"sessionId":"child","state":{"state":"idle"}}`))
+	r = s.saveActivity(r, activity(pos, 3, 3, first.ID, "terminal.update", `{"terminalId":"shell","command":"serve"}`))
+	r = s.saveActivity(r, activity(pos, 4, 3, first.ID, "terminal.output", `{"terminalId":"shell","data":"YQ=="}`))
+	if !r.Busy {
+		t.Fatal(r)
+	}
+	if got := rows(t, s.database, "select concat_ws('/', turn_id, events, settled) from session_generation order by events"); len(got) != 2 ||
+		got[0] != fmt.Sprintf("%s/2/t", first.ID) && got[1] != fmt.Sprintf("%s/2/t", first.ID) || !strings.Contains(strings.Join(got, " "), fmt.Sprintf("%s/2/f", second.ID)) {
+		t.Fatal(got)
+	}
+}
+
+func TestIdleCountsFromTheEndOfWork(t *testing.T) {
+	t.Parallel()
+	s := open(t)
+	session := s.session()
+	pos := store.SessionPosition{ID: uuid.New(), Harness: uuid.New()}
+	turn := s.startActivity(session, pos)
+	r := s.saveActivity(s.claimActivity(session), activity(pos, 1, 1, turn.ID, "subagent.update", `{"sessionId":"child","state":{"state":"running"}}`))
+	if err := s.finishActivity(turn, r.SessionPosition); err != nil {
+		t.Fatal(err)
+	}
+	storetest.Age(t, s.database, time.Hour, turn.ID)
+	s.saveActivity(r, activity(pos, 2, 1, turn.ID, "subagent.update", `{"sessionId":"child","state":{"state":"idle"}}`))
+	storetest.Exec(t, s.database, "update session_receivers set tail_until = now()")
+	if idle, err := s.IdleSandboxes(ctx, 10); err != nil || len(idle) != 1 || idle[0].Idle > time.Minute {
+		t.Fatal(idle, err)
 	}
 }
 
@@ -611,11 +726,11 @@ func TestUnconfirmedSessionPrefix(t *testing.T) {
 	s.queue(session)
 	id := s.dispatch().TurnID
 	s.claim(id, s.writer)
-	if ready, err := s.PrepareSession(ctx, id, s.writer, turn.SandboxUID, []byte("same")); err != nil || ready {
+	if ready, _, err := s.PrepareSession(ctx, id, s.writer, turn.SandboxUID, []byte("same")); err != nil || ready {
 		t.Fatal("next prompt could replace the missing prefix", ready, err)
 	}
 	s.saveActivity(stale, activity(pos, 1, 1, turn.ID, "subagent.update", `{"sessionId":"child","state":{"state":"running"}}`))
-	if ready, err := s.PrepareSession(ctx, id, s.writer, turn.SandboxUID, []byte("same")); err != nil || !ready {
+	if ready, _, err := s.PrepareSession(ctx, id, s.writer, turn.SandboxUID, []byte("same")); err != nil || !ready {
 		t.Fatal("confirmed child should allow a concurrent prompt", ready, err)
 	}
 }
@@ -755,7 +870,7 @@ func TestParentFollowUpWhileQuiet(t *testing.T) {
 		t.Fatal("retired during parent response", retired, err)
 	}
 	id, _, grant := s.prepareActivity(session)
-	if ok, err := s.PrepareSession(ctx, id, s.writer, grant.SandboxUID, []byte("different")); err != nil || ok {
+	if ok, _, err := s.PrepareSession(ctx, id, s.writer, grant.SandboxUID, []byte("different")); err != nil || ok {
 		t.Fatal("replaced active harness", ok, err)
 	}
 	current = other.saveActivity(current, activity(pos, 4, 3, uuid.Nil, "message.delta", `{"text":"late"}`), activity(pos, 5, 3, uuid.Nil, "parent.idle", "{}"))
@@ -763,7 +878,7 @@ func TestParentFollowUpWhileQuiet(t *testing.T) {
 		t.Fatal(current)
 	}
 	storetest.Exec(t, s.database, "update session_receivers set tail_until=now()")
-	if ok, err := s.PrepareSession(ctx, id, s.writer, grant.SandboxUID, []byte("different")); err != nil || !ok {
+	if ok, _, err := s.PrepareSession(ctx, id, s.writer, grant.SandboxUID, []byte("different")); err != nil || !ok {
 		t.Fatal(ok, err)
 	}
 	if retired, err := other.RetireReceiver(ctx, current); err != nil || !retired {

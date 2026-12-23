@@ -225,8 +225,6 @@ select * from sessions where id = @id for update;
 -- stored as null.
 update sessions set ended_at = now(), end_reason = nullif(sqlc.arg(reason)::text, '')
 where sessions.id = @id
-  and (sqlc.arg(reason)::text <> 'expired' or not exists (
-      select from session_receivers r where r.session_id = sessions.id and r.listening))
   and not exists (select 1 from turns where turns.session_id = sessions.id and turns.ended_at is null)
 returning *;
 
@@ -1178,10 +1176,11 @@ order by position, queued_since, turn_id;
 -- A session's oldest unfinished turn is the one that runs, if any does.
 select sessions.id, coalesce(sessions.sandbox, '') as sandbox, coalesce(sessions.sandbox_uid, '') as sandbox_uid,
        extract(epoch from now() - greatest(coalesce(oldest.waiting_since, last.ended_at, sessions.created_at),
-                                           sessions.sandbox_used_until, workspace.until))::float8 as idle
+                                           sessions.sandbox_used_until, workspace.until, work.ended_at))::float8 as idle
 from sessions
 left join lateral (select max(p.expires_at) as until from worker_places p
                    where p.session_id = sessions.id and p.workspace_uid = sessions.sandbox_uid) as workspace on true
+left join lateral (select max(w.ended_at) as ended_at from session_work w where w.session_id = sessions.id) as work on true
 left join lateral (select turns.id, turns.state, turns.sender_issuer, turns.sender_subject, turns.waiting_since, turns.cancel_requested_at, turns.failure_reason,
                           turns.control_deadline, turns.replay_through from turns
                    where turns.session_id = sessions.id and turns.ended_at is null

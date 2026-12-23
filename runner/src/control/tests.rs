@@ -45,8 +45,13 @@ fn commands_target_one_execution_across_handoff() {
             | Command::SessionEvents { .. }
             | Command::ConfirmSession { .. }
             | Command::AnswerSessionApproval { .. } => panic!("expected a turn command"),
-            Command::Prepare { owner, input } => {
+            Command::Prepare {
+                owner,
+                input,
+                fresh,
+            } => {
                 assert_eq!(owner, first.owner);
+                assert!(!fresh);
                 assert!(input.start.surfaces);
                 assert_eq!(input.start.instructions, "be brief");
             }
@@ -90,7 +95,7 @@ fn retries_compare_the_original_input_including_extensions() {
         retries: Vec<Retry<'a>>,
     }
     let cases: Examples = serde_json::from_str(EXAMPLES).unwrap();
-    let Command::Prepare { owner, input } =
+    let Command::Prepare { owner, input, .. } =
         Command::parse(cases.commands[0].get().as_bytes()).unwrap()
     else {
         panic!("expected prepare");

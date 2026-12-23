@@ -332,6 +332,12 @@ session goes on with other turns. The agent can also go on by itself after a
 turn, such as when a command that it waited for ends. The sandbox stays
 awake until all of this has ended.
 
+Background work is lost when the sandbox crashes or goes back to an earlier
+snapshot, or when it reports more than its
+[output allowance](../configuration.md#turn-output). The session's next turn
+then restarts the harness, which continues the conversation, and stops any
+command that still runs.
+
 A session's `background` counts what goes on:
 
 | Field in `background` | What it tells |

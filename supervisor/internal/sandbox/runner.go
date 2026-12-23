@@ -82,6 +82,10 @@ type OutputLimit struct {
 // for a turn whose instructions, environment or MCP servers differ from those
 // that the running harness started with.
 type Turn struct {
+	// Fresh has the runner replace a harness that runs with session events,
+	// since the Supervisor lost track of what it does. It is no part of the
+	// input that a retry repeats.
+	Fresh         bool `json:"-"`
 	SessionEvents bool `json:"session_events,omitempty"`
 	// Prompt is the user's message as the harness is given it: ACP content
 	// blocks, in order.

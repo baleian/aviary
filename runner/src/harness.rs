@@ -49,6 +49,21 @@ impl Peer {
             ),
         }
     }
+
+    /// Waits until the harness has closed its output and all of it is handled.
+    async fn closed(&self) {
+        match self {
+            Peer::V1(c) => c.incoming_closed().await,
+            Peer::V2(c) => c.incoming_closed().await,
+        }
+    }
+
+    fn is_closed(&self) -> bool {
+        match self {
+            Peer::V1(c) => c.is_incoming_closed(),
+            Peer::V2(c) => c.is_incoming_closed(),
+        }
+    }
 }
 
 pub fn uses_v2() -> bool {
@@ -279,6 +294,15 @@ async fn run_harness(
                 },
             };
             *assigned = true;
+            // It can close its output before its exit is noticed.
+            if harness.is_closed() {
+                left = Some(Order {
+                    start,
+                    told,
+                    before,
+                });
+                return Ok(());
+            }
             if start.environment != environment
                 || start.instructions != instructions
                 || start.mcp_servers != mcp_servers
@@ -343,9 +367,9 @@ async fn run_harness(
                 // Rejecting an input or reporting idle with an error
                 // does not end independent work on this connection.
                 Err(failure)
-                    if matches!(harness, Peer::V2(_))
-                        && runner.has_activity()
-                        && failure.reason == "harness_error" =>
+                    if runner.has_activity()
+                        && failure.reason == "harness_error"
+                        && !harness.is_closed() =>
                 {
                     runner.emit(FAILED, failure.to_json());
                 }
@@ -519,7 +543,14 @@ async fn run_turn(
                     .map_err(Failure::answered)?;
             }
         }
-        prompt.await.map_err(Failure::harness)?
+        // The acknowledgement leaves no request for the connection to fail,
+        // so a harness that exits has to be noticed here. Its last messages
+        // are handled first, and can still end the prompt.
+        tokio::select! {
+            biased;
+            outcome = prompt => outcome.map_err(Failure::harness)?,
+            () = harness.closed() => Err(Failure::harness("The harness exited.")),
+        }
     }
     .fuse();
     futures::pin_mut!(wait);

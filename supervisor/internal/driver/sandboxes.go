@@ -318,6 +318,9 @@ func (d *Driver) sleepSandbox(ctx context.Context, sessionID uuid.UUID, name, ui
 }
 
 func (d *Driver) halt(ctx context.Context, sessionID uuid.UUID, name, uid string) error {
+	if err := d.store.LoseActivity(ctx, sessionID, uid); err != nil {
+		return err
+	}
 	seen, err := d.sandboxes.Revert(ctx, name)
 	if err != nil {
 		return err

@@ -22,7 +22,7 @@ func (r *Runner) Prepare(ctx context.Context, owner Owner, input Turn) (Executio
 	if input.Environment == nil {
 		input.Environment = map[string]string{}
 	}
-	return r.command(ctx, Execution{Owner: owner}, command{Prepare: &preparation{owner, input}})
+	return r.command(ctx, Execution{Owner: owner}, command{Prepare: &preparation{owner, input, input.Fresh}})
 }
 
 // Activate consumes a specific reservation. A lost reply leaves its

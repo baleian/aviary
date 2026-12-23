@@ -54,6 +54,7 @@ func (rn *Runner) command(w http.ResponseWriter, r *http.Request) {
 		execution
 		Target       execution `json:"execution"`
 		Input, Reply json.RawMessage
+		Fresh        bool
 		Request      string
 		Option       string `json:"option_id"`
 		After        int
@@ -90,6 +91,7 @@ func (rn *Runner) command(w http.ResponseWriter, r *http.Request) {
 			answer(w, 400, map[string]string{"reason": "invalid_request"})
 			return
 		}
+		t.Fresh = cmd.Fresh
 		previous := c.execution.Owner
 		switch {
 		case cmd.Owner.Seq < previous.Seq:

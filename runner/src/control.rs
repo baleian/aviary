@@ -61,6 +61,10 @@ pub enum Command {
     Prepare {
         owner: Owner,
         input: Box<Input>,
+        /// The Supervisor follows no stream of the session: what a harness
+        /// still does is unknown to it, and must not go on beside the turn.
+        #[serde(default)]
+        fresh: bool,
     },
     Activate(Execution),
     Inspect(Execution),

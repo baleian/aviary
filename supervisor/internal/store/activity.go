@@ -33,24 +33,24 @@ var (
 	ErrSessionLost   = errors.New("background work could not be reconciled on this sandbox")
 )
 
-// PrepareSession waits for any missing prefix before reusing the harness.
-// An unreconciled process cannot borrow a new prompt's authority.
-func (s *Store) PrepareSession(ctx context.Context, turn, writer uuid.UUID, uid string, setup []byte) (bool, error) {
-	var lost bool
-	err := s.pool.QueryRow(ctx, `insert into session_receivers as r(session_id, turn_id, setup, listening, sandbox_uid)
+// PrepareSession waits for any missing prefix before reusing the harness, and
+// returns whether the turn can start. An unreconciled process cannot borrow a
+// new prompt's authority: once its stream is lost, the turn needs a fresh
+// harness, and only a loss after this one holds the turn back.
+func (s *Store) PrepareSession(ctx context.Context, turn, writer uuid.UUID, uid string, setup []byte) (ready, fresh bool, err error) {
+	err = s.pool.QueryRow(ctx, `insert into session_receivers as r(session_id, turn_id, setup, listening, sandbox_uid)
 		select t.session_id, t.id, $3, false, $4 from turns t
 		where t.id = $1 and t.writer_id = $2 and t.state = 'dispatching' and t.ended_at is null
-		on conflict (session_id) do update set setup = $3
+		on conflict (session_id) do update set setup = $3, lost_at = null,
+		stream_id = case when r.lost_at is null then r.stream_id end,
+		harness_id = case when r.lost_at is null then r.harness_id end
 		where (r.setup = $3 or (not r.busy and greatest(r.tail_until, r.model_until, '-infinity') <= now()))
 		and (not r.listening or r.through >= r.required_through)
-		returning lost_at is not null and sandbox_uid is not distinct from $4`, turn, writer, setup, uid).Scan(&lost)
+		returning stream_id is null`, turn, writer, setup, uid).Scan(&fresh)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return false, nil
+		return false, false, nil
 	}
-	if lost {
-		return false, ErrSessionLost
-	}
-	return err == nil, err
+	return err == nil, fresh, err
 }
 
 func startReceiver(ctx context.Context, tx pgx.Tx, session, turn uuid.UUID, pos SessionPosition, until *time.Time) error {
@@ -215,6 +215,26 @@ func (s *Store) LoseReceiver(ctx context.Context, r Receiver) error {
 		return ErrChanged
 	}
 	if _, err = tx.Exec(ctx, `select aviary_lose_activity($1)`, r.Session); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+// LoseActivity gives up what the sandbox does between turns, before the
+// sandbox goes back to a snapshot: its processes then repeat a part of the
+// stream or have never had it.
+func (s *Store) LoseActivity(ctx context.Context, session uuid.UUID, uid string) error {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	tag, err := tx.Exec(ctx, `update session_receivers set listening = false, busy = false, tail_until = null, model_until = null,
+		recover_by = null, lost_at = now() where session_id = $1 and sandbox_uid = $2 and stream_id is not null and lost_at is null`, session, uid)
+	if err != nil || tag.RowsAffected() == 0 {
+		return err
+	}
+	if _, err = tx.Exec(ctx, `select aviary_lose_activity($1)`, session); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)

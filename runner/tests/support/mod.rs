@@ -170,8 +170,18 @@ impl Session {
     }
 
     pub async fn turn_with(&self, seq: u64, input: Value) -> Value {
-        let request = json!({"prepare":{"owner":owner(seq, 1), "input":input}});
-        let execution = reserve(self, request).await;
+        self.begin(json!({"owner":owner(seq, 1), "input":input}))
+            .await
+    }
+
+    /// Like turn_with, for a Supervisor that follows no stream of the session.
+    pub async fn fresh_turn(&self, seq: u64, input: Value) -> Value {
+        self.begin(json!({"owner":owner(seq, 1), "input":input, "fresh":true}))
+            .await
+    }
+
+    async fn begin(&self, preparation: Value) -> Value {
+        let execution = reserve(self, json!({"prepare":preparation})).await;
         let active = status(self, json!({"activate":execution})).await;
         assert_eq!(active["execution"], execution);
         assert_eq!(active["state"], "active");

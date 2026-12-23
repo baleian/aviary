@@ -118,7 +118,7 @@ func (s *Store) SaveActivity(ctx context.Context, r Receiver, events []ActivityE
 		r.Through++
 	}
 	for id, usage := range totals {
-		if err := chargeActivity(ctx, tx, r.Session, id, usage); err != nil {
+		if err := chargeActivity(ctx, tx, r.Session, id, turn, usage); err != nil {
 			return r, err
 		}
 	}
@@ -151,7 +151,10 @@ func (s *Store) SaveActivity(ctx context.Context, r Receiver, events []ActivityE
 	return r, tx.Commit(ctx)
 }
 
-func chargeActivity(ctx context.Context, tx pgx.Tx, session, turn uuid.UUID, g Generation) error {
+// chargeActivity counts what the work of a turn generated. A subagent's
+// command can be told of just after the turn's work has settled: the latest
+// turn, whose generation stays open, then takes it.
+func chargeActivity(ctx context.Context, tx pgx.Tx, session, turn, latest uuid.UUID, g Generation) error {
 	var root uuid.UUID
 	var first bool
 	err := tx.QueryRow(ctx, `insert into session_generation as g(turn_id, session_id, root_id, events, bytes)
@@ -161,6 +164,16 @@ func chargeActivity(ctx context.Context, tx pgx.Tx, session, turn uuid.UUID, g G
 		where not g.settled and g.events+$3 <= $5 and g.bytes+$4 <= $6
 		returning root_id, events = $3`, turn, session, g.Events, g.Bytes, MaxTurnEvents, MaxTurnBytes).Scan(&root, &first)
 	if errors.Is(err, pgx.ErrNoRows) {
+		var settled bool
+		if turn != latest {
+			err = tx.QueryRow(ctx, "select settled from session_generation where turn_id = $1", turn).Scan(&settled)
+			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+				return err
+			}
+		}
+		if settled {
+			return chargeActivity(ctx, tx, session, latest, latest, g)
+		}
 		return ErrActivityLimit
 	}
 	if err != nil {

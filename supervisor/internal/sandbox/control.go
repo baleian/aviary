@@ -51,6 +51,7 @@ type command struct {
 type preparation struct {
 	Owner Owner `json:"owner"`
 	Input Turn  `json:"input"`
+	Fresh bool  `json:"fresh,omitempty"`
 }
 
 type approvalAnswer struct {

@@ -193,6 +193,13 @@ impl Activity {
         }
     }
 
+    /// Stops the harness, whose events nobody follows any more. The next
+    /// one resumes its session on a stream of its own.
+    pub(super) fn abandon(self) {
+        eprintln!("replacing a harness that the Supervisor lost track of");
+        self.stop.abort();
+    }
+
     fn end(&mut self, reason: &str) {
         if self.stop.is_aborted() {
             return;

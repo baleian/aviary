@@ -1121,3 +1121,76 @@ async fn v2_prompt_withdrawal_precedes_further_output_and_idle() {
     assert_eq!(replies[1].data["text"], "continuing");
     assert_eq!(replies[2].data, json!({"id":"1", "outcome":"cancelled"}));
 }
+
+#[tokio::test]
+async fn v2_harness_that_exits_during_a_prompt_fails_the_turn_and_ends_its_work() {
+    let home = Home::new();
+    let mut command = runner(&home);
+    command.env("AVIARY_ACP_VERSION", "2");
+    let runner = start(command).await;
+    let first = submit(&runner, 1, concat!(
+        r#"update {"sessionUpdate":"terminal_update","terminalId":"A","command":"serve"} ; "#,
+        r#"update {"sessionUpdate":"state_update","state":"running","background":[{"type":"terminal","terminalId":"A"}]} ; say ready"#,
+    )).await;
+    let log = runner.events(&first).await;
+    let mut stream = follow(&runner, &writer(&log[0], 1), 0).await;
+    let work = next(&mut stream, 1, "terminal.update").await;
+    let died = submit(&runner, 2, "say going ; die").await;
+    let log = tokio::time::timeout(std::time::Duration::from_secs(10), runner.events(&died))
+        .await
+        .expect("the turn ends with its harness");
+    assert_eq!(ending(&log).name, "failed");
+    assert_eq!(ending(&log).data["reason"], "harness_error");
+    let lost = next(&mut stream, 2, "harness.ended").await;
+    assert_eq!(lost["harness_id"], work["harness_id"]);
+    let next_prompt = submit(&runner, 3, "say resumed").await;
+    let log = runner.events(&next_prompt).await;
+    assert_eq!(said(&log), "resumed");
+}
+
+#[tokio::test]
+async fn a_failed_prompt_keeps_the_work_of_an_earlier_one() {
+    let home = Home::new();
+    let runner = start(with_subagents(&home)).await;
+    let first = submit(&runner, 1, RUN).await;
+    let log = runner.events(&first).await;
+    let mut stream = follow(&runner, &writer(&log[0], 1), 0).await;
+    let child = next(&mut stream, 1, "subagent.update").await;
+    let failed = submit(&runner, 2, "fail rejected").await;
+    let log = runner.events(&failed).await;
+    assert_eq!(ending(&log).data["reason"], "harness_error");
+    let last = submit(&runner, 3, &format!("on worker say more ; {IDLE}")).await;
+    runner.events(&last).await;
+    let more = next(&mut stream, 2, "message.delta").await;
+    assert_eq!(more["work"], child["work"]);
+    assert_eq!(more["harness_id"], child["harness_id"]);
+}
+
+#[tokio::test]
+async fn a_supervisor_that_lost_track_gets_a_new_harness_that_remembers() {
+    let home = Home::new();
+    let runner = start(with_subagents(&home)).await;
+    let first = submit(&runner, 1, &format!("{RUN} ; say one")).await;
+    let log = runner.events(&first).await;
+    let old = writer(&log[0], 1);
+    let mut stream = follow(&runner, &old, 0).await;
+    next(&mut stream, 1, "subagent.update").await;
+
+    let input = json!({"prompt":prompt("recall"),"session_events":true});
+    let second = runner.fresh_turn(2, input).await;
+    let log = runner.events(&second).await;
+    assert!(said(&log).contains("say one"), "{log:?}");
+    let new = writer(&log[0], 1);
+    assert_ne!(new["stream_id"], old["stream_id"]);
+    assert_eq!(ending(&log).data["session_stream"]["through"], 0);
+    assert!(stream.next().await.is_none());
+    refused(&runner, read(&old, 0), "execution_mismatch").await;
+
+    // The next turn goes on with the harness and what it does by then.
+    let third = submit(&runner, 3, RUN).await;
+    let log = runner.events(&third).await;
+    assert_eq!(writer(&log[0], 1), new);
+    let mut stream = follow(&runner, &new, 0).await;
+    let work = next(&mut stream, 1, "subagent.update").await;
+    assert_eq!(work["work"]["turn_id"], third["owner"]["turn_id"]);
+}

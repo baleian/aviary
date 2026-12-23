@@ -63,7 +63,7 @@ func TestControlCommands(t *testing.T) {
 	first, next := executions()
 	input := Turn{Prompt: said("hello"), Instructions: "be brief", Environment: map[string]string{}, Surfaces: true}
 	commands := []command{
-		{Prepare: &preparation{first.Owner, input}},
+		{Prepare: &preparation{first.Owner, input, false}},
 		{Activate: &first},
 		{Inspect: &first},
 		{Adopt: &next},
