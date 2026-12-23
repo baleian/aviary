@@ -75,6 +75,9 @@ func turnShown(turn store.Turn) v1.Turn {
 		Execution: executionOf(turn), Incomplete: turn.RecordIncomplete,
 		CreatedAt: turn.CreatedAt, StartedAt: turn.StartedAt, EndedAt: turn.EndedAt,
 	}
+	if turn.Delegation.Parent != uuid.Nil {
+		shown.ParentTurn = turn.Delegation.Parent.String()
+	}
 	if turn.StopReason != nil {
 		shown.StopReason = *turn.StopReason
 	}
@@ -349,6 +352,61 @@ func (a *api) getSession(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	return a.respondSession(w, r, session)
+}
+
+// listCalls lists the turns that the session's agent began with agents over
+// A2A, newest first, a page at a time. Those with agents of spaces that the
+// caller does not see are left out.
+func (a *api) listCalls(w http.ResponseWriter, r *http.Request) error {
+	ctx := r.Context()
+	session, err := a.session(r)
+	if err != nil {
+		return err
+	}
+	limit, err := queryNumber(r, "limit", defaultListed, maxListed)
+	if err != nil {
+		return err
+	}
+	before, err := queryID(r, "before", uuid.Max)
+	if err != nil {
+		return err
+	}
+	sees, err := a.spacesWith(ctx, memberRole)
+	if err != nil {
+		return err
+	}
+	spaces, err := a.store.Spaces(ctx)
+	if err != nil {
+		return err
+	}
+	var seen []uuid.UUID
+	for _, space := range spaces {
+		if sees(space.ID) {
+			seen = append(seen, space.ID)
+		}
+	}
+	calls, err := a.store.Calls(ctx, session.ID, seen, before, limit)
+	if err != nil {
+		return err
+	}
+	sessions := make([]store.Session, len(calls))
+	for i, call := range calls {
+		sessions[i] = call.Session
+	}
+	in, err := a.sessionsShown(ctx, sessions...)
+	if err != nil {
+		return err
+	}
+	names := map[store.Person]string{}
+	shown := make([]v1.Call, len(calls))
+	for i, call := range calls {
+		shown[i] = v1.Call{Turn: turnShown(call.Turn), Session: in[i]}
+		if shown[i].Turn.CancelledBy, err = a.cancellerShown(ctx, call.Turn, names); err != nil {
+			return err
+		}
+	}
+	respond(w, http.StatusOK, v1.Calls{Calls: shown})
+	return nil
 }
 
 // maxTitle is the most characters of a session's title.

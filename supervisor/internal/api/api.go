@@ -170,6 +170,7 @@ func New(ctx context.Context, st *store.Store, ev *events.Streams, dr *driver.Dr
 	mux.Handle("GET /v1/spaces/{space}/sessions/stats", handler(a.sessionStats))
 	mux.Handle("GET /v1/sessions/{session}", handler(a.getSession))
 	mux.Handle("PUT /v1/sessions/{session}", handler(a.replaceSession))
+	mux.Handle("GET /v1/sessions/{session}/calls", handler(a.listCalls))
 	mux.Handle("GET /v1/sessions/{session}/turns", handler(a.listTurns))
 	mux.Handle("GET /v1/sessions/{session}/turns/{turn}/items", handler(a.moreItems))
 	mux.Handle("GET /v1/sessions/{session}/turns/{turn}/source", handler(a.readSource))

@@ -15,6 +15,7 @@ a context over [A2A](./a2a.md), and its ID is that context's.
 | `GET /v1/spaces/{space}/sessions/stats` | Returns [session statistics](#session-statistics) for the space and each selected agent. |
 | `GET /v1/sessions/{session}` | Returns the session. |
 | `PUT /v1/sessions/{session}` | Gives the session the body's `title`, of at most 200 characters, or takes its title away if it is empty, and returns the session. The body is a session, of which only `title` counts. |
+| `GET /v1/sessions/{session}/calls` | Lists the [calls](#calls) of the session's agent to other agents, newest first. |
 | `GET /v1/sessions/{session}/turns` | Lists [turns](#turns) newest first in a `turns` array. |
 | `GET /v1/sessions/{session}/turns/{turn}/items` | [Continues the items](#reading-more-of-a-turn) in a turn. |
 | `GET /v1/sessions/{session}/turns/{turn}/source` | Reads [one field](#reading-more-of-a-turn) in full or by byte range. |
@@ -109,7 +110,7 @@ first page.
 | `end_reason` | `expired` for a session that ended because it took no message for `sandbox.retentionSeconds`, and `agent_deleted` for one whose agent was deleted, as the agents of a deleted space are. Empty for a session that a client ended. |
 | `sandbox` | The state of the session's sandbox: `awake`, `asleep`, or `lost`, for a sandbox that is gone while the session goes on: its next turn gets a new one. Empty while the session has none. |
 | `parent_session`, `root_session` | For a session that an agent opened over A2A: the session from which the agent called, and the first session of the chain, which a client opened. |
-| `last_turn` | The session's newest [turn](#turns), without `sender`, `message`, `items`, failure data or what the agent forgot. Read the turn for the full failure message. |
+| `last_turn` | The session's newest [turn](#turns), without `sender`, `parent_session`, `message`, `items`, failure data or what the agent forgot. Read the turn for the full failure message. |
 | `waiting_turn_id` | The ID of the turn that waits for an answer, if any. This can differ from `last_turn.id` when another message has joined the queue. |
 | `background` | What goes on [beside the session's turns](#background-work), if anything does. |
 | `mcp_servers` | The [MCP servers](#mcp-servers) on for the session's next turns, each with its `id` and `name`. None once the session has ended. |
@@ -242,6 +243,7 @@ empty page. Each turn includes the first items and can have
 | `stop_reason` | Why the harness ended the turn, such as `end_turn`. |
 | `failure` | The cause of failure or the decision to stop. A `reason`, as the [activity extension](../extensions/activity/v1.md#the-turn-of-a-task) lists them, a `message`, and the `data` that the harness gave with its error, if it gave any. |
 | `usage` | The token usage that the harness reported: `total_tokens`, `input_tokens`, `output_tokens`, and `thought_tokens`, `cached_read_tokens` and `cached_write_tokens` if it gave them. Harnesses count differently. `total_tokens` is the harness's sum of all kinds, since some harnesses count cached tokens in `input_tokens` and others apart from it. |
+| `parent_turn`, `parent_session` | For a message that an agent sent over A2A, the turn from which it [called](#calls) and that turn's session. `parent_session` is absent once that session's record is deleted. |
 | `sender` | Where callers [sign in](../../operate/sign-in.md#sessions), who sent the turn's message: the `issuer` of its token, its `subject` there, and its `name`, as the claim that `auth.nameClaim` names had it in the sender's latest message, if it had one. |
 | `cancelled_by` | Where callers sign in, who cancelled a `cancelled` turn, as `sender` has it. A turn that stopped because its space was deleted has none. |
 | `message` | The A2A message that began the turn, or a preview when `excerpts` lists `message`. |
@@ -324,6 +326,48 @@ A turn that waits for an answer can be in the snapshot. If the sandbox goes
 back to it, the agent remembers the turn up to the approval request, whose
 `id` the turn has in `forgotten_after`: it forgot the answer and what came
 after it.
+
+## Calls
+
+When a session's agent [calls another agent](../../operate/egress.md#agents-that-call-agents),
+its message begins a turn, in a new session or in one that is open. The
+session's calls are those turns, newest first:
+
+```json
+{
+  "calls": [
+    {
+      "turn": {
+        "id": "0193a8b1-7c3d-7e52-a04b-3c7d9f2e5b81",
+        "seq": 1,
+        "state": "running",
+        "created_at": "2026-12-01T09:01:05Z",
+        "started_at": "2026-12-01T09:01:07Z",
+        "parent_turn": "0193a8b0-5d2e-7c41-9f3a-2b6c8e1d4a70"
+      },
+      "session": {
+        "id": "0193a8b1-7c3b-7d10-8f6e-5a4b3c2d1e0f",
+        "agent_id": "0193a8b0-3e51-7a64-9b2f-1d0c4e6a8f73",
+        "created_at": "2026-12-01T09:01:05Z",
+        "active_at": "2026-12-01T09:01:05Z",
+        "sandbox": "awake",
+        "parent_session": "0193a8b0-4f1c-7b22-8e6d-91a3c5f7e2b4",
+        "root_session": "0193a8b0-4f1c-7b22-8e6d-91a3c5f7e2b4"
+      }
+    }
+  ]
+}
+```
+
+| Field | |
+| --- | --- |
+| `turn` | The turn that the message began, as a session's `last_turn` has it. `parent_turn` is the turn from which the agent called. |
+| `session` | The session of that turn. |
+
+`limit` is from 1 to 100, 20 by default. To read the next page, pass the ID
+of the last `turn` as `before`. Calls to agents of spaces that the caller
+cannot read are left out. An agent that calls the same session again adds
+another call.
 
 ## Background work
 

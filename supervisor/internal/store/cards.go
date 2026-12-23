@@ -25,6 +25,7 @@ type Card struct {
 	Turn
 	Revision                         int64
 	SenderName, CancellerName        string
+	ParentSession                    uuid.UUID
 	Message                          json.RawMessage
 	Items                            []turnrecord.Item
 	Sources                          []v1.Source
@@ -113,6 +114,9 @@ func cardsFrom(rows []db.ListTurnCardsRow) []Card {
 		c := &cards[i]
 		c.Turn = turnFromAt(cardTurn(row), row.ObservedAt)
 		c.SenderName, c.CancellerName = row.SenderName, row.CancellerName
+		if row.ParentSessionID != nil {
+			c.ParentSession = *row.ParentSessionID
+		}
 		c.Revision = row.RecordRevision
 		c.LastMessageItem = int(row.LastMessageItem)
 		if len(row.ResultSurfaces) > 0 {

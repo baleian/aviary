@@ -617,6 +617,20 @@ type Sessions struct {
 	Sessions []Session `json:"sessions"`
 }
 
+// Calls is the response that lists the calls of a session, newest first.
+type Calls struct {
+	Calls []Call `json:"calls"`
+}
+
+// Call is a message that the agent of a session sent to an agent over A2A.
+type Call struct {
+	// Turn is the turn that the message began, with what a session's
+	// LastTurn has. Its ParentTurn is the turn from which the agent called.
+	Turn Turn `json:"turn"`
+	// Session is the session of Turn.
+	Session Session `json:"session"`
+}
+
 // RecentSessions is a short history for each agent in a space. Each agent
 // has its own limit, independent of activity in the rest of the space.
 type RecentSessions struct {
@@ -746,6 +760,12 @@ type Turn struct {
 	Failure *Failure `json:"failure,omitempty"`
 	// Usage is the token usage that the harness reported.
 	Usage *Usage `json:"usage,omitempty"`
+	// ParentTurn is the turn whose agent sent the message over A2A. It is
+	// empty for a message that a client sent.
+	ParentTurn string `json:"parent_turn,omitempty"`
+	// ParentSession is the session of ParentTurn, unless it was deleted.
+	// Only the list of a session's turns has it.
+	ParentSession string `json:"parent_session,omitempty"`
 	// Sender is who sent the turn's message, where callers sign in.
 	Sender *Sender `json:"sender,omitempty"`
 	// CancelledBy is who cancelled a cancelled turn, where callers sign in.

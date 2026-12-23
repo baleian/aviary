@@ -226,6 +226,13 @@ func TestAgentsCallAsTheirSenders(t *testing.T) {
 	if status, _ := s.requestAs(one, "GET", "/v1/sessions/"+opened.ContextID, "", nil); status != http.StatusNotFound {
 		t.Errorf("cal reads the session of ali's agent: status %d, want 404", status)
 	}
+	// Cal reads the session that called, but not that it called team-b.
+	for token, want := range map[string]int{both: 1, one: 0} {
+		var listed v1.Calls
+		if status, _ := s.requestAs(token, "GET", "/v1/sessions/"+sent.ContextID+"/calls", "", &listed); status != http.StatusOK || len(listed.Calls) != want {
+			t.Errorf("the calls of ali's agent: status %d, %+v, want %d of them", status, listed.Calls, want)
+		}
+	}
 	if code := s.sandboxRequest(http.StatusForbidden, actor, "GET", "/v1/agents"); code != "forbidden" {
 		t.Errorf("an agent's request under /v1 where callers sign in: %s, want forbidden", code)
 	}

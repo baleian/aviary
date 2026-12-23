@@ -68,6 +68,9 @@ func (a *api) turnPage(w http.ResponseWriter, r *http.Request, session uuid.UUID
 		if err != nil {
 			return err
 		}
+		if c.ParentSession != uuid.Nil {
+			t.ParentSession = c.ParentSession.String()
+		}
 		names := map[store.Person]string{c.CancelledBy: c.CancellerName, c.Sender: c.SenderName}
 		if t.Sender, err = a.personShown(ctx, c.Sender, names); err != nil {
 			return err

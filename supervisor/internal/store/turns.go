@@ -307,7 +307,19 @@ type LastTurn struct {
 
 // LastTurns returns the newest turn of each of the sessions, keyed by session ID.
 func (s *Store) LastTurns(ctx context.Context, sessionIDs []uuid.UUID) (map[uuid.UUID]LastTurn, error) {
-	params := db.ListTurnCardsParams{SessionIds: sessionIDs, Before: 1 << 31, Count: 1}
+	rows, err := s.turnSummaries(ctx, db.ListTurnCardsParams{SessionIds: sessionIDs, Before: 1 << 31, Count: 1})
+	if err != nil {
+		return nil, err
+	}
+	turns := make(map[uuid.UUID]LastTurn, len(rows))
+	for _, row := range rows {
+		turns[row.SessionID] = LastTurn{Turn: turnFromAt(cardTurn(row), row.ObservedAt), WaitingTurnID: row.WaitingTurnID}
+	}
+	return turns, nil
+}
+
+// turnSummaries reads the turns with a preview of their failures.
+func (s *Store) turnSummaries(ctx context.Context, params db.ListTurnCardsParams) ([]db.ListTurnCardsRow, error) {
 	rows, err := s.queries.ListTurnCards(ctx, params)
 	if err != nil {
 		return nil, err
@@ -321,14 +333,47 @@ func (s *Store) LastTurns(ctx context.Context, sessionIDs []uuid.UUID) (map[uuid
 			return nil, err
 		}
 	}
-	turns := make(map[uuid.UUID]LastTurn, len(rows))
-	for _, row := range rows {
-		if row.FailureBytes > int32(len(row.FailureMessage)) {
-			row.FailureMessage += "…"
+	for i := range rows {
+		if rows[i].FailureBytes > int32(len(rows[i].FailureMessage)) {
+			rows[i].FailureMessage += "…"
 		}
-		turns[row.SessionID] = LastTurn{Turn: turnFromAt(cardTurn(row), row.ObservedAt), WaitingTurnID: row.WaitingTurnID}
 	}
-	return turns, nil
+	return rows, nil
+}
+
+// Call is a turn that an agent began over A2A, and its session.
+type Call struct {
+	Turn    Turn
+	Session Session
+}
+
+// Calls returns a page of the turns that the session's agent began with
+// agents of the spaces, newest first: those before the turn with the ID.
+func (s *Store) Calls(ctx context.Context, session uuid.UUID, spaces []uuid.UUID, before uuid.UUID, limit int) ([]Call, error) {
+	rows, err := s.queries.ListCalls(ctx, db.ListCallsParams{SessionID: session, SpaceIds: spaces, Before: before, Count: int32(limit)})
+	if err != nil || len(rows) == 0 {
+		return nil, err
+	}
+	ids := make([]uuid.UUID, len(rows))
+	for i, row := range rows {
+		ids[i] = row.TurnID
+	}
+	summaries, err := s.turnSummaries(ctx, db.ListTurnCardsParams{TaskIds: ids})
+	if err != nil {
+		return nil, err
+	}
+	turns := make(map[uuid.UUID]Turn, len(summaries))
+	for _, row := range summaries {
+		turns[row.ID] = turnFromAt(cardTurn(row), row.ObservedAt)
+	}
+	calls := make([]Call, 0, len(rows))
+	for _, row := range rows {
+		// The session can be deleted between the reads.
+		if turn, ok := turns[row.TurnID]; ok {
+			calls = append(calls, Call{Turn: turn, Session: sessionFrom(row.Session)})
+		}
+	}
+	return calls, nil
 }
 
 // QueuedTurn is a queued turn with its session's sandbox.

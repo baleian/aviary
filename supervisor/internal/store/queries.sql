@@ -998,7 +998,8 @@ select t.id, t.session_id, t.seq, t.state, t.created_at, t.status_changed_at, t.
            from (select aviary_receipt_size(q) as bytes from turn_requests q
                  where q.turn_id=t.id limit (sqlc.arg(request_limit)::int + 1)) r
        ) else false end::boolean as partial_requests,
-       coalesce(sender.name,'')::text as sender_name, coalesce(canceller.name,'')::text as canceller_name
+       coalesce(sender.name,'')::text as sender_name, coalesce(canceller.name,'')::text as canceller_name,
+       parent.session_id as parent_session_id
 from (
     select page.* from unnest(@session_ids::uuid[]) as listed(session_id)
     cross join lateral (select * from turns where turns.session_id = listed.session_id
@@ -1010,10 +1011,25 @@ left join turns waiting on not @history and @task_ids::uuid[] is null and waitin
     and waiting.state <> 'queued' and waiting.waiting_since is not null
     and waiting.cancel_requested_at is null and waiting.failure_reason is null
 left join turn_messages m on @history and not @omit_input::boolean and m.turn_id = t.id
+left join turns parent on @history and parent.id = t.parent_turn_id
 left join people sender on @history and sender.issuer = t.sender_issuer and sender.subject = t.sender_subject
 left join people canceller on @history and t.state = 'cancelled'
     and canceller.issuer = t.cancelled_by_issuer and canceller.subject = t.cancelled_by_subject
 order by array_position(@task_ids::uuid[], t.id), t.seq desc;
+
+-- name: ListCalls :many
+-- Lists the turns that the agent of the session began with agents of the
+-- spaces, with IDs below @before, newest first. A call has the root of its
+-- caller, by which calls are indexed.
+select calls.id as turn_id, sqlc.embed(sessions)
+from turns callers
+join turns calls on calls.root_turn_id = coalesce(callers.root_turn_id, callers.id)
+    and calls.parent_turn_id = callers.id
+join sessions on sessions.id = calls.session_id
+join agents on agents.id = sessions.agent_id
+where callers.session_id = @session_id and calls.id < @before::uuid
+    and agents.deleted_at is null and agents.space_id = any(@space_ids::uuid[])
+order by calls.id desc limit @count;
 
 -- name: CardRequests :many
 -- Return the first pending question even if its item falls outside this page.

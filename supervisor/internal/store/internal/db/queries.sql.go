@@ -2895,6 +2895,84 @@ func (q *Queries) ListAgents(ctx context.Context, spaceID *uuid.UUID) ([]Agent, 
 	return items, nil
 }
 
+const listCalls = `-- name: ListCalls :many
+select calls.id as turn_id, sessions.id, sessions.agent_id, sessions.owner_issuer, sessions.owner_subject, sessions.title, sessions.created_at, sessions.active_at, sessions.ended_at, sessions.end_reason, sessions.parent_id, sessions.root_id, sessions.depth, sessions.sandbox, sessions.sandbox_uid, sessions.sandbox_state, sessions.sandbox_version, sessions.sandbox_used_until, sessions.sandbox_sleep_lease_until, sessions.total_tokens, sessions.input_tokens, sessions.output_tokens, sessions.thought_tokens, sessions.cached_read_tokens, sessions.cached_write_tokens
+from turns callers
+join turns calls on calls.root_turn_id = coalesce(callers.root_turn_id, callers.id)
+    and calls.parent_turn_id = callers.id
+join sessions on sessions.id = calls.session_id
+join agents on agents.id = sessions.agent_id
+where callers.session_id = $1 and calls.id < $2::uuid
+    and agents.deleted_at is null and agents.space_id = any($3::uuid[])
+order by calls.id desc limit $4
+`
+
+type ListCallsParams struct {
+	SessionID uuid.UUID
+	Before    uuid.UUID
+	SpaceIds  []uuid.UUID
+	Count     int32
+}
+
+type ListCallsRow struct {
+	TurnID  uuid.UUID
+	Session Session
+}
+
+// Lists the turns that the agent of the session began with agents of the
+// spaces, with IDs below @before, newest first. A call has the root of its
+// caller, by which calls are indexed.
+func (q *Queries) ListCalls(ctx context.Context, arg ListCallsParams) ([]ListCallsRow, error) {
+	rows, err := q.db.Query(ctx, listCalls,
+		arg.SessionID,
+		arg.Before,
+		arg.SpaceIds,
+		arg.Count,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListCallsRow
+	for rows.Next() {
+		var i ListCallsRow
+		if err := rows.Scan(
+			&i.TurnID,
+			&i.Session.ID,
+			&i.Session.AgentID,
+			&i.Session.OwnerIssuer,
+			&i.Session.OwnerSubject,
+			&i.Session.Title,
+			&i.Session.CreatedAt,
+			&i.Session.ActiveAt,
+			&i.Session.EndedAt,
+			&i.Session.EndReason,
+			&i.Session.ParentID,
+			&i.Session.RootID,
+			&i.Session.Depth,
+			&i.Session.Sandbox,
+			&i.Session.SandboxUid,
+			&i.Session.SandboxState,
+			&i.Session.SandboxVersion,
+			&i.Session.SandboxUsedUntil,
+			&i.Session.SandboxSleepLeaseUntil,
+			&i.Session.TotalTokens,
+			&i.Session.InputTokens,
+			&i.Session.OutputTokens,
+			&i.Session.ThoughtTokens,
+			&i.Session.CachedReadTokens,
+			&i.Session.CachedWriteTokens,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listCheckpointRequests = `-- name: ListCheckpointRequests :many
 select turn_id, request_id, request_seq, item_seq, surface_id, request, answered_at, answered_by, answer_message_id, answer_hash, message, option_id, reply, resolved_seq, cancelled from turn_requests where turn_id = $1 order by request_seq
 `
@@ -3924,7 +4002,8 @@ select t.id, t.session_id, t.seq, t.state, t.created_at, t.status_changed_at, t.
            from (select aviary_receipt_size(q) as bytes from turn_requests q
                  where q.turn_id=t.id limit ($5::int + 1)) r
        ) else false end::boolean as partial_requests,
-       coalesce(sender.name,'')::text as sender_name, coalesce(canceller.name,'')::text as canceller_name
+       coalesce(sender.name,'')::text as sender_name, coalesce(canceller.name,'')::text as canceller_name,
+       parent.session_id as parent_session_id
 from (
     select page.id, page.session_id, page.seq, page.sender_issuer, page.sender_subject, page.parent_turn_id, page.root_turn_id, page.state, page.status_changed_at, page.created_at, page.dispatched_at, page.started_at, page.ended_at, page.waiting_since, page.waited, page.execution_id, page.dispatched_awake, page.cancel_requested_at, page.cancelled_by_issuer, page.cancelled_by_subject, page.control_deadline, page.stop_control_seq, page.writer_id, page.record_revision, page.recorded_seq, page.last_output_seq, page.generated_bytes, page.record_digest, page.record_incomplete, page.replay_through, page.replay_finished, page.outcome_unknown, page.stop_reason, page.failure_reason, page.failure_message, page.failure_data, page.forgotten_at, page.forgotten_after, page.total_tokens, page.input_tokens, page.output_tokens, page.thought_tokens, page.cached_read_tokens, page.cached_write_tokens from unnest($6::uuid[]) as listed(session_id)
     cross join lateral (select id, session_id, seq, sender_issuer, sender_subject, parent_turn_id, root_turn_id, state, status_changed_at, created_at, dispatched_at, started_at, ended_at, waiting_since, waited, execution_id, dispatched_awake, cancel_requested_at, cancelled_by_issuer, cancelled_by_subject, control_deadline, stop_control_seq, writer_id, record_revision, recorded_seq, last_output_seq, generated_bytes, record_digest, record_incomplete, replay_through, replay_finished, outcome_unknown, stop_reason, failure_reason, failure_message, failure_data, forgotten_at, forgotten_after, total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens from turns where turns.session_id = listed.session_id
@@ -3936,6 +4015,7 @@ left join turns waiting on not $1 and $9::uuid[] is null and waiting.session_id 
     and waiting.state <> 'queued' and waiting.waiting_since is not null
     and waiting.cancel_requested_at is null and waiting.failure_reason is null
 left join turn_messages m on $1 and not $10::boolean and m.turn_id = t.id
+left join turns parent on $1 and parent.id = t.parent_turn_id
 left join people sender on $1 and sender.issuer = t.sender_issuer and sender.subject = t.sender_subject
 left join people canceller on $1 and t.state = 'cancelled'
     and canceller.issuer = t.cancelled_by_issuer and canceller.subject = t.cancelled_by_subject
@@ -4008,6 +4088,7 @@ type ListTurnCardsRow struct {
 	PartialRequests    bool
 	SenderName         string
 	CancellerName      string
+	ParentSessionID    *uuid.UUID
 }
 
 // Session lists need only the latest state and the waiting turn ID.
@@ -4085,6 +4166,7 @@ func (q *Queries) ListTurnCards(ctx context.Context, arg ListTurnCardsParams) ([
 			&i.PartialRequests,
 			&i.SenderName,
 			&i.CancellerName,
+			&i.ParentSessionID,
 		); err != nil {
 			return nil, err
 		}
