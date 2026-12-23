@@ -575,6 +575,120 @@ func TestWorkToldAfterItsTurnSettled(t *testing.T) {
 	}
 }
 
+func TestOutputLeavesRoomForTheRest(t *testing.T) {
+	t.Parallel()
+	s := open(t)
+	session := s.session()
+	pos := store.SessionPosition{ID: uuid.New(), Harness: uuid.New()}
+	turn := s.startActivity(session, pos)
+	tell := func(seq int64, work int, name, data string) store.ActivityEvent {
+		return activity(pos, seq, work, turn.ID, name, data)
+	}
+	printed := func(seq int64, bytes int) store.ActivityEvent {
+		return tell(seq, 1, "terminal.output", `{"terminalId":"server","data":"`+strings.Repeat("YQ==", bytes/4)+`"}`)
+	}
+	r := s.saveActivity(s.claimActivity(session),
+		tell(1, 1, "terminal.update", `{"terminalId":"server","command":"serve"}`), printed(2, 40),
+		tell(3, 3, "subagent.update", `{"sessionId":"child","state":{"state":"running"}}`))
+	if err := s.finishActivity(turn, r.SessionPosition); err != nil {
+		t.Fatal(err)
+	}
+	truncated := func(want string) {
+		t.Helper()
+		if got := rows(t, s.database, "select concat_ws('/', coalesce(terminal_id, child), output_truncated, state) from session_work order by start_seq"); strings.Join(got, " ") != want {
+			t.Fatalf("work = %v, want %s", got, want)
+		}
+	}
+	truncated("server/f/running child/f/running")
+
+	// Once some output is left out, a shorter piece that fits is not kept
+	// either: it would follow a gap.
+	storetest.Exec(t, s.database, "update session_generation set bytes = $1", store.MaxTurnBytes*3/4-1000)
+	r = s.saveActivity(r, printed(4, 2000), printed(5, 40))
+	truncated("server/t/running child/f/running")
+	used := rows(t, s.database, "select concat_ws('/', events, bytes) from session_generation")
+	next := s.another()
+	r = next.claimActivity(session)
+	r = next.saveActivity(r, printed(6, 40), tell(7, 1, "terminal.update", `{"terminalId":"server","output":{"data":"YQ=="}}`))
+	if got := rows(t, s.database, "select concat_ws('/', events, bytes) from session_generation"); got[0] != used[0] {
+		t.Fatalf("charged for what is not kept: %v, had %v", got, used)
+	}
+	// What else is told is kept: another command, whose output does not fit
+	// from the start, what the subagent says and asks, and how all ends.
+	storetest.Exec(t, s.database, "update session_generation set bytes = $1", store.MaxTurnBytes*3/4)
+	r = next.saveActivity(r,
+		tell(8, 8, "terminal.update", `{"terminalId":"late","command":"build","output":{"data":"YQ=="}}`),
+		tell(9, 3, "message.delta", `{"text":"`+strings.Repeat("a", 2000)+`"}`),
+		tell(10, 3, "approval.requested", `{"id":"10","options":[{"id":"once"}]}`))
+	truncated("server/t/running child/f/running late/t/running")
+	r = next.saveActivity(r,
+		tell(11, 1, "terminal.update", `{"terminalId":"server","exitStatus":{"exitCode":0},"output":{"data":"YQ=="}}`),
+		tell(12, 8, "terminal.update", `{"terminalId":"late","exitStatus":{"exitCode":1}}`),
+		tell(13, 3, "approval.resolved", `{"id":"10","outcome":"cancelled"}`),
+		tell(14, 3, "subagent.update", `{"sessionId":"child","state":{"state":"idle"}}`))
+	truncated("server/t/idle child/f/idle late/t/idle")
+	if r.Busy || r.Through != 14 {
+		t.Fatal(r)
+	}
+	if got := rows(t, s.database, `select string_agg(seq::text, ' ' order by seq) from session_events`); got[0] != "1 2 3 8 9 10 11 12 13 14" {
+		t.Fatal(got)
+	}
+	for seq, work := range map[int64]int64{8: 8, 11: 1} {
+		events, _, err := s.WorkEvents(ctx, store.ActivityID{Session: session, Stream: pos.ID, Seq: work}, seq-1, false, 1, anySize)
+		if err != nil || len(events) != 1 || events[0].Seq != seq || strings.Contains(string(events[0].Data), "YQ==") {
+			t.Fatal(events, err)
+		}
+	}
+}
+
+func TestWorkNamedWithNUL(t *testing.T) {
+	t.Parallel()
+	s := open(t)
+	session := s.session()
+	pos := store.SessionPosition{ID: uuid.New(), Harness: uuid.New()}
+	turn := s.startActivity(session, pos)
+	s.saveActivity(s.claimActivity(session),
+		activity(pos, 1, 1, turn.ID, "terminal.update", `{"terminalId":"job","command":"printf 'a\u0000b' \\u0000"}`),
+		activity(pos, 2, 2, turn.ID, "subagent.update", `{"sessionId":"child","title":"a\u0000b","description":"\u0000","state":{"state":"running"}}`),
+		activity(pos, 3, 2, turn.ID, "message.delta", `{"text":"a\u0000b"}`),
+		activity(pos, 4, 2, turn.ID, "subagent.update", `{"sessionId":"child","state":{"state":"idle","stopReason":"a\u0000b"}}`))
+	if got := rows(t, s.database, "select concat_ws('/', title, description, stop_reason) from session_work order by start_seq"); strings.Join(got, " ") != `printf 'ab' \u0000 ab//ab` {
+		t.Fatal(got)
+	}
+}
+
+func TestFollowUpUsage(t *testing.T) {
+	t.Parallel()
+	s := open(t)
+	session := s.session()
+	pos := store.SessionPosition{ID: uuid.New(), Harness: uuid.New()}
+	turn := s.startActivity(session, pos)
+	r := s.claimActivity(session)
+	used := func(want string) {
+		t.Helper()
+		for _, table := range []string{"sessions", "agent_usage"} {
+			got := rows(t, s.database, "select concat_ws('/', total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens) from "+table)
+			if strings.Join(got, " ") != want {
+				t.Fatalf("%s = %v, want %s", table, got, want)
+			}
+		}
+	}
+	if _, err := s.FinishTurnRecord(ctx, s.writer, turn.Checkpoint, &store.TurnProgress{Through: 2, LastOutput: 1, GeneratedBytes: 200, SessionStream: &pos},
+		store.Outcome{StopReason: "end_turn", Usage: &store.Usage{TotalTokens: 18, InputTokens: 11, OutputTokens: 7}}); err != nil {
+		t.Fatal(err)
+	}
+	used("18/11/7")
+	r = s.saveActivity(r,
+		activity(pos, 1, 1, uuid.Nil, "parent.running", `{}`),
+		activity(pos, 2, 1, uuid.Nil, "parent.idle", `{"stopReason":"end_turn","usage":{"total_tokens":30,"input_tokens":20,"output_tokens":10,"cached_read_tokens":5}}`))
+	used("48/31/17/5")
+	// A harness need not report it.
+	s.saveActivity(r,
+		activity(pos, 3, 3, uuid.Nil, "parent.running", `{}`),
+		activity(pos, 4, 3, uuid.Nil, "parent.idle", `{"stopReason":"cancelled"}`))
+	used("48/31/17/5")
+}
+
 func TestIdleCountsFromTheEndOfWork(t *testing.T) {
 	t.Parallel()
 	s := open(t)

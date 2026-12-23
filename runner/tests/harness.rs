@@ -2189,6 +2189,9 @@ echo "$1-done"
     let end = stream.until("parent.idle").await;
     assert_eq!(started.data["work"]["start"], started.seq);
     assert_eq!(end.data["work"], started.data["work"]);
+    // mock-llm reports 18 tokens for every response.
+    let used = end.data["data"]["usage"]["total_tokens"].as_i64();
+    assert!(used.is_some_and(|n| n > 0 && n % 18 == 0), "{:?}", end.data);
     session.say("say actual").await.completed().says("actual");
 }
 

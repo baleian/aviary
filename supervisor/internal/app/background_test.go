@@ -18,6 +18,7 @@ import (
 
 	v1 "aviary/api/v1"
 	"aviary/supervisor/internal/store"
+	"aviary/supervisor/internal/store/storetest"
 )
 
 // background plays the Runner of a session for what outlives its turns: it
@@ -274,6 +275,12 @@ func TestBackgroundWork(t *testing.T) {
 		other.requestAs(root, http.MethodGet, fmt.Sprintf("%s/work/%s/events?after=%d", at, kept.ID, web), "", &page)
 		return len(page.Events) == 1 && page.Events[0].Type == "terminal.output" && page.Last > web
 	})
+	// What it prints beyond its room is not kept, while it goes on.
+	storetest.Exec(t, i.database, "update session_generation set bytes = $1", store.MaxTurnBytes*3/4)
+	b.tell(web, first.ID, "terminal.output", `{"terminalId":"b","data":"YQ=="}`)
+	if full := until(t, events, "work", func(w v1.Work) bool { return w.ID == kept.ID }); !full.OutputTruncated || full.State != v1.WorkRunning {
+		t.Errorf("printed too much: %+v", full)
+	}
 	b.tell(a, first.ID, "terminal.update", `{"terminalId":"a","exitStatus":{}}`)
 	ended := until(t, events, "work", func(w v1.Work) bool { return w.EndedAt != nil })
 	if ended.ID != work.ID || ended.State != v1.WorkEnded || ended.Cancel == nil {
@@ -297,7 +304,7 @@ func TestBackgroundWork(t *testing.T) {
 	for _, text := range []string{"The first ", "server ", "stopped."} {
 		b.tell(response, "", "message.delta", fmt.Sprintf(`{"text":%q,"message_id":"m1"}`, text))
 	}
-	b.tell(response, "", "parent.idle", `{"stopReason":"end_turn"}`)
+	b.tell(response, "", "parent.idle", `{"stopReason":"end_turn","usage":{"total_tokens":18,"input_tokens":11,"output_tokens":7}}`)
 	told := until(t, events, "work", func(w v1.Work) bool { return w.Kind == v1.WorkResponse && w.EndedAt != nil })
 	if told.TurnID != string(second.ID) || told.StopReason != "end_turn" {
 		t.Errorf("the response %+v does not follow the newest turn", told)
@@ -306,6 +313,10 @@ func TestBackgroundWork(t *testing.T) {
 	if again := until(t, other.watchSession(root, first.ContextID), "background", anyWork[v1.SessionWork]); again.Response == nil ||
 		again.Response.ID != told.ID || again.Response.EndedAt == nil || len(again.Work) != 1 {
 		t.Errorf("the next stream begins with %+v", again)
+	}
+	var shown v1.Session
+	if other.requestAs(root, http.MethodGet, at, "", &shown); shown.Usage != (v1.Usage{TotalTokens: 18, InputTokens: 11, OutputTokens: 7}) {
+		t.Errorf("usage with the response = %+v", shown.Usage)
 	}
 	var turns v1.Turns
 	other.requestAs(root, http.MethodGet, at+"/turns", "", &turns)

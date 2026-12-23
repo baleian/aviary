@@ -841,7 +841,12 @@ async fn v2_prompt_waits_for_insertion_and_the_matching_idle() {
         next(&mut stream, n, "parent.running").await;
         let previous = next(&mut stream, n + 1, "message.delta").await;
         assert_eq!(previous["data"]["text"], "previous");
-        next(&mut stream, n + 2, "parent.idle").await;
+        let end = next(&mut stream, n + 2, "parent.idle").await;
+        // The turn that joined the response has the usage of both.
+        let used = json!({"total_tokens": 5, "input_tokens": 3, "output_tokens": 2});
+        let alone = if seq == 2 { used } else { Value::Null };
+        assert_eq!(end["data"]["usage"], alone, "{text}");
+        assert_eq!(ending(&log).data["usage"]["total_tokens"], 18);
     }
     let rejected = submit(&runner, 4, "reject input").await;
     assert_eq!(ending(&runner.events(&rejected).await).name, "failed");

@@ -7,7 +7,9 @@ set local lock_timeout = '5s';
 alter table session_work
     add column id uuid not null default gen_random_uuid(),
     add column description text,
-    add column started_at timestamptz not null default now();
+    add column started_at timestamptz not null default now(),
+    -- Its later output was not kept.
+    add column output_truncated boolean not null default false;
 alter table session_work alter column id drop default;
 create unique index session_work_id on session_work (session_id, id);
 create index session_work_ended on session_work (session_id, ended_at, id) where ended_at is not null and parent is null;
@@ -106,4 +108,4 @@ drop index work_events;
 alter table session_questions drop column id;
 alter table session_children drop column description;
 drop index session_responses, session_work_ended;
-alter table session_work drop column id, drop column description, drop column started_at;
+alter table session_work drop column id, drop column description, drop column started_at, drop column output_truncated;

@@ -379,7 +379,13 @@ impl Updates {
                         acp::StateUpdate::Idle(idle) if p.running => {
                             p.running = false;
                             let reason = idle.stop_reason.as_ref();
-                            if !report.runner.parent_idle(&session, reason) {
+                            // A turn that joined the response has the usage.
+                            let usage = if report.in_prompt.load(Ordering::Acquire) {
+                                None
+                            } else {
+                                convert(&idle.usage)?
+                            };
+                            if !report.runner.parent_idle(&session, reason, usage) {
                                 return Ok(false);
                             }
                             if report.in_prompt.swap(false, Ordering::AcqRel) {

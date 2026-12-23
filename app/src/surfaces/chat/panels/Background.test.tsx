@@ -174,6 +174,37 @@ test("tells an answer that did not come in time from one that was refused, and a
   expect(document.activeElement).toBe(region.getByTitle(watcher));
 });
 
+test("says where the output of a command was cut off", async () => {
+  const { user, region } = await panel(chat(probes()));
+  await user.click(await region.findByTitle(server));
+  await waitFor(() => expect(screens.at(-1)!.output()).toContain("VITE"));
+  const note = "Later output was not kept";
+  expect(region.queryByText(note)).toBeNull();
+  // The command goes on, and so does what it printed before.
+  const kept = keptAs(server);
+  kept.work.output_truncated = true;
+  act(() => told(probes(), kept));
+  expect(await region.findByText(note)).toBeTruthy();
+  expect(screens.at(-1)!.output()).toContain("VITE");
+  expect(region.getByRole("button", { name: /^Stop/ })).toBeTruthy();
+});
+
+test("does not say that a command printed nothing when its output was not kept", async () => {
+  const kept = begin(probes().id, {
+    kind: "terminal",
+    title: "make watch",
+    started_at: new Date().toISOString(),
+  });
+  add(kept, "terminal.update", { terminalId: "watch", command: "make watch" });
+  const { user, region } = await panel(chat(probes()));
+  await user.click(await region.findByTitle("make watch"));
+  expect(await region.findByText("No output yet")).toBeTruthy();
+  kept.work.output_truncated = true;
+  act(() => told(probes(), kept));
+  expect(await region.findByText("Later output was not kept")).toBeTruthy();
+  expect(region.queryByText(/^No output/)).toBeNull();
+});
+
 test("says what its harness cannot stop, and has nothing to stop for those who may not", async () => {
   const { user, region } = await panel(chat(probes()));
   await user.click(await region.findByTitle(shipping));

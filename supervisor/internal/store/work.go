@@ -36,8 +36,10 @@ type Work struct {
 	// "unknown" if it withdrew the state or work was lost with its sandbox.
 	State, StopReason string
 	Cancellable       bool
-	StartedAt         time.Time
-	EndedAt           *time.Time
+	// OutputTruncated reports that later output of a command was not kept.
+	OutputTruncated bool
+	StartedAt       time.Time
+	EndedAt         *time.Time
 	// CancelledBy asked last to stop the work, at CancelAt. The harness has
 	// until ConfirmBy to end it.
 	CancelledBy         Person
@@ -48,7 +50,7 @@ const selectWork = `select w.session_id, w.stream_id, w.start_seq, w.id,
 	case when w.parent is not null then 'response' when w.child is not null then 'subagent' else 'terminal' end,
 	left(coalesce(w.title, ''), 300), left(coalesce(w.description, ''), 300), coalesce(w.child, ''),
 	coalesce(t.id, '00000000-0000-0000-0000-000000000000'), coalesce(t.seq, 0), w.state, coalesce(w.stop_reason, ''),
-	w.cancellable, w.started_at, w.ended_at, coalesce(w.cancel_issuer, ''), coalesce(w.cancel_subject, ''), w.cancel_at, w.confirm_by
+	w.cancellable, w.output_truncated, w.started_at, w.ended_at, coalesce(w.cancel_issuer, ''), coalesce(w.cancel_subject, ''), w.cancel_at, w.confirm_by
 	from session_work w
 	left join turns t on t.id = case when w.parent is not null then w.charged_to else w.turn_id end
 	where w.session_id = $1 and `
@@ -56,7 +58,7 @@ const selectWork = `select w.session_id, w.stream_id, w.start_seq, w.id,
 func scanWork(row pgx.CollectableRow) (Work, error) {
 	var w Work
 	err := row.Scan(&w.Session, &w.Stream, &w.Seq, &w.ID, &w.Kind, &w.Title, &w.Description, &w.Child, &w.Turn, &w.TurnSeq,
-		&w.State, &w.StopReason, &w.Cancellable, &w.StartedAt, &w.EndedAt, &w.CancelledBy.Issuer, &w.CancelledBy.Subject, &w.CancelAt, &w.ConfirmBy)
+		&w.State, &w.StopReason, &w.Cancellable, &w.OutputTruncated, &w.StartedAt, &w.EndedAt, &w.CancelledBy.Issuer, &w.CancelledBy.Subject, &w.CancelAt, &w.ConfirmBy)
 	return w, err
 }
 

@@ -113,7 +113,7 @@ first page.
 | `waiting_turn_id` | The ID of the turn that waits for an answer, if any. This can differ from `last_turn.id` when another message has joined the queue. |
 | `background` | What goes on [beside the session's turns](#background-work), if anything does. |
 | `mcp_servers` | The [MCP servers](#mcp-servers) on for the session's next turns, each with its `id` and `name`. None once the session has ended. |
-| `usage` | The [usage](#turns) of the session's turns that have ended, summed, with `thought_tokens`, `cached_read_tokens` and `cached_write_tokens` once a turn reported them. It leaves out what the agent used between turns. |
+| `usage` | The [usage](#turns) of the session's turns and [follow-ups](#follow-ups) that have ended, summed, with `thought_tokens`, `cached_read_tokens` and `cached_write_tokens` once one reported them. |
 
 ## Recent sessions per agent
 
@@ -334,8 +334,9 @@ awake until all of this has ended.
 
 Background work is lost when the sandbox crashes or goes back to an earlier
 snapshot, or when it reports more than its
-[output allowance](../configuration.md#turn-output). The session's next turn
-then restarts the harness, which continues the conversation, and stops any
+[allowance](../configuration.md#turn-output). A command that only prints a
+lot goes on without its later output. The session's next turn after a loss
+restarts the harness, which continues the conversation, and stops any
 command that still runs.
 
 A turn after a change of the agent's model, instructions or MCP servers needs
@@ -391,6 +392,7 @@ work, and absent before the session's first turn starts.
 | `subagent_id` | The harness's ID of a subagent, by which its messages name it. |
 | `started_at`, `ended_at` | When the harness reported the start and the end of the work. |
 | `cancellable` | Whether the work can be [stopped](#stopping-background-work) by itself. |
+| `output_truncated` | `true` once later output of a command was not kept, for lack of [room](../configuration.md#turn-output). |
 | `cancel` | The last request to stop the work. |
 
 ### Events of background work

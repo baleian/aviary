@@ -374,6 +374,8 @@ export interface Work {
   ended_at?: string;
   // Whether the harness can stop this work alone.
   cancellable?: boolean;
+  // Whether later output of a command was not kept.
+  output_truncated?: boolean;
   // The last request to stop it. The harness has until confirm_by to end
   // the work, which can be asked for again after that.
   cancel?: { at: string; by?: Person; confirm_by: string };

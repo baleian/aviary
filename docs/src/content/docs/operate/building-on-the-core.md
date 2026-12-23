@@ -75,8 +75,7 @@ name the user.
 
 The [metrics](../reference/metrics.md) are by harness, not by agent or
 team. To charge teams for tokens, read the
-[usage](../reference/api/sessions.md) of each session, which sums its
-turns', and add it up by your own records. It leaves out what agents use
-between turns, as in
-[follow-ups](../reference/api/sessions.md#follow-ups): take that from
-the provider's records.
+[usage](../reference/api/sessions.md) of each session, which sums what its
+harness reports of turns and of
+[follow-ups](../reference/api/sessions.md#follow-ups), and add it up by your
+own records.

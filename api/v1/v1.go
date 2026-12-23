@@ -336,8 +336,8 @@ type Session struct {
 	// turned on. A session that has ended has none.
 	McpServers []SessionMcpServer `json:"mcp_servers,omitempty"`
 	// Usage is the sum of the token usage that the harness reported for the
-	// session's turns that have ended. ThoughtTokens, CachedReadTokens and
-	// CachedWriteTokens are set once a turn reported them.
+	// session's turns and responses that have ended. ThoughtTokens,
+	// CachedReadTokens and CachedWriteTokens are set once one reported them.
 	Usage Usage `json:"usage,omitzero"`
 }
 
@@ -400,6 +400,9 @@ type Work struct {
 	EndedAt    *time.Time `json:"ended_at,omitempty"`
 	// Cancellable reports whether the harness can stop this work alone.
 	Cancellable bool `json:"cancellable,omitempty"`
+	// OutputTruncated reports that later output of a command was not kept,
+	// since the work of its turn had printed too much.
+	OutputTruncated bool `json:"output_truncated,omitempty"`
 	// Cancel is the last request to stop the work.
 	Cancel *WorkCancel `json:"cancel,omitempty"`
 	// Events are the last events of a response, in the list of a session's

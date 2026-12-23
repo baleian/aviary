@@ -2,7 +2,7 @@
 
 use agent_client_protocol::v1::schema::{
     ContentBlock, ContentChunk, PermissionOption, PromptResponse, RequestPermissionRequest,
-    SessionId, SessionUpdate, ToolCallContent, ToolCallUpdate,
+    SessionId, SessionUpdate, ToolCallContent, ToolCallUpdate, Usage,
 };
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -210,26 +210,28 @@ pub fn finished(outcome: PromptResponse, context_told: bool) -> Value {
         .as_ref()
         .filter(|usage| !context_told && usage.total_tokens > 0)
         .map(|usage| json!({"used": usage.total_tokens}));
-    let usage = outcome.usage.map(|usage| {
-        object([
-            ("total_tokens", Some(json!(usage.total_tokens))),
-            ("input_tokens", Some(json!(usage.input_tokens))),
-            ("output_tokens", Some(json!(usage.output_tokens))),
-            ("thought_tokens", usage.thought_tokens.map(Value::from)),
-            (
-                "cached_read_tokens",
-                usage.cached_read_tokens.map(Value::from),
-            ),
-            (
-                "cached_write_tokens",
-                usage.cached_write_tokens.map(Value::from),
-            ),
-        ])
-    });
     object([
         ("stop_reason", Some(json!(name(&outcome.stop_reason)))),
-        ("usage", usage),
+        ("usage", outcome.usage.map(usage)),
         ("context", context),
+    ])
+}
+
+/// Returns the token usage of a turn, or of a response that no turn has.
+pub fn usage(usage: Usage) -> Value {
+    object([
+        ("total_tokens", Some(json!(usage.total_tokens))),
+        ("input_tokens", Some(json!(usage.input_tokens))),
+        ("output_tokens", Some(json!(usage.output_tokens))),
+        ("thought_tokens", usage.thought_tokens.map(Value::from)),
+        (
+            "cached_read_tokens",
+            usage.cached_read_tokens.map(Value::from),
+        ),
+        (
+            "cached_write_tokens",
+            usage.cached_write_tokens.map(Value::from),
+        ),
     ])
 }
 

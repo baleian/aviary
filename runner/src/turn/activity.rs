@@ -7,7 +7,7 @@ use std::sync::Arc;
 use crate::harness::Peer;
 use agent_client_protocol::v1::schema::{
     PermissionOptionId, RequestPermissionOutcome, RequestPermissionResponse,
-    SelectedPermissionOutcome, SessionId, StateUpdate, SubagentUpdate,
+    SelectedPermissionOutcome, SessionId, StateUpdate, SubagentUpdate, Usage,
 };
 use agent_client_protocol::v2::schema::{StopReason, TerminalId};
 use futures::future::{AbortHandle, AbortRegistration};
@@ -551,7 +551,14 @@ impl Runner {
         a.record(from, Some(work), "parent.running", data)
     }
 
-    pub fn parent_idle(&self, from: &SessionId, reason: Option<&StopReason>) -> bool {
+    /// Ends the response that the parent gives by itself, if it gives one.
+    /// usage is what the response alone used, if the harness tells.
+    pub fn parent_idle(
+        &self,
+        from: &SessionId,
+        reason: Option<&StopReason>,
+        usage: Option<Usage>,
+    ) -> bool {
         let mut session = self.session.lock().expect("session lock poisoned");
         let Some(a) = &mut session.activity else {
             return true;
@@ -559,7 +566,10 @@ impl Runner {
         let Some(parent) = a.parent.take() else {
             return true;
         };
-        let data = reason.map_or_else(|| json!({}), |reason| json!(reason));
+        let mut data = reason.map_or_else(|| json!({}), |reason| json!(reason));
+        if let Some(usage) = usage {
+            data["usage"] = event::usage(usage);
+        }
         a.record(from, Some(parent.work), "parent.idle", data)
     }
 

@@ -425,8 +425,7 @@ impl Harness {
                 if self.v2 {
                     // A parent may wake on its own before inserting this prompt.
                     let running = json!({"sessionUpdate":"state_update","state":"running"});
-                    let idle =
-                        json!({"sessionUpdate":"state_update","state":"idle","background":[]});
+                    let idle = json!({"sessionUpdate":"state_update","state":"idle","background":[],"usage":{"totalTokens":5,"inputTokens":3,"outputTokens":2}});
                     let joined = script.starts_with("join ");
                     if joined || script.starts_with("follow-up ") {
                         self.update(&session, running.clone());
@@ -457,7 +456,7 @@ impl Harness {
                     .or_else(|| script.strip_prefix("join "))
                     .unwrap_or(script);
                 match self.turn(&session, script) {
-                    Ending::Stopped(reason) if self.v2 => self.update(&session,json!({"sessionUpdate":"state_update","state":"idle","stopReason":reason})),
+                    Ending::Stopped(reason) if self.v2 => self.update(&session,json!({"sessionUpdate":"state_update","state":"idle","stopReason":reason,"usage":{"totalTokens":18,"inputTokens":11,"outputTokens":7}})),
                     Ending::Failed(message) if self.v2 => self.update(&session,json!({"sessionUpdate":"state_update","state":"idle","stopReason":"error","error":{"code":-32603,"message":message}})),
                     Ending::Stopped(reason) => answer(
                         id,

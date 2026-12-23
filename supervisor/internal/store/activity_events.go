@@ -61,11 +61,13 @@ func (s *Store) SaveActivity(ctx context.Context, r Receiver, events []ActivityE
 	followUp := false
 	parentRunning := false
 	charges := make(map[int64]uuid.UUID)
-	totals := make(map[uuid.UUID]Generation)
+	grants := make(map[uuid.UUID]*grant)
+	truncated := make(map[int64]bool)
 	rows := make([][]any, 0, len(events))
 	for _, event := range events {
 		var e envelope
-		if event.Seq != r.Through+1 || json.Unmarshal(event.Body, &e) != nil || e.Harness == uuid.Nil {
+		// PostgreSQL has no NUL in what the harness names. The body keeps it.
+		if event.Seq != r.Through+1 || json.Unmarshal(withoutNUL(event.Body), &e) != nil || e.Harness == uuid.Nil {
 			return r, ErrChanged
 		}
 		if ended || e.Harness != r.Harness && event.Seq > required {
@@ -94,11 +96,30 @@ func (s *Store) SaveActivity(ctx context.Context, r Receiver, events []ActivityE
 				charges[e.Work.Start] = origin
 			}
 		}
-		rows = append(rows, []any{r.Session, r.ID, event.Seq, e.Harness, work, event.Name, []byte(event.Body)})
-		g := totals[origin]
-		g.Events++
-		g.Bytes += int64(len(event.Name) + len(event.Body))
-		totals[origin] = g
+		g, err := grantOf(ctx, tx, grants, origin, turn)
+		if err != nil {
+			return r, err
+		}
+		body, cut := event.Body, false
+		if work != nil && (event.Name == "terminal.output" || event.Name == "terminal.update") {
+			had, known := truncated[*work]
+			if !known {
+				err = tx.QueryRow(ctx, `select output_truncated from session_work where session_id = $1 and stream_id = $2 and start_seq = $3`,
+					r.Session, r.ID, *work).Scan(&had)
+				if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+					return r, err
+				}
+			}
+			if body, truncated[*work], err = keptOutput(event, *work == event.Seq, had, g); err != nil {
+				return r, err
+			}
+			cut = truncated[*work] && !had
+		}
+		if body != nil {
+			rows = append(rows, []any{r.Session, r.ID, event.Seq, e.Harness, work, event.Name, []byte(body)})
+			g.added.Events++
+			g.added.Bytes += int64(len(event.Name) + len(body))
+		}
 		if e.Harness == r.Harness && !ended {
 			// Output from a long-lived terminal cannot keep renewing access.
 			if event.Name == "terminal.update" {
@@ -115,10 +136,20 @@ func (s *Store) SaveActivity(ctx context.Context, r Receiver, events []ActivityE
 				}
 			}
 		}
+		if cut {
+			if _, err := tx.Exec(ctx, `update session_work set output_truncated = true
+				where session_id = $1 and stream_id = $2 and start_seq = $3`, r.Session, r.ID, *work); err != nil {
+				return r, err
+			}
+		}
 		r.Through++
 	}
-	for id, usage := range totals {
-		if err := chargeActivity(ctx, tx, r.Session, id, turn, usage); err != nil {
+	for id, g := range grants {
+		// A settled turn's entry is the grant of the latest turn.
+		if g.turn != id || g.added.Events == 0 {
+			continue
+		}
+		if err := chargeActivity(ctx, tx, r.Session, g); err != nil {
 			return r, err
 		}
 	}
@@ -151,10 +182,72 @@ func (s *Store) SaveActivity(ctx context.Context, r Receiver, events []ActivityE
 	return r, tx.Commit(ctx)
 }
 
-// chargeActivity counts what the work of a turn generated. A subagent's
-// command can be told of just after the turn's work has settled: the latest
-// turn, whose generation stays open, then takes it.
-func chargeActivity(ctx context.Context, tx pgx.Tx, session, turn, latest uuid.UUID, g Generation) error {
+// grant is what the background work of a turn may generate: what is stored of
+// it, and what a batch adds.
+type grant struct {
+	turn          uuid.UUID
+	stored, added Generation
+}
+
+// grantOf returns the grant for the work of the turn. A subagent's command can
+// be told of just after the turn's work has settled: the latest turn, whose
+// generation stays open, then takes it.
+func grantOf(ctx context.Context, tx pgx.Tx, grants map[uuid.UUID]*grant, turn, latest uuid.UUID) (*grant, error) {
+	if g := grants[turn]; g != nil {
+		return g, nil
+	}
+	g := &grant{turn: turn}
+	var settled bool
+	err := tx.QueryRow(ctx, "select events, bytes, settled from session_generation where turn_id = $1", turn).
+		Scan(&g.stored.Events, &g.stored.Bytes, &settled)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return nil, err
+	}
+	if settled && turn != latest {
+		if g, err = grantOf(ctx, tx, grants, latest, latest); err != nil {
+			return nil, err
+		}
+	}
+	grants[turn] = g
+	return g, nil
+}
+
+// keptOutput returns what to store of an event of a command, or nil for
+// nothing, and whether output of the command is left out by now, as it was
+// before if truncated. A command can print for as long as it runs, so output
+// gets three quarters of the grant: the rest is for the end of the command and
+// for what else the work of the turn tells. After the first output that does
+// not fit, only the end of the command is stored, so that its output has no
+// gap.
+func keptOutput(event ActivityEvent, first, truncated bool, g *grant) (json.RawMessage, bool, error) {
+	if !truncated && 4*(g.stored.Events+g.added.Events+1) <= 3*MaxTurnEvents &&
+		4*(g.stored.Bytes+g.added.Bytes+int64(len(event.Name)+len(event.Body))) <= 3*MaxTurnBytes {
+		return event.Body, false, nil
+	}
+	if event.Name == "terminal.output" {
+		return nil, true, nil
+	}
+	var body, data map[string]json.RawMessage
+	if json.Unmarshal(event.Body, &body) != nil || json.Unmarshal(body["data"], &data) != nil {
+		return nil, false, ErrChanged
+	}
+	if _, printed := data["output"]; !printed && !truncated {
+		return event.Body, false, nil
+	}
+	if exit := data["exitStatus"]; !first && (exit == nil || string(exit) == "null") {
+		return nil, true, nil
+	}
+	delete(data, "output")
+	var err error
+	if body["data"], err = json.Marshal(data); err != nil {
+		return nil, false, err
+	}
+	kept, err := json.Marshal(body)
+	return kept, true, err
+}
+
+// chargeActivity counts what the batch adds to the grant.
+func chargeActivity(ctx context.Context, tx pgx.Tx, session uuid.UUID, g *grant) error {
 	var root uuid.UUID
 	var first bool
 	err := tx.QueryRow(ctx, `insert into session_generation as g(turn_id, session_id, root_id, events, bytes)
@@ -162,18 +255,8 @@ func chargeActivity(ctx context.Context, tx pgx.Tx, session, turn, latest uuid.U
 		where id = $1 and session_id = $2 and execution_id is not null and $3::bigint <= $5 and $4::bigint <= $6
 		on conflict (turn_id) do update set events = g.events+$3, bytes = g.bytes+$4
 		where not g.settled and g.events+$3 <= $5 and g.bytes+$4 <= $6
-		returning root_id, events = $3`, turn, session, g.Events, g.Bytes, MaxTurnEvents, MaxTurnBytes).Scan(&root, &first)
+		returning root_id, events = $3`, g.turn, session, g.added.Events, g.added.Bytes, MaxTurnEvents, MaxTurnBytes).Scan(&root, &first)
 	if errors.Is(err, pgx.ErrNoRows) {
-		var settled bool
-		if turn != latest {
-			err = tx.QueryRow(ctx, "select settled from session_generation where turn_id = $1", turn).Scan(&settled)
-			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-				return err
-			}
-		}
-		if settled {
-			return chargeActivity(ctx, tx, session, latest, latest, g)
-		}
 		return ErrActivityLimit
 	}
 	if err != nil {
@@ -186,7 +269,7 @@ func chargeActivity(ctx context.Context, tx pgx.Tx, session, turn, latest uuid.U
 		on conflict (root_id) do update set outstanding = b.outstanding+1
 		where b.events+(b.outstanding+b.unconfirmed+1)*$2::bigint <= $4
 		and b.bytes+(b.outstanding+b.unconfirmed+1)*$3::bigint <= $5`,
-			root, MaxTurnEvents, MaxTurnBytes, MaxTurnEvents*rootGrants, MaxTurnBytes*rootGrants, turn)
+			root, MaxTurnEvents, MaxTurnBytes, MaxTurnEvents*rootGrants, MaxTurnBytes*rootGrants, g.turn)
 		if err != nil {
 			return err
 		}
@@ -194,7 +277,7 @@ func chargeActivity(ctx context.Context, tx pgx.Tx, session, turn, latest uuid.U
 			return ErrActivityLimit
 		}
 	}
-	_, err = tx.Exec(ctx, `select aviary_output($1, $2, 0)`, turn, g.Bytes)
+	_, err = tx.Exec(ctx, `select aviary_output($1, $2, 0)`, g.turn, g.added.Bytes)
 	return err
 }
 
@@ -206,6 +289,7 @@ func projectActivity(ctx context.Context, tx pgx.Tx, r Receiver, event ActivityE
 		var data struct {
 			StopReason   string
 			Capabilities struct{ Cancel *struct{} }
+			Usage        *Usage
 		}
 		if e.Work == nil || e.Work.Turn != uuid.Nil || e.Session == "" || json.Unmarshal(e.Data, &data) != nil {
 			return ErrChanged
@@ -228,6 +312,10 @@ func projectActivity(ctx context.Context, tx pgx.Tx, r Receiver, event ActivityE
 			r.Session, r.ID, e.Work.Start, e.Session, data.StopReason)
 		if err == nil && tag.RowsAffected() != 1 {
 			return ErrChanged
+		}
+		if u := data.Usage; err == nil && u != nil {
+			_, err = tx.Exec(ctx, "select aviary_add_usage($1, $2, $3, $4, $5, $6, $7)", r.Session,
+				u.TotalTokens, u.InputTokens, u.OutputTokens, u.ThoughtTokens, u.CachedReadTokens, u.CachedWriteTokens)
 		}
 		return err
 	case "subagent.update":

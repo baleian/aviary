@@ -75,7 +75,8 @@ func (s *Store) AnswerActivity(ctx context.Context, id ActivityID, by Person, op
 	if option == "" || !slices.ContainsFunc(q.Data.Options, func(o struct{ ID string }) bool { return o.ID == option }) {
 		return ErrNoOption
 	}
-	tag, err := s.pool.Exec(ctx, `update session_questions q set option_id = $4, answered_at = coalesce(answered_at, now()),
+	tag, err := s.pool.Exec(ctx, `update session_questions q set option_id = $4,
+		answered_at = case when confirm_by > now() then answered_at else now() end,
 		confirm_by = case when confirm_by > now() then confirm_by else now() + make_interval(secs => $5) end
 		where session_id = $1 and stream_id = $2 and request_seq = $3 and outcome is null and (option_id is null or option_id = $4)
 		and not exists (select from session_work w where w.session_id = q.session_id and w.stream_id = q.stream_id

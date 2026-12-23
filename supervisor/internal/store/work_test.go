@@ -313,7 +313,7 @@ func TestApprovalAnswerAgain(t *testing.T) {
 	if err := s.AnswerActivity(ctx, id, alice, "once", time.Minute); err != nil {
 		t.Fatal(err)
 	}
-	storetest.Exec(t, s.database, "update session_questions set confirm_by = now() where confirm_by is not null")
+	storetest.Exec(t, s.database, "update session_questions set answered_at = now() - interval '1 hour', confirm_by = now() where confirm_by is not null")
 	if err := s.AnswerActivity(ctx, id, alice, "no", time.Minute); !errors.Is(err, store.ErrChanged) {
 		t.Fatal("changed an answer that the harness may have", err)
 	}
@@ -322,6 +322,10 @@ func TestApprovalAnswerAgain(t *testing.T) {
 	}
 	if pending, err := s.ActivityCommands(ctx, r); err != nil || len(pending) != 1 || pending[0].Option != "once" {
 		t.Fatal(pending, err)
+	}
+	// A client waits as long as the harness has from the last answer.
+	if got, err := s.WorkApproval(ctx, session, approvals[0].ID); err != nil || got.ConfirmBy.Sub(*got.AnsweredAt) != time.Minute {
+		t.Fatal(got.AnsweredAt, got.ConfirmBy, err)
 	}
 	// A stop takes the place of the answer. One that the harness did not act
 	// on leaves the request to the owner again.

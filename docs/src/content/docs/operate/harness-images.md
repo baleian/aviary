@@ -67,7 +67,8 @@ drives it over the [Agent Client Protocol](https://agentclientprotocol.com)
 - **Parent replies.** With v1, what the parent says between turns is not
   shown. In v2, echo each accepted prompt as a `user_message`
   with the same `messageId` as the insertion response. Report `running` when
-  the parent starts a follow-up on its own and `idle` when it finishes.
+  the parent starts a follow-up on its own and `idle` when it finishes, with
+  the token usage of the follow-up alone.
   Send `running` before waiting for the model. If the gateway looks up a
   provider credential during the two seconds after a terminal exits,
   Aviary keeps listening for up to one minute for the parent to start.
