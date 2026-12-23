@@ -225,11 +225,15 @@ func ownsSession(me v1.Me, session v1.Session) bool {
 	return session.Owner != nil && session.Owner.Issuer == me.Issuer && session.Owner.Subject == me.Subject
 }
 
-// actsOn reports whether the caller may send to the session, answer and
-// cancel its turns, title it and end it: where callers do not sign in, an
-// administrator or its owner. Others with a role in the space read it.
 func actsOn(me v1.Me, session v1.Session) bool {
-	return me.Kind != "person" || me.Admin || ownsSession(me, session)
+	if session.Owner == nil {
+		return me.Kind != "person"
+	}
+	return ownsSession(me, session)
+}
+
+func manages(me v1.Me, session v1.Session) bool {
+	return me.Admin || actsOn(me, session)
 }
 
 // edits reports whether the caller may register what the space holds.

@@ -31,6 +31,12 @@ queue time, startup time and run time.
 A shorter [idle timeout](../reference/configuration.md#harnesses-and-sandboxes)
 frees room sooner. A longer one avoids waking the sandbox between messages.
 
+A session with [background work](../use/conversations.md#background-work)
+is not idle. It keeps its room until the work ends, even if other turns
+wait. To bound this, set how long a session is
+[kept without a message](../reference/configuration.md#harnesses-and-sandboxes).
+The session then ends with its work.
+
 ## Storage
 
 Size the database and object store for the number of active senders and

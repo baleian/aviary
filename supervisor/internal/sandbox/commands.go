@@ -10,22 +10,11 @@ import (
 	"mime"
 	"net/http"
 	"strconv"
-
-	"github.com/google/uuid"
 )
 
 // ErrControlUnavailable means the transport failed or returned a server
 // error. The command may already have taken effect.
 var ErrControlUnavailable = errors.New("runner control unavailable")
-
-// BindFork is only for a newly created child, before its own snapshot.
-// A session mismatch on an existing actor never authorizes this command.
-func (r *Runner) BindFork(ctx context.Context, parent, child uuid.UUID) error {
-	if parent == uuid.Nil || child == uuid.Nil || parent == child {
-		return &ControlError{Reason: InvalidRequest}
-	}
-	return r.acknowledge(ctx, command{Fork: &forkBinding{parent, child}})
-}
 
 // Prepare reserves the input without running it. Retries must encode the
 // same input, including the contents of any raw JSON fields.
@@ -33,7 +22,7 @@ func (r *Runner) Prepare(ctx context.Context, owner Owner, input Turn) (Executio
 	if input.Environment == nil {
 		input.Environment = map[string]string{}
 	}
-	return r.command(ctx, Execution{Owner: owner}, command{Prepare: &preparation{owner, input}})
+	return r.command(ctx, Execution{Owner: owner}, command{Prepare: &preparation{owner, input, input.Fresh}})
 }
 
 // Activate consumes a specific reservation. A lost reply leaves its
@@ -126,8 +115,12 @@ func (r *Runner) Replay(ctx context.Context, e Execution, after int64, each func
 	if !e.valid() || after < 0 {
 		return &ControlError{Reason: InvalidRequest}
 	}
+	return r.stream(ctx, command{Events: &replay{e, after}}, after, nil, each)
+}
+
+func (r *Runner) stream(ctx context.Context, cmd command, after int64, opened func(), each func(Event) error) error {
 	return r.readEvents(ctx, uint64(after), each, func(ctx context.Context) (*http.Response, error) {
-		answer, err := r.sendControl(ctx, command{Events: &replay{e, after}})
+		answer, err := r.sendControl(ctx, cmd)
 		if err != nil {
 			return nil, err
 		}
@@ -135,6 +128,9 @@ func (r *Runner) Replay(ctx context.Context, e Execution, after int64, each func
 		if answer.StatusCode != http.StatusOK || err != nil || kind != "text/event-stream" {
 			answer.Body.Close()
 			return nil, errInvalidControl
+		}
+		if opened != nil {
+			opened()
 		}
 		return answer, nil
 	})
@@ -151,7 +147,7 @@ func (r *Runner) sendControl(ctx context.Context, cmd command) (*http.Response, 
 	}
 	r.name(req)
 	req.Header.Set("Content-Type", "application/json")
-	if cmd.Events != nil {
+	if cmd.Events != nil || cmd.SessionEvents != nil {
 		req.Header.Set("Accept", "text/event-stream")
 	}
 	// Do not let the transport replay a command or redirect its input to

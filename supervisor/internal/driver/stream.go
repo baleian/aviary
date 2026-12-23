@@ -127,6 +127,12 @@ func (d *Driver) apply(ctx context.Context, c *connection) (*store.Turn, error) 
 	}
 	switch event.Name {
 	case "started":
+		if change.listening {
+			select {
+			case d.receive <- turn.SessionID:
+			default: // The periodic scan also discovers committed starts.
+			}
+		}
 		d.metrics.Started(turn.Harness, change.startup)
 		d.readied(ctx, turn.SessionID, turn.ID, events.SandboxReady)
 	case "context.update":

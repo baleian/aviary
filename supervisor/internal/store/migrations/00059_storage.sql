@@ -16,38 +16,22 @@ create table storage_accounts (
     primary key (issuer, subject)
 );
 
--- A copy belongs to the caller of fork, independent of the original
--- authors. Delivery receipts (turn_requests) are not copied.
 create table turn_storage (
     turn_id uuid primary key references turns (id) on delete cascade,
     issuer text not null,
     subject text not null,
     bytes bigint not null check (bytes >= 0),
-    receipts bigint not null default 0 check (receipts >= 0),
     written bigint not null default 0 check (written >= 0)
 );
 
--- Reserve before copying. An unfinished copy becomes cleanup work on
--- expiry. File charges outlive the session until object deletion succeeds.
-create table fork_storage (
-    id uuid primary key,
-    issuer text not null,
-    subject text not null,
-    bytes bigint not null,
-    expires_at timestamptz not null
-);
-create index fork_storage_expiry on fork_storage (expires_at);
-
+-- File charges outlive the session until object deletion succeeds.
 create table file_storage (
     file_id uuid primary key,
-    space_id uuid not null,
-    fork_id uuid references fork_storage(id) on delete set null,
     issuer text not null,
     subject text not null,
     bytes bigint not null,
     metadata bigint not null
 );
-create index file_storage_fork on file_storage (fork_id) where fork_id is not null;
 
 -- A missing row cannot be locked. Serialize only first use with a
 -- two-key advisory lock, in a separate namespace from the queue.
@@ -137,8 +121,8 @@ begin
     end if;
     a.actions := greatest(0, a.actions - action_rate * greatest(0, extract(epoch from at_time - a.actions_at)) / 60);
     a.written := greatest(0, a.written - a.write_rate * greatest(0, extract(epoch from at_time - a.written_at)) / 60);
-    -- One large copy may spend more than a minute's allowance from
-    -- idle. Its full debt must drain before another can do so.
+    -- An idle sender may spend more than a minute's allowance on one
+    -- write or upload. Charge the full amount, including the excess.
     if (action_rate > 0 and a.actions + 1 > action_rate)
         or (byte_rate > 0 and a.written > 0 and a.written + cost > byte_rate) then
         return 'storage_rate';
@@ -160,16 +144,12 @@ $$;
 -- their original transaction. A replay rejected by the writer fence has
 -- no changed rows. Replacement charges the new value but keeps only it.
 -- +goose StatementBegin
-create function aviary_output(target uuid, added bigint, removed bigint, receipt boolean)
+create function aviary_output(target uuid, added bigint, removed bigint)
 returns void language plpgsql as $$
 declare
     delta bigint := added - removed;
 begin
-    -- Copied items already belong to the reservation. Their turn
-    -- charges are installed after copying, before publishing the fork.
-    update turn_storage set bytes = bytes + case when receipt then 0 else delta end,
-        receipts = receipts + case when receipt then delta else 0 end,
-        written = written + added
+    update turn_storage set bytes = bytes + delta, written = written + added
     where turn_id = target;
 end
 $$;
@@ -181,7 +161,7 @@ $$;
 -- +goose StatementBegin
 create function aviary_settle_output() returns trigger language plpgsql as $$
 declare
-    delta bigint := (new.bytes - old.bytes) + (new.receipts - old.receipts);
+    delta bigint := new.bytes - old.bytes;
     added bigint := new.written - old.written;
     at_time timestamptz := clock_timestamp();
 begin
@@ -213,12 +193,12 @@ begin
                     from jsonb_each(n.sources) f), 0))::bigint,
             sum(case when n.item::text = o.item::text then 0 else octet_length(o.item::text) end
                 + coalesce((select sum((f.value->>'end')::bigint) from jsonb_each(o.sources) f
-                    where f.value->'generation' is distinct from n.sources->f.key->'generation'), 0))::bigint, false)
+                    where f.value->'generation' is distinct from n.sources->f.key->'generation'), 0))::bigint)
         from saved n join replaced o using (turn_id, seq) group by n.turn_id;
     else
         -- A message keeps its original ID through every append.
         perform aviary_output(turn_id, sum(octet_length(item::text) + octet_length(message_id)
-            + coalesce((select sum((f.value->>'end')::bigint) from jsonb_each(sources) f), 0))::bigint, 0, false)
+            + coalesce((select sum((f.value->>'end')::bigint) from jsonb_each(sources) f), 0))::bigint, 0)
         from saved group by turn_id;
     end if;
     return null;
@@ -244,11 +224,11 @@ $$;
 create function aviary_detail_size() returns trigger language plpgsql as $$
 begin
     if tg_table_name = 'turn_requests' then
-        perform aviary_output(new.turn_id, aviary_receipt_size(new), aviary_receipt_size(old), true);
+        perform aviary_output(new.turn_id, aviary_receipt_size(new), aviary_receipt_size(old));
     else
         perform aviary_output(new.id,
             coalesce(octet_length(new.failure_message),0)::bigint + coalesce(octet_length(new.failure_data::text),0),
-            coalesce(octet_length(old.failure_message),0)::bigint + coalesce(octet_length(old.failure_data::text),0), false);
+            coalesce(octet_length(old.failure_message),0)::bigint + coalesce(octet_length(old.failure_data::text),0));
     end if;
     return null;
 end
@@ -269,7 +249,7 @@ declare
     owner record;
 begin
     if tg_table_name = 'turn_storage' then
-        for owner in select issuer, subject, sum(bytes + receipts) as cost
+        for owner in select issuer, subject, sum(bytes) as cost
             from removed group by issuer, subject order by issuer, subject
         loop
             update storage_accounts set records = records - owner.cost
@@ -319,9 +299,9 @@ drop trigger stored_items on turn_items;
 drop function aviary_detail_size();
 drop function aviary_receipt_size(turn_requests);
 drop function aviary_items_size();
-drop function aviary_output(uuid, bigint, bigint, boolean);
+drop function aviary_output(uuid, bigint, bigint);
 drop function aviary_allocate(text, text, bigint, bigint, bigint, bigint, bigint, bigint, boolean, boolean);
 drop function aviary_lock_queue(text, text);
 drop function aviary_lock_account(text, text, boolean);
-drop table file_storage, fork_storage, turn_storage, storage_accounts;
+drop table file_storage, turn_storage, storage_accounts;
 drop function aviary_release_storage();

@@ -8,19 +8,14 @@ import {
   type SessionSummary,
   type ToolCall,
   type Turn,
-  waitingTurn,
+  waits,
 } from "../client/api.ts";
+import { actsIn, manages } from "../shell/roles.ts";
 import { ended } from "../client/turn.ts";
 import { forbidden, type Handler, notFound, refused } from "./answer.ts";
+import { attendBeside, backgroundOf, furnish, goOn } from "./background.ts";
 import { changed, follow, tell } from "./events.ts";
-import {
-  agents,
-  id,
-  mcpServers,
-  me,
-  sequence,
-  spaces,
-} from "./installation.ts";
+import { agents, id, mcpServers, me, spaces } from "./installation.ts";
 import { discount, draft, latency, rollout, signups } from "./surfaces.ts";
 
 const now = Date.now();
@@ -425,7 +420,10 @@ const opened: Record<string, Opened[]> = {
     ["reviewer", "PR #482 리뷰: 캐시 무효화", 68, ada, [said("PR #482를 리뷰해줘.", "캐시 키에 테넌트 ID가 빠져 있습니다. 다른 테넌트의 값이 나올 수 있어요.")]],
     ["qa-runner", "Why is the checkout test flaky on CI?", 81, ada, [["Why is the checkout test flaky on CI?", [], "queued"]]],
     ["docs-writer", "Draft the December release notes", 202, ada, [said("Draft the December release notes.", "The draft is in `notes/2026-12.md`: three features, eleven fixes.")]],
-    ["backend-engineer", "Add a /healthz probe to the worker", 273, ada, [said("Add a /healthz probe to the worker.", "Added. It answers 200 once the queue is connected.")]],
+    ["backend-engineer", "Add a /healthz probe to the worker", 273, ada, [
+      said("Add a /healthz probe to the worker.", "Added. It answers 200 once the queue is connected."),
+      said("개발 서버와 테스트 감시는 띄워 두고, 다른 서비스에도 같은 문제가 있는지 서브에이전트로 봐줘.", "둘 다 띄워 두었고, 서비스마다 서브에이전트를 보냈습니다. 끝나는 대로 알려 드리겠습니다."),
+    ]],
     ["incident-scribe", "지난주 장애 타임라인 정리", 300, ada, [said("지난주 장애 타임라인을 정리해줘.", "타임라인을 `incidents/2026-w49.md`에 정리했습니다.")]],
     ["reviewer", "Review: rate limiter for the public API", 1510, others[0]!, [said("Review the rate limiter for the public API.", "The limiter counts per IP, which a shared NAT will trip. Count per API key instead.")]],
     ["backend-engineer", "Bump the payment SDK to v4", 1570, ada, [["Bump the payment SDK to v4.", [{ type: "mcp_unsupported", servers: [{ id: id(6, 3, 0), name: "issue-tracker", transport: "sse" }] }, ...work("The changelog first.", { ...run("go get example.com/payments/v4", "go: example.com/payments/v4@v4.0.0: reading https://proxy.example.com/example.com/payments/v4/@v/v4.0.0.mod: 410 Gone"), status: "failed" })], "failed"]]],
@@ -479,9 +477,6 @@ const opened: Record<string, Opened[]> = {
 
 // The turns of each session, by its ID, oldest first.
 export const turns = new Map<string, Turn[]>();
-
-// How long, in minutes, the snapshot of an ended session is kept.
-const kept = 30 * 24 * 60;
 
 export const sessions: Session[] = Object.entries(opened).flatMap(
   ([space, rows], spaceIndex) =>
@@ -560,16 +555,10 @@ export const sessions: Session[] = Object.entries(opened).flatMap(
         created_at: told[0]!.created_at,
         active_at: last.created_at,
         owner,
-        // A session that has ended has no sandbox, but keeps its snapshot
-        // for a while, unless its agent was deleted.
         ...(over
           ? {
               ended_at: ago(over.ended),
               ...(over.reason && { end_reason: over.reason }),
-              ...(over.reason !== "agent_deleted" &&
-                over.ended < kept && {
-                  snapshot_until: ago(over.ended - kept),
-                }),
             }
           : { sandbox: last.state === "running" ? "awake" : "asleep" }),
         ...(last.waiting && { waiting_turn_id: last.id }),
@@ -593,8 +582,10 @@ export const sessions: Session[] = Object.entries(opened).flatMap(
     }),
 );
 
+for (const session of sessions) furnish(session, turns.get(session.id)!);
+
 // Attends to the requests about sessions: lists them, reads one with its
-// turns or follows its events, gives one a title, forks it, ends it, deletes
+// turns or follows its events, gives one a title, ends it, deletes
 // what is kept of one that has ended, and turns the MCP servers of its next
 // turns on and off.
 export const attend: Handler = (url, init) => {
@@ -662,10 +653,15 @@ export const attend: Handler = (url, init) => {
     );
   }
   const asked =
-    /^\/v1\/sessions\/([^/]+)(?:\/(turns|events|record|fork|mcp-servers)(?:\/([^/]+))?)?$/.exec(
+    /^\/v1\/sessions\/([^/]+)(?:\/(turns|events|record|mcp-servers)(?:\/([^/]+))?)?$/.exec(
       pathname,
     );
-  if (!asked) return null;
+  if (!asked) {
+    const of = pathname.startsWith("/v1/sessions/") && pathname.split("/")[3];
+    const session = sessions.find((other) => other.id === of);
+    const told = session && (turns.get(session.id) ?? []);
+    return told ? attendBeside(session, told, url, init) : null;
+  }
   const [, named, part, server] = asked;
   const session = sessions.find((other) => other.id === named);
   if (!session) return notFound("no such session");
@@ -685,9 +681,12 @@ export const attend: Handler = (url, init) => {
       .slice(0, Number(searchParams.get("limit") ?? 20));
     return Response.json({ turns: page });
   }
-  if (method === "GET" && part === "events")
-    return follow(session, init?.signal);
+  if (method === "GET" && part === "events") {
+    goOn(session, init?.signal);
+    return follow(session, backgroundOf(session), init?.signal);
+  }
   if (method === "PUT" && !part) {
+    if (!actsIn(me, session)) return forbidden();
     const { title } = JSON.parse(String(init?.body)) as { title?: string };
     if (title) session.title = title;
     else delete session.title;
@@ -695,27 +694,19 @@ export const attend: Handler = (url, init) => {
     return Response.json(session);
   }
   if (method === "DELETE" && !part) {
+    if (!manages(me, session)) return forbidden();
     if ((turns.get(session.id) ?? []).some((turn) => !ended(turn))) {
       return refused(409, "session_busy", "a turn of the session runs");
     }
     if (!session.ended_at) {
       session.ended_at = new Date().toISOString();
-      session.snapshot_until = new Date(
-        Date.now() + kept * 60_000,
-      ).toISOString();
     }
     delete session.sandbox;
     changed(session);
     return Response.json(session);
   }
-  if (method === "POST" && part === "fork") {
-    const { title } = JSON.parse(String(init?.body ?? "{}")) as {
-      title?: string;
-    };
-    return fork(session, title);
-  }
   if (method === "DELETE" && part === "record") {
-    if (!me.admin && session.owner?.subject !== me.subject) return forbidden();
+    if (!manages(me, session)) return forbidden();
     if (!session.ended_at) {
       return refused(409, "session_not_ended", "the session has not ended");
     }
@@ -733,53 +724,6 @@ export const attend: Handler = (url, init) => {
   return null;
 };
 
-// Opens a session that goes on from the session's last turn, with copies of
-// its turns, owned by the person.
-function fork(session: Session, title?: string): Response {
-  const told = turns.get(session.id) ?? [];
-  if (told.some((turn) => !ended(turn))) {
-    return refused(409, "session_busy", "the session has an unfinished turn");
-  }
-  if (session.ended_at && !session.snapshot_until) {
-    return refused(
-      409,
-      "no_snapshot",
-      "the session's snapshot is no longer kept, so it cannot be forked",
-    );
-  }
-  if (!session.ended_at && !session.sandbox) {
-    return refused(
-      409,
-      "no_sandbox",
-      "the session has no sandbox: its next message gets one",
-    );
-  }
-  const at = new Date().toISOString();
-  const copy: Session = {
-    ...structuredClone(session),
-    id: id(10, 0, sequence.forked++),
-    created_at: at,
-    active_at: at,
-    owner: { issuer: me.issuer!, subject: me.subject!, name: me.name },
-    forked_from: session.id,
-    sandbox: "asleep",
-  };
-  if (title !== undefined) copy.title = title;
-  delete copy.ended_at;
-  delete copy.end_reason;
-  delete copy.snapshot_until;
-  const copies = told.map((turn) => ({
-    ...structuredClone(turn),
-    id: id(11, 0, sequence.forked++),
-  }));
-  if (copy.last_turn)
-    copy.last_turn.id = copies.at(-1)?.id ?? copy.last_turn.id;
-  sessions.push(copy);
-  turns.set(copy.id, copies);
-  changed(copy);
-  return Response.json(copy, { status: 201 });
-}
-
 // Turns an MCP server of the agent's space on or off for the session's
 // next turns, or gives it its agent's again.
 function serve(
@@ -790,7 +734,11 @@ function serve(
 ): Response {
   const agent = agents.find((other) => other.id === session.agent_id);
   if (!agent) return notFound("no such session");
-  if (me.roles?.[agent.space] !== "editor") return forbidden();
+  if (
+    !actsIn(me, session) ||
+    (!me.admin && me.roles?.[agent.space] !== "editor")
+  )
+    return forbidden();
   if (session.ended_at) {
     return refused(409, "session_ended", "the session has ended");
   }
@@ -822,13 +770,7 @@ function serve(
 }
 
 function needsResponse(s: Session) {
-  return (
-    !!waitingTurn(s) &&
-    !s.ended_at &&
-    (me.admin ||
-      me.kind === "anyone" ||
-      (s.owner?.issuer === me.issuer && s.owner?.subject === me.subject))
-  );
+  return waits(s) && !s.ended_at && actsIn(me, s);
 }
 
 function summary(s: Session): SessionSummary {
@@ -840,7 +782,7 @@ function summary(s: Session): SessionSummary {
     active_at: s.active_at,
     status: s.ended_at
       ? "ended"
-      : waitingTurn(s)
+      : waits(s)
         ? "waiting"
         : state === "running" || state === "queued" || state === "failed"
           ? state
@@ -879,8 +821,8 @@ function counts(rows: Session[], since: string, until: string): SessionCounts {
       if (needs_response) counts.needs_response++;
     }
     if (s.ended_at && inside(s.ended_at)) period.ended_sessions++;
-    const received = (turns.get(s.id) ?? []).filter(
-      (t) => t.created_at >= s.created_at && inside(t.created_at),
+    const received = (turns.get(s.id) ?? []).filter((t) =>
+      inside(t.created_at),
     );
     if (received.length) period.distinct_sessions++;
     for (const turn of received) {

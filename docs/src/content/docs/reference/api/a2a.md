@@ -65,9 +65,8 @@ on which it waits.
   agent, and the task's `contextId` is the session's ID. A message with the
   `contextId` of a session of the agent is the session's next message: if
   a turn of the session has not ended, the new task waits for it as
-  `TASK_STATE_SUBMITTED`. Where callers [sign in](../../operate/sign-in.md#sessions), the
-  session's owner and administrators send it, and each turn runs as its
-  sender.
+  `TASK_STATE_SUBMITTED`. Where callers [sign in](../../operate/sign-in.md#sessions),
+  only the session's owner can send messages and answer requests.
 - **The content.** The message's parts reach the agent's harness in order,
   as ACP content: a text as text; a file's bytes, `raw`, as an image or a
   sound by its media type, and else as a resource; a file that a client
@@ -122,6 +121,9 @@ stop and normally waits for the turn to end. If Aviary cannot confirm
 the stop, it can return a [quarantined task](#tasks) still in
 `TASK_STATE_WORKING`.
 
+[Background work](./sessions.md#background-work) goes on when its task is
+cancelled. It is lost if Aviary has to stop the turn by force.
+
 Cancelling a cancelled task returns it. Cancelling a task that ended
 another way returns `TaskNotCancelableError` (`turn_ended`).
 
@@ -145,6 +147,10 @@ Its status message explains the block. The
 reports the turn's [execution status](./sessions.md#execution).
 
 - **`artifacts`** includes the agent's reply in the `response` artifact.
+  If the parent agent starts reporting the result of earlier background
+  work during this turn, `response` can include that result. What it
+  reports after the turn is a [follow-up](./sessions.md#follow-ups), which
+  no task has.
   Text messages are separated by a blank line. Other parts carry bytes
   (`raw`), links (`url`) or structured content (`data`). A list of tasks
   includes artifacts only when requested with `includeArtifacts`.
@@ -235,7 +241,8 @@ The agent draws only in a turn whose message says that its sender shows
 that catalog: in its `metadata`, or else in that of one of its `data`
 parts, the extension's `a2uiRendererCapabilities` list it for version
 `1.0`. A turn of any other message, such as one from a client that does not
-show surfaces, has the agent answer in text.
+show surfaces, has the agent answer in text. The agent cannot draw either while
+the session has [background work](./sessions.md#background-work).
 
 ```json
 {"a2uiRendererCapabilities": {"1.0": {"supportedCatalogIds": ["urn:aviary:a2ui:v1"]}}}
@@ -302,14 +309,14 @@ reason.
 | `request_busy` | Server error | The operation could not start. Retry later. |
 | `queue_full` | Server error | The shared queue is full. |
 | `sender_queue_full` | Server error | The sender reached the [per-sender limit](../configuration.md#per-sender-limit). |
-| `delegation_limit` | Server error | The calling turn has stopped or cannot reserve another task within the [turn output limits](../configuration.md#turn-output). Aviary has not created a task. |
+| `delegation_limit` | Server error | The calling turn has stopped, cannot reserve another task within the [turn output limits](../configuration.md#turn-output), or cannot be told from the session's background work. Aviary has not created a task. |
 | `sender_worker_full` | Server error | An agent cannot wait for another task within the sender's [worker limit](../configuration.md#workers). Aviary has not created a task. |
 | `storage_rate` | Server error | The sender reached a [creation rate limit](../configuration.md#storage-per-sender). Retry the message later. |
 | `storage_full` | Server error | The message exceeds the sender's [storage allowance](../configuration.md#storage-per-sender). Free space before retrying. |
 | `task_response_busy` | Server error | The Supervisor could not return the task data. Retry reads later. |
 | `turn_ended` | `UnsupportedOperationError`, `TaskNotCancelableError` | The task has ended. |
 | `chain_too_deep` | `UnsupportedOperationError` | The agent that sends the message is in a session as deep in a chain of agents as `limits.maxAgentDepth` allows. |
-| `forbidden` | Permission denied | Where callers [sign in](../../operate/sign-in.md#sessions), the caller is not the context's owner or an administrator, and so does not send to it, answer its tasks or cancel them. It reads them. |
+| `forbidden` | Permission denied | Only the session owner can send messages or answer requests. [Administrators](./overview.md#who-may-call-what) can also cancel tasks. |
 
 If a message, answer or cancellation returns `task_response_busy`, it
 may already have taken effect. Call `GetTask` with the `taskId` in the

@@ -17,7 +17,6 @@ import (
 	"github.com/google/uuid"
 
 	v1 "aviary/api/v1"
-	"aviary/supervisor/internal/driver"
 	"aviary/supervisor/internal/events"
 	"aviary/supervisor/internal/sandbox"
 	"aviary/supervisor/internal/store"
@@ -33,12 +32,6 @@ func sessionShown(session store.Session, last *store.Turn) v1.Session {
 	}
 	if session.Parent != uuid.Nil {
 		shown.ParentSession, shown.RootSession = session.Parent.String(), session.Root.String()
-	}
-	if session.ForkedFrom != uuid.Nil {
-		shown.ForkedFrom = session.ForkedFrom.String()
-	}
-	if session.Snapshot != "" {
-		shown.SnapshotUntil = session.SnapshotUntil
 	}
 	if last != nil {
 		turn := turnShown(*last)
@@ -63,7 +56,7 @@ func executionOf(turn store.Turn) string {
 	case turn.OutcomeUnknown:
 		return v1.ExecutionUnknown
 	case turn.State != store.TurnCompleted:
-		if turn.Granted {
+		if turn.ExecutionID != uuid.Nil {
 			return v1.ExecutionGranted
 		}
 		return v1.ExecutionNotGranted
@@ -110,6 +103,10 @@ func (a *api) sessionsShown(ctx context.Context, sessions ...store.Session) ([]v
 	if err != nil {
 		return nil, err
 	}
+	background, err := a.store.Background(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
 	names := map[store.Person]string{}
 	shown := make([]v1.Session, len(sessions))
 	for i, session := range sessions {
@@ -129,6 +126,9 @@ func (a *api) sessionsShown(ctx context.Context, sessions ...store.Session) ([]v
 			if shown[i].LastTurn.CancelledBy, err = a.cancellerShown(ctx, *turn, names); err != nil {
 				return nil, err
 			}
+		}
+		if goes, ok := background[session.ID]; ok {
+			shown[i].Background = new(v1.Background(goes))
 		}
 		for _, server := range on[session.ID] {
 			shown[i].McpServers = append(shown[i].McpServers, v1.SessionMcpServer{ID: server.ID.String(), Name: server.Name})
@@ -275,9 +275,7 @@ func (a *api) respondSessions(w http.ResponseWriter, r *http.Request, agents []u
 	default:
 		return invalid("order must be created or active")
 	}
-	// As in mayActIn, only the owner can answer unless the caller may
-	// act in every session. An administrator can still ask for mine alone.
-	if (mine && a.signingIn()) || (needsResponse && !a.everything(r.Context())) {
+	if (mine || needsResponse) && a.signingIn() {
 		listing.Owner = personOf(r.Context())
 		if listing.Owner.IsZero() {
 			return errNotOwner
@@ -289,6 +287,7 @@ func (a *api) respondSessions(w http.ResponseWriter, r *http.Request, agents []u
 			return nil
 		}
 		listing.Statuses = []string{"waiting"}
+		listing.Ownerless = !a.signingIn()
 	}
 	sessions, err := a.store.Sessions(r.Context(), agents, listing)
 	if err != nil {
@@ -303,12 +302,16 @@ func (a *api) respondSessions(w http.ResponseWriter, r *http.Request, agents []u
 }
 
 // errNotOwner refuses to act in a session to a caller who may only read it.
-var errNotOwner = refusal(http.StatusForbidden, "forbidden", "only the session's owner and administrators may do this")
+var errNotOwner = refusal(http.StatusForbidden, "forbidden", "only the session's owner may do this")
 
 // session returns the session that the path names, if the caller may read
 // it: where callers sign in, an editor or a member of its agent's space, or
 // an administrator.
 func (a *api) session(r *http.Request) (store.Session, error) {
+	return a.sessionFor(r, memberRole)
+}
+
+func (a *api) sessionFor(r *http.Request, need role) (store.Session, error) {
 	id, err := pathID(r, "session")
 	if err != nil {
 		return store.Session{}, err
@@ -321,15 +324,21 @@ func (a *api) session(r *http.Request) (store.Session, error) {
 	if err != nil {
 		return store.Session{}, err
 	}
-	return session, a.mayIn(r.Context(), agent.Space, memberRole)
+	return session, a.mayIn(r.Context(), agent.Space, need)
 }
 
-// sessionToAct returns the session that the path names, if the caller may
-// read it, as session does, and act in it, as mayActIn tells.
-func (a *api) sessionToAct(r *http.Request) (store.Session, error) {
-	session, err := a.session(r)
-	if err == nil && !a.mayActIn(r.Context(), session) {
+func (a *api) ownedSession(r *http.Request, need role) (store.Session, error) {
+	session, err := a.sessionFor(r, need)
+	if err == nil && !a.owns(r.Context(), session) {
 		err = errNotOwner
+	}
+	return session, err
+}
+
+func (a *api) sessionToManage(r *http.Request) (store.Session, error) {
+	session, err := a.session(r)
+	if err == nil && !a.mayManage(r.Context(), session) {
+		err = errForbidden
 	}
 	return session, err
 }
@@ -348,7 +357,7 @@ const maxTitle = 200
 // replaceSession gives the session the title of the body, which is a
 // session, and returns it. A client changes nothing else of a session.
 func (a *api) replaceSession(w http.ResponseWriter, r *http.Request) error {
-	session, err := a.sessionToAct(r)
+	session, err := a.ownedSession(r, memberRole)
 	if err != nil {
 		return err
 	}
@@ -366,40 +375,10 @@ func (a *api) replaceSession(w http.ResponseWriter, r *http.Request) error {
 	return a.respondSession(w, r, session)
 }
 
-// errMayNotSet refuses to change the MCP servers of a session to a caller who
-// may read it.
-var errMayNotSet = refusal(http.StatusForbidden, "forbidden",
-	"only administrators, and the session's owner if an editor of the space, change the session's MCP servers")
-
-// sessionToSet returns the session that the path names if the caller may
-// change what its turns use: an administrator, or its owner if an editor of
-// its agent's space, since the MCP servers of the space carry the values
-// that its editors gave them. A member's sessions use their agent's.
-func (a *api) sessionToSet(r *http.Request) (store.Session, error) {
-	session, err := a.session(r)
-	if err != nil {
-		return store.Session{}, err
-	}
-	if !a.mayActIn(r.Context(), session) {
-		return store.Session{}, errMayNotSet
-	}
-	agent, err := a.store.Agent(r.Context(), session.AgentID)
-	if err != nil {
-		return store.Session{}, err
-	}
-	switch err := a.mayIn(r.Context(), agent.Space, editorRole); {
-	case errors.Is(err, errForbidden):
-		return store.Session{}, errMayNotSet
-	case err != nil:
-		return store.Session{}, err
-	}
-	return session, nil
-}
-
 // setSessionMcpServer turns an MCP server of the space on or off for the
 // session's next turns, and returns the session.
 func (a *api) setSessionMcpServer(w http.ResponseWriter, r *http.Request) error {
-	session, err := a.sessionToSet(r)
+	session, err := a.ownedSession(r, editorRole)
 	if err != nil {
 		return err
 	}
@@ -427,7 +406,7 @@ func (a *api) setSessionMcpServer(w http.ResponseWriter, r *http.Request) error 
 // resetSessionMcpServers gives the session's next turns its agent's MCP
 // servers again, and returns the session.
 func (a *api) resetSessionMcpServers(w http.ResponseWriter, r *http.Request) error {
-	session, err := a.sessionToSet(r)
+	session, err := a.ownedSession(r, editorRole)
 	if err != nil {
 		return err
 	}
@@ -441,7 +420,7 @@ func (a *api) resetSessionMcpServers(w http.ResponseWriter, r *http.Request) err
 // session. Ending a session that has ended deletes its sandbox if that
 // failed before.
 func (a *api) endSession(w http.ResponseWriter, r *http.Request) error {
-	session, err := a.sessionToAct(r)
+	session, err := a.sessionToManage(r)
 	if err != nil {
 		return err
 	}
@@ -455,53 +434,11 @@ func (a *api) endSession(w http.ResponseWriter, r *http.Request) error {
 	return a.respondSession(w, r, session)
 }
 
-// errNoSnapshot refuses to fork an ended session whose snapshot is gone.
-var errNoSnapshot = refusal(http.StatusConflict, "no_snapshot", "the session's snapshot is no longer kept, so it cannot be forked")
-
-// forkSession opens a session that goes on from the session's last turn,
-// owned by the caller, and returns it. The body, which a request may go
-// without, gives the fork a title of its own. Whoever may read the session
-// may fork it.
-func (a *api) forkSession(w http.ResponseWriter, r *http.Request) error {
-	session, err := a.session(r)
-	if err != nil {
-		return err
-	}
-	var body v1.Fork
-	if r.ContentLength != 0 {
-		if err := decode(w, r, &body); err != nil {
-			return err
-		}
-	}
-	if body.Title != nil && utf8.RuneCountInString(*body.Title) > maxTitle {
-		return invalid(fmt.Sprintf("title must have at most %d characters", maxTitle))
-	}
-	forked, err := a.driver.Fork(r.Context(), session.ID, personOf(r.Context()), body.Title)
-	switch {
-	case errors.Is(err, driver.ErrNoSandbox):
-		return errNoSandbox
-	case errors.Is(err, driver.ErrNoSnapshot):
-		return errNoSnapshot
-	case errors.Is(err, sandbox.ErrNoWorker):
-		return errNoRoom
-	case errors.Is(err, sandbox.ErrCrashed), errors.Is(err, sandbox.ErrOperating):
-		return errSandboxBusy
-	case err != nil:
-		return err
-	}
-	shown, err := a.sessionsShown(r.Context(), forked)
-	if err != nil {
-		return err
-	}
-	respond(w, http.StatusCreated, shown[0])
-	return nil
-}
-
 // deleteSession deletes the record of a session that has ended: the session,
 // its turns with what was said in them, and the files that its messages
 // named. Whoever may end the session may delete its record.
 func (a *api) deleteSession(w http.ResponseWriter, r *http.Request) error {
-	session, err := a.sessionToAct(r)
+	session, err := a.sessionToManage(r)
 	if err != nil {
 		return err
 	}
@@ -545,8 +482,9 @@ func (a *api) listTurns(w http.ResponseWriter, r *http.Request) error {
 }
 
 // sessionEvents streams the session's events, as server-sent events: first
-// the session as it is, then a session event each time that it changes, a
-// task event as each turn of the session is queued, with its sender where
+// the session and its background work as they are, then a session, work or
+// approval event each time that one changes, an output event as work has more
+// events, a task event as each turn of the session is queued, with its sender where
 // callers sign in, a context event as the session's harness tells how full
 // its context is, a sandbox event as the session's sandbox is readied for a
 // turn, and a resources event as a turn's runner tells how much of the
@@ -603,17 +541,27 @@ func (a *api) sessionEvents(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
+	begins := []told{first}
+	if !first.last {
+		background, err := a.backgroundTold(ctx, session.ID)
+		if err != nil {
+			return err
+		}
+		begins = append(begins, background)
+	}
+	for _, name := range []string{"context", "sandbox", "resources"} {
+		if event, ok := newest[name]; ok {
+			begins = append(begins, event)
+		}
+	}
 	finishLookup(ctx)
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(http.StatusOK)
 	flusher, _ := w.(http.Flusher)
 	// The status is sent, so errors only end the stream.
-	if writeEvent(w, "", first) != nil || first.last {
-		return nil
-	}
-	for _, name := range []string{"context", "sandbox", "resources"} {
-		if event, ok := newest[name]; ok && writeEvent(w, "", event) != nil {
+	for _, event := range begins {
+		if writeEvent(w, "", event) != nil || event.last {
 			return nil
 		}
 	}

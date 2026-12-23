@@ -830,3 +830,145 @@ test("the final snapshot keeps streamed steps and text on screen until its last 
   expect(screen.getByText("33 steps")).toBeTruthy();
   await live.finish(tools);
 });
+
+const patch = (path: string, before: string, after: string) => ({
+  type: "diff",
+  changes: [{ path, operation: "modify" }],
+  patch: {
+    format: "git_patch",
+    text: `--- ${path}\n+++ ${path}\n@@ -1 +1 @@\n-${before}\n+${after}\n`,
+  },
+});
+
+test.each([true, false])(
+  "Changes follows live edits without rereading an earlier patch (delayed %s)",
+  async (delayed) => {
+    const user = userEvent.setup();
+    const bodies = [
+      patch("/a.ts", "original", "middle"),
+      patch("/c.ts", "first", "second"),
+      patch("/c.ts", "first", "replacement"),
+    ].map((p) => JSON.stringify(p) + "\n");
+    const reads: number[] = [];
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    const live = liveTurn(undefined, async (url) => {
+      const generation = Number(url.searchParams.get("generation"));
+      reads.push(generation);
+      if (delayed && generation === 1) await gate;
+      return new Response(bodies[generation - 1]);
+    });
+    const refs = (item: number, generation: number): Excerpt[] => [
+      {
+        turn_id: "turn-2",
+        item,
+        field: "content",
+        format: "blocks",
+        generation,
+        end: bodies[generation - 1]!.length,
+      },
+    ];
+    await user.click(
+      (await screen.findAllByRole("button", { name: "Save name" }))[0]!,
+    );
+    await waitFor(() => expect(live.presses).toHaveLength(1));
+    live.accept();
+    live.tell("tool.call", { id: "a", status: "completed" }, refs(1, 1));
+    await user.click(await screen.findByRole("button", { name: "Changes" }));
+    const panel = within(
+      await screen.findByRole("region", { name: "Changes" }),
+    );
+    await waitFor(() => expect(reads).toEqual([1]));
+    if (!delayed) expect(await panel.findByText("middle")).toBeTruthy();
+    live.tell("tool.call", {
+      id: "b",
+      status: "completed",
+      content: [patch("/a.ts", "middle", "final")],
+    });
+    live.tell("tool.call", { id: "c", status: "in_progress" }, refs(3, 2));
+    live.tell("message.delta", { text: "Still working" });
+    await screen.findByText("Still working");
+    release();
+    expect(await panel.findByText("final")).toBeTruthy();
+    expect(panel.getByText("original")).toBeTruthy();
+    expect(panel.queryByText("middle")).toBeNull();
+    expect(reads).toEqual([1]);
+    await user.click(panel.getByRole("button", { name: "Collapse all" }));
+    expect(panel.queryByText("final")).toBeNull();
+    live.tell("tool.update", { id: "c", status: "completed" });
+    expect(await panel.findByText("second")).toBeTruthy();
+    expect(panel.queryByText("final")).toBeNull();
+    live.tell("tool.update", { id: "c" }, refs(3, 3));
+    expect(await panel.findByText("replacement")).toBeTruthy();
+    expect(panel.queryByText("second")).toBeNull();
+    expect(panel.queryByText("final")).toBeNull();
+    await user.click(panel.getByRole("button", { name: /^a[.]ts/ }));
+    expect(panel.getByText("final")).toBeTruthy();
+    expect(reads).toEqual([1, 2, 3]);
+    await live.finish();
+  },
+);
+
+test("Changes keeps the search, its focus and what is scrolled while a later edit is read", async () => {
+  const user = userEvent.setup();
+  const bodies = [
+    patch("/src/0.ts", "old 0", "new 0"),
+    patch("/src/late.ts", "early", "late"),
+  ].map((p) => JSON.stringify(p) + "\n");
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  const live = liveTurn(undefined, async (url) => {
+    const generation = Number(url.searchParams.get("generation"));
+    if (generation === 2) await gate;
+    return new Response(bodies[generation - 1]);
+  });
+  const tell = (item: number, generation: number) =>
+    live.tell("tool.call", { id: String(item), status: "completed" }, [
+      {
+        turn_id: "turn-2",
+        item,
+        field: "content",
+        format: "blocks",
+        generation,
+        end: bodies[generation - 1]!.length,
+      },
+    ]);
+  await user.click(
+    (await screen.findAllByRole("button", { name: "Save name" }))[0]!,
+  );
+  await waitFor(() => expect(live.presses).toHaveLength(1));
+  live.accept();
+  tell(1, 1);
+  for (let at = 1; at < 8; at++)
+    live.tell("tool.call", {
+      id: String(at + 1),
+      status: "completed",
+      content: [patch(`/src/${at}.ts`, "old " + at, "new " + at)],
+    });
+  await user.click(await screen.findByRole("button", { name: "Changes" }));
+  const panel = within(await screen.findByRole("region", { name: "Changes" }));
+  await panel.findByText("8 / 8");
+  const filter = panel.getByRole("searchbox", { name: "Filter files" });
+  await user.type(filter, "src");
+  const files = panel.getByRole("navigation", { name: "Files" });
+  files.scrollTop = 150;
+  const line = panel.getByText("new 5");
+  expect(panel.getByText("+8")).toBeTruthy();
+
+  tell(9, 2);
+  // The last review is not told as the result of the edit.
+  await panel.findByText("Checking for changes…");
+  expect(panel.queryByText("+8")).toBeNull();
+  expect(document.activeElement).toBe(filter);
+  release();
+  await panel.findByText("late");
+  expect(panel.queryByText("Checking for changes…")).toBeNull();
+  expect(panel.getByText("+9")).toBeTruthy();
+  expect(panel.getByText("9 / 9")).toBeTruthy();
+  expect(panel.getByDisplayValue("src")).toBe(filter);
+  expect(document.activeElement).toBe(filter);
+  expect(panel.getByRole("navigation", { name: "Files" })).toBe(files);
+  expect(files.scrollTop).toBe(150);
+  expect(panel.getByText("new 5")).toBe(line);
+  await live.finish();
+});

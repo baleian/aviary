@@ -28,11 +28,9 @@ auth:
   #   - url: https://idp.example.com/realms/company
   #     audiences: [aviary]
   issuers: []
-  # The installation's administrators, who may do everything: callers whose
-  # tokens have one of the values in the claim of one of these rules. A claim
-  # is named as in the token, or by its dotted path if it is nested, such as
-  # realm_access.roles. Other callers may do what their roles in spaces let
-  # them: see spaces below. For example:
+  # Administrators can edit every space and stop or delete other users'
+  # sessions. A rule matches when the token's claim contains one of its
+  # values. Use a dotted path for nested claims such as realm_access.roles.
   #   - claim: groups
   #     values: [aviary-admins]
   admins: []
@@ -135,20 +133,16 @@ sandbox:
   # required.
   resources:
     limits: {cpu: "2", memory: 2Gi}
-  # Seconds without a running turn after which a session is put to sleep: its
-  # sandbox leaves its worker, and a snapshot keeps its processes, their memory
-  # and its files. The next turn wakes it on a worker with room. A turn that
-  # has waited this long for a person's answer sleeps too, until the answer.
-  # 0 disables idle sleep. Worker pressure, worker shutdown and surface
-  # waits can still put a sandbox to sleep.
+  # Seconds without a running turn or background work after which a session is
+  # put to sleep: its sandbox leaves its worker, and a snapshot keeps its
+  # processes, their memory and its files. The next turn wakes it on a worker
+  # with room. A turn that has waited this long for a person's answer sleeps
+  # too, until the answer. 0 disables idle sleep. Worker pressure, worker
+  # shutdown and surface waits can still put a sandbox to sleep.
   idleSeconds: 300
   # Seconds of inactivity before a session ends and its sandbox is deleted.
-  # Opening a fork or receiving a message starts a new period. 0 disables expiration.
+  # Each new message starts a new period. 0 disables expiration.
   retentionSeconds: 0
-  # Seconds that the snapshot of an ended session's sandbox is kept after the
-  # sandbox is deleted, in the object storage of snapshots. Until then the
-  # session can be forked. 0 deletes the snapshot with the sandbox.
-  snapshotRetentionSeconds: 2592000
 
 # What sandboxes reach. The egress gateway logs each connection and request
 # of a sandbox with the session, turn and agent that it is for.
@@ -186,7 +180,7 @@ limits:
   maxQueuedTurns: 500
   # Per sender across Supervisors. Without sign-in, callers share one
   # allowance. Set any limit to 0 to disable that check.
-  # New turns, uploads and forks, and bytes written. Both refill continuously.
+  # New turns and uploads, and bytes written. Both refill continuously.
   storageActionsPerMinute: 1024
   storageBytesPerMinute: 1073741824
   # Logical record bytes (including file metadata) and uploaded file bytes.

@@ -15,6 +15,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"aviary/supervisor/internal/events"
 	"aviary/supervisor/internal/events/eventstest"
 	"aviary/supervisor/internal/events/resp"
@@ -244,7 +246,7 @@ func crashAt(t *testing.T, point string) {
 		if point == "committed" {
 			output--
 		}
-		if before.Checkpoint.RecordedSeq != seq || before.Checkpoint.LastOutputSeq != output || before.Turn.Granted != (point != "prepared") {
+		if before.Checkpoint.RecordedSeq != seq || before.Checkpoint.LastOutputSeq != output || (before.Turn.ExecutionID != uuid.Nil) != (point != "prepared") {
 			t.Fatalf("before takeover: %+v", before.Checkpoint)
 		}
 		if point == "before claim" {

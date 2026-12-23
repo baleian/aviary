@@ -179,16 +179,7 @@ export function SessionInfo() {
                 <>
                   <dt>Ended</dt>
                   <dd>{dayAndTime(session.ended_at)}</dd>
-                  {session.snapshot_until && (
-                    <>
-                      <dt>Snapshot until</dt>
-                      <dd>{dayAndTime(session.snapshot_until)}</dd>
-                    </>
-                  )}
                 </>
-              )}
-              {session.forked_from && (
-                <Identifier label="Forked from" id={session.forked_from} />
               )}
               <Identifier label="Session ID" id={id} />
             </dl>
@@ -207,10 +198,7 @@ function Identifier({ label, id }: { label: string; id: string }) {
         <span className={styles.id} dir="rtl" title={id}>
           <bdi dir="ltr">{id}</bdi>
         </span>
-        <CopyButton
-          text={id}
-          what={label === "Forked from" ? "parent session ID" : label}
-        />
+        <CopyButton text={id} what={label} />
       </dd>
     </>
   );

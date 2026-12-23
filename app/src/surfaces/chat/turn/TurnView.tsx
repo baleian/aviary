@@ -1,32 +1,27 @@
-import { Check, Copy, CornerDownRight } from "lucide-react";
+import { CornerDownRight } from "lucide-react";
 import { Fragment, memo, useMemo, useState } from "react";
 import type { ActionPayload } from "@a2ui/web_core";
 import type { ReactNode } from "react";
 import type {
-  AnswerItem,
   Approval,
   Block,
-  Item,
-  Plan as PlanItem,
-  SurfaceItem,
   SurfaceRequest,
   Turn,
-  Unsupported,
 } from "../../../client/api.ts";
 import { sendFailure } from "../../../client/a2a.ts";
 import { blocked, unanswered } from "../../../client/turn.ts";
 import { useApi } from "../../../shell/queries.ts";
-import { useCopy } from "../../../ui/copy.ts";
 import { Dot } from "../../../ui/Dot.tsx";
-import { Fork as ForkGlyph } from "../../../ui/glyphs.tsx";
 import { Icon } from "../../../ui/Icon.tsx";
 import { Prose } from "../../../ui/Prose.tsx";
-import { Tooltip } from "../../../ui/Tooltip.tsx";
 import { amount, dayAndTime, lasted } from "../../../ui/when.ts";
 import { Carried } from "../files/Carried.tsx";
-import { carried, given } from "../files/shown.ts";
+import { carried } from "../files/shown.ts";
 import { detailNodes, useDetails } from "./useDetails.tsx";
 import { Ask } from "./Ask.tsx";
+import { blocks, lastSaid, type Said } from "./blocks.ts";
+import { CopyAnswer } from "./CopyAnswer.tsx";
+import { Given } from "./Given.tsx";
 import { Plan } from "./Plan.tsx";
 import { Work } from "./Steps.tsx";
 import { SurfaceCard } from "./SurfaceCard.tsx";
@@ -40,23 +35,8 @@ function Reply({ text, loading }: { text: string; loading: boolean }) {
   return <Prose text={loading && shown.startsWith(text) ? shown : text} />;
 }
 
-// A turn: the message that began it, and then what the agent said, with
-// what it thought and did before each thing that it said folded into a
-// line. mine tells whether the person who reads sent the message.
-// readying tells how the session's sandbox is readied for the turn, while
-// it is, and stoppedBy who stopped the turn, if it was someone else than
-// the person who reads. onCancel takes the message of a turn back that
-// still waits for its turn, and onAnswer answers a request of a turn with
-// one of its options: both for those who may act in the session. So is
-// onAgain, which sends the message of a turn that failed or waited too
-// long again, and onAct and onReply, which answer on a surface that the
-// agent drew, or press its button after the turn. Each is told the turn.
-// onFork forks the session from the turn, its last. A turn that completed
-// copies what the agent said last. agent is the agent's name, and left the
-// data that people left on the turn's surfaces with buttons that they
-// pressed after it, by surface. A turn that is given what it was given
-// before is not drawn again: a conversation is drawn anew for every piece
-// that one of its turns is told.
+// Each streaming update redraws the conversation. Keep unchanged turns
+// memoized and pass cancellation separately from the owner's input actions.
 export const TurnView = memo(function TurnView({
   turn: original,
   retryItems,
@@ -75,7 +55,6 @@ export const TurnView = memo(function TurnView({
   onAct,
   onReply,
   onAgain,
-  onFork,
 }: {
   turn: Turn;
   restoreInput?: boolean;
@@ -104,7 +83,6 @@ export const TurnView = memo(function TurnView({
     data?: Record<string, unknown>,
   ) => Promise<void>;
   onAgain?: (turn: Turn) => Promise<void>;
-  onFork?: () => void;
 }) {
   const { turn, live, fields, previews, incomplete, input, failures } =
     useDetails(original, session, restoreInput, onMessage);
@@ -368,32 +346,24 @@ export const TurnView = memo(function TurnView({
               ? undefined
               : onAgain
           }
-          onFork={onFork}
         />
       </div>
     </article>
   );
 });
 
-// How the turn is, under what the agent said: that it goes on, how it
-// ended if not well, and what it took if it did, with what forks the
-// session from it and what copies answer, what the agent said last. What
-// a turn waits for is above, with the answers to give, for those who
-// answer.
 function Outcome({
   turn,
   stoppedBy,
   answers,
   answer,
   onAgain,
-  onFork,
 }: {
   turn: Turn;
   stoppedBy?: string;
   answers: boolean;
   answer?: string;
   onAgain?: (turn: Turn) => Promise<void>;
-  onFork?: () => void;
 }) {
   return (
     <>
@@ -455,36 +425,8 @@ function Outcome({
           ]
             .filter(Boolean)
             .join(" · ")}
-          <Acts answer={answer} onFork={onFork} />
+          {answer && <CopyAnswer answer={answer} />}
         </p>
-      )}
-    </>
-  );
-}
-
-// What is done with a turn that completed, after what it took: forking
-// the session from it, and copying what the agent said last.
-function Acts({ answer, onFork }: { answer?: string; onFork?: () => void }) {
-  const [copied, copy] = useCopy();
-  return (
-    <>
-      {onFork && (
-        <Tooltip label="Fork">
-          <button type="button" className={styles.act} onClick={onFork}>
-            <Icon glyph={ForkGlyph} size={12} />
-          </button>
-        </Tooltip>
-      )}
-      {answer && (
-        <Tooltip label={copied ? "Copied" : "Copy"}>
-          <button
-            type="button"
-            className={styles.act}
-            onClick={() => copy(answer)}
-          >
-            <Icon glyph={copied ? Check : Copy} size={12} />
-          </button>
-        </Tooltip>
       )}
     </>
   );
@@ -528,146 +470,4 @@ function Again({
       {notice && <span className={styles.refused}>{notice}</span>}
     </>
   );
-}
-
-// What the agent gave that is not text: what it gave whole, as a picture,
-// a card each, and what it only says the place of, by its name. of tells
-// the pieces from those of other items.
-function Given({ pieces, of }: { pieces: Block[]; of: string }) {
-  const files = useMemo(
-    () =>
-      pieces.flatMap((piece, index) => given(piece, `${of}:${index}`) ?? []),
-    [pieces, of],
-  );
-  const named = pieces.filter((piece) => !given(piece, ""));
-  return (
-    <>
-      {files.length > 0 && <Carried files={files} side="start" />}
-      {named.map((piece, index) => {
-        const name = piece.title || piece.name || piece.uri || piece.type;
-        return (
-          <p key={index} className={styles.state}>
-            {piece.uri && /^https?:/.test(piece.uri) ? (
-              <a href={piece.uri} target="_blank" rel="noreferrer">
-                {name}
-              </a>
-            ) : (
-              name
-            )}
-          </p>
-        );
-      })}
-    </>
-  );
-}
-
-// The items of a turn as what the agent said, each a text or what it gave
-// that is not text, its plan, the surfaces that it drew, what it asks a
-// person and no one has answered, the MCP servers that its harness cannot
-// use, and between them what it thought and did, each run of it a list. With
-// fold, what follows the answers on a surface is the surface's trail, as
-// trailsOf says; without, an answer is a block of its own.
-type Said =
-  | Item[]
-  | { type: "detail"; item: Item }
-  | { type: "message"; item: Extract<Item, { type: "message" | "thought" }> }
-  | { type: "surface"; item: SurfaceItem; trail?: Item[] }
-  | AnswerItem
-  | PlanItem
-  | Approval
-  | Unsupported;
-
-function blocks(
-  items: Item[],
-  accepts: boolean,
-  incomplete: Set<Item>,
-  fold = true,
-): Said[] {
-  const { shown, trails } = fold
-    ? trailsOf(items, incomplete)
-    : { shown: items, trails: new Map<string, Item[]>() };
-  const all: Said[] = [];
-  for (const item of shown) {
-    const last = all.at(-1);
-    if (incomplete.has(item)) all.push({ type: "detail", item });
-    else if (item.type === "surface") {
-      all.push({ type: "surface", item, trail: trails.get(item.id) });
-    } else if (item.type === "answer") {
-      all.push(item);
-    } else if (
-      item.type === "message" ||
-      (item.type === "thought" && (!item.text || item.content))
-    ) {
-      all.push({ type: "message", item });
-    } else if (item.type === "plan" || item.type === "mcp_unsupported") {
-      all.push(item);
-    } else if (accepts && unanswered(item)) {
-      all.push(item);
-    } else if (Array.isArray(last)) {
-      last.push(item);
-    } else {
-      all.push([item]);
-    }
-  }
-  return all;
-}
-
-// trailsOf splits the items of a turn into those shown on their own and the
-// trails of the surfaces that the agent waited on and a person answered: what
-// came after such a surface, until the agent drew another one, and what came
-// after an answer on it. A trail begins at the surface, not at the answer, as
-// a harness may tell what it did before the answer, such as what it thought,
-// only after the surface.
-function trailsOf(items: Item[], incomplete: Set<Item>) {
-  const answered = new Set(
-    items.flatMap((item) => (item.type === "answer" ? [item.surface] : [])),
-  );
-  const visible = new Set<string>();
-  const shown: Item[] = [];
-  const trails = new Map<string, Item[]>();
-  let into: string | undefined;
-  for (const item of items) {
-    if (item.type === "answer") {
-      // A preview or an earlier page may own this answer. Only fold
-      // into a surface that can actually display the trail here.
-      into = visible.has(item.surface) ? item.surface : undefined;
-    } else if (item.type === "surface") {
-      if (!incomplete.has(item)) visible.add(item.id);
-      shown.push(item);
-      into =
-        visible.has(item.id) && item.asked && answered.has(item.id)
-          ? item.id
-          : undefined;
-      continue;
-    }
-    if (into === undefined) {
-      shown.push(item);
-    } else {
-      trails.set(into, [...(trails.get(into) ?? []), item]);
-    }
-  }
-  return { shown, trails };
-}
-
-// What the agent said last in a turn, as it wrote it: its last text, with
-// the texts right before it that nothing comes between.
-function lastSaid(said: Said[], previews: Set<Item>): string | undefined {
-  const texts = said.map((block) =>
-    !Array.isArray(block) && block.type === "message"
-      ? block.item.text
-      : undefined,
-  );
-  const end = texts.findLastIndex(Boolean);
-  if (end < 0) return undefined;
-  let start = end;
-  while (start > 0 && texts[start - 1]) start--;
-  for (const block of said.slice(start, end + 1)) {
-    if (
-      !Array.isArray(block) &&
-      block.type === "message" &&
-      previews.has(block.item)
-    )
-      return undefined;
-  }
-  return texts.slice(start, end + 1).join("\n\n");
 }

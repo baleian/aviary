@@ -25,7 +25,7 @@ seconds or bytes is a whole number.
 | Value | Default | |
 | --- | --- | --- |
 | `auth.issuers` | `[]` | The identity providers whose tokens the API takes, each with its issuer's `url`, and optionally `audiences`, of which a token must name one, and `caBundle`, the certificates in PEM that sign the issuer's. Empty: callers do not sign in, and anyone who reaches the API may do everything. See [Sign-in](../operate/sign-in.md). |
-| `auth.admins` | `[]` | The installation's administrators, who may do everything: rules of a `claim` and its `values`, which match a caller whose token has one of the values in the claim. |
+| `auth.admins` | `[]` | Rules that grant the [administrator role](../operate/sign-in.md#roles). A rule matches when the token's `claim` contains one of its `values`. |
 | `auth.nameClaim` | `preferred_username` | The claim that holds a caller's name, which is shown with the turns that they send. |
 | `auth.userTokenHosts` | `[]` | The hosts of the model providers and MCP servers that may take the token of a turn's sender, as URLs whose paths are ignored, as `egress.allowedHosts` has them. See [Users' tokens](../operate/sign-in.md#users-tokens). |
 | `auth.cli.issuer`, `auth.cli.clientId` | `""` | The public client with which `aviary login` signs people in: the `url` of one of `auth.issuers`, and the client's ID there. Empty: `aviary login` is refused. See [The aviary command](../operate/sign-in.md#the-aviary-command). |
@@ -49,8 +49,7 @@ seconds or bytes is a whole number.
 | `runner.batchMilliseconds` | `0` | Milliseconds to group text or thought fragments into one event. `0` sends each fragment as it arrives. |
 | `sandbox.resources` | `limits: {cpu: "2", memory: 2Gi}` | The size of a sandbox on its worker, by its CPU and memory limits, both required. |
 | `sandbox.idleSeconds` | `300` | Seconds before an idle sandbox can sleep, including time waiting for approval. `0` disables idle sleep. A sandbox can still sleep to free worker capacity or while waiting on a [surface](./api/a2a.md#surfaces). |
-| `sandbox.retentionSeconds` | `0` | Seconds of inactivity before a session ends and its sandbox is deleted. The period starts when the session opens, including a [fork](./api/sessions.md#forks), and resets with each new message. `0` disables expiration. |
-| `sandbox.snapshotRetentionSeconds` | `2592000` | Seconds that the snapshot of an ended session's sandbox is kept after the sandbox is deleted, while the session can be [forked](./api/sessions.md#forks). `0`: the snapshot is deleted with the sandbox. |
+| `sandbox.retentionSeconds` | `0` | Seconds of inactivity before a session ends and its sandbox is deleted. The period starts when the session opens and resets with each new message. Background work does not extend it. `0` disables expiration. |
 
 ## Egress
 
@@ -73,9 +72,9 @@ sizes that fit on each active worker. A free place may be too small for
 a particular harness.
 
 Turns waiting for approval count while their sandboxes are awake.
-Terminals, workspace access and forks share the limit. Several uses of
-the same sandbox by one sender count once. The worker limit still
-applies when the queue limit is off.
+Background work counts until it has ended. Terminals and workspace
+access share the limit. Several uses of the same sandbox by one sender
+count once. The worker limit still applies when the queue limit is off.
 
 ## Limits
 
@@ -98,12 +97,18 @@ and report the outcome. Sustained bursts slow down. If the output does
 not fit, the turn fails with `output_limit`. Check the recorded work
 before asking the agent to continue.
 
+What [background work](./api/sessions.md#background-work) reports counts
+toward a second allowance of the same size for the turn that started it.
+What commands print can take three quarters of it. Later output is not kept,
+while the commands go on, so have the agent send long logs to a file. When
+the whole allowance is used up, the session loses its background work.
+
 One request can make up to 64 calls to other tasks, including calls from
 those tasks and calls into existing sessions. The request and its tasks
-share 262,144 events and 256 MiB. Each queued or running turn reserves
-a full turn's allowance. A confirmed end releases the unused part.
-Aviary rejects a call with `delegation_limit` if it cannot reserve that
-allowance or the calling turn has stopped.
+share 262,144 events and 256 MiB. Each queued or running turn reserves a
+full turn's allowance. A confirmed end releases the unused part. Aviary
+rejects a call with [`delegation_limit`](./api/a2a.md#errors) if it
+cannot reserve that allowance.
 
 ### Per-sender limit
 
@@ -118,16 +123,15 @@ count toward the sender's limit.
 ### Storage per sender
 
 These limits apply across Supervisors, agents and spaces. Calls between
-agents count toward the original sender. A fork counts toward the caller's
-allowance. Without sign-in, all callers share one allowance. Set a limit
-to `0` to disable it.
+agents count toward the original sender. Without sign-in, all callers share one
+allowance. Set a limit to `0` to disable it.
 
 | Value | Default | What counts |
 | --- | --- | --- |
-| `limits.storageActionsPerMinute` | `1024` | One action per new turn, file upload or session fork. |
-| `limits.storageBytesPerMinute` | `1073741824` | Record and file bytes written, including replacements and copies. |
+| `limits.storageActionsPerMinute` | `1024` | One action per new turn or file upload. |
+| `limits.storageBytesPerMinute` | `1073741824` | Record and file bytes written, including replacements. |
 | `limits.maxRecordBytesPerSender` | `1073741824` | Retained messages, output, requests, failures and file metadata. Includes 4 KiB per turn and 1 KiB per file for overhead. |
-| `limits.maxFileBytesPerSender` | `4294967296` | File bytes, including pending uploads and copies. |
+| `limits.maxFileBytesPerSender` | `4294967296` | File bytes, including pending uploads. |
 
 Both rate limits allow a burst of one minute's worth of work. The
 allowances refill continuously. Deleting data does not replenish them.

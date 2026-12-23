@@ -69,7 +69,40 @@ func choice(messageID string) turnrecord.Answer {
 	return turnrecord.Answer{
 		OptionID: "once",
 		Message:  json.RawMessage(fmt.Sprintf(`{"messageId":%q,"parts":[{"text":"once"}]}`, messageID)),
-		By:       &turnrecord.Person{Issuer: "issuer", Subject: "ada", Name: "Ada"},
+	}
+}
+
+var requestOwner = store.Person{Issuer: "issuer", Subject: "ada"}
+
+func namedChoice(messageID string) turnrecord.Answer {
+	a := choice(messageID)
+	a.By = &turnrecord.Person{Issuer: requestOwner.Issuer, Subject: requestOwner.Subject, Name: "Ada"}
+	return a
+}
+
+func TestSessionOwnerAtAnswer(t *testing.T) {
+	t.Parallel()
+	st := open(t)
+	owner := requestOwner
+	_, turn, _, err := st.CreateSession(ctx, st.agentOf("opencode").ID, uuid.New(), nil, 0, nil, owner, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.dispatch()
+	st.authorize(turn.ID)
+	st.request(turn.ID, st.writer, turnrecord.ApprovalRequested, `{"id":"1","options":[{"id":"once"}]}`)
+	for _, by := range []*turnrecord.Person{nil, {Issuer: "other", Subject: owner.Subject}, {Issuer: owner.Issuer, Subject: "other"}} {
+		wrong := namedChoice("answer")
+		wrong.By = by
+		if _, _, err := st.AnswerTurnRequest(ctx, turn.ID, "1", wrong); !errors.Is(err, store.ErrNotOwner) {
+			t.Errorf("accepted answer from %+v", by)
+		}
+	}
+	if got := st.openRequests(turn.ID); len(got) != 1 || !got[0].Waiting() {
+		t.Fatal("request changed after refusal", got)
+	}
+	if _, _, err := st.AnswerTurnRequest(ctx, turn.ID, "1", namedChoice("answer")); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -137,7 +170,7 @@ func TestAnswerDuringSleepRelease(t *testing.T) {
 func TestTurnRequests(t *testing.T) {
 	t.Parallel()
 	st := open(t)
-	session := st.session()
+	session := st.sessionAs(requestOwner)
 	id, writer := st.running(session).ID, uuid.New()
 	st.claim(id, writer)
 	first := st.request(id, writer,
@@ -159,7 +192,7 @@ func TestTurnRequests(t *testing.T) {
 	if got := st.turn(id).StatusChangedAt; since == nil || !got.Equal(since.Truncate(time.Millisecond)) {
 		t.Fatalf("a second question displaced the first at %v", got)
 	}
-	if _, duration, err := other.AnswerTurnRequest(ctx, id, "9", choice("m1")); err != nil || duration != 0 {
+	if _, duration, err := other.AnswerTurnRequest(ctx, id, "9", namedChoice("m1")); err != nil || duration != 0 {
 		t.Fatalf("overlapping wait = %v, %v", duration, err)
 	}
 	if got := st.turn(id).WaitingSince; got == nil || since == nil || !got.Equal(*since) {
@@ -178,7 +211,7 @@ func TestTurnRequests(t *testing.T) {
 	}
 	reply := turnrecord.Answer{
 		Message: json.RawMessage(`{"messageId":"m2","parts":[{"text":"Send"}]}`),
-		Reply:   json.RawMessage(`{"text":"Send","data":{"body":"Hi"}}`), By: choice("m1").By,
+		Reply:   json.RawMessage(`{"text":"Send","data":{"body":"Hi"}}`), By: namedChoice("m1").By,
 	}
 	if _, duration, err := other.AnswerTurnRequest(ctx, id, "10", reply); err != nil || duration < 48*time.Hour {
 		t.Fatalf("last wait = %v, %v", duration, err)
@@ -232,18 +265,18 @@ func TestTurnRequests(t *testing.T) {
 func TestTurnRequestRetries(t *testing.T) {
 	t.Parallel()
 	st := open(t)
-	id, writer := st.running(st.session()).ID, uuid.New()
+	id, writer := st.running(st.sessionAs(requestOwner)).ID, uuid.New()
 	st.claim(id, writer)
 	st.request(id, writer, turnrecord.ApprovalRequested, `{"id":"A"}`)
 	st.request(id, writer, turnrecord.ApprovalRequested, `{"id":"B"}`)
-	if accepted, _, err := st.AnswerTurnRequest(ctx, id, "A", choice("m")); err != nil || accepted != "A" {
+	if accepted, _, err := st.AnswerTurnRequest(ctx, id, "A", namedChoice("m")); err != nil || accepted != "A" {
 		t.Fatalf("answer = %q, %v", accepted, err)
 	}
 	st.request(id, writer, turnrecord.ApprovalResolved, `{"id":"A","outcome":"selected","option_id":"once"}`)
 	before := st.record(id)
 	// B is now the oldest unanswered request. The user's display name and
 	// JSON formatting can change between attempts.
-	retry := choice("m")
+	retry := namedChoice("m")
 	retry.By.Name = "New name"
 	retry.Message = json.RawMessage(`{"parts":[{"text":"once"}], "messageId":"\u006d"}`)
 	other := st.another()
@@ -253,19 +286,20 @@ func TestTurnRequestRetries(t *testing.T) {
 	if got, _, err := other.AnswerTurnRequest(ctx, id, "B", retry); err != nil || got != "A" {
 		t.Fatalf("retry = %q, %v", got, err)
 	}
-	different := choice("m")
+	different := namedChoice("m")
 	different.Message = json.RawMessage(`{"messageId":"m","parts":[{"text":"never"}]}`)
-	someone := choice("m")
+	someone := namedChoice("m")
 	someone.By.Subject = "bob"
-	for _, answer := range []turnrecord.Answer{different, someone} {
-		if _, _, err := other.AnswerTurnRequest(ctx, id, "B", answer); !errors.Is(err, store.ErrChanged) {
-			t.Fatalf("conflicting message: %v", err)
-		}
+	if _, _, err := other.AnswerTurnRequest(ctx, id, "B", different); !errors.Is(err, store.ErrChanged) {
+		t.Fatalf("conflicting message: %v", err)
+	}
+	if _, _, err := other.AnswerTurnRequest(ctx, id, "B", someone); !errors.Is(err, store.ErrNotOwner) {
+		t.Fatalf("different caller: %v", err)
 	}
 	if got := st.record(id); !reflect.DeepEqual(got, before) || got.Requests[1].Answered() {
 		t.Fatalf("retry changed the record: %+v", got)
 	}
-	if _, _, err := st.AnswerTurnRequest(ctx, id, "B", choice("new")); err != nil {
+	if _, _, err := st.AnswerTurnRequest(ctx, id, "B", namedChoice("new")); err != nil {
 		t.Fatal(err)
 	}
 }

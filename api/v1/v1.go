@@ -54,8 +54,7 @@ type Me struct {
 	Issuer  string `json:"issuer,omitempty"`
 	Subject string `json:"subject,omitempty"`
 	Name    string `json:"name,omitempty"`
-	// Admin reports whether the caller may do everything: an administrator
-	// of the installation, or anyone where callers do not sign in.
+	// Admin is true for administrators and where callers do not sign in.
 	Admin bool `json:"admin"`
 	// Roles are the caller's roles in spaces, by the spaces' names: "editor"
 	// or "member". A space in which the caller has none is not named.
@@ -305,8 +304,7 @@ type Session struct {
 	// Title is the title that a client gave the session, if one gave it.
 	Title     string    `json:"title,omitempty"`
 	CreatedAt time.Time `json:"created_at"`
-	// ActiveAt is when the newest message arrived, or when the fork opened
-	// if it has received none. Lists with order=active use this time.
+	// ActiveAt is when the newest message arrived.
 	ActiveAt time.Time  `json:"active_at"`
 	EndedAt  *time.Time `json:"ended_at,omitempty"`
 	// EndReason is "expired" for a session that ended because it was not
@@ -321,29 +319,173 @@ type Session struct {
 	// opened. Both are empty for a session that a client opened.
 	ParentSession string `json:"parent_session,omitempty"`
 	RootSession   string `json:"root_session,omitempty"`
-	// ForkedFrom is the session that this one was forked from, unless that
-	// session's record is deleted.
-	ForkedFrom string `json:"forked_from,omitempty"`
-	// SnapshotUntil is, for a session that has ended, until when the
-	// snapshot of its sandbox is kept, from which it can be forked.
-	SnapshotUntil *time.Time `json:"snapshot_until,omitempty"`
-	// Owner is who opened the session, where callers sign in. Only the
-	// owner and administrators send to the session, answer and cancel its
-	// turns, title it and end it.
+	// Owner is the only caller who can send messages or answer requests
+	// where callers sign in. Administrators can also cancel turns and end
+	// or delete the session.
 	Owner *Sender `json:"owner,omitempty"`
 	// LastTurn is the session's newest turn.
 	LastTurn *Turn `json:"last_turn,omitempty"`
 	// WaitingTurnID names the turn waiting for an answer, even if a newer
 	// message has been queued since it asked.
 	WaitingTurnID string `json:"waiting_turn_id,omitempty"`
+	// Background is what goes on in the session beside its turns, if
+	// anything does.
+	Background *Background `json:"background,omitempty"`
 	// McpServers are the MCP servers on for the session's next turns: its
 	// agent's, but those that the session turned off, and those that it
 	// turned on. A session that has ended has none.
 	McpServers []SessionMcpServer `json:"mcp_servers,omitempty"`
 	// Usage is the sum of the token usage that the harness reported for the
-	// session's turns that have ended. ThoughtTokens, CachedReadTokens and
-	// CachedWriteTokens are set once a turn reported them.
+	// session's turns and responses that have ended. ThoughtTokens,
+	// CachedReadTokens and CachedWriteTokens are set once one reported them.
 	Usage Usage `json:"usage,omitzero"`
+}
+
+// Background counts what goes on in a session beside its turns.
+type Background struct {
+	// Running is how many commands and subagents have not ended.
+	Running int `json:"running,omitempty"`
+	// Waiting is how many approval requests wait for the session's owner,
+	// apart from those of its turns.
+	Waiting int `json:"waiting,omitempty"`
+	// Responding reports that the agent is writing without a message to
+	// reply to.
+	Responding bool `json:"responding,omitempty"`
+}
+
+// The kinds of Work.
+const (
+	// WorkTerminal is a command that runs in the background.
+	WorkTerminal = "terminal"
+	// WorkSubagent is an agent that the session's agent gave a task.
+	WorkSubagent = "subagent"
+	// WorkResponse is what the agent says and does without a message to
+	// reply to, as after a command that it waited for ended.
+	WorkResponse = "response"
+)
+
+// The states of Work.
+const (
+	WorkRunning = "running"
+	// WorkWaiting means that a subagent waits for an answer.
+	WorkWaiting = "waiting"
+	WorkEnded   = "ended"
+	// WorkUnknown means that the harness does not say. Once EndedAt is set,
+	// the work was lost with its harness or its sandbox.
+	WorkUnknown = "unknown"
+)
+
+// Work is what an agent does beside the turns of its session. It goes on
+// when the turn that started it ends.
+type Work struct {
+	ID string `json:"id"`
+	// Kind is one of the kinds of work.
+	Kind string `json:"kind"`
+	// Title is the command, or the harness's title for a subagent, and
+	// Description what else it says of a subagent. Both are cut short.
+	Title       string `json:"title,omitempty"`
+	Description string `json:"description,omitempty"`
+	// State is one of the states of work.
+	State string `json:"state"`
+	// StopReason is why the harness says that a subagent or a response
+	// ended, such as "end_turn" or "cancelled".
+	StopReason string `json:"stop_reason,omitempty"`
+	// TurnID and TurnSeq are the turn that started the work, if it is known,
+	// or for a response the turn that it follows.
+	TurnID  string `json:"turn_id,omitempty"`
+	TurnSeq int    `json:"turn_seq,omitempty"`
+	// SubagentID is the harness's ID for a subagent, which its events name.
+	SubagentID string     `json:"subagent_id,omitempty"`
+	StartedAt  time.Time  `json:"started_at"`
+	EndedAt    *time.Time `json:"ended_at,omitempty"`
+	// Cancellable reports whether the harness can stop this work alone.
+	Cancellable bool `json:"cancellable,omitempty"`
+	// OutputTruncated reports that later output of a command was not kept,
+	// since the work of its turn had printed too much.
+	OutputTruncated bool `json:"output_truncated,omitempty"`
+	// Cancel is the last request to stop the work.
+	Cancel *WorkCancel `json:"cancel,omitempty"`
+	// Events are the last events of a response, in the list of a session's
+	// turns. It is not set if the list has no room for them.
+	Events *WorkEvents `json:"events,omitempty"`
+}
+
+// WorkCancel is a request to stop work. The work has ended only once its
+// EndedAt is set, and can end by itself before the harness stops it.
+type WorkCancel struct {
+	At time.Time `json:"at"`
+	// By is who asked, where callers sign in.
+	By *Sender `json:"by,omitempty"`
+	// ConfirmBy is until when the harness has to end the work. The work can
+	// be cancelled again after that.
+	ConfirmBy time.Time `json:"confirm_by"`
+}
+
+// WorkApproval is an approval request that comes outside of a turn. Only the
+// session's owner can answer it.
+type WorkApproval struct {
+	ID string `json:"id"`
+	// WorkID is the work that asks, if the harness says.
+	WorkID  string    `json:"work_id,omitempty"`
+	AskedAt time.Time `json:"asked_at"`
+	// ToolCall and Options are those of an approval.requested event.
+	ToolCall json.RawMessage `json:"tool_call"`
+	Options  json.RawMessage `json:"options"`
+	// OptionID is the owner's answer. The harness has until ConfirmBy to
+	// take it. The same answer can be sent again after that.
+	OptionID   string     `json:"option_id,omitempty"`
+	AnsweredAt *time.Time `json:"answered_at,omitempty"`
+	ConfirmBy  *time.Time `json:"confirm_by,omitempty"`
+	// Outcome is set once the request is closed: "selected" for one that was
+	// answered, "cancelled" for one that the harness withdrew or whose work
+	// was stopped, or "unknown" for one that was lost with its harness or its
+	// sandbox.
+	Outcome string `json:"outcome,omitempty"`
+}
+
+// ApprovalAnswer is the body of POST
+// /v1/sessions/{session}/approvals/{approval}: one of the request's options.
+type ApprovalAnswer struct {
+	OptionID string `json:"option_id"`
+}
+
+// SessionWork is the response that lists the commands and subagents of a
+// session, and the data of a background event.
+type SessionWork struct {
+	// Work goes on, oldest first, or has ended, last first.
+	Work []Work `json:"work"`
+	// Approvals are the open requests, oldest first.
+	Approvals []WorkApproval `json:"approvals"`
+	// Tracked reports whether the harness tells of the work that it runs in
+	// the background. It is not set before the session's first turn starts.
+	Tracked *bool `json:"tracked,omitempty"`
+	// Response is the response that the agent is writing or, if it writes
+	// none, the last one after the newest turn that started. Only a background
+	// event has it.
+	Response *Work `json:"response,omitempty"`
+}
+
+// WorkEvent is an event of work, as the activity extension of A2A describes
+// those of a turn.
+type WorkEvent struct {
+	Seq  int64           `json:"seq"`
+	Type string          `json:"type"`
+	At   time.Time       `json:"at"`
+	Data json.RawMessage `json:"data"`
+	// Omitted has the size in bytes of each field of a tool call that a list
+	// leaves out. The event itself has them.
+	Omitted map[string]int `json:"omitted,omitempty"`
+}
+
+// WorkEvents is the response that lists events of work, in order.
+type WorkEvents struct {
+	Events []WorkEvent `json:"events"`
+	// First and Last are the positions that the list covers. Read on with
+	// after=Last, or back with before=First.
+	First int64 `json:"first,omitempty"`
+	Last  int64 `json:"last,omitempty"`
+	// More reports whether more events follow in the direction of the list.
+	More bool `json:"more,omitempty"`
 }
 
 // SessionMcpServer is an MCP server on for a session's next turns: its ID,
@@ -403,12 +545,6 @@ type WorkspaceMove struct {
 type Deleted struct {
 	Kind string `json:"kind"`
 	ID   string `json:"id"`
-}
-
-// Fork is the body of POST /v1/sessions/{session}/fork, which a request may
-// go without: the fork's title, in place of the session's.
-type Fork struct {
-	Title *string `json:"title,omitempty"`
 }
 
 // McpServerSwitch is the body of PUT
@@ -582,8 +718,8 @@ type SurfaceRequest struct {
 
 // Turn is how a message to a session, and the work that the agent does in
 // reply, runs. It is the task of the A2A protocol with the same ID. Only the
-// list of a session's turns has Sender, Message, Items, Incomplete and what
-// the agent forgot.
+// list of a session's turns has Sender, Message, Items, FollowUps, Incomplete
+// and what the agent forgot.
 type Turn struct {
 	ID string `json:"id"`
 	// Seq is the turn's number in its session, from 1.
@@ -630,6 +766,10 @@ type Turn struct {
 	Revision        *int64 `json:"revision,omitempty"`
 	WaitingItem     int    `json:"waiting_item,omitempty"`
 	LastMessageItem int    `json:"last_message_item,omitempty"`
+	// FollowUps are the last responses that the agent began by itself after
+	// the turn, in order. EarlierFollowUps reports whether there are more.
+	FollowUps        []Work `json:"follow_ups,omitempty"`
+	EarlierFollowUps bool   `json:"earlier_follow_ups,omitempty"`
 	// Incomplete reports a gap in the saved history. Items can be partial.
 	Incomplete bool `json:"incomplete,omitempty"`
 	// ForgottenAt is when the Supervisor learned that the agent no longer
@@ -643,6 +783,14 @@ type Turn struct {
 // Turns is the response that lists the turns of a session, newest first.
 type Turns struct {
 	Turns []Turn `json:"turns"`
+}
+
+// FollowUps is the response that lists earlier responses that an agent began
+// by itself after a turn, in order.
+type FollowUps struct {
+	FollowUps []Work `json:"follow_ups"`
+	// Earlier reports whether there are more before them.
+	Earlier bool `json:"earlier,omitempty"`
 }
 
 // Failure is why a turn failed: one of the reasons, such as "timed_out",

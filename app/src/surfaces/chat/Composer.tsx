@@ -15,15 +15,8 @@ function fit(area: HTMLTextAreaElement) {
   area.style.height = `${area.scrollHeight}px`;
 }
 
-// Where the person writes to the agent. Enter sends, and with Shift it
-// begins a line. Restore the draft if the send cannot be confirmed.
-// onStop stops the turn that runs, if one does. lead is what the
-// row under the field begins with, and rows how many lines the field has
-// before anything is written. The field begins with what draft has, and
-// draft keeps what is written until it is sent. onAttach uploads a file
-// for the message to name: files are chosen, pasted, or dropped on the
-// field. A disabled composer takes nothing, as while there is nothing yet to
-// send to.
+// Enter sends, Shift+Enter starts a line. The draft is restored if the
+// send cannot be confirmed.
 export function Composer({
   agent,
   recipient,
@@ -34,7 +27,6 @@ export function Composer({
   lead,
   rows = 1,
   draft,
-  disabled = false,
 }: {
   agent: string;
   recipient?: string;
@@ -45,7 +37,6 @@ export function Composer({
   lead?: ReactNode;
   rows?: number;
   draft: Draft;
-  disabled?: boolean;
 }) {
   const {
     text,
@@ -61,12 +52,9 @@ export function Composer({
   const hasFiles = attached.length > 0;
   useEffect(() => onAttachedChange?.(hasFiles), [onAttachedChange, hasFiles]);
   const field = useRef<HTMLTextAreaElement>(null);
-  // Whoever opens a chat writes to it next: the field has the focus from
-  // the first, as after the first message of a new chat, which opens the
-  // session.
   useEffect(() => {
-    if (!disabled) field.current!.focus({ preventScroll: true });
-  }, [disabled]);
+    field.current!.focus({ preventScroll: true });
+  }, []);
 
   // As tall as what is written, up to where the field scrolls. Its lines
   // wrap anew when its width changes, as when a panel opens beside the
@@ -105,7 +93,7 @@ export function Composer({
       }}
       onDrop={(event) => {
         event.preventDefault();
-        if (!disabled) attach(event.dataTransfer.files);
+        attach(event.dataTransfer.files);
       }}
     >
       {earlier && (
@@ -119,7 +107,6 @@ export function Composer({
         ref={field}
         rows={rows}
         value={text}
-        disabled={disabled}
         placeholder={`Message ${agent}`}
         aria-label={`Message ${agent}`}
         onChange={(event) => write(event.target.value)}
@@ -140,7 +127,7 @@ export function Composer({
         }}
       />
       <div className={styles.row}>
-        <Attach onChoose={attach} disabled={disabled} />
+        <Attach onChoose={attach} />
         {lead}
         <span className={styles.space} />
         {onStop && (
@@ -151,11 +138,7 @@ export function Composer({
           </Tooltip>
         )}
         <Tooltip label="Send">
-          <button
-            type="submit"
-            className={styles.send}
-            disabled={!ready || disabled}
-          >
+          <button type="submit" className={styles.send} disabled={!ready}>
             <Icon glyph={ArrowUp} />
           </button>
         </Tooltip>

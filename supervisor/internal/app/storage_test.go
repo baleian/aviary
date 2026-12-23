@@ -3,18 +3,14 @@ package app
 import (
 	"errors"
 	"net/http"
-	"net/http/httptest"
 	"strings"
-	"sync/atomic"
 	"testing"
 
 	"github.com/a2aproject/a2a-go/v2/a2a"
 	"github.com/a2aproject/a2a-go/v2/a2aclient"
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 
 	v1 "aviary/api/v1"
-	"aviary/supervisor/internal/objects/objectstest"
 	"aviary/supervisor/internal/store"
 	"aviary/supervisor/internal/store/storetest"
 )
@@ -59,15 +55,9 @@ func TestStorageAcrossSupervisors(t *testing.T) {
 			t.Fatal(status)
 		}
 	}
-	for _, path := range []string{upload, "/v1/sessions/" + original.ContextID + "/fork"} {
-		var failure v1.Error
-		data := ""
-		if path == upload {
-			data = body
-		}
-		if status, _ := a.requestAs(alice, "POST", path, data, &failure); status != http.StatusTooManyRequests || failure.Code != "storage_full" {
-			t.Errorf("%s after two 1 MiB uploads: %d %s", path, status, failure.Code)
-		}
+	var failure v1.Error
+	if status, _ := a.requestAs(alice, "POST", upload, body, &failure); status != http.StatusTooManyRequests || failure.Code != "storage_full" {
+		t.Errorf("%s after two 1 MiB uploads: %d %s", upload, status, failure.Code)
 	}
 	if n := len(i.objects.Keys("aviary", "spaces/")); n != 3 {
 		t.Errorf("stored objects = %d, want 3", n)
@@ -146,75 +136,5 @@ func TestStorageRateAcrossBindings(t *testing.T) {
 	var failure v1.Error
 	if status, _ := s.requestAs(token, "POST", path, "three", &failure); status != http.StatusTooManyRequests || failure.Code != "storage_rate" {
 		t.Fatal(status, failure)
-	}
-}
-
-// A session whose sandbox or snapshot is already gone cannot be copied.
-// It must not consume the next action or issue DELETEs for unused keys.
-func TestStorageUnavailableFork(t *testing.T) {
-	for _, code := range []string{"no_snapshot", "no_sandbox"} {
-		t.Run(code, func(t *testing.T) {
-			t.Parallel()
-			i := install(t)
-			s := i.supervisor()
-			agent := s.agent()
-			status, file := s.upload(agent, "notes", "text/plain", strings.NewReader("read"), 4)
-			if status != http.StatusCreated {
-				t.Fatal(status)
-			}
-			s.stop()
-			ctx := t.Context()
-			session, turn, _, err := i.store.CreateSession(ctx, uuid.MustParse(agent), uuid.New(), nil, 0, nil, store.Person{}, "", uuid.MustParse(file.ID))
-			if err != nil {
-				t.Fatal(err)
-			}
-			if _, _, err := i.store.CancelTurn(ctx, turn.ID, store.Person{}, ""); err != nil {
-				t.Fatal(err)
-			}
-			if code == "no_snapshot" {
-				if _, err := i.store.EndSession(ctx, session.ID, ""); err != nil {
-					t.Fatal(err)
-				}
-			}
-			var deletes atomic.Int32
-			proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.Method == http.MethodDelete {
-					deletes.Add(1)
-				}
-				i.objects.ServeHTTP(w, r)
-			}))
-			t.Cleanup(proxy.Close)
-			i.config.Objects = (&objectstest.Server{Server: proxy}).Store(t, "s3://aviary/")
-			i.config.Storage.ActionsPerMinute = 1
-			i.config.Storage.BytesPerMinute = 1 << 20
-			again := i.supervisor()
-			refuse := func() {
-				t.Helper()
-				var failure v1.Error
-				if status := again.request("POST", "/v1/sessions/"+session.ID.String()+"/fork", "", &failure); status != http.StatusConflict || failure.Code != code {
-					t.Errorf("fork returned %d %s, want 409 %s", status, failure.Code, code)
-				}
-			}
-			refuse()
-			db, err := pgx.Connect(ctx, i.database)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer db.Close(ctx)
-			var untouched bool
-			if err := db.QueryRow(ctx, `select actions = 0 and written = 0
-				and not exists (select from fork_storage)
-				and not exists (select from session_cleanup)
-				from storage_accounts`).Scan(&untouched); err != nil || !untouched {
-				t.Errorf("unexpected reservation, charge or cleanup after fork: %v", err)
-			}
-			if status, file := again.upload(agent, "valid", "text/plain", strings.NewReader("x"), 1); status != http.StatusCreated {
-				t.Errorf("valid upload after impossible fork = %d %+v", status, file)
-			}
-			refuse()
-			if n := deletes.Load(); n != 0 {
-				t.Errorf("%d deletes before copying", n)
-			}
-		})
 	}
 }

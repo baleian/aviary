@@ -17,12 +17,53 @@ import (
 	"aviary/supervisor/internal/store/storetest"
 )
 
+func TestSessionOwnerAtAdmission(t *testing.T) {
+	t.Parallel()
+	st := open(t)
+	agent := st.agentOf("opencode")
+	owner := store.Person{Issuer: "one", Subject: "ada"}
+	other := store.Person{Issuer: "two", Subject: owner.Subject}
+	session, root, _, err := st.CreateSession(ctx, agent.ID, uuid.New(), nil, 0, nil, owner, "Ada")
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.dispatch()
+	st.authorize(root.ID)
+	for _, in := range []store.Submission{
+		{SessionID: session.ID, Sender: other},
+		{SessionID: session.ID},
+		{AgentID: agent.ID, Sender: other, ParentSession: &session, Delegation: root.Delegate()},
+		{AgentID: agent.ID, Sender: other, Delegation: root.Delegate()},
+	} {
+		in.Name = "wrong owner"
+		want := store.ErrNotOwner
+		if in.Delegation.Parent != uuid.Nil && in.ParentSession == nil {
+			want = store.ErrDelegation
+		}
+		if _, _, _, err := st.Submit(ctx, uuid.New(), in, 10); !errors.Is(err, want) {
+			t.Errorf("submission %+v: %v, want %v", in, err, want)
+		}
+	}
+	if got, err := st.Session(ctx, session.ID); err != nil || !got.ActiveAt.Equal(session.ActiveAt) {
+		t.Errorf("activity after refusal: %v, %v", got.ActiveAt, err)
+	}
+	if name, err := st.Name(ctx, other); err != nil || name != "" {
+		t.Errorf("saved refused name %q: %v", name, err)
+	}
+	if got := rows(t, st.database, "select (select count(*) from sessions), (select count(*) from turns), (select count(*) from delegation_budgets), (select count(*) from storage_accounts)"); !slices.Equal(got, []string{"1 1 0 1"}) {
+		t.Errorf("sessions, turns, budgets and charges: %v", got)
+	}
+}
+
 func TestCreateTurn(t *testing.T) {
 	t.Parallel()
 	st := open(t)
-	session, first := st.begin("opencode")
-	id := uuid.New()
 	bob := store.Person{Issuer: "https://idp.example.com", Subject: "bob"}
+	opened, first, _, err := st.CreateSession(ctx, st.agentOf("opencode").ID, uuid.New(), nil, 0, nil, bob, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	session, id := opened.ID, uuid.New()
 	// The session's first turn has not ended.
 	second, queued, err := st.CreateTurn(ctx, id, session, nil, bob, "", 0)
 	if err != nil {
@@ -185,17 +226,6 @@ func TestDelegatedGeneration(t *testing.T) {
 	if err != nil || len(cards) != 1 || cards[0].Delegation != current.Turn.Delegation {
 		t.Fatal("delegated history", cards, err)
 	}
-	fork, err := st.ForkSession(ctx, childSession.ID, store.Fork{ID: uuid.New(), Seq: 1, Sandbox: "session-copy", SandboxUID: uuid.NewString()})
-	if err != nil {
-		t.Fatal(err)
-	}
-	copies, err := st.Turns(ctx, fork.ID, 2, 1)
-	if err != nil || len(copies) != 1 || copies[0].Delegation != (store.Delegation{}) || copies[0].GeneratedBytes != 0 {
-		t.Fatal("fork inherited execution", copies, err)
-	}
-
-	// A queued child contributes only after it runs. A fork contributes
-	// nothing, even though its copied history shows the original usage.
 	check := func(executions int64) {
 		t.Helper()
 		want := store.Generation{Executions: executions, Events: 2 * executions, Bytes: 2 * executions}
@@ -582,7 +612,7 @@ func TestPeopleNames(t *testing.T) {
 	if name, err := st.Name(ctx, ada); err != nil || name != "" {
 		t.Errorf("Name of someone unknown = %q, %v", name, err)
 	}
-	session := st.session()
+	session := st.sessionAs(ada)
 	for _, each := range []struct{ given, kept string }{{"Ada", "Ada"}, {"", "Ada"}, {"Ada L.", "Ada L."}} {
 		turn, _, err := st.CreateTurn(ctx, uuid.New(), session, nil, ada, each.given, 0)
 		if err != nil {
@@ -1055,8 +1085,8 @@ func TestOrigins(t *testing.T) {
 	}
 	running := func() error {
 		_, _, err := st.RunningProvider(ctx, session.ID)
-		if _, other := st.RunningTurn(ctx, session.ID); !errors.Is(other, err) {
-			t.Errorf("RunningTurn: %v, but RunningProvider: %v", other, err)
+		if _, other := st.SandboxCaller(ctx, session.ID); !errors.Is(other, err) {
+			t.Errorf("SandboxCaller: %v, but RunningProvider: %v", other, err)
 		}
 		return err
 	}
@@ -1078,8 +1108,8 @@ func TestOrigins(t *testing.T) {
 	st.authorize(first.ID)
 	want.Sandbox = "session-" + session.ID.String()
 	unknown.Sandbox = want.Sandbox
-	if running, err := st.RunningTurn(ctx, session.ID); err != nil || running.ID != first.ID {
-		t.Errorf("RunningTurn = %s, %v, want %s", running.ID, err, first.ID)
+	if running, err := st.SandboxCaller(ctx, session.ID); err != nil || running.Parent != first.ID {
+		t.Errorf("SandboxCaller = %s, %v, want %s", running.Parent, err, first.ID)
 	}
 	if origin, of, err := st.RunningProvider(ctx, session.ID); err != nil || origin != want || of.ID != provider.ID || of.URL != provider.URL {
 		t.Errorf("RunningProvider = %+v, %+v, %v, want %+v and the agent's provider", origin, of, err, want)

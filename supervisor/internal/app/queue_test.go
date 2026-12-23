@@ -61,6 +61,14 @@ func TestQueueSharedAcrossSupervisors(t *testing.T) {
 			t.Fatalf("send: %v, want %s", err, code)
 		}
 	}
+	// Each sender can queue behind a running turn in their own session.
+	others := []string{"bob", "cal", "dan", "eve"}
+	var sessions []string
+	for _, user := range others {
+		head := tell(t, a.remoteAs(agent.ID, token(user)), saying("", "hold"))
+		i.service.TurnWith(t, string(head.ID)).Tell("started", started)
+		sessions = append(sessions, head.ContextID)
+	}
 	for j := range capacity - 8 {
 		tell(t, clients[j%2], saying(heads[j%len(heads)].ContextID, "wait"))
 	}
@@ -84,13 +92,13 @@ func TestQueueSharedAcrossSupervisors(t *testing.T) {
 	actor := actors.Token(t, "actor/"+atespace+"/"+first.Sandbox, sandboxURL)
 	refuse(b.sandboxRemote(agent.ID, actor), "sender_queue_full")
 
-	// Charge the actual sender even when acting in Alice's session.
+	// Other owners can still use the reserved places.
 	var last *a2a.Task
-	for j, user := range []string{"bob", "cal", "dan", "eve"} {
+	for j, user := range others {
 		s := []*supervisor{a, b}[j%2]
 		remote := s.remoteAs(agent.ID, token(user))
 		for range 2 {
-			last = tell(t, remote, saying(heads[j].ContextID, "next"))
+			last = tell(t, remote, saying(sessions[j], "next"))
 		}
 	}
 	for _, c := range clients {
@@ -194,7 +202,13 @@ func TestSubmissionAcrossSupervisors(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if task := tell(t, b.remoteAs(agent.ID, token("bob")), other); task.ID == a2a.TaskID(turns[0].ID.String()) {
+	bob := token("bob")
+	if _, err := b.sendAs(bob, agent.ID, other); !errors.Is(err, a2a.ErrUnauthorized) {
+		t.Fatal("another administrator reused the message ID in Alice's session", err)
+	}
+	otherSession := saying("", "changed")
+	otherSession.ID = "same"
+	if task := tell(t, b.remoteAs(agent.ID, bob), otherSession); task.ContextID == session {
 		t.Fatal(task)
 	}
 	revoked := issuer.TokenWith(t, map[string]any{"sub": "alice"})

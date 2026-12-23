@@ -5,7 +5,7 @@ create table schema_floor (
     singleton boolean primary key default true check (singleton),
     version bigint not null
 );
-insert into schema_floor (version) values (40);
+insert into schema_floor (version) values (50);
 
 -- Keep deleted spaces so their atespace names cannot be reused.
 create table spaces (

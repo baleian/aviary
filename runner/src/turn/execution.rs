@@ -6,8 +6,8 @@ use std::sync::Arc;
 
 use uuid::Uuid;
 
-use super::{Events, Phase, Runner, Session, Start, Told, Turn};
-use crate::control::{Command, Execution, Fork, Input, Owner, Rejection, State, Status};
+use super::{Events, Phase, Runner, Session, Source, Start, Told, Turn, request_number};
+use crate::control::{Command, Execution, Input, Owner, Rejection, State, Status};
 
 pub enum Outcome {
     Status(Status),
@@ -139,43 +139,7 @@ impl Target<'_> {
 }
 
 impl Session {
-    // A fork keeps the harness and its memory, but inherits no commands or
-    // replay rights. Repeating the bind must never clear the child's work.
-    fn bind_fork(&mut self, fork: Fork) -> Result<(), Rejection> {
-        if self.fork == Some(fork) {
-            return Ok(());
-        }
-        if self.fork.is_some_and(|old| old.child != fork.parent)
-            || self
-                .pending
-                .as_ref()
-                .is_some_and(|p| p.execution.owner.session_id != fork.parent)
-            || self
-                .blocked
-                .as_ref()
-                .is_some_and(|b| b.owner.session_id != fork.parent)
-            || self.current.as_ref().is_some_and(|t| {
-                t.phase != Phase::Ended || t.execution.owner.session_id != fork.parent
-            })
-        {
-            return Err(Rejection::SessionMismatch);
-        }
-        *self = Self {
-            fork: Some(fork),
-            ..Self::default()
-        };
-        Ok(())
-    }
-
-    fn check_session(&self, owner: Owner) -> Result<(), Rejection> {
-        if self.fork.is_some_and(|fork| fork.child != owner.session_id) {
-            return Err(Rejection::SessionMismatch);
-        }
-        Ok(())
-    }
-
     fn prepare(&mut self, owner: Owner, input: Input) -> Result<Status, Rejection> {
-        self.check_session(owner)?;
         if let Some(blocked) = &self.blocked {
             owner.preparation(blocked.owner, &input, &blocked.fingerprint)?;
         }
@@ -222,7 +186,6 @@ impl Session {
 
     /// The previous turn remains readable while its successor is prepared.
     fn target(&mut self, asked: Execution, adopt: bool) -> Result<Target<'_>, Rejection> {
-        self.check_session(asked.owner)?;
         let mut missing = Rejection::ExecutionMissing;
         if let Some(pending) = &mut self.pending {
             match asked.owner.compare_turn(pending.execution.owner)? {
@@ -274,12 +237,75 @@ impl Runner {
         let mut session = self.session.lock().expect("session lock poisoned");
         let blocked = session.blocked.is_some();
         let status = match command {
-            Command::Fork(fork) => {
-                session.bind_fork(fork)?;
-                self.changed.send_replace(());
+            Command::SessionEvents { writer, after } => {
+                let activity = session
+                    .activity
+                    .as_mut()
+                    .ok_or(Rejection::ExecutionMissing)?;
+                let changed = activity.follow(writer, after)?;
+                return Ok(Outcome::Events(Events {
+                    runner: Arc::clone(self),
+                    source: Source::Session(writer),
+                    changed,
+                    after,
+                }));
+            }
+            Command::ConfirmSession { writer, through } => {
+                let activity = session
+                    .activity
+                    .as_mut()
+                    .ok_or(Rejection::ExecutionMissing)?;
+                activity.authorize(writer)?;
+                activity.confirm(through)?;
                 return Ok(Outcome::Accepted);
             }
-            Command::Prepare { owner, input } => session.prepare(owner, *input)?,
+            Command::StopWork {
+                writer,
+                work,
+                attempt,
+            } => {
+                let prompting = session
+                    .current
+                    .as_ref()
+                    .is_some_and(|turn| turn.phase != Phase::Ended);
+                let activity = session
+                    .activity
+                    .as_mut()
+                    .ok_or(Rejection::ExecutionMissing)?;
+                activity.authorize(writer)?;
+                activity.cancel(work, attempt, prompting)?;
+                return Ok(Outcome::Accepted);
+            }
+            Command::AnswerSessionApproval {
+                writer,
+                request,
+                option_id,
+            } => {
+                let activity = session
+                    .activity
+                    .as_mut()
+                    .ok_or(Rejection::ExecutionMissing)?;
+                activity.authorize(writer)?;
+                let id = request_number(&request)
+                    .and_then(|n| usize::try_from(n).ok())
+                    .ok_or(Rejection::InvalidRequest)?;
+                activity.resolve(id, Some(&option_id));
+                return Ok(Outcome::Accepted);
+            }
+            Command::Prepare {
+                owner,
+                input,
+                fresh,
+            } => {
+                let status = session.prepare(owner, *input)?;
+                if fresh
+                    && matches!(status.state, State::Prepared)
+                    && let Some(activity) = session.activity.take()
+                {
+                    activity.abandon();
+                }
+                status
+            }
             Command::Activate(execution) => match session.target(execution, false)? {
                 Target::Current(turn) => turn.status(),
                 Target::Pending(pending) if blocked && pending.start.is_some() => {

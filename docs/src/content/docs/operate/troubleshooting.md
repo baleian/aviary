@@ -17,7 +17,7 @@ Only the destination can confirm whether it took effect.
 ## A session is quarantined
 
 Aviary could not confirm that a turn stopped. Later turns stay queued.
-You cannot answer the turn, fork the session or open its workspace.
+You cannot answer the turn or open its workspace.
 
 1. Find `stop unconfirmed, session quarantined` in the Supervisor logs.
    Identify the session, turn, reason and actor UID.
@@ -57,6 +57,10 @@ The harness was not ready in time. The failure's message says what the turn
 waited for, such as a worker with room or the harness image, which a worker
 pulls the first time it runs it. Raise the startup limit in
 [Limits](../reference/configuration.md#limits) if images are large.
+
+"Waiting for session activity" means that the agent has changed while its
+[background work](../reference/api/sessions.md#background-work) goes on. Stop
+the work, or send the message again once it has ended.
 
 ## Turns fail with `harness_error`
 

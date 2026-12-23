@@ -10,10 +10,6 @@ import (
 	v1 "aviary/api/v1"
 )
 
-// mcpServers shows the MCP servers of the session's next turns: to an
-// administrator, and to the session's owner if an editor of the space, the
-// form that changes them, once the space's servers are listed, and to others
-// which are on.
 func (s *chatScreen) mcpServers() tea.Cmd {
 	switch {
 	case s.session.ID == "":
@@ -25,7 +21,7 @@ func (s *chatScreen) mcpServers() tea.Cmd {
 		if len(s.session.McpServers) > 0 {
 			on = strings.Join(sessionServerNames(s.session.McpServers), ", ")
 		}
-		return told("MCP servers: " + on + ". Only administrators, and the owner if an editor of the space, change them; members use the agent's.")
+		return told("MCP servers: " + on + ". To change them, you must own the session and have edit access to the space.")
 	}
 	e, agent, session, space := s.env, s.agent, s.session, s.space.Name
 	return tea.Batch(told("Listing the space's MCP servers…"), func() tea.Msg {

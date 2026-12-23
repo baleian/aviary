@@ -10,29 +10,6 @@ import (
 	"aviary/cli/internal/client"
 )
 
-// forkedMsg is the fork of a session, or why the session did not fork.
-type forkedMsg struct {
-	from, session v1.Session
-	err           error
-}
-
-// fork forks the session, and gives the screen the fork as a forkedMsg.
-func fork(e *env, to screen, session v1.Session) tea.Cmd {
-	return func() tea.Msg {
-		forked, err := e.api.ForkSession(e.ctx, session.ID)
-		return toMsg{to, forkedMsg{session, forked, err}}
-	}
-}
-
-// open opens the fork in a conversation, or says why the session did not
-// fork.
-func (m forkedMsg) open(e *env, space v1.Space, agent v1.Agent) tea.Cmd {
-	if m.err != nil {
-		return refused(m.err)
-	}
-	return tea.Batch(push(newChat(e, space, agent, m.session)), told(`Forked the session "`+titleOf(m.from)+`".`))
-}
-
 // spaceSessionsShown is how many sessions a page of the space's sessions has.
 const spaceSessionsShown = 50
 

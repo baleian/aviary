@@ -3,7 +3,9 @@
 // is a repository here, with a directory of many files, a file too large
 // to show, a picture and a link.
 import type { Entry } from "../client/api.ts";
-import { type Handler, notFound, refused } from "./answer.ts";
+import { actsIn } from "../shell/roles.ts";
+import { me } from "./installation.ts";
+import { forbidden, type Handler, notFound, refused } from "./answer.ts";
 import { changed } from "./events.ts";
 import { sessions, turns } from "./sessions.ts";
 
@@ -301,6 +303,8 @@ export const browse: Handler = async (url, init) => {
   if (!asked) return null;
   const session = sessions.find((other) => other.id === asked[1]);
   if (!session) return notFound("no such resource");
+  const method = init?.method ?? "GET";
+  if (method !== "GET" && !actsIn(me, session)) return forbidden();
   if (session.ended_at) {
     return refused(409, "session_ended", "the session has ended");
   }
@@ -313,7 +317,6 @@ export const browse: Handler = async (url, init) => {
     changed(session);
   }
   const nodes = workspaceOf(session.id);
-  const method = init?.method ?? "GET";
   const what = asked[2] ?? "";
   const path = url.searchParams.get("path") ?? "";
   const invalid = () =>

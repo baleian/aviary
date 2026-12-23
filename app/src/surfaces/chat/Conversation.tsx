@@ -6,8 +6,10 @@ import {
 import { type ErrorComponentProps, useParams } from "@tanstack/react-router";
 import {
   ArrowDown,
+  CircleStop,
   FileDiff,
   FolderTree,
+  Activity,
   PanelRight,
   SquareTerminal,
   UnfoldHorizontal,
@@ -17,7 +19,6 @@ import {
   useCallback,
   useEffect,
   useLayoutEffect,
-  useMemo,
   useRef,
   useState,
 } from "react";
@@ -25,6 +26,7 @@ import type { ActionPayload } from "@a2ui/web_core";
 import type { Sent } from "../../client/a2a.ts";
 import { ended } from "../../client/turn.ts";
 import {
+  pageSize,
   type SurfaceRequest,
   type Turn,
   waitingTurn,
@@ -38,7 +40,7 @@ import {
   useTalk,
   useTerminals,
 } from "../../shell/queries.ts";
-import { actsIn } from "../../shell/roles.ts";
+import { actsIn, isMe, manages } from "../../shell/roles.ts";
 import { useSettings } from "../../shell/settings.ts";
 import { usePanel } from "../../shell/workspace/arrangement.ts";
 import { PanelTools } from "../../shell/workspace/PanelTools.tsx";
@@ -50,17 +52,29 @@ import { Mark } from "../../ui/Mark.tsx";
 import sheet from "../../ui/sheet.module.css";
 import { agentsQuery } from "../agents/queries.ts";
 import { sessionTitle } from "../overview/counts.ts";
+import { useBackground, useWorkActions } from "./background.ts";
 import { Composer } from "./Composer.tsx";
 import styles from "./Conversation.module.css";
 import { useReadying, useSessionEvents } from "./events.ts";
-import { forkable, useFork, useForking } from "./fork.ts";
-import { requestQuery, sessionQuery, turnsQuery } from "./queries.ts";
+import {
+  farTurnQuery,
+  requestQuery,
+  sessionQuery,
+  turnsQuery,
+} from "./queries.ts";
 import { Servers } from "./Servers.tsx";
 import { SessionTitle } from "./SessionTitle.tsx";
-import { useTurns } from "./turns.ts";
+import { seekTurn, useSoughtTurn, useTurns } from "./turns.ts";
 import { TurnIndex } from "./TurnIndex.tsx";
+import { Asking } from "./turn/Asking.tsx";
+import { FollowUps } from "./turn/FollowUps.tsx";
 import { about, verbOf } from "./turn/tool.ts";
 import { TurnView } from "./turn/TurnView.tsx";
+
+// How many turns are read to get to one that another panel named. All that
+// are read are read again whenever a turn ends, so one that is farther is
+// read alone.
+const reach = 5 * pageSize.turns;
 
 // A session: its agent and its title, over what was said in it, the oldest
 // turn first, and under that where the person writes to the agent. It opens
@@ -84,9 +98,26 @@ export function Conversation() {
     ...requestQuery(api, session),
     enabled: missing,
   });
-  const pinned = missing ? request.data : undefined;
+  const pinned = (missing && request.data) || undefined;
+  const sought = useSoughtTurn(id);
+  const unread =
+    !!sought && ![pinned, ...shown].some((turn) => turn?.id === sought.id);
+  const far =
+    unread && (sought.there || (read[0]?.seq ?? 0) - sought.seq > reach);
+  const alone = useQuery(farTurnQuery(api, id, far ? sought.id : undefined));
+  const named = (far && alone.data) || undefined;
+  // What the history does not reach yet is shown above the gap.
+  const above = [named, pinned]
+    .filter((turn) => turn !== undefined)
+    .sort((a, b) => a.seq - b.seq);
   useSessionEvents(space, session);
   const readying = useReadying(id);
+  const { work, approvals, followUps } = useBackground(id);
+  const beside = work.filter((one) => !one.ended_at).length;
+  const responding = shown
+    .flatMap((turn) => followUps[turn.id]?.works ?? [])
+    .findLast((one) => !one.ended_at);
+  const { stop: stopWork, answer: answerWork } = useWorkActions(id);
 
   // The turns that go on are followed, those of other clients too.
   const agentId = session.agent_id;
@@ -152,6 +183,13 @@ export function Conversation() {
     track(scrolled);
     article.focus({ preventScroll: true });
   };
+  const toEnd = () => {
+    seekTurn(queryClient, id);
+    const scrolled = thread.current!;
+    scrolled.scrollTop = scrolled.scrollHeight;
+    track(scrolled);
+    scrolled.focus({ preventScroll: true });
+  };
   // How far from the end the person was when they asked for earlier turns,
   // and how many pages of turns there were then.
   const asked = useRef<{ fromEnd: number; pages: number } | null>(null);
@@ -164,16 +202,19 @@ export function Conversation() {
     };
     void turns.fetchNextPage();
   };
-  // The thread reads on when its beginning comes into view.
+  // The thread reads on when its beginning comes into view, but not while a
+  // turn is shown above the gap: what is read would push it out of view.
   const reached = useSeen(() => {
-    if (!turns.isFetchingNextPage) earlier();
+    if (!missing && !far && !turns.isFetchingNextPage) earlier();
   });
   useLayoutEffect(() => {
     atEnd.current = true;
     asked.current = null;
   }, [id]);
   // It stays at its end too as its size changes, as when a panel opens
-  // under it. height is how tall it was when that was last seen to.
+  // under it, and as what it shows grows by itself, as a response that no
+  // turn waits for does. height is how tall it was when that was last seen
+  // to.
   const height = useRef(0);
   useEffect(() => {
     const scrolled = thread.current!;
@@ -183,6 +224,7 @@ export function Conversation() {
       else if (scrolled.clientHeight) track(scrolled);
     });
     sized.observe(scrolled);
+    sized.observe(scrolled.firstElementChild!);
     return () => sized.disconnect();
   }, [track]);
   useLayoutEffect(() => {
@@ -198,9 +240,21 @@ export function Conversation() {
     }
   });
 
-  // Those who act in the session send to it. No one sends to a session
-  // that has ended.
+  // Another panel may name a turn that has not been read yet.
+  useLayoutEffect(() => {
+    if (!sought || sought.there) return;
+    if (named || !unread) jump(sought.id);
+    else if (far) {
+      if (alone.isPending || alone.isLoadingError) return;
+    } else if (turns.hasNextPage && !turns.isFetchNextPageError) {
+      if (!turns.isFetchingNextPage) earlier();
+      return;
+    }
+    seekTurn(queryClient, id, named && { ...sought, there: true });
+  });
+
   const mine = actsIn(me, session);
+  const canStop = manages(me, session);
   // On entry, land on the request instead of the queue behind it. Later
   // events leave the reader's scroll position alone.
   const opened = useRef<string | undefined>(undefined);
@@ -211,21 +265,14 @@ export function Conversation() {
       jump(waiting, true);
   });
   const running = pinned ?? shown.find((turn) => turn.state === "running");
-  const current = running && activity(running);
+  const asking = approvals.some((approval) => !approval.option_id);
+  const needs = running?.waiting || asking;
+  const current =
+    running && !(needs && !running.waiting) ? activity(running) : undefined;
   const busy = !!waiting || shown.some((turn) => !ended(turn));
-  // The newest turn forks the session from it, unless a fork of it is
-  // being made.
-  const { mutate: forkSession } = useFork(space);
-  const forking = useForking().some((other) => other.id === session.id);
-  const forkLast = useMemo(
-    () =>
-      forkable(session) && !busy && !forking
-        ? () => forkSession(session)
-        : undefined,
-    [forkSession, session, busy, forking],
-  );
   const [info, toggleInfo] = usePanel("session");
   const [changes, toggleChanges] = usePanel("changes");
+  const [background, toggleBackground] = usePanel("background");
   const [terminal, toggleTerminal] = usePanel("terminal");
   const [files, toggleFiles] = usePanel("files");
   const [{ width }, change] = useSettings();
@@ -240,10 +287,34 @@ export function Conversation() {
   // What a turn is given to act with stays the same from one drawing of
   // the conversation to the next, so that a turn that did not change is
   // not drawn again.
+  const [refused, setRefused] = useState<{ id: string; why: string }>();
+  const stopped = useCallback((one: string, asked: Promise<void>) => {
+    setRefused(undefined);
+    asked.catch((error: unknown) =>
+      setRefused({
+        id: one,
+        why: error instanceof Error ? error.message : String(error),
+      }),
+    );
+  }, []);
   const stop = useCallback(
-    (turn: string) => void talk.stop(agentId, id, turn),
-    [talk, agentId, id],
+    (turn: string) => stopped(turn, talk.stop(agentId, id, turn)),
+    [stopped, talk, agentId, id],
   );
+  // A turn that runs is what the person stops, before a response that the
+  // agent began by itself.
+  const stopping = running
+    ? () => stop(running.id)
+    : responding?.cancellable
+      ? () => stopped(responding.id, stopWork(responding))
+      : undefined;
+  // One that has ended meanwhile, as it may just before it is asked to stop,
+  // leaves nothing to tell.
+  const goesOn =
+    refused &&
+    [running, responding, ...shown.filter((turn) => !ended(turn))].some(
+      (one) => one?.id === refused.id,
+    );
   const answer = useCallback(
     (turn: string, request: string, option: string) =>
       talk.answer(agentId, id, turn, request, option),
@@ -319,6 +390,25 @@ export function Conversation() {
     [talk, agentId, id],
   );
   const { left, missingEdits } = leftOn(shown, known.models);
+  const given = (turn: Turn) => ({
+    session: id,
+    turn,
+    mine: !turn.sender || isMe(me, turn.sender),
+    agent: agent?.name ?? "the agent",
+    left: left.get(turn.id),
+    stoppedBy:
+      turn.cancelled_by && !isMe(me, turn.cancelled_by)
+        ? (turn.cancelled_by.name ?? turn.cancelled_by.subject)
+        : undefined,
+    onCancel: canStop ? stop : undefined,
+    onAnswer: mine ? answer : undefined,
+    onAct: mine && !session.ended_at ? act : undefined,
+    onReply: mine ? reply : undefined,
+  });
+  const after = ({ id: turn }: Turn) =>
+    followUps[turn] && (
+      <FollowUps session={id} turn={turn} all={followUps[turn]} />
+    );
 
   return (
     <section
@@ -341,26 +431,37 @@ export function Conversation() {
           </div>
           <div className={styles.subtitle}>
             {agent && <span className={styles.agent}>{agent.name}</span>}
-            {session.ended_at ? (
-              <span>Ended</span>
-            ) : (
-              running && (
-                <button
-                  type="button"
-                  className={styles.live}
-                  data-waiting={running.waiting || undefined}
-                  onClick={() => jump(running.id, true)}
-                  title={
-                    current
-                      ? "Jump to current work · " + current
-                      : "Jump to current work"
-                  }
-                >
-                  <Dot silent state={running.waiting ? "waiting" : "running"} />
-                  {running.waiting ? "Needs input" : "Running"}
-                  {current && <span>· {current}</span>}
-                </button>
-              )
+            {session.ended_at && <span>Ended</span>}
+            {!session.ended_at && (running || responding || asking) && (
+              <button
+                type="button"
+                className={styles.live}
+                data-waiting={needs || undefined}
+                onClick={() =>
+                  running && (running.waiting || !asking)
+                    ? jump(running.id, true)
+                    : toEnd()
+                }
+                title={
+                  current
+                    ? "Jump to current work · " + current
+                    : "Jump to current work"
+                }
+              >
+                <Dot silent state={needs ? "waiting" : "running"} />
+                {needs ? "Needs input" : "Running"}
+                {current && <span>· {current}</span>}
+              </button>
+            )}
+            {beside > 0 && (
+              <button
+                type="button"
+                className={styles.beside}
+                onClick={() => !background && toggleBackground()}
+              >
+                <Dot silent state="well" />
+                {beside} in background
+              </button>
             )}
           </div>
         </div>
@@ -374,6 +475,9 @@ export function Conversation() {
           jump={jump}
         />
         <span className={styles.tools}>
+          {canStop && !mine && stopping && (
+            <IconButton label="Stop" glyph={CircleStop} onClick={stopping} />
+          )}
           <IconButton
             label="Full width"
             glyph={UnfoldHorizontal}
@@ -387,6 +491,12 @@ export function Conversation() {
             glyph={FileDiff}
             pressed={changes}
             onClick={toggleChanges}
+          />
+          <IconButton
+            label="Background"
+            glyph={Activity}
+            pressed={background}
+            onClick={toggleBackground}
           />
           {(shell || terminal) && (
             <IconButton
@@ -443,19 +553,12 @@ export function Conversation() {
           }}
         >
           <div className={styles.column}>
-            {pinned && (
-              <TurnView
-                session={id}
-                turn={pinned}
-                mine={!pinned.sender || pinned.sender.subject === me.subject}
-                agent={agent?.name ?? "the agent"}
-                left={left.get(pinned.id)}
-                onCancel={mine ? stop : undefined}
-                onAnswer={mine ? answer : undefined}
-                onAct={mine ? act : undefined}
-                onReply={mine ? reply : undefined}
-              />
-            )}
+            {above.map((turn) => (
+              <Fragment key={turn.id}>
+                <TurnView {...given(turn)} />
+                {after(turn)}
+              </Fragment>
+            ))}
             {missing && request.isError && (
               <button
                 type="button"
@@ -481,8 +584,7 @@ export function Conversation() {
             {shown.map((turn, index) => (
               <Fragment key={turn.id}>
                 <TurnView
-                  session={id}
-                  turn={turn}
+                  {...given(turn)}
                   retryItems={retries.get(turn.id)}
                   restoreInput={
                     ended(turn) &&
@@ -491,25 +593,12 @@ export function Conversation() {
                     ) &&
                     !known.models.has(turn.id)
                   }
-                  mine={!turn.sender || turn.sender.subject === me.subject}
-                  agent={agent?.name ?? "the agent"}
-                  left={left.get(turn.id)}
                   missingEdit={missingEdits.get(turn.id)}
                   onShowEdit={missingEdits.has(turn.id) ? jump : undefined}
                   onMessage={restore}
                   readying={
                     readying?.turn === turn.id ? readying.state : undefined
                   }
-                  stoppedBy={
-                    turn.cancelled_by &&
-                    turn.cancelled_by.subject !== me.subject
-                      ? (turn.cancelled_by.name ?? turn.cancelled_by.subject)
-                      : undefined
-                  }
-                  onCancel={mine ? stop : undefined}
-                  onAnswer={mine ? answer : undefined}
-                  onAct={mine && !session.ended_at ? act : undefined}
-                  onReply={mine ? reply : undefined}
                   onAgain={
                     // The newest turn, if it failed or waited too long.
                     mine &&
@@ -519,8 +608,8 @@ export function Conversation() {
                       ? again
                       : undefined
                   }
-                  onFork={index === shown.length - 1 ? forkLast : undefined}
                 />
+                {after(turn)}
                 {forgotten(shown, index) > 0 && (
                   <p className={styles.forgotten}>
                     The agent no longer remembers{" "}
@@ -531,23 +620,39 @@ export function Conversation() {
                 )}
               </Fragment>
             ))}
+            {approvals.length > 0 && (
+              <div className={styles.asks}>
+                {approvals.map((approval) => (
+                  <Asking
+                    key={approval.id}
+                    approval={approval}
+                    work={work.find((one) => one.id === approval.work_id)}
+                    onAnswer={mine ? answerWork : undefined}
+                  />
+                ))}
+              </div>
+            )}
           </div>
         </div>
         {awayFrom === id && (
-          <button
-            type="button"
-            className={styles.latest}
-            onClick={() => {
-              const scrolled = thread.current!;
-              scrolled.scrollTop = scrolled.scrollHeight;
-              track(scrolled);
-              scrolled.focus({ preventScroll: true });
-            }}
-          >
+          <button type="button" className={styles.latest} onClick={toEnd}>
             <Icon glyph={ArrowDown} size={14} /> Back to latest
           </button>
         )}
       </div>
+      {far && alone.isLoadingError && (
+        <p role="alert" className={styles.refused}>
+          Could not load turn #{sought.seq}
+          <button type="button" onClick={() => alone.refetch()}>
+            Retry
+          </button>
+        </p>
+      )}
+      {goesOn && (
+        <p role="alert" className={styles.refused}>
+          Not stopped: {refused.why}
+        </p>
+      )}
       {mine && !session.ended_at && (
         <Composer
           // What is written to a session stays with the session.
@@ -559,7 +664,7 @@ export function Conversation() {
             await talk.send(session.agent_id, id, message);
           }}
           onAttach={(file) => api.upload(session.agent_id, file)}
-          onStop={running && (() => stop(running.id))}
+          onStop={stopping}
           lead={<Servers space={space} session={session} agent={agent} />}
         />
       )}

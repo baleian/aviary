@@ -43,14 +43,21 @@ func (rn *Runner) command(w http.ResponseWriter, r *http.Request) {
 	var raw json.RawMessage
 	for op, raw = range commands {
 	}
+	switch op {
+	case "session_events", "stop_work", "confirm_session", "answer_session_approval":
+		if rn.runners.SessionControl != nil {
+			rn.runners.SessionControl(w, r, op, raw)
+			return
+		}
+	}
 	var cmd struct {
 		execution
-		Target        execution `json:"execution"`
-		Parent, Child string
-		Input, Reply  json.RawMessage
-		Request       string
-		Option        string `json:"option_id"`
-		After         int
+		Target       execution `json:"execution"`
+		Input, Reply json.RawMessage
+		Fresh        bool
+		Request      string
+		Option       string `json:"option_id"`
+		After        int
 	}
 	if json.Unmarshal(raw, &cmd) != nil {
 		w.WriteHeader(400)
@@ -74,17 +81,6 @@ func (rn *Runner) command(w http.ResponseWriter, r *http.Request) {
 	}()
 	c := &rn.control
 	conflict := func(reason string) { answer(w, 409, map[string]string{"reason": reason}) }
-	if op == "fork" {
-		if c.session != "" && c.session != cmd.Parent && c.session != cmd.Child {
-			conflict("session_mismatch")
-			return
-		}
-		if c.session != cmd.Child {
-			*c = control{session: cmd.Child}
-		}
-		w.WriteHeader(204)
-		return
-	}
 	if c.session != "" && c.session != cmd.Owner.Session {
 		conflict("session_mismatch")
 		return
@@ -95,6 +91,7 @@ func (rn *Runner) command(w http.ResponseWriter, r *http.Request) {
 			answer(w, 400, map[string]string{"reason": "invalid_request"})
 			return
 		}
+		t.Fresh = cmd.Fresh
 		previous := c.execution.Owner
 		switch {
 		case cmd.Owner.Seq < previous.Seq:

@@ -513,6 +513,45 @@ func sessionOf(t *testing.T, id string) v1.Session {
 	return session
 }
 
+// workOf returns the session's background work, or the work that has ended.
+func workOf(t *testing.T, session string, ended bool) v1.SessionWork {
+	t.Helper()
+	var work v1.SessionWork
+	path := fmt.Sprintf("/v1/sessions/%s/work?ended=%t", session, ended)
+	if status := request(t, "GET", path, "", &work); status != http.StatusOK {
+		t.Fatalf("GET %s: status %d", path, status)
+	}
+	return work
+}
+
+// toldBy returns what the command printed, or what the subagent said, after
+// the position in its events, and the position of the last one.
+func toldBy(t *testing.T, session string, work v1.Work, after int64) (string, int64) {
+	t.Helper()
+	var page v1.WorkEvents
+	path := fmt.Sprintf("/v1/sessions/%s/work/%s/events?after=%d", session, work.ID, after)
+	if status := request(t, "GET", path, "", &page); status != http.StatusOK || page.More {
+		t.Fatalf("GET %s: status %d, more events %t", path, status, page.More)
+	}
+	var told strings.Builder
+	for _, event := range page.Events {
+		var data struct {
+			Text   string
+			Data   []byte
+			Output *struct{ Data []byte }
+		}
+		if err := json.Unmarshal(event.Data, &data); err != nil {
+			t.Fatalf("%s event %s: %v", event.Type, event.Data, err)
+		}
+		told.WriteString(data.Text)
+		told.Write(data.Data)
+		if data.Output != nil {
+			told.Write(data.Output.Data)
+		}
+	}
+	return told.String(), max(after, page.Last)
+}
+
 // The cluster.
 
 // pods returns the running pods in the namespace that match the selector.

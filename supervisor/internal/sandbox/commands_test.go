@@ -46,7 +46,7 @@ func TestRunnerControlHTTP(t *testing.T) {
 			}
 			w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
 			fmt.Fprint(w, ": ping\n\nid: 13\nevent: message.delta\ndata: {}\n\n")
-		case 5, 6, 8:
+		case 5, 6:
 			w.WriteHeader(204)
 		case 7:
 			w.Write(cases.Statuses[2])
@@ -80,9 +80,6 @@ func TestRunnerControlHTTP(t *testing.T) {
 	}
 	if s, err := r.Stop(ctx, next); err != nil || s.State != Stopping {
 		t.Fatalf("stop: %v", err)
-	}
-	if err := r.BindFork(ctx, first.Owner.SessionID, uuid.MustParse("44444444-4444-4444-8444-444444444444")); err != nil {
-		t.Fatal(err)
 	}
 }
 

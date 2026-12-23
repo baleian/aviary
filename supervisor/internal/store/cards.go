@@ -47,7 +47,7 @@ func cardTurn(r db.ListTurnCardsRow) db.Turn {
 		CachedReadTokens: r.CachedReadTokens, CachedWriteTokens: r.CachedWriteTokens,
 		SenderIssuer: r.SenderIssuer, SenderSubject: r.SenderSubject, CancelledByIssuer: r.CancelledByIssuer, CancelledBySubject: r.CancelledBySubject,
 		RecordIncomplete: r.RecordIncomplete, ForgottenAt: r.ForgottenAt, ForgottenAfter: r.ForgottenAfter, ControlDeadline: r.ControlDeadline,
-		ExecutionID: r.ExecutionID, CopiedAfterGrant: r.CopiedAfterGrant, OutcomeUnknown: r.OutcomeUnknown,
+		ExecutionID: r.ExecutionID, OutcomeUnknown: r.OutcomeUnknown,
 		LastOutputSeq: r.LastOutputSeq, RecordedSeq: r.RecordedSeq, GeneratedBytes: r.GeneratedBytes,
 		ParentTurnID: r.ParentTurnID, RootTurnID: r.RootTurnID,
 	}

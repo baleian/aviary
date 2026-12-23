@@ -46,6 +46,16 @@ func (a *api) turnPage(w http.ResponseWriter, r *http.Request, session uuid.UUID
 		}
 		break
 	}
+	ids := make([]uuid.UUID, len(cards))
+	for i, c := range cards {
+		ids[i] = c.ID
+	}
+	var followed pageReservation
+	defer followed.freePage()
+	after, err := a.followUpsOf(ctx, session, ids, uuid.Max, followUps, &followed)
+	if err != nil {
+		return err
+	}
 	finishLookup(ctx)
 	shown := make([]v1.Turn, len(cards))
 	for i, c := range cards {
@@ -75,6 +85,7 @@ func (a *api) turnPage(w http.ResponseWriter, r *http.Request, session uuid.UUID
 		t.Surfaces, t.SurfaceRequests = page.Surfaces, page.SurfaceRequests
 		t.Items, t.Sources, t.Excerpts = page.Items, page.Sources, page.Excerpts
 		t.NextItem, t.Revision = page.NextItem, &c.Revision
+		t.FollowUps, t.EarlierFollowUps = after[c.ID].FollowUps, after[c.ID].Earlier
 		shown[i] = t
 	}
 	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(pageTimeout))

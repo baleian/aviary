@@ -48,10 +48,12 @@ export function happened(session: string, name: string, data: object) {
   for (const tell of following.get(session) ?? []) tell(name, data);
 }
 
-// Answers with the stream of the session's events: the session as it is,
-// and then what happens in it until the signal of its request aborts.
+// Answers with the stream of the session's events: the session as it is and
+// what goes on beside its turns, and then what happens in it until the
+// signal of its request aborts.
 export function follow(
   session: Session,
+  background: object,
   signal?: AbortSignal | null,
 ): Response {
   const streams = following.get(session.id) ?? new Set();
@@ -69,6 +71,7 @@ export function follow(
           ),
         );
       tell("session", session);
+      if (!session.ended_at) tell("background", background);
       // The harness of a turn that runs has told how full its context is.
       if (session.last_turn?.state === "running") {
         tell("context", { used: 98_200, size: 258_000 });

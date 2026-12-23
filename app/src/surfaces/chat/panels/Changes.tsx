@@ -1,5 +1,9 @@
 import { Popover } from "@base-ui/react/popover";
-import { useQuery, useSuspenseQuery } from "@tanstack/react-query";
+import {
+  keepPreviousData,
+  useQuery,
+  useSuspenseQuery,
+} from "@tanstack/react-query";
 import { useParams } from "@tanstack/react-router";
 import {
   Check,
@@ -40,6 +44,8 @@ import {
   changedTurns,
   needsReview,
   reviewChanges,
+  reviewKey,
+  ReviewSources,
 } from "../turn/change.ts";
 import { Counts, Diff } from "../turn/Diff.tsx";
 import { useTurns } from "../turns.ts";
@@ -64,28 +70,40 @@ function Review({ id }: { id: string }) {
   const candidates = selected ? [selected] : edits;
   const known = candidates.findIndex((turn) => !needsReview(turn));
   const pending = known < 0 ? candidates : candidates.slice(0, known);
+  const following = pending[0]?.id;
+  const [sources] = useState(() => new ReviewSources());
+  useEffect(() => () => sources.clear(), [sources, following]);
   const review = useQuery({
-    queryKey: ["changes", id, pending.map((turn) => [turn.id, turn.revision])],
+    queryKey: ["changes", id, pending.map(reviewKey)],
     enabled: pending.length > 0,
     gcTime: 0,
     staleTime: Infinity,
     retry: false,
+    placeholderData: keepPreviousData,
     queryFn: async ({ signal }) => {
       for (const candidate of pending) {
-        const files = await reviewChanges(api, id, candidate, signal);
+        const files = await reviewChanges(
+          api,
+          id,
+          candidate,
+          signal,
+          candidate.id === following ? sources : undefined,
+        );
         if (files.length) return { id: candidate.id, files };
       }
       return null;
     },
   });
-  const checking = pending.length > 0 && review.data === undefined;
-  const found = review.data;
-  const turn = checking
-    ? undefined
-    : found
-      ? pending.find((t) => t.id === found.id)
-      : candidates[known];
-  const files = found?.files ?? (turn ? changedIn(turn) : []);
+  const checking =
+    pending.length > 0 &&
+    (review.data === undefined || review.isPlaceholderData);
+  // While a later edit is read, the last review stays in place, marked as
+  // such.
+  const reviewed = pending.find((turn) => turn.id === review.data?.id);
+  const turn = reviewed ?? (checking ? undefined : candidates[known]);
+  const files = reviewed ? review.data!.files : turn ? changedIn(turn) : [];
+  const reviewing =
+    turn?.id ?? (checking && !review.isError ? following : undefined);
   const [settings, change] = useSettings();
   const listed = !settings.folded.includes(away);
   const [wrap, setWrap] = useState(true);
@@ -140,7 +158,7 @@ function Review({ id }: { id: string }) {
       flat
     >
       <div className={styles.changes}>
-        {!turn ? (
+        {!reviewing ? (
           <div className={styles.none}>
             <Icon glyph={FileDiff} size={24} />
             {checking && review.isError ? (
@@ -154,8 +172,6 @@ function Review({ id }: { id: string }) {
                   Retry
                 </button>
               </>
-            ) : checking ? (
-              "Checking for changes…"
             ) : selected ? (
               <strong>No changes in turn #{selected.seq}</strong>
             ) : (
@@ -172,9 +188,10 @@ function Review({ id }: { id: string }) {
           </div>
         ) : (
           <Files
-            key={turn.id}
+            key={reviewing}
             session={id}
             files={files}
+            checking={checking}
             listed={listed}
             wrap={wrap}
             toggleWrap={() => setWrap(!wrap)}
@@ -268,6 +285,7 @@ function History({
 function Files({
   session,
   files,
+  checking,
   listed,
   wrap,
   toggleWrap,
@@ -275,6 +293,7 @@ function Files({
 }: {
   session: string;
   files: Changed[];
+  checking: boolean;
   listed: boolean;
   wrap: boolean;
   toggleWrap: () => void;
@@ -321,22 +340,36 @@ function Files({
   const [target, setTarget] = useState<{ index: number }>();
   const went = useRef<number | undefined>(undefined);
   useLayoutEffect(() => {
-    if (!target) return;
-    const area = changes.current!;
+    const area = changes.current;
+    if (!target || !area) return;
     const file = area.children[target.index] as HTMLElement | undefined;
     if (file) {
       area.scrollTop = file.offsetTop;
       went.current = area.scrollTop;
     }
   }, [target]);
+  if (!files.length) {
+    return (
+      <div className={styles.none}>
+        Checking for changes…
+        {history}
+      </div>
+    );
+  }
   return (
     <>
       <div className={styles.bar}>
         {history}
-        <Counts
-          added={visible.reduce((sum, file) => sum + file.added, 0)}
-          removed={visible.reduce((sum, file) => sum + file.removed, 0)}
-        />
+        {checking ? (
+          <span className={styles.checking}>Checking for changes…</span>
+        ) : (
+          !visible.some((file) => file.incomplete) && (
+            <Counts
+              added={visible.reduce((sum, file) => sum + file.added, 0)}
+              removed={visible.reduce((sum, file) => sum + file.removed, 0)}
+            />
+          )
+        )}
         <div className={styles.controls}>
           <IconButton
             label="Wrap lines"
@@ -357,7 +390,7 @@ function Files({
           />
         </div>
       </div>
-      <div className={styles.body}>
+      <div className={styles.body} aria-busy={checking || undefined}>
         {listed && (
           <div className={styles.index}>
             {searchable && (
@@ -452,8 +485,8 @@ function Files({
                   </summary>
                   {!folded.has(path) && (
                     <div className={styles.lines}>
-                      {file.parts.length ? (
-                        <Diff parts={file.parts} flat wrap={wrap} />
+                      {file.parts.length || file.summary ? (
+                        <Diff {...file} flat wrap={wrap} />
                       ) : (
                         <p>No net line changes</p>
                       )}
@@ -484,14 +517,18 @@ function Files({
   );
 }
 
-function Named({ file: { path, added, removed } }: { file: Changed }) {
+function Named({
+  file: { path, added, removed, incomplete },
+}: {
+  file: Changed;
+}) {
   return (
     <>
       <span className={styles.name}>{nameOf(path)}</span>
       <span className={styles.folder} dir="rtl">
         <bdi>{above(path)}</bdi>
       </span>
-      <Counts added={added} removed={removed} />
+      {!incomplete && <Counts added={added} removed={removed} />}
     </>
   );
 }

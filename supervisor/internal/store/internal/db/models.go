@@ -80,15 +80,12 @@ type Session struct {
 	ParentID               *uuid.UUID
 	RootID                 *uuid.UUID
 	Depth                  int32
-	ForkedFrom             *uuid.UUID
 	Sandbox                *string
 	SandboxUid             *string
 	SandboxState           *string
 	SandboxVersion         int64
 	SandboxUsedUntil       *time.Time
 	SandboxSleepLeaseUntil *time.Time
-	Snapshot               *string
-	SnapshotUntil          *time.Time
 	TotalTokens            int64
 	InputTokens            int64
 	OutputTokens           int64
@@ -104,8 +101,6 @@ type SessionCleanup struct {
 	FileID     *uuid.UUID
 	Sandbox    *string
 	SandboxUid *string
-	Snapshot   *string
-	ForkSource *string
 	RetryAt    time.Time
 }
 
@@ -136,7 +131,6 @@ type Turn struct {
 	Waited             float64
 	ExecutionID        *uuid.UUID
 	DispatchedAwake    *bool
-	CopiedAfterGrant   bool
 	CancelRequestedAt  *time.Time
 	CancelledByIssuer  *string
 	CancelledBySubject *string

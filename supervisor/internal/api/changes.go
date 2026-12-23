@@ -83,8 +83,9 @@ type watching struct {
 	mu      sync.Mutex
 	watches map[*watch]struct{}
 	turns   map[uuid.UUID]map[chan struct{}]struct{}
-	// changed are the changes that are not told yet, with the spaces of
-	// those whose spaces the store told.
+	// changed are the changes that are not told yet, with the sessions of
+	// those in a session, and the spaces of the others whose spaces the
+	// store told.
 	changed map[change]uuid.UUID
 	// lost is set when changes may have been missed.
 	lost bool
@@ -211,9 +212,12 @@ func (w *watching) note(c store.Change) {
 	}
 	watched := len(w.watches) > 0
 	if watched {
-		noted := change{c.Kind, c.ID}
-		if space := w.changed[noted]; space == uuid.Nil || c.Space != uuid.Nil {
-			w.changed[noted] = c.Space
+		noted, in := change{c.Kind, c.ID}, c.Space
+		if c.Session != uuid.Nil {
+			in = c.Session
+		}
+		if known := w.changed[noted]; known == uuid.Nil || in != uuid.Nil {
+			w.changed[noted] = in
 		}
 	}
 	w.mu.Unlock()
@@ -242,8 +246,8 @@ func (w *watching) signal() {
 	}
 }
 
-// take returns the changes noted since the last take, with their spaces,
-// and whether changes may have been missed meanwhile.
+// take returns the changes noted since the last take, with their sessions or
+// spaces, and whether changes may have been missed meanwhile.
 func (w *watching) take() (map[change]uuid.UUID, bool) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -299,13 +303,13 @@ func (a *api) tellChanges(ctx context.Context) {
 		if lost {
 			a.watching.endAll()
 		}
-		for c, space := range changed {
+		for c, in := range changed {
 			if ctx.Err() != nil {
 				return
 			}
 			// A client sees a change that is not told when its stream ends
 			// and it reads anew.
-			if err := a.tellChange(ctx, c, space); err != nil && ctx.Err() == nil {
+			if err := a.tellChange(ctx, c, in); err != nil && ctx.Err() == nil {
 				slog.ErrorContext(ctx, "tell a change", "kind", c.kind, "id", c.id, "error", err)
 			}
 		}
@@ -328,9 +332,12 @@ func (a *api) spaceDeclared(ctx context.Context, name string) {
 
 // tellChange reads what changed, once, and tells it to the streams that
 // watch it: the streams of its space, and those of a session that changed.
-// space is the space of what changed, if the store told it.
+// space is the space of what changed, if the store told it, or the session of
+// what changed in one.
 func (a *api) tellChange(ctx context.Context, c change, space uuid.UUID) error {
 	switch c.kind {
+	case store.KindWork, store.KindApproval, outputKind:
+		return a.tellWork(ctx, c, space)
 	case store.KindSession:
 		return a.tellSession(ctx, c.id, space)
 	case store.KindSpace:

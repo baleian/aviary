@@ -69,14 +69,11 @@ bucket. A file that no message names is deleted after
 
 A session ends when a client ends it, when its agent is deleted, or, if
 `sandbox.retentionSeconds` is set, when it has taken no message for that
-long. Its sandbox is deleted. The sandbox's snapshot, with the agent's
-memory and the files, stays in the object storage of snapshots for
-`sandbox.snapshotRetentionSeconds`, 30 days by default, while the session
-can be forked. Then it is deleted, and cannot be recovered. A deleted
-agent's sessions keep no snapshot. The session's record and its turns stay
-in the database, and the files of its messages in the object storage.
+long. Ending a session deletes its sandbox, including its workspace files
+and any snapshots. Save files you need before ending the session. The
+conversation stays in the database and attachments stay in object storage.
 
 Once a client [deletes the record](../reference/api/sessions.md), the
 session, its turns and its files are no longer accessible through the API.
-Cleanup of files and snapshots can take longer. If storage is unavailable
+Cleanup of files and sandboxes can take longer. If storage is unavailable
 or a Supervisor stops, cleanup resumes automatically.

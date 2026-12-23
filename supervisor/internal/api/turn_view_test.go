@@ -371,7 +371,10 @@ func TestTurnReadOutcome(t *testing.T) {
 		{store.TurnCancelled, true, true, v1.ExecutionUnknown, "Check whether external actions"},
 		{store.TurnFailed, true, true, v1.ExecutionUnknown, "Check whether external actions"},
 	} {
-		turn := store.Turn{ID: uuid.New(), State: tc.state, EndedAt: &now, Granted: tc.granted, OutcomeUnknown: tc.unknown, RecordIncomplete: true, Failure: &store.Failure{Reason: store.FailureRunner, Message: "disconnected"}}
+		turn := store.Turn{ID: uuid.New(), State: tc.state, EndedAt: &now, OutcomeUnknown: tc.unknown, RecordIncomplete: true, Failure: &store.Failure{Reason: store.FailureRunner, Message: "disconnected"}}
+		if tc.granted {
+			turn.ExecutionID = uuid.New()
+		}
 		task, err := taskOf(t.Context(), &turnView{turn: turn}, named{}, nil, true, nil)
 		if err != nil {
 			t.Fatal(err)
@@ -698,9 +701,9 @@ func TestSourceVersions(t *testing.T) {
 	result.Field = "result"
 	replaced := result
 	replaced.Generation++
-	fork := prefix
-	fork.TurnID = "fork"
-	if result.CanRead(replaced, 0, 4) || result.CanRead(args, 0, 4) || !args.CanRead(args, 0, 4) || prefix.CanRead(fork, 0, 3) {
+	other := prefix
+	other.TurnID = "other"
+	if result.CanRead(replaced, 0, 4) || result.CanRead(args, 0, 4) || !args.CanRead(args, 0, 4) || prefix.CanRead(other, 0, 3) {
 		t.Fatal("source identity lost")
 	}
 }

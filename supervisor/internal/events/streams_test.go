@@ -52,9 +52,10 @@ func TestAnnounce(t *testing.T) {
 	asked, connected := events.New(log, time.Hour), events.New(log, time.Hour)
 	watching, stop := context.WithCancel(ctx)
 	defer stop()
-	cancelled, answered := make(chan uuid.UUID, 10), make(chan uuid.UUID, 10)
+	cancelled, answered, saved := make(chan uuid.UUID, 10), make(chan uuid.UUID, 10), make(chan uuid.UUID, 10)
 	go connected.WatchCancels(watching, func(turn uuid.UUID) { cancelled <- turn })
 	go connected.WatchAnswers(watching, func(turn uuid.UUID) { answered <- turn })
+	go connected.WatchOutputs(watching, func(session uuid.UUID) { saved <- session })
 
 	// Announcements made before the watcher subscribes are lost, so the ID
 	// is announced until it is heard.
@@ -85,4 +86,5 @@ func TestAnnounce(t *testing.T) {
 	}
 	heard(asked.AnnounceCancel, cancelled, answered)
 	heard(asked.AnnounceAnswer, answered, cancelled)
+	heard(asked.AnnounceOutput, saved, answered)
 }

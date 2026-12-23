@@ -115,7 +115,7 @@ func TestRecentSessionsPerAgent(t *testing.T) {
 }
 
 // Count original requests by when they arrived, not by the session's latest
-// activity or its lifetime token totals. A copy keeps its original time.
+// activity or its lifetime token totals.
 func TestSessionStats(t *testing.T) {
 	t.Parallel()
 	s := install(t).supervisor()
@@ -138,18 +138,18 @@ func TestSessionStats(t *testing.T) {
 		t.Errorf("unknown agent: %+v", stats)
 	}
 	start := time.Date(2025, 3, 4, 0, 0, 0, 0, time.UTC)
-	id, fork, archived := uuid.New(), uuid.New(), uuid.New()
+	id, idle, archived := uuid.New(), uuid.New(), uuid.New()
 	storetest.Exec(t, s.database, `
 		insert into sessions (id, agent_id, created_at, active_at, ended_at) values
 		($1, $4, $6::timestamptz - interval '1 day', $6 + interval '1 day', null),
 		($2, $4, $6 + interval '3 hours', $6 + interval '3 hours', null),
-		($3, $5, $6, $6, $6 + interval '5 hours')`, id, fork, archived, uuid.MustParse(first), uuid.MustParse(second), start)
+		($3, $5, $6, $6, $6 + interval '5 hours')`, id, idle, archived, uuid.MustParse(first), uuid.MustParse(second), start)
 	storetest.Exec(t, s.database, `
 		insert into turns(id, session_id, seq, state, created_at, ended_at, total_tokens, input_tokens, output_tokens)
-		select gen_random_uuid(), session, seq, state, $4::timestamptz + n * interval '1 hour', $4 + n * interval '1 hour', tokens, tokens, 0
+		select gen_random_uuid(), session, seq, state, $3::timestamptz + n * interval '1 hour', $3 + n * interval '1 hour', tokens, tokens, 0
 		from (values ($1::uuid,1,'completed',-1,100), ($1,2,'completed',0,5), ($1,3,'failed',1,null),
-		             ($1,4,'completed',2,7), ($1,5,'completed',24,200), ($2::uuid,1,'completed',0,5),
-		             ($3::uuid,1,'completed',0,0)) as given(session,seq,state,n,tokens)`, id, fork, archived, start)
+		             ($1,4,'completed',2,7), ($1,5,'completed',24,200),
+		             ($2::uuid,1,'completed',0,0)) as given(session,seq,state,n,tokens)`, id, archived, start)
 	const window = "?since=2025-03-04T00:00:00Z&until=2025-03-05T00:00:00Z"
 	stats := read(window)
 	p := stats.Total.Period
@@ -377,7 +377,6 @@ func TestDeleteSessionRecordDuringStorageOutage(t *testing.T) {
 		t.Fatalf("file during outage: status %d, want 404 with the object still pending", read.StatusCode)
 	}
 	s.refused(http.StatusNotFound, "GET", path, "")
-	s.refused(http.StatusNotFound, "POST", path+"/fork", "{}")
 	s.refused(http.StatusNotFound, "DELETE", path+"/record", "")
 	s.objects.Down(false)
 	eventually(t, "the file is removed without another request", func() bool {

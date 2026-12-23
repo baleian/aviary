@@ -33,26 +33,25 @@ func (e Execution) valid() bool {
 	return e.Owner.valid() && e.ExecutionID != uuid.Nil
 }
 
-type forkBinding struct {
-	Parent uuid.UUID `json:"parent"`
-	Child  uuid.UUID `json:"child"`
-}
-
 type command struct {
-	Fork           *forkBinding    `json:"fork,omitempty"`
-	Prepare        *preparation    `json:"prepare,omitempty"`
-	Activate       *Execution      `json:"activate,omitempty"`
-	Inspect        *Execution      `json:"inspect,omitempty"`
-	Adopt          *Execution      `json:"adopt,omitempty"`
-	Stop           *Execution      `json:"stop,omitempty"`
-	AnswerApproval *approvalAnswer `json:"answer_approval,omitempty"`
-	AnswerSurface  *surfaceAnswer  `json:"answer_surface,omitempty"`
-	Events         *replay         `json:"events,omitempty"`
+	SessionEvents         *sessionReplay  `json:"session_events,omitempty"`
+	ConfirmSession        *sessionCommit  `json:"confirm_session,omitempty"`
+	AnswerSessionApproval *sessionAnswer  `json:"answer_session_approval,omitempty"`
+	StopWork              *workStop       `json:"stop_work,omitempty"`
+	Prepare               *preparation    `json:"prepare,omitempty"`
+	Activate              *Execution      `json:"activate,omitempty"`
+	Inspect               *Execution      `json:"inspect,omitempty"`
+	Adopt                 *Execution      `json:"adopt,omitempty"`
+	Stop                  *Execution      `json:"stop,omitempty"`
+	AnswerApproval        *approvalAnswer `json:"answer_approval,omitempty"`
+	AnswerSurface         *surfaceAnswer  `json:"answer_surface,omitempty"`
+	Events                *replay         `json:"events,omitempty"`
 }
 
 type preparation struct {
 	Owner Owner `json:"owner"`
 	Input Turn  `json:"input"`
+	Fresh bool  `json:"fresh,omitempty"`
 }
 
 type approvalAnswer struct {
@@ -170,6 +169,7 @@ const (
 	Busy              Rejection = "busy"
 	ExecutionAborted  Rejection = "aborted"
 	NotActive         Rejection = "not_active"
+	CancelUnsupported Rejection = "cancel_unsupported"
 	ReplayGap         Rejection = "replay_gap"
 	ReplayAhead       Rejection = "replay_ahead"
 )
@@ -216,7 +216,7 @@ func readRejection(status int, body []byte) error {
 			return errInvalidControl
 		}
 	case SessionMismatch, StaleTurn, TurnConflict, StaleControl, AdoptRequired,
-		ExecutionMismatch, InputConflict, ExecutionAborted, NotActive, ReplayGap, ReplayAhead:
+		ExecutionMismatch, InputConflict, ExecutionAborted, NotActive, CancelUnsupported, ReplayGap, ReplayAhead:
 	default:
 		return errInvalidControl
 	}

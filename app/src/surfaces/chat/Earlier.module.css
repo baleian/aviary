@@ -1,0 +1,17 @@
+.earlier {
+  display: block;
+  flex: none;
+  height: 28px;
+  margin: 6px auto;
+  padding: 0 10px;
+  border: 0;
+  border-radius: var(--r-control);
+  background: none;
+  color: var(--ink-3);
+  font: var(--text-small);
+
+  &:hover:enabled {
+    background: var(--fill);
+    color: var(--ink-1);
+  }
+}

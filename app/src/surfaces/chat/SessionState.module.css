@@ -18,6 +18,9 @@
   &[data-state="running"] {
     color: var(--sky-deep);
   }
+  &[data-state="background"] {
+    color: var(--green-ink);
+  }
   &[data-state="failed"] {
     color: var(--red-ink);
   }

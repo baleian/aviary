@@ -320,7 +320,7 @@ func unless(r *http.Request) (sandbox.Unless, error) {
 // workspace. It replaces a file at the path and makes the directories above
 // it that are missing.
 func (a *api) writeWorkspaceFile(w http.ResponseWriter, r *http.Request) error {
-	session, err := a.sessionToAct(r)
+	session, err := a.ownedSession(r, memberRole)
 	if err != nil {
 		return err
 	}
@@ -360,7 +360,7 @@ func (a *api) writeWorkspaceFile(w http.ResponseWriter, r *http.Request) error {
 // makeWorkspaceDirectory makes a directory of a session's workspace, with
 // the directories above it that are missing.
 func (a *api) makeWorkspaceDirectory(w http.ResponseWriter, r *http.Request) error {
-	session, err := a.sessionToAct(r)
+	session, err := a.ownedSession(r, memberRole)
 	if err != nil {
 		return err
 	}
@@ -389,7 +389,7 @@ func (a *api) makeWorkspaceDirectory(w http.ResponseWriter, r *http.Request) err
 // moveInWorkspace moves a file or a directory of a session's workspace to
 // another path of it, where nothing is.
 func (a *api) moveInWorkspace(w http.ResponseWriter, r *http.Request) error {
-	session, err := a.sessionToAct(r)
+	session, err := a.ownedSession(r, memberRole)
 	if err != nil {
 		return err
 	}
@@ -428,7 +428,7 @@ func (a *api) moveInWorkspace(w http.ResponseWriter, r *http.Request) error {
 // deleteFromWorkspace deletes a file of a session's workspace, or a
 // directory with all that it holds.
 func (a *api) deleteFromWorkspace(w http.ResponseWriter, r *http.Request) error {
-	session, err := a.sessionToAct(r)
+	session, err := a.ownedSession(r, memberRole)
 	if err != nil {
 		return err
 	}

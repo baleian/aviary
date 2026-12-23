@@ -50,7 +50,7 @@ func TestShellIsRefused(t *testing.T) {
 	carol := &v1.Sender{Issuer: "https://idp.example.com", Subject: "carol"}
 	for session, want := range map[*v1.Session]string{
 		{}:                       "The first message begins the session: then it has a sandbox.",
-		{ID: "s5", Owner: carol}: "Refused: only the session's owner and administrators open a shell in its sandbox.",
+		{ID: "s5", Owner: carol}: "Refused: only the session's owner can open a shell in its sandbox.",
 	} {
 		s := newChat(&env{ctx: t.Context(), me: me}, v1.Space{}, v1.Agent{}, *session)
 		if command, ran := s.run("/shell"); !ran || command() != (statusMsg{text: want}) {

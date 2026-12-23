@@ -141,14 +141,13 @@ type Sources struct {
 	// Keys open the sealed values, or are nil if the installation has no
 	// encryption key.
 	Keys *secret.Keys
-	// Tokens tells the tokens of the turns' senders.
+	// Tokens supplies session owners' tokens while sign-in is enabled.
 	Tokens Tokens
 	// Stores reads the values in the spaces' secret stores.
 	Stores *vault.Stores
 }
 
-// Tokens tells the sealed tokens of the turns' senders, which the endpoints of
-// store.AuthUserToken get. It is implemented by *events.Streams.
+// Tokens reads sealed credentials for endpoints using store.AuthUserToken.
 type Tokens interface {
 	Token(ctx context.Context, person store.Person) ([]byte, bool, error)
 }
@@ -159,21 +158,19 @@ func New(st *store.Store, atespace, localhost string, sources Sources) *Service 
 	return &Service{store: st, atespace: atespace, localhost: localhost, Sources: sources}
 }
 
-// userToken returns the token of the turn's sender, for an endpoint that
-// takes it. Its errors are gRPC statuses: PermissionDenied refuses the
-// request, and Unavailable means that it may succeed later.
+// userToken opens the session owner's token for an authorized request.
 func (s *Service) userToken(ctx context.Context, origin store.Origin) (string, error) {
-	if origin.Sender.IsZero() || s.Tokens == nil || s.Keys == nil {
+	if origin.Owner.IsZero() || s.Tokens == nil || s.Keys == nil {
 		return "", status.Error(codes.PermissionDenied, "the turn has no sender whose token the request may carry")
 	}
-	sealed, found, err := s.Tokens.Token(ctx, origin.Sender)
+	sealed, found, err := s.Tokens.Token(ctx, origin.Owner)
 	switch {
 	case err != nil:
 		return "", failed(ctx, "read the token of a turn's sender", err)
 	case !found:
 		return "", status.Error(codes.PermissionDenied, "the token of the turn's sender has expired: the sender's next message brings a new one")
 	}
-	token, err := s.Keys.Open(sealed, origin.Sender.TokenPlace())
+	token, err := s.Keys.Open(sealed, origin.Owner.TokenPlace())
 	if err != nil {
 		return "", failed(ctx, "open the token of a turn's sender", err)
 	}
@@ -250,23 +247,9 @@ func (s *Service) FetchSecret(ctx context.Context, request *credprovider.FetchSe
 	if err != nil {
 		return nil, status.Error(codes.NotFound, err.Error())
 	}
-	release, err := s.store.SandboxRequest(ctx, sessionID)
+	origin, provider, err := s.providerFor(ctx, id, sessionID, what)
 	if err != nil {
-		return nil, failed(ctx, "admit gateway lookup", err)
-	}
-	origin, provider, err := s.store.RunningProvider(ctx, sessionID)
-	release()
-	switch {
-	case errors.Is(err, store.ErrNotFound):
-		return nil, status.Error(codes.PermissionDenied, "no turn runs in the session")
-	case err != nil:
-		return nil, failed(ctx, "look up the running turn of a session", err)
-	case origin.Sandbox != id:
-		return nil, errNotTheSandbox
-	case what.id != provider.ID:
-		return nil, status.Error(codes.PermissionDenied, "the model provider is not that of the turn's agent")
-	case !s.at(provider.URL, what.endpoint):
-		return nil, status.Error(codes.PermissionDenied, "the value is for another endpoint than the model provider's")
+		return nil, err
 	}
 	if what.header == "" && provider.Auth == store.AuthUserToken {
 		token, err := s.userToken(ctx, origin)
@@ -293,6 +276,35 @@ func (s *Service) FetchSecret(ctx context.Context, request *credprovider.FetchSe
 	}
 	logger(origin).InfoContext(ctx, "value put into a request of a sandbox", "provider", provider.ID, "header", header)
 	return &credprovider.FetchSecretResponse{OpaqueBytes: []byte(value)}, nil
+}
+
+// Keep the lookup and any follow-up wait under the same admission.
+// Opening a credential can involve an external secret store.
+func (s *Service) providerFor(ctx context.Context, id string, sessionID uuid.UUID, what asked) (store.Origin, store.Provider, error) {
+	release, err := s.store.SandboxRequest(ctx, sessionID)
+	if err != nil {
+		return store.Origin{}, store.Provider{}, failed(ctx, "admit gateway lookup", err)
+	}
+	defer release()
+	origin, provider, err := s.store.RunningProvider(ctx, sessionID)
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		return store.Origin{}, store.Provider{}, status.Error(codes.PermissionDenied, "no turn runs in the session")
+	case err != nil:
+		return store.Origin{}, store.Provider{}, failed(ctx, "look up the running turn of a session", err)
+	case origin.Sandbox != id:
+		return store.Origin{}, store.Provider{}, errNotTheSandbox
+	case what.id != provider.ID:
+		return store.Origin{}, store.Provider{}, status.Error(codes.PermissionDenied, "the model provider is not that of the turn's agent")
+	case !s.at(provider.URL, what.endpoint):
+		return store.Origin{}, store.Provider{}, status.Error(codes.PermissionDenied, "the value is for another endpoint than the model provider's")
+	}
+	if origin.TurnID == uuid.Nil {
+		if err := s.store.AwaitModel(ctx, sessionID); err != nil {
+			return store.Origin{}, store.Provider{}, failed(ctx, "await the model response", err)
+		}
+	}
+	return origin, provider, nil
 }
 
 // mcpHeaders returns the headers of the MCP server for a request of the
@@ -345,8 +357,8 @@ func (s *Service) mcpHeaders(ctx context.Context, id string, sessionID, serverID
 // logger returns a logger that names the turn, and its sender if it has one.
 func logger(origin store.Origin) *slog.Logger {
 	log := slog.With("turn", origin.TurnID, "session", origin.SessionID, "agent", origin.AgentID, "space", origin.Space)
-	if !origin.Sender.IsZero() {
-		log = log.With("user", origin.Sender.Subject, "issuer", origin.Sender.Issuer)
+	if !origin.Owner.IsZero() {
+		log = log.With("user", origin.Owner.Subject, "issuer", origin.Owner.Issuer)
 	}
 	return log
 }

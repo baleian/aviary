@@ -41,9 +41,13 @@ A sandbox never holds a provider's key or the header values of a provider
 or an MCP server. The harness sends the placeholder `aviary` in their place.
 The gateway reads the requests to the provider and to the MCP servers, with
 a certificate that the sandbox trusts, and puts the real values in. A
-Supervisor hands a value to the gateway only while a turn runs in the
-session, and only for the host of the value's provider or MCP server. It
+Supervisor hands a value to the gateway only while the agent is working in
+the session, and only for the host of the value's provider or MCP server. It
 hands a server's values only while the server is on in the session.
+
+The agent is working during a turn, while its subagents continue after the
+turn, and while it replies to background work on its own. A background
+command that still runs gives no access by itself.
 
 HTTPS to other hosts passes through the gateway unread.
 
@@ -54,11 +58,16 @@ address in `AVIARY_A2A_URL`, which every sandbox can reach. It sends the
 placeholder in `AVIARY_A2A_TOKEN` as its bearer token, and the gateway
 replaces it with a token that names the sandbox and its session.
 
-From a sandbox, the API accepts only calls to agents, and only while a turn
-runs in the session. Where callers [sign in](./sign-in.md#clients), the
-agent calls as the sender of its turn. A chain of agents calling each other
-holds at most `limits.maxAgentDepth` agents below the session that a client
-opened; with `0`, no agent can open a session with another.
+From a sandbox, the API accepts only calls to agents, and only while the
+agent is working in the session. Where callers
+[sign in](./sign-in.md#clients), the agent calls as the sender of its turn.
+A chain of agents calling each other holds at most `limits.maxAgentDepth`
+agents below the session that a client opened; with `0`, no agent can open a
+session with another.
+
+An agent can start a task with another only while Aviary can tell which turn
+calls. It cannot in a [follow-up](../reference/api/sessions.md#follow-ups),
+nor while a background command or the work of another turn goes on.
 
 If the API is also exposed outside the cluster over HTTPS, a sandbox that
 calls that address is treated as any other caller: authenticate callers
@@ -80,14 +89,16 @@ names whom the traffic is for:
 
 - `session` and `agent`;
 - `space`: the agent's [space](./spaces.md);
-- `turn`: the running turn;
-- `user` and `issuer`: the turn's sender, where callers
+- `turn`: the turn, if only one can have caused the traffic;
+- `user` and `issuer`: the session's owner, where callers
   [sign in](./sign-in.md#sessions).
 
-Between turns, and while a person's command such as a
+Traffic of [background work](../reference/api/sessions.md#background-work)
+can have a user and no turn. When no turn or background work goes on, and
+while a person's command such as a
 [shell](../use/conversations.md#open-a-shell-in-the-sandbox) runs in the
-sandbox and briefly after, lines name no turn and no sender: the traffic may
-not be the turn's.
+sandbox and briefly after, lines name neither: the traffic may not be the
+agent's.
 
 If no Supervisor can say whom traffic is for, the connection fails. The
 lines go to the standard output of the `envoy` container of the

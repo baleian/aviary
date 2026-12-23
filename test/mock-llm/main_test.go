@@ -20,6 +20,29 @@ import (
 
 const apiKey = "the-key"
 
+func TestRunWaitsForTheShell(t *testing.T) {
+	t.Parallel()
+	output := "Chunk ID: abcd\nWall time: 30 seconds\nProcess running with session ID 42\nOutput:\n"
+	c := conversation{said: []string{"run sleep 60"}, toolOutput: &output}
+	if a := c.next(); a.call != nil || a.text != output {
+		t.Fatalf("without a tool to wait: %+v", a)
+	}
+	c.tools = []tool{{Name: "write_stdin"}}
+	a := c.next()
+	var args struct {
+		Session int `json:"session_id"`
+		Chars   *string
+	}
+	if a.call == nil || a.call.name != "write_stdin" || json.Unmarshal([]byte(a.call.arguments), &args) != nil ||
+		args.Session != 42 || args.Chars == nil || *args.Chars != "" {
+		t.Fatalf("expected to wait for session 42, got %+v %q", a.call, a.text)
+	}
+	output = "Process exited with code 0\nOutput:\nProcess running with session ID 42\n"
+	if a := c.next(); a.call != nil || a.text != output {
+		t.Fatalf("completed command: %+v", a)
+	}
+}
+
 // sent is what a harness sends the model: its instructions, the user messages
 // so far and, if the model last called the tool, the tool output.
 type sent struct {
@@ -134,7 +157,6 @@ func (r *reply) called(arguments string) {
 	}
 }
 
-// chat talks to the model as OpenCode does, with the Chat Completions API.
 func chat(t *testing.T, url string, conversation sent) reply {
 	t.Helper()
 	messages := []map[string]any{{"role": "system", "content": conversation.system}}
@@ -171,7 +193,6 @@ func chat(t *testing.T, url string, conversation sent) reply {
 	return answer
 }
 
-// respond talks to the model as Codex does, with the Responses API.
 func respond(t *testing.T, url string, conversation sent) reply {
 	t.Helper()
 	input := []map[string]any{}
@@ -213,7 +234,6 @@ func respond(t *testing.T, url string, conversation sent) reply {
 	return answer
 }
 
-// message talks to the model as Claude Code does, with the Messages API.
 func message(t *testing.T, url string, conversation sent) reply {
 	t.Helper()
 	text := func(text string) []any { return []any{map[string]any{"type": "text", "text": text}} }
@@ -409,7 +429,6 @@ func TestFindInTheConversation(t *testing.T) {
 	}
 }
 
-// Conversations of the Messages API in the shapes that Claude Code sends.
 func TestMessages(t *testing.T) {
 	t.Parallel()
 	model := httptest.NewServer(newMock(apiKey))
@@ -973,8 +992,6 @@ func (h headed) RoundTrip(request *http.Request) (*http.Response, error) {
 	return http.DefaultTransport.RoundTrip(request)
 }
 
-// A harness that offers the tools of MCP servers only after a search, as
-// Claude Code does, has the model search for the tool first.
 func TestUseAfterASearch(t *testing.T) {
 	t.Parallel()
 	model := httptest.NewServer(newMock(apiKey))
@@ -995,6 +1012,10 @@ func TestUseAfterASearch(t *testing.T) {
 		}
 		return name, arguments
 	}
+	background := map[string]any{"role": "user", "content": "background check"}
+	if name, arguments := call([]any{background}, search); name != "ToolSearch" || arguments != `{"query": "Agent"}` {
+		t.Errorf("searched for the wrong tool: %q %q", name, arguments)
+	}
 	if name, arguments := call([]any{use}, search); name != "ToolSearch" || arguments != `{"query": "web headers"}` {
 		t.Errorf("before the search: called %q %q, want the search", name, arguments)
 	}
@@ -1005,6 +1026,14 @@ func TestUseAfterASearch(t *testing.T) {
 	if name, arguments := call(searched, search, map[string]any{"name": "mcp__web__headers"}); name != "mcp__web__headers" || arguments != `{"names": ["x-aviary-mcp"]}` {
 		t.Errorf("after the search: called %q %q, want the tool", name, arguments)
 	}
+	searched[0] = background
+	if name, arguments := call(searched, search, map[string]any{"name": "Agent"}); name != "Agent" || !strings.Contains(arguments, `"prompt":"check"`) {
+		t.Errorf("after the search: called %q %q, want the agent", name, arguments)
+	}
+	if status, _, _ := events(t, model.URL+"/v1/messages", apiKey, map[string]any{"stream": true, "messages": searched, "tools": []any{search}}); status != http.StatusBadRequest {
+		t.Errorf("missing Agent after search: status %d", status)
+	}
+	searched[0] = use
 	// A search that did not find the tool is not done again.
 	if name, _ := call(searched, search); name != "" {
 		t.Errorf("after a search that found nothing: called %q", name)

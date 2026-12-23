@@ -2,6 +2,8 @@ package driver
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -63,6 +65,22 @@ func (d *Driver) attempt(ctx context.Context, r *run) (*attachment, error) {
 		}
 	}
 	seen, err := d.actor(ctx, r)
+	var fresh bool
+	if !running && err == nil && (seen.State == sandbox.Running || seen.State == sandbox.Asleep) {
+		setup, err := json.Marshal([]any{turn.Instructions, set.environment, set.servers, set.surfaces})
+		if err != nil {
+			return nil, err
+		}
+		fingerprint := sha256.Sum256(setup)
+		var ready bool
+		ready, fresh, err = d.store.PrepareSession(ctx, turn.ID, r.follower.id, r.turn.SandboxUID, fingerprint[:])
+		if err != nil {
+			return nil, err
+		}
+		if !ready {
+			return nil, errors.New("waiting for session activity before starting the turn")
+		}
+	}
 	switch {
 	case errors.Is(err, errActorChanged):
 		r.giveUp(store.Failure{Reason: store.FailureSandboxLost, Message: err.Error()})
@@ -195,7 +213,8 @@ func (d *Driver) attempt(ctx context.Context, r *run) (*attachment, error) {
 		return nil, fmt.Errorf("write the files of the turn's message: %w", err)
 	}
 	return d.prepare(ctx, r, runner, seen.LastAssignedGeneration, sandbox.Turn{
-		Prompt: prompt, Instructions: turn.Instructions, Environment: set.environment, McpServers: set.servers,
+		Fresh:         fresh,
+		SessionEvents: true, Prompt: prompt, Instructions: turn.Instructions, Environment: set.environment, McpServers: set.servers,
 		OutputLimit:       sandbox.OutputLimit{Events: store.MaxTurnEvents, Bytes: store.MaxTurnBytes},
 		BatchMilliseconds: d.config.Batch.Milliseconds(), ResourcesMilliseconds: reporting.Milliseconds(),
 		Surfaces: set.surfaces, Action: actionOf(turn.Message),

@@ -25,20 +25,46 @@ pub struct Execution {
     pub execution_id: NonNilUuid,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Deserialize)]
+/// Independent of the prompt writer. The stream survives prompt changes,
+/// but a new Runner (including a files-only restore) has a different ID.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-pub struct Fork {
-    pub parent: NonNilUuid,
-    pub child: NonNilUuid,
+pub struct SessionWriter {
+    pub session_id: NonNilUuid,
+    pub stream_id: NonNilUuid,
+    pub control_seq: i64,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum Command {
-    Fork(Fork),
+    SessionEvents {
+        writer: SessionWriter,
+        after: usize,
+    },
+    ConfirmSession {
+        writer: SessionWriter,
+        through: usize,
+    },
+    StopWork {
+        writer: SessionWriter,
+        work: usize,
+        // Repeated with the command until it is confirmed. Another one means
+        // that a person asked again.
+        attempt: u64,
+    },
+    AnswerSessionApproval {
+        writer: SessionWriter,
+        request: String,
+        option_id: String,
+    },
     Prepare {
         owner: Owner,
         input: Box<Input>,
+        /// The Supervisor follows no stream of the session: what a harness
+        /// still does is unknown to it, and must not go on beside the turn.
+        #[serde(default)]
+        fresh: bool,
     },
     Activate(Execution),
     Inspect(Execution),
@@ -64,11 +90,23 @@ impl Command {
     pub fn parse(body: &[u8]) -> Result<Self, Rejection> {
         let command: Self = serde_json::from_slice(body).map_err(|_| Rejection::InvalidRequest)?;
         let owner = match &command {
-            Self::Fork(fork) => {
-                if fork.parent == fork.child {
-                    return Err(Rejection::InvalidRequest);
-                }
-                return Ok(command);
+            Self::AnswerSessionApproval {
+                request, option_id, ..
+            } if request_number(request).is_none() || option_id.is_empty() => {
+                return Err(Rejection::InvalidRequest);
+            }
+            Self::StopWork { work: 0, .. } | Self::StopWork { attempt: 0, .. } => {
+                return Err(Rejection::InvalidRequest);
+            }
+            Self::StopWork { writer, .. }
+            | Self::SessionEvents { writer, .. }
+            | Self::ConfirmSession { writer, .. }
+            | Self::AnswerSessionApproval { writer, .. } => {
+                return if writer.control_seq > 0 {
+                    Ok(command)
+                } else {
+                    Err(Rejection::InvalidRequest)
+                };
             }
             Self::Prepare { owner, .. } => owner,
             Self::AnswerApproval {
@@ -199,6 +237,7 @@ pub enum Rejection {
     Busy { current: Execution },
     Aborted,
     NotActive,
+    CancelUnsupported,
     ReplayGap,
     ReplayAhead,
 }

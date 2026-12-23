@@ -49,6 +49,10 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
+.checking {
+  color: var(--ink-3);
+  font: var(--text-small);
+}
 .controls {
   display: flex;
   align-items: center;
@@ -116,6 +120,14 @@
   flex: 1;
   flex-direction: column;
   min-height: 0;
+}
+/* The last review, while a later edit is read. */
+.files,
+.changed {
+  transition: opacity var(--fast) var(--ease);
+  [aria-busy] & {
+    opacity: 0.5;
+  }
 }
 .index {
   display: flex;

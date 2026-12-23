@@ -260,6 +260,7 @@ func TestCardToolEdits(t *testing.T) {
 		noDiff  bool
 	}{
 		{log, true},
+		{log + `,{"type":"diff","changes":[{"operation":"modify","path":"/app.ts"}]}`, false},
 		{log + `,{"type":"diff","path":"a"}`, false},
 		{`{"t\u0079pe":"d\u0069ff","path":"b"},` + log, false},
 		{log + `,{"type":"diff","Type":"text","path":"c"}`, false},

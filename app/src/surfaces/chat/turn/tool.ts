@@ -39,9 +39,9 @@ function given(input: unknown, ...names: string[]): string | undefined {
 // for. Else its title, without the verb that the line has already.
 export function about(call: Call): string {
   const verb = verbOf(call);
+  const diff = call.content?.find((piece) => piece.type === "diff");
   const path =
-    call.locations?.[0]?.path ??
-    call.content?.find((piece) => piece.type === "diff")?.path;
+    call.locations?.[0]?.path ?? diff?.path ?? diff?.changes?.[0]?.path;
   const found =
     call.kind === "execute"
       ? given(call.input, "command", "cmd")

@@ -1,6 +1,6 @@
 ---
 title: Sessions
-description: The requests that list, read and end the sessions of agents, list their turns, run commands in their sandboxes, and read and change the files there.
+description: The requests that list, read and end the sessions of agents, list their turns and background work, run commands in their sandboxes, and read and change the files there.
 ---
 
 A session is a conversation with an agent, which runs in a sandbox of its
@@ -18,7 +18,13 @@ a context over [A2A](./a2a.md), and its ID is that context's.
 | `GET /v1/sessions/{session}/turns` | Lists [turns](#turns) newest first in a `turns` array. |
 | `GET /v1/sessions/{session}/turns/{turn}/items` | [Continues the items](#reading-more-of-a-turn) in a turn. |
 | `GET /v1/sessions/{session}/turns/{turn}/source` | Reads [one field](#reading-more-of-a-turn) in full or by byte range. |
-| `GET /v1/sessions/{session}/events` | Streams the session's [events](#events) as server-sent events: the session as it changes, its turns as they are queued, how full its harness's context is, how its sandbox is readied for a turn, and how much of the sandbox's CPU and memory is in use. |
+| `GET /v1/sessions/{session}/turns/{turn}/follow-ups` | Lists the [follow-ups](#follow-ups) of a turn. |
+| `GET /v1/sessions/{session}/work` | Lists the session's [background work](#background-work) and its open approval requests. |
+| `GET /v1/sessions/{session}/work/{work}/events` | Lists the [events](#events-of-background-work) of one piece of background work, such as what a command printed. |
+| `GET /v1/sessions/{session}/work/{work}/events/{seq}` | Returns one of those events in full. |
+| `POST /v1/sessions/{session}/work/{work}/cancel` | [Stops one piece of background work](#stopping-background-work), and returns it. |
+| `POST /v1/sessions/{session}/approvals/{approval}` | Answers an [approval request of background work](#approvals-of-background-work) with the body `{"option_id": "allow"}`, and returns the request. |
+| `GET /v1/sessions/{session}/events` | Streams the session's [events](#events) as server-sent events: the session and its background work as they change, its turns as they are queued, how full its harness's context is, how its sandbox is readied for a turn, and how much of the sandbox's CPU and memory is in use. |
 | `PUT /v1/sessions/{session}/mcp-servers/{server}` | Turns an [MCP server](#mcp-servers) of the agent's space on, with the body `{"enabled": true}`, or off, with `{"enabled": false}`, for the session's next turns, and returns the session. |
 | `DELETE /v1/sessions/{session}/mcp-servers` | Gives the session's next turns the agent's [MCP servers](#mcp-servers) again, and returns the session. |
 | `GET /v1/sessions/{session}/exec` | Runs a [command](#commands) in the session's sandbox over a WebSocket, such as a shell in a terminal. |
@@ -30,9 +36,8 @@ a context over [A2A](./a2a.md), and its ID is that context's.
 | `POST /v1/sessions/{session}/workspace/move` | Moves a file or a directory of the workspace, and returns its entry. |
 | `DELETE /v1/sessions/{session}/workspace` | Deletes a file of the workspace, or a directory with everything in it. |
 | `GET /v1/sessions/{session}/workspace/archive` | Sends a directory of the workspace as a ZIP file. |
-| `POST /v1/sessions/{session}/fork` | Opens a [fork](#forks) of the session, which goes on from its last turn, and returns it: `201 Created`. The fork has the body's `title`, of at most 200 characters, or the session's title without a body. |
-| `DELETE /v1/sessions/{session}` | Ends the session, deletes its sandbox and returns the session. The snapshot is kept for `sandbox.snapshotRetentionSeconds` for [forks](#forks). `409 session_busy` means a turn is still in progress. With `503 sandbox_busy`, the session has ended. Repeat the request to retry cleanup. |
-| `DELETE /v1/sessions/{session}/record` | Deletes the record of an ended session. At `204 No Content` the session, its turns and files are inaccessible through the API and the session cannot be forked. [Storage cleanup](../../operate/storage.md#when-sessions-end) can finish later. A session that has not ended returns `409 session_not_ended`. |
+| `DELETE /v1/sessions/{session}` | Ends the session, deletes its sandbox and returns the session. This stops all background work. `409 session_busy` means a turn is still in progress. With `503 sandbox_busy`, the session has ended. Repeat the request to retry cleanup. |
+| `DELETE /v1/sessions/{session}/record` | Deletes the record of an ended session. At `204 No Content` the session, its turns and files are inaccessible through the API. [Storage cleanup](../../operate/storage.md#when-sessions-end) can finish later. A session that has not ended returns `409 session_not_ended`. |
 
 Where callers sign in, a session is its owner's, whose token sent its first
 message, and each turn runs as its sender. The editors and members of the
@@ -54,12 +59,13 @@ Both lists apply these filters together before taking a page.
 | --- | --- |
 | `q` | The title, agent name or owner's display name contains the text, or the session ID ends with it. A full ID works too. The search ignores case and surrounding whitespace, treats `%` and `_` literally and leaves messages and tool output out of the search. |
 | `status` | Open sessions with this status. Repeat the parameter to include any of the named statuses. With `ended=true` the list is empty. |
-| `needs_response=true` | Open sessions waiting for an answer the caller may give. Where callers sign in, owners can answer in their sessions and administrators in any. `mine=true` still restricts an administrator to their own sessions. |
+| `needs_response=true` | Open sessions waiting for an answer that the caller can give. |
 
-A session is `waiting` while a turn waits for an answer, even if another
-message has since joined the queue. Otherwise the newest turn gives the
-session its status of `running`, `queued` or `failed`. All other open
-sessions are `idle`.
+A session is `waiting` while a turn or its background work waits for an
+answer, even if another message has since joined the queue. Otherwise the
+newest turn gives the session its status of `running`, `queued` or
+`failed`. All other open sessions are `idle`, including those with
+background work.
 
 For example, `?status=running&status=queued&q=release` finds running or
 queued sessions matching “release”. Use `?needs_response=true&order=active`
@@ -98,17 +104,16 @@ first page.
 | --- | --- |
 | `title` | The title that a client gave the session, if one gave it. The Supervisor gives none: a client may take the session's first message, or the title that the harness gives the conversation in a [`session.update`](../extensions/activity/v1.md#the-events-of-a-stream) event. |
 | `owner` | Where callers [sign in](../../operate/sign-in.md#sessions), who opened the session: the `issuer` of its token, its `subject` there, and its `name`, as a turn's [`sender`](#turns) has them. |
-| `active_at` | When the newest message to the session came, or when the [fork](#forks) opened if it has received none. |
+| `active_at` | When the session last received a message. |
 | `ended_at` | When the session ended, if it has. |
 | `end_reason` | `expired` for a session that ended because it took no message for `sandbox.retentionSeconds`, and `agent_deleted` for one whose agent was deleted, as the agents of a deleted space are. Empty for a session that a client ended. |
 | `sandbox` | The state of the session's sandbox: `awake`, `asleep`, or `lost`, for a sandbox that is gone while the session goes on: its next turn gets a new one. Empty while the session has none. |
 | `parent_session`, `root_session` | For a session that an agent opened over A2A: the session from which the agent called, and the first session of the chain, which a client opened. |
-| `forked_from` | For a [fork](#forks): the session that it was forked from, until that session's record is deleted. |
-| `snapshot_until` | For a session that has ended: until when the snapshot of its sandbox is kept, from which the session can be [forked](#forks). |
 | `last_turn` | The session's newest [turn](#turns), without `sender`, `message`, `items`, failure data or what the agent forgot. Read the turn for the full failure message. |
 | `waiting_turn_id` | The ID of the turn that waits for an answer, if any. This can differ from `last_turn.id` when another message has joined the queue. |
+| `background` | What goes on [beside the session's turns](#background-work), if anything does. |
 | `mcp_servers` | The [MCP servers](#mcp-servers) on for the session's next turns, each with its `id` and `name`. None once the session has ended. |
-| `usage` | The [usage](#turns) of the session's turns that have ended, summed, with `thought_tokens`, `cached_read_tokens` and `cached_write_tokens` once a turn reported them. |
+| `usage` | The [usage](#turns) of the session's turns and [follow-ups](#follow-ups) that have ended, summed, with `thought_tokens`, `cached_read_tokens` and `cached_write_tokens` once one reported them. |
 
 ## Recent sessions per agent
 
@@ -173,33 +178,7 @@ unchanged.
 | `usage` | Sums of `total_tokens`, `input_tokens` and `output_tokens` for the reported requests. Absent when none reported usage. |
 
 Deleting a session's record removes its turns from these counts.
-Turns copied into a fork add no requests or token usage. Console and
-other A2A clients contribute to the same counts.
-
-## Forks
-
-Anyone who can read a session can fork it once all its turns have ended.
-The caller owns the new session. For an ended session, fork before
-`snapshot_until`.
-
-The fork uses the same agent and starts from the last turn of the
-original session. It copies the turn history, message
-attachments and session settings for MCP servers. Copied turns keep their
-timestamps and any `execution` or `incomplete` warnings. The fork has its
-own [inactivity period](../configuration.md#harnesses-and-sandboxes).
-
-Forking an open session puts its sandbox to sleep. The new sandbox starts
-from the snapshot and wakes on its first message. It keeps the original
-harness, conversation and files even if the agent's harness has changed.
-Deleting the original session's record leaves the fork intact.
-
-| Status | Code | Means |
-| --- | --- | --- |
-| 409 | `session_busy` | A turn of the session has not ended. |
-| 409 | `no_sandbox` | The session has no sandbox. |
-| 409 | `no_snapshot` | The session has ended, and its snapshot is no longer kept. |
-| 503 | `no_room` | No worker has room to make the fork's sandbox. |
-| 503 | `sandbox_busy` | The session's sandbox cannot be put to sleep now, or the snapshot of an ended session is still being kept. |
+Console and other A2A clients contribute to the same counts.
 
 ## MCP servers
 
@@ -211,12 +190,11 @@ server's headers into no request once the server is off. A server that the
 session did not turn on or off follows the agent as the agent's servers
 change.
 
-Where callers sign in, only administrators, and the session's owner if an
-editor of the agent's space, change a session's servers, since the space's
-servers carry the values that its editors gave them: the sessions of a
-member use the agent's. Others who read the session see which are on, and
-are refused with `403 forbidden`. A server that is not in the agent's space
-is `404 not_found`, and a session that has ended is `409 session_ended`.
+With sign-in enabled, changing servers requires both session ownership
+and edit access to the agent's space. Other readers can see which servers
+are on. Attempts to change them return `403 forbidden`. A server outside
+the agent's space returns `404 not_found`. An ended session returns
+`409 session_ended`.
 
 ## Turns
 
@@ -273,6 +251,7 @@ empty page. Each turn includes the first items and can have
 | `waiting_item` | The item number of the first request that needs an answer. |
 | `last_message_item` | The last agent message’s item number when a finished turn has more than one page and at least one message. |
 | `excerpts` | Fields shown only in part or omitted. Each entry identifies the [full field](#reading-more-of-a-turn). |
+| `follow_ups`, `earlier_follow_ups` | The last [follow-ups](#follow-ups) of the turn, in order, and whether there are earlier ones. |
 | `incomplete` | `true` when the saved history has a gap. Any available `items` are kept. This field is independent of `execution`. |
 | `forgotten_at`, `forgotten_after` | When Aviary learned that the agent no longer [remembers](#what-the-agent-forgets) the turn, and, if the agent remembers a part of it, the `id` of the approval request up to which it does. |
 
@@ -346,19 +325,173 @@ back to it, the agent remembers the turn up to the approval request, whose
 `id` the turn has in `forgotten_after`: it forgot the answer and what came
 after it.
 
+## Background work
+
+A command or a subagent can outlive the turn that started it, while the
+session goes on with other turns. The agent can also go on by itself after a
+turn, such as when a command that it waited for ends. The sandbox stays
+awake until all of this has ended.
+
+Background work is lost when the sandbox crashes or goes back to an earlier
+snapshot, or when it reports more than its
+[allowance](../configuration.md#turn-output). A command that only prints a
+lot goes on without its later output. The session's next turn after a loss
+restarts the harness, which continues the conversation, and stops any
+command that still runs.
+
+A turn after a change of the agent's model, instructions or MCP servers needs
+a new harness, and so does one from a client that shows
+[surfaces](./a2a.md#surfaces) after one that does not, or the other way. It
+waits until the background work has ended, and fails with `startup_timed_out`
+after `limits.maxStartupSeconds`.
+
+A session's `background` counts what goes on:
+
+| Field in `background` | What it tells |
+| --- | --- |
+| `running` | How many commands and subagents have not ended. |
+| `waiting` | How many of their approval requests have no answer. |
+| `responding` | `true` while the agent writes a [follow-up](#follow-ups). |
+
+`GET /v1/sessions/{session}/work` lists the commands and subagents that have
+not ended, oldest first, and the open
+[approval requests](#approvals-of-background-work). With `ended=true` it
+lists those that have ended in their place, the last to end first. That list
+takes `limit`, from 1 to 100, 20 by default, and `before`, the ID of the
+last entry of the page before.
+
+```json
+{
+  "work": [
+    {
+      "id": "0193a8b0-6a10-7d3e-8b52-4c7f9e1a2d30",
+      "kind": "terminal",
+      "title": "npm run dev",
+      "state": "running",
+      "turn_id": "0193a8b0-5d2e-7c41-9f3a-2b6c8e1d4a70",
+      "turn_seq": 1,
+      "started_at": "2026-12-01T09:00:05Z",
+      "cancellable": true
+    }
+  ],
+  "approvals": [],
+  "tracked": true
+}
+```
+
+`tracked` is `false` if the agent's harness does not report its background
+work, and absent before the session's first turn starts.
+
+| Field | |
+| --- | --- |
+| `kind` | `terminal` for a command, `subagent`, or `response` for a [follow-up](#follow-ups), which this list leaves out. |
+| `title`, `description` | The command, or the harness's title and description of a subagent, cut to 300 characters each. |
+| `state` | `running`, `waiting` while a subagent waits for an answer, `ended`, or `unknown`. Unknown work with an `ended_at` was lost with its harness or its sandbox. |
+| `stop_reason` | Why a subagent or a follow-up ended, such as `end_turn` or `cancelled`, if the harness says. |
+| `turn_id`, `turn_seq` | The turn that started the work, if the harness says, or the turn that a follow-up comes after. |
+| `subagent_id` | The harness's ID of a subagent, by which its messages name it. |
+| `started_at`, `ended_at` | When the harness reported the start and the end of the work. |
+| `cancellable` | Whether the work can be [stopped](#stopping-background-work) by itself. |
+| `output_truncated` | `true` once later output of a command was not kept, for lack of [room](../configuration.md#turn-output). |
+| `cancel` | The last request to stop the work. |
+
+### Events of background work
+
+`GET …/work/{work}/events` returns the last events of the work, in order.
+`limit` is from 1 to 1000, 500 by default. A page holds up to 1 MiB, or a
+single event if that is larger. To read on, pass `last` as `after`. To read
+back, pass `first` as `before`. `more` tells that there are more events in
+that direction.
+
+```json
+{
+  "events": [
+    {"seq": 41, "type": "terminal.update", "at": "2026-12-01T09:00:05Z", "data": {"terminalId": "term-1", "command": "npm run dev"}},
+    {"seq": 44, "type": "terminal.output", "at": "2026-12-01T09:00:06Z", "data": {"terminalId": "term-1", "data": "VklURSByZWFkeQo="}}
+  ],
+  "first": 41,
+  "last": 44
+}
+```
+
+Subagents and follow-ups have the events of a turn, such as `message.delta`
+and `tool.call`, as the
+[activity extension](../extensions/activity/v1.md#the-events-of-a-stream)
+describes them. A tool call can begin with a `tool.update`: take the first
+event with a new `id` as its start. Pieces of text with the same `message_id`
+belong to one message. A list leaves out the fields of a tool call that are over 8 KiB and
+gives their sizes in `omitted`. `GET …/work/{work}/events/{seq}` returns the
+event with these fields.
+
+Other events have the data of the harness's ACP message:
+
+| Event | Data |
+| --- | --- |
+| `terminal.update` | What changed of a command, such as its `command` or `cwd`, and once it has ended, `exitStatus` with an `exitCode` or a `signal`. `output` replaces all that the command printed before, with its `data` in base64, or clears it if `null`. |
+| `terminal.output` | `data`: what the command printed next, in base64. |
+| `subagent.update` | What changed of a subagent, such as its `state`. |
+| `session.message` | A message to or from a subagent: its `messageId`, `senderSessionId`, `recipientSessionId` and `content`. Another event with the same `messageId` changes the fields that it has. |
+| `session.message_chunk` | `content`: the next piece of the message that `messageId` names. |
+
+### Stopping background work
+
+`POST …/work/{work}/cancel` asks the harness to stop one piece of work.
+Turns and other work go on. The response has the request in `cancel`: when
+it came (`at`), who sent it where callers sign in (`by`), and until when the
+harness has to end the work (`confirm_by`).
+
+The work has stopped once it has an `ended_at`. If it goes on after
+`confirm_by`, send the request again. `409 cancel_unsupported` means that
+the harness cannot stop this work by itself. A follow-up that is still being
+written when a turn starts stops only with that turn.
+
+### Approvals of background work
+
+A subagent can ask for permission outside of a turn. The session's owner
+answers with `POST …/approvals/{approval}`.
+
+| Field | |
+| --- | --- |
+| `work_id` | The work that asks, if the harness says. |
+| `asked_at` | When the request came. |
+| `tool_call`, `options` | What the subagent is about to do and the possible answers, as an [`approval.requested`](../extensions/activity/v1.md#the-events-of-a-stream) event has them. |
+| `option_id`, `answered_at` | The owner's answer and when it came. |
+| `confirm_by` | Until when the harness has to take the answer. After that, the same answer can be sent again. |
+| `outcome` | How a closed request ended: `selected` if the harness took the answer, `cancelled` if it withdrew the request or the work was stopped, or `unknown` if the request was lost with the harness or its sandbox. |
+
+`412 changed` means that the request is closed, has another answer, or is of
+work that is being stopped.
+
+### Follow-ups
+
+What the agent says and does by itself after a turn replies to no message,
+so no turn or task has it. The turn that it comes after lists it in
+`follow_ups`: work of the kind `response`, with a page of its last
+[events](#events-of-background-work). A list of turns has room for 1 MiB of
+these events. Read those of a follow-up without `events` as you read those
+of other work.
+
+A turn has its last 10 follow-ups. If it has `earlier_follow_ups`, pass the
+ID of the first one as `before` to `GET …/turns/{turn}/follow-ups`. The
+response has the `follow_ups` before that one, up to `limit` (1 to 100, 10
+by default), and `earlier` if there are more.
+
 ## Events
 
 `GET /v1/sessions/{session}/events` tells, as server-sent events, the
-session as it is and as it changes, each turn of the session as it is
-queued, those that others send too, how full the context of the session's
-harness is, how the session's sandbox is readied for a turn, and how much of
-the sandbox's CPU and memory is in use. A client follows a turn that it did
-not send with A2A's `SubscribeToTask`, whose task has the turn's message in
-its `history`.
+session and its background work as they are and as they change, each turn of
+the session as it is queued, those that others send too, how full the
+context of the session's harness is, how the session's sandbox is readied
+for a turn, and how much of the sandbox's CPU and memory is in use. A
+client follows a turn that it did not send with A2A's `SubscribeToTask`,
+whose task has the turn's message in its `history`.
 
 ```http
 event: session
 data: {"id": "0193a8b0-4f1c-7b22-8e6d-91a3c5f7e2b4", "agent_id": "0193a8b0-3e4f-7051-8c6d-7e8f9a0b1c2d", "created_at": "2026-12-01T09:00:01Z", "sandbox": "awake", "last_turn": {"id": "0193a8b0-5d2e-7c41-9f3a-2b6c8e1d4a70", "seq": 1, "state": "completed", "created_at": "2026-12-01T09:00:01Z", "ended_at": "2026-12-01T09:00:12Z"}}
+
+event: background
+data: {"work": [], "approvals": [], "tracked": true}
 
 id: 1733400000000-0
 event: task
@@ -382,6 +515,18 @@ A `session` event comes first, with the session as
 changes, by any client or by Aviary: its title, its sandbox as it wakes and
 sleeps, its MCP servers, its newest turn, and its end, after which the
 stream ends. A client takes the newest.
+
+A `background` event follows with the session's
+[background work](#background-work), as `GET /v1/sessions/{session}/work`
+returns it. Its `response` is the [follow-up](#follow-ups) that the agent
+writes, or else the last one after the newest turn. Then the stream tells
+the changes:
+
+| Event | |
+| --- | --- |
+| `work` | A command, a subagent or a follow-up as it starts, changes or ends. |
+| `approval` | An approval request of background work as it comes, gets its answer or closes. |
+| `output` | There are more [events of background work](#events-of-background-work). The event does not say whose: read on in the work that you show. |
 
 A `task` event has:
 
@@ -415,8 +560,8 @@ number of CPUs in use (`used`) and the maximum (`limit`). A value of
 the latest `resources` event after the first `session` event.
 
 To reconnect, send the last event ID in `Last-Event-ID`. The stream
-starts with the current session, then returns later `task`, `context`,
-`sandbox` and `resources` events still in the
+starts with the current session and its background work, then returns
+later `task`, `context`, `sandbox` and `resources` events still in the
 [event log](../configuration.md#event-log). If events are missing,
 check `last_turn` and read the session's [turns](#turns) again.
 
@@ -534,8 +679,8 @@ Kubernetes' `Status`, `4` a new size of its terminal, as
 closes the input. In a terminal, the error output is on `1` too. The
 WebSocket closes once the command has ended.
 
-Through the proxy, the command reaches what the agent can: while a turn
-runs, also the agent's model provider and MCP servers, with their keys. A sleeping
+Through the proxy, the command reaches what the agent can: while the agent
+is working, also its model provider and MCP servers, with their keys. A sleeping
 sandbox wakes up for the command, and does not sleep while the command
 runs. A command that has no input or output for
 `sandbox.idleSeconds` is closed. A WebSocket that closes before the

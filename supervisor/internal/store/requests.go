@@ -217,7 +217,9 @@ func (s *Store) AnswerTurnRequest(ctx context.Context, turnID uuid.UUID, request
 		TurnID: turnID, RequestID: requestID, MessageID: messageID, AnswerHash: hash,
 		OptionID: answer.OptionID, Reply: answer.Reply, Message: answer.Message,
 	}
-	if answer.By != nil {
+	var author Person
+	if by := answer.By; by != nil {
+		author = Person{Issuer: by.Issuer, Subject: by.Subject}
 		params.AnsweredBy, _ = json.Marshal(answer.By)
 	}
 	tx, err := s.pool.Begin(ctx)
@@ -226,11 +228,14 @@ func (s *Store) AnswerTurnRequest(ctx context.Context, turnID uuid.UUID, request
 	}
 	defer tx.Rollback(ctx)
 	q := s.queries.WithTx(tx)
-	revision, err := q.LockTurnForAnswer(ctx, turnID)
+	locked, err := q.LockTurnForAnswer(ctx, turnID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", 0, ErrChanged
 	} else if err != nil {
 		return "", 0, err
+	}
+	if author != storedPerson(locked.OwnerIssuer, locked.OwnerSubject) {
+		return "", 0, ErrNotOwner
 	}
 	accepted, err := q.AcceptTurnAnswer(ctx, params)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -254,7 +259,7 @@ func (s *Store) AnswerTurnRequest(ctx context.Context, turnID uuid.UUID, request
 			return "", 0, err
 		}
 		params := db.UpsertTurnItemsParams{TurnID: turnID}
-		cp := TurnCheckpoint{revision: revision}
+		cp := TurnCheckpoint{revision: locked.RecordRevision}
 		if err := cp.addItem(&params, change); err != nil {
 			return "", 0, err
 		}

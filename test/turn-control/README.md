@@ -26,7 +26,6 @@ to run. The Supervisor must commit that decision before activation.
 | `adopt` | 200 status. Supply the same execution ID with the new writer's sequence. Repeating the same adoption is harmless. |
 | `stop` | 200 status. Revoke an unused reservation or request cancellation of that execution. Wait for completion if activation won. |
 | `answer_approval`, `answer_surface` | 204, empty body. Only the matching resolution event confirms the outcome. |
-| `fork` | 204, empty body. Bind a fresh child to its own session before saving its first snapshot. |
 | `events` | 200 event stream, resuming strictly after the supplied position. Validate the execution and cursor before opening the stream. |
 
 Only the writer that prepared the reservation and has not attempted
@@ -34,13 +33,6 @@ activation can send `activate`. Check the committed grant again before
 sending, including after losing the grant reply. A successor adopts the
 recorded execution. If it is still prepared, revoke it and report an
 unknown outcome. Never grant a replacement execution for this turn.
-
-A `fork` names distinct parent and child session IDs. Only send it to the
-new actor returned by creation from the verified parent's tag. Check its
-UID before binding and before publishing the fork. Binding discards the
-copied control state and keeps the harness. It rejects a different parent
-or a live execution. Repeating the same binding leaves child work intact.
-Never send this command in response to a generic session mismatch.
 
 The Supervisor grants `input.output_limit` in `prepare`. Its `events`
 and `bytes` cover the same prefix as `through` and `generation.bytes`.
@@ -65,6 +57,74 @@ reservation are stale. A running turn keeps running. Its owner can still
 inspect, answer or stop it. A targeted stop during this cleanup preserves
 the interrupted turn's oldest open request for the next `started` event.
 Adopting an execution closes the previous writer's event stream.
+
+## Session events
+
+`input.session_events: true` means the Supervisor can consume the session
+stream. The image opts in with `AVIARY_ACP_SUBAGENTS=1` for v1 subagents
+or `AVIARY_ACP_VERSION=2` for v2 sessions. Without a receiver the Runner
+uses v1 without subagents. With a stream the turn's `started` and
+terminal events carry `session_stream` with the stream `id`, the current
+`harness_id` and the session position `through`. A new harness gets a
+new ID even when it resumes the same ACP session. Restarting the Runner
+from files changes the stream ID.
+
+The `sessionCommands` examples use a separate writer sequence for the
+session. Opening `session_events` with a newer writer takes over after
+validating the stream ID and cursor. It closes the previous reader and
+does not change the writer of a prompt. Use the last committed session
+position as `after`. Send `confirm_session` only after committing a
+contiguous prefix. This releases that prefix and is safe to repeat.
+
+Each event carries the harness ID, the outer ACP `session_id` and `data`.
+An activity's `work.start` identifies its activity by the first session event
+of that run. Its `turn_id` is present only for a known origin. A parent
+message outside a prompt can have no work or turn.
+
+In ACP v2, `parent.running` starts an autonomous parent response.
+Keep the harness available until `parent.idle` with the same `work.start`,
+even if the terminal has already exited. A new prompt can join that run.
+The final event has the `stopReason` and `error` that the harness gave.
+
+Keep ACP message updates as patches. In each outer session,
+`session.message` updates the message with that `messageId` and
+`session.message_chunk` appends a content block. Follow the sender
+and recipient IDs to link both transcripts of a delegation. Neither
+side is a new user turn.
+
+A registered child can ask for permission before reporting its state.
+Until then the request has a session ID but no confirmed work.
+A later state report for that work leaves the originating turn unknown,
+even if the request was answered while no prompt was running.
+Answer a session approval by its session event number with
+`answer_session_approval`.
+A 204 response acknowledges the command. Wait for `approval.resolved`.
+A `harness.ended` event closes any outstanding work and requests for that
+harness with an unknown outcome. Never replay the commands that started them.
+
+Use `stop_work` with `work.start` to cancel one activity. A 204 response
+means the Runner sent the cancellation or already requested it. `attempt`
+tells the two apart: the Runner passes each attempt on once, however often
+the command is repeated. Send another one only to ask again, after the
+first was not confirmed in time. For an ACP child, wait for the parent's `subagent.update` with `idle` and
+`stopReason` of `cancelled`. A normal completion can win the race.
+A child session can run again with a different start position. Never
+substitute a parent cancellation for an unsupported child cancellation.
+
+`stop_work` also stops an autonomous parent response, and leaves the
+background work running. While a prompt is under way it gets
+`cancel_unsupported`, because ACP would cancel both. Stop the prompt instead.
+
+For a background terminal use the same `work.start` across prompts and
+writer changes. The initial `terminal.update` identifies the terminal by
+`session_id` and `data.terminalId`. It can link the originating tool by
+`data.toolCallId`. Later updates patch the terminal. `data.output` replaces
+the output and `terminal.output` appends the bytes in `data.data`. Decode
+each base64 segment separately. Send `stop_work` only when the terminal
+advertises `capabilities.cancel`. Wait for a non-null `exitStatus` even
+after cancellation. An empty status confirms exit without giving a cause.
+If the adapter refuses the request, the next delivery of the same attempt
+sends it again. An outstanding or accepted request suppresses that.
 
 ## Status
 
@@ -108,6 +168,7 @@ Never infer permission to prepare or activate from a refusal.
 | 409 | `input_conflict` | The same owner supplied different input. |
 | 409 | `busy` | Another execution blocks the command. Only this refusal includes `current`. Leave it running. The Supervisor must verify its identity and prior completion in the database before targeting it for cleanup. |
 | 409 | `aborted`, `not_active` | Activation of a revoked reservation, or an operation requiring a started execution. |
+| 409 | `cancel_unsupported` | The harness does not offer cancellation of this work. |
 | 409 | `replay_gap`, `replay_ahead` | The cursor precedes the retained range or exceeds its upper bound. |
 
 ## Restore checks
@@ -115,8 +176,9 @@ Never infer permission to prepare or activate from a refusal.
 Run `make e2e-restore` after `make e2e-up` and before `make e2e-down`,
 using the same dedicated `E2E_CLUSTER` throughout. Run it separately from
 other workloads because it reserves space on both workers to force a move.
-The Go client talks to the Runner through the Substrate router. OpenCode
-uses a mock model inside the actor. The test needs no Aviary session or DB.
+The Go client talks to the Runner through the Substrate router. The first
+harness in `E2E_HARNESSES` uses a mock model inside the actor. The test
+needs no Aviary session or DB.
 
 - **Reservation.** Capture the actor UID and generation before preparing.
   Suspending a prepared turn advances the generation. After resuming and
@@ -127,9 +189,6 @@ uses a mock model inside the actor. The test needs no Aviary session or DB.
   question before replying. Revert can roll back the writer and cursor.
   Even the same execution and event position can then hold different
   outcomes, such as a reply and a cancellation.
-- **Fork.** Before binding, the copied process rejects a child prepare with
-  `session_mismatch`. After binding, saving and restoring the child, verify
-  that a parent activation is refused and the first child turn completes.
 - **Files.** A volumes-only restore preserves the workspace but loses the
   reservation. Recreating the actor under the same name changes its UID.
   In both cases the previous execution is missing.

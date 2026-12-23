@@ -22,7 +22,8 @@ const patience = 5 * time.Second
 
 // Runners is a set of fake runners. It records the turns given to them.
 type Runners struct {
-	closed chan struct{}
+	SessionControl func(http.ResponseWriter, *http.Request, string, json.RawMessage)
+	closed         chan struct{}
 
 	mu sync.Mutex
 	// given holds the turns in the order in which they were given, and taken
@@ -129,6 +130,9 @@ func (rn *Runner) Gone() {
 
 // Turn is a turn given to a fake runner, which the test drives.
 type Turn struct {
+	SessionEvents bool `json:"session_events"`
+	// Fresh reports whether the turn needs a new harness.
+	Fresh bool `json:"-"`
 	// Sandbox is the name of the runner's sandbox.
 	Sandbox string `json:"-"`
 	ID      string `json:"-"`

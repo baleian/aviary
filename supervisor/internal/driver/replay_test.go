@@ -231,7 +231,7 @@ func TestRecordReplayWireGap(t *testing.T) {
 }
 
 func TestRecordReplayRequests(t *testing.T) {
-	i, d, r, runner := recordingTurn(t)
+	i, d, r, runner := recordingAs(t, store.Person{Issuer: "i", Subject: "ada"})
 	c := openRecording(t, d, r, runner, time.Minute)
 	given := i.service.Turn(t)
 	given.Tell("started", started)

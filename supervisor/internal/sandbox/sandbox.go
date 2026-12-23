@@ -51,16 +51,12 @@ const (
 	// busyWait is how long Delete waits for another operation on a sandbox
 	// to finish.
 	busyWait = 30 * time.Second
-	// copying is how often Tag looks whether its copy is complete.
-	copying = 200 * time.Millisecond
 )
 
 var (
 	// ErrNotFound is returned for a sandbox, or a runner's turn, that does
 	// not exist.
 	ErrNotFound = errors.New("not found")
-	// ErrActorExists means that a fork's target was already occupied.
-	ErrActorExists = errors.New("sandbox already exists")
 	// ErrNoWorker is returned when no worker in the pool has room for a
 	// sandbox being woken up.
 	ErrNoWorker = errors.New("no worker has room for the sandbox")
@@ -100,9 +96,7 @@ type Sandbox struct {
 	// Version increases with each mutation of this UID, including a revert.
 	Version int64
 	Session string
-	// SourceTag is the immutable tag used to create a fork.
-	SourceTag string
-	State     State
+	State   State
 	// Message says why a Crashed or Lost sandbox is not running.
 	Message string
 	Created time.Time
@@ -122,7 +116,6 @@ type Snapshot struct {
 	Generation int32
 	Fidelity   Fidelity
 	Durable    bool
-	FromTag    bool
 }
 
 // Fidelity describes what was captured. The zero value means unknown.
@@ -447,21 +440,13 @@ func (c *Client) Create(ctx context.Context, request Request) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return c.createActor(ctx, request, template, nil)
-}
-
-func (c *Client) createActor(ctx context.Context, request Request, template string, source *ateapi.ObjectRef) (string, error) {
 	id := ID(request.Atespace, request.Session)
 	at := c.ref(id)
 	actor, err := c.control.CreateActor(ctx, &ateapi.CreateActorRequest{Actor: &ateapi.Actor{
 		Metadata:      &ateapi.ResourceMetadata{Atespace: at.GetAtespace(), Name: at.GetName()},
 		ActorTemplate: &ateapi.ObjectRef{Atespace: c.settings.Atespace, Name: template},
-		SourceTag:     source,
 	}})
 	if status.Code(err) == codes.AlreadyExists {
-		if source != nil {
-			return "", fmt.Errorf("create actor %s: %w", id, ErrActorExists)
-		}
 		return "", c.setEgress(ctx, id, request.Egress, false)
 	}
 	if err != nil {
@@ -588,9 +573,6 @@ func (c *Client) summary(actor *ateapi.Actor) Sandbox {
 
 func (c *Client) seen(actor *ateapi.Actor) Sandbox {
 	sandbox := c.summary(actor)
-	if tag := actor.GetSourceTag(); tag != nil {
-		sandbox.SourceTag = c.idOf(tag.GetAtespace(), tag.GetName())
-	}
 	status := actor.GetStatus()
 	if n := len(status.GetSnapshots()); n > 0 {
 		sandbox.Snapshots = make([]Snapshot, n)
@@ -608,7 +590,6 @@ func (c *Client) seen(actor *ateapi.Actor) Sandbox {
 		sandbox.Snapshots[i] = Snapshot{
 			UUID: snapshot.GetUuid(), Generation: snapshot.GetGeneration(), Fidelity: fidelity,
 			Durable: snapshot.GetDurableSnapshot().GetState() == ateapi.SnapshotStorageState_SNAPSHOT_STORAGE_STATE_COMPLETED,
-			FromTag: snapshot.GetOwner() == ateapi.SnapshotOwner_SNAPSHOT_OWNER_TAG,
 		}
 	}
 	return sandbox
@@ -699,94 +680,6 @@ func (c *Client) Delete(ctx context.Context, name, uid string) error {
 			return ctx.Err()
 		}
 	}
-}
-
-// Tag copies the snapshot of the sleeping sandbox with the ID into a tag of
-// the name, in the sandbox's atespace, and returns the tag's ID, as ID makes
-// the IDs of sandboxes, once the copy is complete. The tag keeps its copy
-// until it is deleted, also after the sandbox is. Tag returns ErrOperating if
-// the sandbox is not asleep, as when it has woken up meanwhile.
-func (c *Client) Tag(ctx context.Context, id, name string) (string, error) {
-	source := c.ref(id)
-	at := &ateapi.ObjectRef{Atespace: source.GetAtespace(), Name: name}
-	tag := c.idOf(at.GetAtespace(), name)
-	_, err := c.control.CreateTag(ctx, &ateapi.CreateTagRequest{Tag: &ateapi.Tag{
-		Metadata:    &ateapi.ResourceMetadata{Atespace: at.GetAtespace(), Name: name},
-		Scope:       ateapi.TagScope_TAG_SCOPE_ATESPACE,
-		SourceActor: source,
-	}})
-	switch status.Code(err) {
-	case codes.OK, codes.AlreadyExists:
-	case codes.FailedPrecondition, codes.Aborted:
-		return "", fmt.Errorf("tag sandbox %s: %w", id, ErrOperating)
-	default:
-		return "", found(id, err)
-	}
-	for {
-		made, err := c.control.GetTag(ctx, &ateapi.GetTagRequest{Tag: at})
-		if err != nil {
-			return "", fmt.Errorf("tag %s: %w", tag, err)
-		}
-		if made.GetStatus().GetSnapshot().GetDurableSnapshot().GetState() == ateapi.SnapshotStorageState_SNAPSHOT_STORAGE_STATE_COMPLETED {
-			return tag, nil
-		}
-		select {
-		case <-time.After(copying):
-		case <-ctx.Done():
-			return "", ctx.Err()
-		}
-	}
-}
-
-// CreateFrom creates the request's session's sandbox, asleep, with the
-// request's egress, from the snapshot that the tag with the ID keeps. It wakes
-// up as the tagged sandbox was, with its processes, their memory and its
-// files, under the template that the snapshot was taken under, also once the
-// installation has changed the request's harness: Substrate moves a sandbox
-// only between templates with the same volumes, and the runner's image is one
-// of them. Until it has a snapshot of its own, which putting it to sleep
-// takes, the sandbox needs the tag.
-func (c *Client) CreateFrom(ctx context.Context, request Request, tag string) (string, error) {
-	kept, err := c.control.GetTag(ctx, &ateapi.GetTagRequest{Tag: c.ref(tag)})
-	if err != nil {
-		return "", fmt.Errorf("tag %s: %w", tag, err)
-	}
-	taken, err := c.templateOf(ctx, kept.GetStatus().GetActorTemplateUid())
-	if err != nil {
-		return "", err
-	}
-	return c.createActor(ctx, request, taken, c.ref(tag))
-}
-
-// templateOf returns the name of the installation's template with the UID.
-func (c *Client) templateOf(ctx context.Context, uid string) (string, error) {
-	page := ""
-	for {
-		listed, err := c.control.ListActorTemplates(ctx, &ateapi.ListActorTemplatesRequest{
-			Atespace: c.settings.Atespace, Options: &ateapi.ListOptions{PageSize: pageSize, PageToken: page},
-		})
-		if err != nil {
-			return "", err
-		}
-		for _, template := range listed.GetActorTemplates() {
-			if template.GetMetadata().GetUid() == uid {
-				return template.GetMetadata().GetName(), nil
-			}
-		}
-		if page = listed.GetNextPageToken(); page == "" {
-			return "", fmt.Errorf("no actor template has the UID %s", uid)
-		}
-	}
-}
-
-// DeleteTag deletes the tag with the ID and its copy of the snapshot. It is
-// not an error if there is no such tag.
-func (c *Client) DeleteTag(ctx context.Context, tag string) error {
-	_, err := c.control.DeleteTag(ctx, &ateapi.DeleteTagRequest{Tag: c.ref(tag)})
-	if err != nil && status.Code(err) != codes.NotFound {
-		return fmt.Errorf("delete tag %s: %w", tag, err)
-	}
-	return nil
 }
 
 // Assignment identifies an actor on a particular worker.

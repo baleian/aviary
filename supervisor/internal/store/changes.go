@@ -16,20 +16,25 @@ const (
 	KindProvider  = "provider"
 	KindMcpServer = "mcp_server"
 	KindSession   = "session"
+	KindWork      = "work"
+	KindApproval  = "approval"
 )
 
 // changesChannel is where the database triggers announce changes.
 const changesChannel = "aviary_changes"
 
 // Change is what a transaction changed: a space, an agent, a provider, an
-// MCP server or a session, by its ID. A change to an agent's MCP servers is
-// the agent's, and a change to a turn's status or a session's MCP servers is the
-// session's. Space is the space of what changed, and uuid.Nil for the MCP
-// servers of an agent and for a session, unless the session is gone.
+// MCP server, a session, or background work or an approval request of a
+// session, by its ID. A change to an agent's MCP servers is the agent's, and
+// a change to a turn's status or a session's MCP servers is the session's.
+// Space is the space of what changed, and uuid.Nil for the MCP servers of an
+// agent and for a session, unless the session is gone. Session is set for
+// work and approval requests.
 type Change struct {
-	Kind  string    `json:"kind"`
-	ID    uuid.UUID `json:"id"`
-	Space uuid.UUID `json:"space"`
+	Kind    string    `json:"kind"`
+	ID      uuid.UUID `json:"id"`
+	Space   uuid.UUID `json:"space"`
+	Session uuid.UUID `json:"session"`
 }
 
 // WatchChanges calls changed for each change that a transaction commits,

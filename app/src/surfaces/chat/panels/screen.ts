@@ -43,6 +43,10 @@ const colors = {
   brightWhite: "--screen-white-bright",
 };
 
+// How many lines that scrolled off a screen it keeps: of what a command
+// printed there is no other place in the window to read it.
+const kept = { shell: 5000, output: 20_000 };
+
 // Where Ctrl+C interrupts and the device has no other key to copy with.
 const copiesWithControl = !/Mac|iPhone|iPad/.test(navigator.platform);
 
@@ -50,7 +54,9 @@ const copiesWithControl = !/Mac|iPhone|iPad/.test(navigator.platform);
 // written to it as a terminal does, and tells what the person types. It is
 // as large as its host, in whole columns and rows, and has the typeface and
 // the colors of the styles around the host. The host may leave the
-// document and come back: the screen goes on taking what is written.
+// document and come back: the screen goes on taking what is written. With
+// no one told, no one types on it: it shows what a command printed, whose
+// lines may end as those of a file do.
 export class Screen {
   readonly #host: HTMLElement;
   readonly #terminal: Terminal;
@@ -64,23 +70,27 @@ export class Screen {
   // Whether the person is to type on the screen once it is drawn.
   #focusing = false;
 
-  constructor(host: HTMLElement, told: Told) {
+  constructor(host: HTMLElement, told?: Told) {
     this.#host = host;
     this.#terminal = new Terminal({
       // Search highlights use xterm's marker and decoration APIs.
       allowProposedApi: true,
-      cursorInactiveStyle: "outline",
+      convertEol: !told,
+      cursorInactiveStyle: told ? "outline" : "none",
+      disableStdin: !told,
       fontSize: 12,
       fontWeight: 400,
       fontWeightBold: 500,
       // What a program colors stays readable on either theme.
       minimumContrastRatio: 4.5,
-      scrollback: 5000,
+      scrollback: told ? kept.shell : kept.output,
     });
     this.#terminal.loadAddon(this.#fit);
     this.#terminal.loadAddon(this.#search);
-    this.#terminal.onData(told.typed);
-    this.#terminal.onResize(({ cols, rows }) => told.sized(cols, rows));
+    if (told) {
+      this.#terminal.onData(told.typed);
+      this.#terminal.onResize(({ cols, rows }) => told.sized(cols, rows));
+    }
     this.#terminal.attachCustomKeyEventHandler((event) => this.#passes(event));
     // A selection that was cleared would be drawn again when the screen
     // changes its size: the terminal forgets what it drew only for a
@@ -137,6 +147,12 @@ export class Screen {
     this.focus();
   }
 
+  // Whether the screen keeps all the lines that it can.
+  get full() {
+    const { length } = this.#terminal.buffer.active;
+    return length >= this.#terminal.options.scrollback! + this.#terminal.rows;
+  }
+
   // Read scrollback without disturbing a selection or sending a keystroke.
   output() {
     const buffer = this.#terminal.buffer.active;
@@ -180,6 +196,19 @@ export class Screen {
 
   write(bytes: Uint8Array) {
     this.#terminal.write(bytes);
+  }
+
+  // Shows other output, where what it showed was as far from the end.
+  replace(output: Uint8Array[]) {
+    const { viewportY, baseY } = this.#terminal.buffer.active;
+    this.reset();
+    for (const bytes of output) this.#terminal.write(bytes);
+    this.#terminal.write("", () => {
+      const { active } = this.#terminal.buffer;
+      this.#terminal.scrollToLine(
+        Math.max(active.baseY + viewportY - baseY, 0),
+      );
+    });
   }
 
   // Has the person type on the screen, once it is drawn.
@@ -272,7 +301,10 @@ export class Screen {
 
 // The screen in the host, once the typeface of the host's styles is read:
 // a screen measures its letters when it first draws.
-export async function screenIn(host: HTMLElement, told: Told): Promise<Screen> {
+export async function screenIn(
+  host: HTMLElement,
+  told?: Told,
+): Promise<Screen> {
   await document.fonts
     .load(getComputedStyle(host).font || "12px monospace")
     .catch(() => {});

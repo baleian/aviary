@@ -393,19 +393,19 @@ func TestHandoffDuringPreparation(t *testing.T) {
 	if _, err := st.GrantTurn(ctx, st.writer, claimed, st.grant(id), time.Minute); !errors.Is(err, store.ErrChanged) {
 		t.Fatalf("late start: %v", err)
 	}
-	if _, err := st.RunningTurn(ctx, session); !errors.Is(err, store.ErrNotFound) {
+	if _, err := st.SandboxCaller(ctx, session); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("sandbox may act before authorization: %v", err)
 	}
 	if _, err := other.GrantTurn(ctx, other.writer, current, st.grant(id), time.Minute); err != nil {
 		t.Fatal(err)
 	}
-	if running, err := st.RunningTurn(ctx, session); err != nil || running.ID != id || running.StartedAt != nil {
+	if running, err := st.SandboxCaller(ctx, session); err != nil || running.Parent != id || st.turn(id).StartedAt != nil {
 		t.Fatalf("authorized turn = %+v, %v", running, err)
 	}
 	if _, _, err := st.CancelTurn(ctx, id, store.Person{}, ""); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := other.RunningTurn(ctx, session); !errors.Is(err, store.ErrNotFound) {
+	if _, err := other.SandboxCaller(ctx, session); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("sandbox may act after cancellation: %v", err)
 	}
 }
@@ -543,7 +543,7 @@ func TestConcurrentGrantAndCancel(t *testing.T) {
 	if ok, err := st.CanActivate(ctx, from, grant, time.Minute); err != nil || ok {
 		t.Fatalf("activation after cancellation: %t, %v", ok, err)
 	}
-	if _, err := other.RunningTurn(ctx, grant.SessionID); !errors.Is(err, store.ErrNotFound) {
+	if _, err := other.SandboxCaller(ctx, grant.SessionID); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("turn still authorized after cancellation: %v", err)
 	}
 }
@@ -563,7 +563,7 @@ func TestQuarantineRevokesTurnAccess(t *testing.T) {
 	other := st.another()
 	check := func(phase string, want error) {
 		t.Helper()
-		_, a2a := other.RunningTurn(ctx, session)
+		_, a2a := other.SandboxCaller(ctx, session)
 		_, _, provider := other.RunningProvider(ctx, session)
 		_, _, mcp := other.RunningMcpServer(ctx, session, server.ID)
 		if !errors.Is(a2a, want) || !errors.Is(provider, want) || !errors.Is(mcp, want) {
@@ -594,7 +594,7 @@ func TestStoppingRetainsTheGrantAndUnknownOutcome(t *testing.T) {
 	if _, err := st.RequestStop(ctx, turn.Checkpoint, store.StopDecision{Failure: failure, Deadline: time.Now().Add(time.Minute), ControlSeq: turn.Checkpoint.Revision()}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.RunningTurn(ctx, turn.SessionID); !errors.Is(err, store.ErrNotFound) {
+	if _, err := st.SandboxCaller(ctx, turn.SessionID); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("access while stopping: %v", err)
 	}
 	if _, err := st.RequestStop(ctx, turn.Checkpoint, store.StopDecision{Failure: failure, Deadline: time.Now().Add(time.Minute), ControlSeq: turn.Checkpoint.Revision()}); !errors.Is(err, store.ErrChanged) {
@@ -655,24 +655,16 @@ func TestTurnCheckpointContinuation(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	fork, err := st.ForkSession(ctx, session, store.Fork{ID: uuid.New(), Seq: 1, Sandbox: "copy", SandboxUID: uuid.NewString()})
-	if err != nil {
-		t.Fatal(err)
-	}
-	turns, err := st.Turns(ctx, fork.ID, math.MaxInt32, 10)
-	if err != nil || len(turns) != 1 {
-		t.Fatalf("fork: %+v, %v", turns, err)
-	}
-	copied := turns[0].ID
 	want := []json.RawMessage{json.RawMessage(`{"type":"message","text":"` + prefix + `bc"}`)}
 	original := st.source(turn.ID, 1, "text", "utf8", []byte(prefix+"bc"))
-	child := st.source(copied, 1, "text", "utf8", []byte(prefix+"bc"))
-	if original.CanRead(child, 0, original.End) {
-		t.Fatal("fork shared source identity")
+	cards, err := st.Cards(ctx, session, math.MaxInt32, 10, nil)
+	if err != nil || len(cards) != 1 || len(cards[0].Items) != 1 || !reflect.DeepEqual(cards[0].Items[0].Item, want[0]) || len(cards[0].Sources) != 1 || cards[0].Sources[0] != original {
+		t.Fatal("preview", err)
 	}
-	items, err := st.ItemsOf(ctx, []uuid.UUID{copied, turn.ID})
-	if err != nil || !reflect.DeepEqual(items[turn.ID], want) || !reflect.DeepEqual(items[copied], want) {
-		t.Fatalf("items of both turns: %v, %v", items, err)
+	st.readBytes(original, 3, original.End, []byte(prefix[3:]+"bc"))
+	items, err := st.ItemsOf(ctx, []uuid.UUID{turn.ID})
+	if err != nil || !reflect.DeepEqual(items[turn.ID], want) {
+		t.Fatalf("saved items: %v, %v", items, err)
 	}
 	if _, err := st.EndSession(ctx, session, ""); err != nil {
 		t.Fatal(err)
@@ -681,18 +673,10 @@ func TestTurnCheckpointContinuation(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := st.ReadSource(ctx, original, 0, original.End); !errors.Is(err, store.ErrSourceExpired) {
-		t.Fatal("deleted parent", err)
+		t.Fatal("deleted session", err)
 	}
-	cards, err := st.Cards(ctx, fork.ID, math.MaxInt32, 10, nil)
-	if err != nil || len(cards) != 1 || len(cards[0].Items) != 1 || !reflect.DeepEqual(cards[0].Items[0].Item, want[0]) || len(cards[0].Sources) != 1 || cards[0].Sources[0] != child {
-		t.Fatal("fork preview", err)
-	}
-	st.readBytes(child, 3, child.End, []byte(prefix[3:]+"bc"))
-	if left := rows(t, st.database, "select count(*) from turn_segments"); !reflect.DeepEqual(left, []string{"3"}) {
+	if left := rows(t, st.database, "select count(*) from turn_segments"); !reflect.DeepEqual(left, []string{"0"}) {
 		t.Fatalf("parts after deleting source: %v", left)
-	}
-	if got, err := st.TurnItems(ctx, copied); err != nil || !reflect.DeepEqual(got, want) {
-		t.Fatalf("fork after deleting source: %s, %v", got, err)
 	}
 }
 

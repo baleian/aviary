@@ -2,6 +2,7 @@ import { cleanup, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { expect, test, vi } from "vitest";
 import { decide, pacing, say } from "../../example/a2a.ts";
+import { me } from "../../example/installation.ts";
 import { exampleFetch } from "../../example/fetch.ts";
 import { sessions, turns } from "../../example/sessions.ts";
 import type { Fetch } from "../../platform/platform.ts";
@@ -404,6 +405,44 @@ test("stops a turn, and takes back a message that waits", async () => {
   expect(within(session).queryByRole("button", { name: "Stop" })).toBeNull();
 });
 
+test("says why a turn did not stop, for as long as the turn goes on", async () => {
+  const user = userEvent.setup();
+  pacing.ms = 40;
+  let refuse = true;
+  open(`/s/default/chat/${lunch.id}`, {
+    send: async (input, init) =>
+      refuse && String(input).endsWith(":cancel")
+        ? Response.json(
+            { error: { code: 503, message: "try again later" } },
+            { status: 503 },
+          )
+        : exampleFetch(input, init),
+  });
+  const session = await screen.findByRole("region", { name: "점심 메뉴 추천" });
+  const field = within(session).getByRole("textbox");
+  const press = async (name: string) =>
+    user.click(await within(session).findByRole("button", { name }));
+  const why = () => within(session).queryByRole("alert")?.textContent;
+  await user.type(field, "하나{Enter}");
+  await press("Stop");
+  await waitFor(() => expect(why()).toBe("Not stopped: try again later"));
+  // One that waits is taken back in the same way.
+  await user.type(field, "둘{Enter}");
+  refuse = false;
+  await press("Cancel");
+  await waitFor(() =>
+    expect(within(session).getAllByText("Stopped")).toHaveLength(1),
+  );
+  expect(why()).toBeUndefined();
+
+  // A turn that ends by itself leaves nothing to stop.
+  refuse = true;
+  await press("Stop");
+  await waitFor(() => expect(why()).toBe("Not stopped: try again later"));
+  expect(await within(session).findByText(/^You said: “하나”/)).toBeTruthy();
+  await waitFor(() => expect(why()).toBeUndefined());
+});
+
 test("gives a message back that the server did not take, with why", async () => {
   const user = userEvent.setup();
   const send: Fetch = async (input, init) =>
@@ -452,23 +491,48 @@ test("writes a line with Shift and Enter, and sends nothing empty", async () => 
 });
 
 test("lets only its owner write to a session", async () => {
-  const user = userEvent.setup();
   open("/s/payments/chat/" + "0193a8b0-0004-7000-8000-000200000001");
   const session = await screen.findByRole("region", {
     name: "Reconcile the ledger for November",
   });
   expect(within(session).queryByRole("textbox")).toBeNull();
-  // Nor do others give it another title, or end it: they fork it.
   expect(
     within(session).getByRole("heading", {
       name: "Reconcile the ledger for November",
     }),
   ).toBeTruthy();
-  await user.click(
-    within(session).getByRole("button", { name: "Session menu" }),
-  );
-  expect(await screen.findAllByRole("menuitem")).toHaveLength(1);
-  expect(screen.getByRole("menuitem", { name: "Fork" })).toBeTruthy();
+  expect(
+    within(session).queryByRole("button", { name: "Session menu" }),
+  ).toBeNull();
+});
+
+test("an administrator can stop work in another session without writing to it", async () => {
+  const user = userEvent.setup();
+  const other = sessions.find(
+    (s) => s.title === "Reconcile the ledger for November",
+  )!;
+  const admin = me.admin;
+  me.admin = true;
+  try {
+    open(`/s/payments/chat/${other.id}`);
+    const session = within(
+      await screen.findByRole("region", { name: other.title! }),
+    );
+    expect(session.queryByRole("textbox")).toBeNull();
+    expect(session.queryByRole("button", { name: "Terminal" })).toBeNull();
+    await user.click(session.getByRole("button", { name: "Session menu" }));
+    expect(
+      await screen.findByRole("menuitem", { name: "End session" }),
+    ).toBeTruthy();
+    expect(screen.queryByRole("menuitem", { name: "Rename" })).toBeNull();
+    await user.keyboard("{Escape}");
+    pacing.ms = 50;
+    say(other.id, "Still working", other.owner!);
+    await user.click(await session.findByRole("button", { name: "Stop" }));
+    expect(await session.findByText(/Stopped/)).toBeTruthy();
+  } finally {
+    me.admin = admin;
+  }
 });
 
 test("shows what another client sends to the open session, as the agent answers", async () => {
@@ -872,6 +936,46 @@ function inView() {
     },
   );
 }
+
+test("stays at a request that a long queue follows", async () => {
+  inView();
+  const asking = sessions.find(
+    (other) => other.title === "Rotate the staging DB credentials",
+  )!;
+  const all = turns.get(asking.id)!;
+  const waits = all.at(-1)!;
+  for (let seq = waits.seq + 1; seq <= waits.seq + 45; seq++) {
+    const { message, created_at } = waits;
+    all.push({
+      id: `queued-${seq}`,
+      seq,
+      state: "queued",
+      message,
+      created_at,
+    });
+  }
+  asking.last_turn = { ...all.at(-1)! };
+  const reads: string[] = [];
+  const user = userEvent.setup();
+  open(`/s/platform/chat/${asking.id}`, {
+    send: (input, init) => {
+      const { pathname, search } = new URL(String(input));
+      if (pathname.endsWith("/turns")) reads.push(search);
+      return exampleFetch(input, init);
+    },
+  });
+  expect(
+    await screen.findByRole("group", { name: "Waits for an answer" }),
+  ).toBeTruthy();
+  const shown = () => document.querySelectorAll("[data-turn]").length;
+  await waitFor(() => expect(shown()).toBe(21));
+  // The rest of the queue would push it out of view. It is read when asked.
+  const more = () => reads.filter((search) => search.includes("before="));
+  expect(more()).toEqual([]);
+  await user.click(screen.getByRole("button", { name: "Earlier turns" }));
+  await waitFor(() => expect(shown()).toBe(41));
+  expect(more()).toHaveLength(1);
+});
 
 test("attaches files to a message, and shows them in the conversation", async () => {
   inView();

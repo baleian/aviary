@@ -409,7 +409,9 @@ async fn concurrent_stop_and_activate_either_revoke_or_cancel_once() {
     let home = Home::new();
     let runner = start(runner(&home)).await;
     for seq in 1..=6 {
-        let execution = reserve(&runner, prepare(seq, 1, "ask")).await;
+        // Denying a late approval can finish "ask" before session/cancel
+        // arrives. Keep the prompt alive until the harness sees the stop.
+        let execution = reserve(&runner, prepare(seq, 1, "ask ; sleep 5000")).await;
         let activate = json!({"activate":execution});
         let (start, stop) = tokio::join!(
             runner.control(activate.clone()),
@@ -456,56 +458,6 @@ async fn invalid_commands_do_not_bind_the_runner() {
     refused(&runner, prepare(1, 1, "say late"), "session_mismatch").await;
     runner.answer(&execution, "1", "once").await;
     assert_eq!(said(&events.rest().await), "once");
-}
-
-#[tokio::test]
-async fn a_fork_discards_the_parents_commands_but_never_an_active_turn() {
-    let home = Home::new();
-    let runner = start(runner(&home)).await;
-    let parent = reserve(&runner, prepare(1, 1, "say old")).await;
-    let source = Uuid::from_u128(100);
-    let child = Uuid::from_u128(200);
-    let bind = json!({"fork":{"parent":source,"child":child}});
-    let mut first = prepare(2, 1, "ask");
-    first["prepare"]["owner"]["session_id"] = json!(child);
-    refused(&runner, first.clone(), "session_mismatch").await;
-    refused(
-        &runner,
-        json!({"fork":{"parent":child,"child":source}}),
-        "session_mismatch",
-    )
-    .await;
-    refused(
-        &runner,
-        json!({"fork":{"parent":source,"child":source}}),
-        "invalid_request",
-    )
-    .await;
-    assert_eq!(
-        runner.control(bind.clone()).await.status(),
-        StatusCode::NO_CONTENT
-    );
-    for op in ["activate", "adopt", "stop", "inspect"] {
-        refused(&runner, json!({(op):parent}), "session_mismatch").await;
-    }
-    refused(&runner, prepare(3, 9, "say old"), "session_mismatch").await;
-    let current = reserve(&runner, first).await;
-    status(&runner, json!({"activate":current})).await;
-    let mut events = runner.replay(&current, 0).await;
-    events.until("approval.requested").await;
-    assert_eq!(runner.control(bind).await.status(), StatusCode::NO_CONTENT);
-    refused(
-        &runner,
-        json!({"fork":{"parent":child,"child":Uuid::from_u128(300)}}),
-        "session_mismatch",
-    )
-    .await;
-    assert_eq!(
-        status(&runner, json!({"inspect":current})).await["state"],
-        "active"
-    );
-    status(&runner, json!({"stop":current})).await;
-    events.rest().await;
 }
 
 #[tokio::test]

@@ -6,8 +6,9 @@ description: The conventions of the Supervisor's API, its errors, and what it do
 The Supervisors serve the API on port 8080, which the chart's Service
 `aviary-supervisor` publishes on port 80. It has two parts:
 
-- **`/v1`** registers model providers, MCP servers and agents, and lists and
-  ends sessions: see [Registry](./registry.md) and [Sessions](./sessions.md).
+- **`/v1`** registers model providers, MCP servers and agents, and lists,
+  follows and ends sessions: see [Registry](./registry.md) and
+  [Sessions](./sessions.md).
 - **`/a2a/agents/{agent}`** serves each agent over the A2A protocol: see
   [A2A](./a2a.md).
 
@@ -82,7 +83,7 @@ if the installation names one in `auth.cli`.
 | `kind` | `person` for a caller with a token of one of the identity providers, a person or a service. `anyone` where callers do not sign in. |
 | `issuer`, `subject` | The caller's identity provider, and its ID there. |
 | `name` | The caller's name, from the claim that `auth.nameClaim` names, if the token has one. |
-| `admin` | Whether the caller may do everything: an administrator, or anyone where callers do not sign in. |
+| `admin` | True for administrators and when sign-in is disabled. |
 | `roles` | The caller's roles, `editor` or `member`, by the names of the spaces in which it has one. |
 
 ## Who may call what
@@ -100,14 +101,15 @@ a role:
 | `GET /v1/spaces/{space}/events` | The space's editors and members. |
 | An agent's card, a message that begins a session, and uploading a file for a message | The space's editors and members. |
 | `GET /v1/files/{file}` | Who may read the session that named the file, and before a message names it, who uploaded it. |
-| Sessions: listing and reading them, their turns and tasks, and following them, reading the files of their workspaces, and forking them | The space's editors and members. |
-| A session: sending to it, answering its approval requests, cancelling its tasks, titling it, running commands in its sandbox, changing the files of its workspace, ending it and deleting its record | The session's owner. |
-| A session's MCP servers: turning them on and off | The session's owner, if an editor of the space. |
+| Sessions: listing and reading them, their turns, tasks and background work, and following them and reading their workspace files | The space's editors and members. |
+| Sending messages, answering approval or Surface requests, changing the title, running commands and changing workspace files | The session's owner. |
+| Turning MCP servers on or off for a session | The session's owner with edit access to the space. |
+| Cancelling tasks, stopping background work, ending a session and deleting its record | The session's owner or an administrator. |
 
-Administrators may make every request. What is in a space in which the
-caller has no role is not found (`404 not_found`). A request that only an
-editor or a session's owner may make is refused to the others in the space
-(`403 forbidden`).
+Administrators have editor access in every space. An agent acting for an
+administrator cannot cancel another owner's tasks. Callers without access
+to the space receive `404 not_found`. Callers who can read a resource but
+lack permission to change it receive `403 forbidden`.
 
 ## Concurrent requests
 
@@ -134,10 +136,11 @@ for programs and a `message` for people:
 | 400 | `invalid_request` | The request is not as the API takes it. The message says why. |
 | 400 | `host_not_allowed` | A model provider's or an MCP server's URL is at a host that `egress.allowedHosts` does not allow, so sandboxes would not reach it. |
 | 401 | `unauthenticated` | Where callers sign in, the request has no token that the API takes. The response's `WWW-Authenticate` asks for a bearer token. A request from a sandbox has no valid token from the egress gateway. |
-| 403 | `forbidden` | The caller may not do this: only an editor of the space or the session's owner may, or the request is from a sandbox and is not for an agent, no turn runs in its session, or the token of the person for whom the agent works has expired. |
+| 403 | `forbidden` | The caller may not do this: only an editor of the space or the session's owner may, or the request is from a sandbox and is not for an agent, the agent is not working in its session, or the token of the person for whom the agent works has expired. |
 | 404 | `not_found` | No such resource, or none that the caller sees. |
 | 409 | `session_busy` | A turn of the session, or of a session of the agent, has not ended. |
 | 409 | `session_ended` | The session has ended. |
+| 409 | `cancel_unsupported` | The harness cannot stop this [background work](./sessions.md#stopping-background-work) by itself. |
 | 409 | `session_not_ended` | The session has not ended: only the record of one that has is deleted. |
 | 409 | `agent_deleted` | The agent is deleted. |
 | 409 | `provider_in_use` | An agent uses the provider. |
@@ -147,8 +150,8 @@ for programs and a `message` for people:
 | 415 | `unsupported_media_type` | The request's body is not JSON, or does not say so. |
 | 416 | `invalid_range` | Request one byte range within the file or turn field. |
 | 429 | `request_busy` | The request did not start. Reduce concurrency and retry later. |
-| 429 | `storage_rate` | The upload or fork exceeds the sender's [creation rate](../configuration.md#storage-per-sender). Retry later. |
-| 429 | `storage_full` | The upload or fork exceeds the sender's [storage allowance](../configuration.md#storage-per-sender). Free space before retrying. |
+| 429 | `storage_rate` | The upload exceeds the sender's [creation rate](../configuration.md#storage-per-sender). Retry later. |
+| 429 | `storage_full` | The upload exceeds the sender's [storage allowance](../configuration.md#storage-per-sender). Free space before retrying. |
 | 500 | `internal` | The Supervisor failed. Its log says why. |
 
 For HTTP and protocol errors on agent requests, see [A2A errors](./a2a.md#errors).

@@ -38,15 +38,20 @@ fn commands_target_one_execution_across_handoff() {
     let next = execution(FIRST + 1);
     let examples = examples();
     let commands = examples["commands"].as_array().unwrap();
-    assert_eq!(commands.len(), 9);
+    assert_eq!(commands.len(), 8);
     for body in commands {
         match Command::parse(body.to_string().as_bytes()).unwrap() {
-            Command::Fork(fork) => {
-                assert_eq!(fork.parent, first.owner.session_id);
-                assert_eq!(fork.child, uuid("44444444-4444-4444-8444-444444444444"));
-            }
-            Command::Prepare { owner, input } => {
+            Command::StopWork { .. }
+            | Command::SessionEvents { .. }
+            | Command::ConfirmSession { .. }
+            | Command::AnswerSessionApproval { .. } => panic!("expected a turn command"),
+            Command::Prepare {
+                owner,
+                input,
+                fresh,
+            } => {
                 assert_eq!(owner, first.owner);
+                assert!(!fresh);
                 assert!(input.start.surfaces);
                 assert_eq!(input.start.instructions, "be brief");
             }
@@ -90,7 +95,7 @@ fn retries_compare_the_original_input_including_extensions() {
         retries: Vec<Retry<'a>>,
     }
     let cases: Examples = serde_json::from_str(EXAMPLES).unwrap();
-    let Command::Prepare { owner, input } =
+    let Command::Prepare { owner, input, .. } =
         Command::parse(cases.commands[0].get().as_bytes()).unwrap()
     else {
         panic!("expected prepare");
@@ -222,9 +227,44 @@ fn every_refusal_has_a_status_and_a_reason() {
         Busy { current },
         Aborted,
         NotActive,
+        CancelUnsupported,
         ReplayGap,
         ReplayAhead,
     ]
     .map(|error| json!({"status":error.status().as_u16(), "body":error}));
     assert_eq!(json!(rejections), examples()["rejections"]);
+}
+
+#[test]
+fn session_commands_share_one_writer() {
+    let target = SessionWriter {
+        session_id: execution(FIRST).owner.session_id,
+        stream_id: uuid("44444444-4444-4444-8444-444444444444"),
+        control_seq: FIRST,
+    };
+    let cases = &examples()["sessionCommands"];
+    let parse = |i: usize| Command::parse(cases[i].to_string().as_bytes()).unwrap();
+    assert!(matches!(parse(0), Command::SessionEvents { writer, after: 8 } if writer == target));
+    assert!(
+        matches!(parse(1), Command::ConfirmSession { writer, through: 12 } if writer == target)
+    );
+    assert!(
+        matches!(parse(2), Command::AnswerSessionApproval { writer, request, option_id }
+        if writer == target && request == "11" && option_id == "once")
+    );
+    assert!(
+        matches!(parse(3), Command::StopWork { writer, work: 9, attempt: 1798102805000000 } if writer == target)
+    );
+    for invalid in [
+        json!({"stop_work":{"writer":target,"work":0,"attempt":1}}),
+        json!({"stop_work":{"writer":target,"work":9,"attempt":0}}),
+        json!({"session_events":{"writer":target,"after":-1}}),
+        json!({"confirm_session":{"writer":target,"through":1,"turn_id":1}}),
+        json!({"answer_session_approval":{"writer":target,"request":"01","option_id":"once"}}),
+    ] {
+        assert!(matches!(
+            Command::parse(invalid.to_string().as_bytes()),
+            Err(Rejection::InvalidRequest)
+        ));
+    }
 }

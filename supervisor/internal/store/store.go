@@ -24,6 +24,7 @@ var (
 	ErrSessionEnded    = errors.New("session has ended")
 	ErrSessionOpen     = errors.New("session has not ended")
 	ErrQueueFull       = errors.New("turn queue is full")
+	ErrNotOwner        = errors.New("only the session owner may do this")
 	ErrSenderQueueFull = errors.New("sender has too many turns queued")
 	ErrTurnEnded       = errors.New("turn has ended")
 	ErrAgentDeleted    = errors.New("agent is deleted")
@@ -233,7 +234,6 @@ type Session struct {
 	Title     string
 	CreatedAt time.Time
 	// ActiveAt starts at CreatedAt and advances when a message arrives.
-	// Turns copied into a fork keep their original times.
 	ActiveAt time.Time
 	EndedAt  *time.Time
 	// EndReason is EndExpired or EndAgentDeleted if the session ended for
@@ -254,20 +254,12 @@ type Session struct {
 	// session: 0 for a session that a client opened.
 	Parent, Root uuid.UUID
 	Depth        int
-	// ForkedFrom is the session that this one was forked from, or uuid.Nil
-	// if it was not, or if that session is deleted.
-	ForkedFrom uuid.UUID
-	// Snapshot is the ID of the tag that keeps the snapshot of an ended
-	// session's sandbox until SnapshotUntil, from which the session can be
-	// forked. It is empty if no snapshot is kept.
-	Snapshot      string
-	SnapshotUntil *time.Time
 	// Owner is the person or service that opened the session where callers
 	// sign in. It is zero for a session opened where they do not.
 	Owner Person
-	// Usage is the sum of the token usage of the session's turns that have
-	// ended. A kind that only some harnesses report is nil until a turn
-	// reports it.
+	// Usage is the sum of the token usage of the session's turns and
+	// responses that have ended. A kind that only some harnesses report is
+	// nil until one reports it.
 	Usage Usage
 }
 
@@ -276,6 +268,13 @@ type Session struct {
 // sends their turns, and cancels them.
 type Person struct {
 	Issuer, Subject string
+}
+
+func storedPerson(issuer, subject *string) Person {
+	if issuer == nil || subject == nil {
+		return Person{}
+	}
+	return Person{Issuer: *issuer, Subject: *subject}
 }
 
 // IsZero reports whether the person is no one.
@@ -308,7 +307,7 @@ func (s Session) RootID() uuid.UUID {
 }
 
 // Delegation identifies the calling turn and the original request. Both
-// IDs are zero for a direct send or a copy in a fork.
+// IDs are zero for a direct send.
 type Delegation struct {
 	Parent, Root uuid.UUID
 }
@@ -317,10 +316,8 @@ type Delegation struct {
 // reply, runs.
 type Turn struct {
 	Delegation Delegation
-	// ExecutionID identifies the granted reservation. Copies never inherit it.
+	// ExecutionID identifies the granted reservation.
 	ExecutionID uuid.UUID
-	// Granted includes grants of the original turn in a fork.
-	Granted bool
 	// Quarantined is true after the deadline to confirm a stop.
 	Quarantined   bool
 	LastOutputSeq uint64
@@ -348,8 +345,7 @@ type Turn struct {
 	StopReason *string
 	Failure    *Failure
 	Usage      *Usage
-	// Sender is the person or service that sent the turn's message, where
-	// callers sign in.
+	// Sender copies the session owner for history and queue ordering.
 	Sender Person
 	// CancelledBy is the person or service that first asked the turn to
 	// stop, where callers sign in. It is zero if no one did.

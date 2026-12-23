@@ -203,8 +203,7 @@ func TestRefusedCommands(t *testing.T) {
 
 // Where callers sign in, a command takes its caller's token in the
 // Authorization header, or among the subprotocols that its WebSocket offers,
-// as a page in a browser sends it. Only the session's owner and
-// administrators run commands in it.
+// as a page in a browser sends it. Only the session's owner runs commands in it.
 func TestCommandsWhereCallersSignIn(t *testing.T) {
 	t.Parallel()
 	i, issuer := signingIn(t)
@@ -258,7 +257,7 @@ func TestCommandsWhereCallersSignIn(t *testing.T) {
 	if status := echoes(nil, offering(owner)); status != http.StatusSwitchingProtocols {
 		t.Errorf("the owner's command, with the token among the subprotocols: status %d", status)
 	}
-	if status := echoes(nil, offering(admin)); status != http.StatusSwitchingProtocols {
+	if status := echoes(nil, offering(admin)); status != http.StatusForbidden {
 		t.Errorf("an administrator's command: status %d", status)
 	}
 	if status := echoes(nil, offering(reader)); status != http.StatusForbidden {

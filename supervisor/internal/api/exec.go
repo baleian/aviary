@@ -59,7 +59,7 @@ var (
 // and stdin ask, over the WebSocket that the request opens. Who may send the
 // session a message may run commands in it.
 func (a *api) exec(w http.ResponseWriter, r *http.Request) error {
-	session, err := a.sessionToAct(r)
+	session, err := a.ownedSession(r, memberRole)
 	if err != nil {
 		return err
 	}

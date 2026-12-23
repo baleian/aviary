@@ -6,6 +6,10 @@
 //	say <text>     replies with the text
 //	drawl <text>   replies with the text slowly, a word every half second,
 //	               which leaves time to stop the turn in the middle of it
+//	terminal <command>
+//	               asks the shell tool to start a background command
+//	background <instruction> [| <instruction> ...]
+//	               asks for a child with spawn_agent or parallel children with Agent
 //	run <command>  runs the command with the harness's shell tool, then
 //	               replies with the tool's output
 //	read <path>    reads the file with the harness's tool that reads files,
@@ -15,7 +19,7 @@
 //	               then replies with the tool's output. The tool is the first
 //	               that the harness offers whose name ends with the server's
 //	               name and the tool's, such as "server_tool" or
-//	               "mcp__server__tool"
+//	               "mcp__server__tool". Use - for a built-in tool.
 //	describe <server> <tool>
 //	               replies, as JSON, with the description of an MCP server's
 //	               tool as the harness offers it, the names of its parameters
@@ -331,6 +335,23 @@ func (s shellTool) call(command string) *call {
 	return &call{name: s.name, arguments: string(encoded)}
 }
 
+// A shell can return a session handle before the command finishes.
+var runningShell = regexp.MustCompile(`(?m)^Process running with session ID ([0-9]+)$`)
+
+func (c conversation) shellResult() answer {
+	output := *c.toolOutput
+	header, _, ok := strings.Cut(output, "\nOutput:")
+	if ok {
+		match := runningShell.FindStringSubmatch(header)
+		wait, _ := findTool(c.tools, "", "write_stdin")
+		if match != nil && wait != nil {
+			wait.arguments = fmt.Sprintf(`{"session_id":%s,"chars":"","yield_time_ms":10000}`, match[1])
+			return answer{call: wait}
+		}
+	}
+	return answer{text: output}
+}
+
 // call is a tool call: the tool's name, the namespace in which the harness
 // offers it, if any, and the JSON arguments.
 type call struct {
@@ -409,6 +430,9 @@ func (c conversation) next() answer {
 		if word == "chain" {
 			return c.chain(rest)
 		}
+		if word == "run" {
+			return c.shellResult()
+		}
 		return answer{text: *c.toolOutput}
 	}
 	switch {
@@ -419,13 +443,23 @@ func (c conversation) next() answer {
 	case word == "drawl":
 		return answer{text: rest, pause: drawlPause}
 	case word == "fail":
-		// The harnesses report this status as an error at once, Claude Code
-		// only because the refusal says not to retry. On other statuses, a
-		// harness may retry for a while, or end the turn with the error as its
-		// answer.
+		// Some harnesses retry other statuses or turn the error into an answer.
 		return answer{failure: rest, status: http.StatusUnauthorized}
 	case word == "flaky":
 		return answer{text: rest, flaky: true}
+	case word == "terminal" && c.shell != nil:
+		_, offered := findTool(c.tools, "", c.shell.name)
+		args := map[string]any{c.shell.argument: rest}
+		switch {
+		case offered.Parameters.Properties["run_in_background"] != nil:
+			args["run_in_background"] = true
+		case offered.Parameters.Properties["yield_time_ms"] != nil:
+			args["yield_time_ms"] = 100
+		default:
+			return answer{failure: "the shell cannot return before exit", status: http.StatusBadRequest}
+		}
+		encoded, _ := json.Marshal(args)
+		return answer{call: &call{name: c.shell.name, arguments: string(encoded)}}
 	case word == "run" && c.shell == nil:
 		return answer{text: "mock: the harness offers no tool that runs a command"}
 	case word == "run":
@@ -551,8 +585,12 @@ func (c conversation) use(rest string) answer {
 	if server == "" || name == "" {
 		return answer{text: "mock: use takes the name of an MCP server and of its tool"}
 	}
+	// A dash selects a built-in tool without an MCP server.
+	if server == "-" {
+		server = ""
+	}
 	called, _ := findTool(c.tools, server, name)
-	if search := c.search(called, server, name); search != nil {
+	if search := c.search(called, strings.TrimSpace(server+" "+name)); search != nil {
 		return *search
 	}
 	if called == nil {
@@ -569,15 +607,13 @@ func (c conversation) use(rest string) answer {
 	return answer{call: called}
 }
 
-// search returns a tool search for an MCP server's tool that the harness does
-// not offer, if the harness offers MCP servers' tools only after a search and
-// the model has not searched yet. Otherwise it returns nil.
-func (c conversation) search(called *call, server, name string) *answer {
+// A harness can defer a tool until the model searches for it once.
+func (c conversation) search(called *call, query string) *answer {
 	searches := slices.ContainsFunc(c.tools, func(offered tool) bool { return offered.Name == toolSearch })
 	if called != nil || !searches || c.searched {
 		return nil
 	}
-	return &answer{call: &call{name: toolSearch, arguments: fmt.Sprintf(`{"query": %q}`, server+" "+name)}}
+	return &answer{call: &call{name: toolSearch, arguments: fmt.Sprintf(`{"query": %q}`, query)}}
 }
 
 // describe replies with what the harness tells the model about an MCP
@@ -589,7 +625,7 @@ func (c conversation) describe(rest string) answer {
 		return answer{text: "mock: describe takes the name of an MCP server and of its tool"}
 	}
 	called, offered := findTool(c.tools, server, name)
-	if search := c.search(called, server, name); search != nil {
+	if search := c.search(called, server+" "+name); search != nil {
 		return *search
 	}
 	if called == nil {
@@ -611,7 +647,7 @@ func (c conversation) describe(rest string) answer {
 func instruction(message string) (word, rest string, found bool) {
 	word, rest, _ = strings.Cut(strings.TrimSpace(message), " ")
 	switch word {
-	case "say", "drawl", "run", "read", "use", "describe", "attached", "pictures", "recall", "find", "chain", "fail", "flaky", "whose":
+	case "say", "drawl", "background", "terminal", "run", "read", "use", "describe", "attached", "pictures", "recall", "find", "chain", "fail", "flaky", "whose":
 		return word, strings.TrimSpace(rest), true
 	}
 	return "", "", false
@@ -627,16 +663,22 @@ type tool struct {
 	Tools       []tool `json:"tools"`
 }
 
-// toolSearch is the tool that Claude Code offers for the model to search for
-// MCP servers' tools before it offers them.
+// Some harnesses offer MCP tools only after a search.
 const toolSearch = "ToolSearch"
 
 // findTool returns a call of the first tool whose name ends with the server's
 // name and the tool's, set apart by "_", "." or ":" from each other and from
 // what comes before, and the tool, or nil. A tool in a namespace is matched
-// as "namespace.tool".
+// as "namespace.tool". With an empty server, match the exact tool name.
 func findTool(tools []tool, server, name string) (*call, tool) {
-	named := func(full string) bool {
+	named := func(namespace, tool string) bool {
+		if server == "" {
+			return tool == name
+		}
+		full := tool
+		if namespace != "" {
+			full = namespace + "." + tool
+		}
 		before, found := strings.CutSuffix(full, name)
 		apart := strings.TrimRight(before, "_.:")
 		if !found || apart == before {
@@ -647,13 +689,13 @@ func findTool(tools []tool, server, name string) (*call, tool) {
 	}
 	for _, offered := range tools {
 		if offered.Type != "namespace" {
-			if named(offered.Name) {
+			if named("", offered.Name) {
 				return &call{name: offered.Name}, offered
 			}
 			continue
 		}
 		for _, inner := range offered.Tools {
-			if named(offered.Name + "." + inner.Name) {
+			if named(offered.Name, inner.Name) {
 				return &call{name: inner.Name, namespace: offered.Name}, inner
 			}
 		}
@@ -877,7 +919,6 @@ func subjectOf(token string) string {
 	return claims.Subject
 }
 
-// chatCompletions serves the Chat Completions API, which OpenCode uses.
 func (m *mock) chatCompletions(w http.ResponseWriter, r *http.Request) {
 	var request struct {
 		Model    string `json:"model"`
@@ -970,7 +1011,6 @@ func (m *mock) chatCompletions(w http.ResponseWriter, r *http.Request) {
 	out.send("", "[DONE]")
 }
 
-// responses serves the Responses API, which Codex uses.
 func (m *mock) responses(w http.ResponseWriter, r *http.Request) {
 	var request struct {
 		Model  string          `json:"model"`
@@ -1010,6 +1050,16 @@ func (m *mock) responses(w http.ResponseWriter, r *http.Request) {
 	}
 	c.tools, c.shell = request.Tools, findShell(request.Tools)
 	next := m.next(c)
+	if word, rest, _ := c.instructed(); word == "background" && c.toolOutput == nil {
+		spawn, _ := findTool(c.tools, "", "spawn_agent")
+		if spawn == nil {
+			refuse(w, http.StatusBadRequest, "the harness offered no spawn_agent tool")
+			return
+		}
+		args, _ := json.Marshal(map[string]string{"message": rest})
+		spawn.arguments = string(args)
+		next = answer{call: spawn}
+	}
 	slog.Info("answered", "api", "responses", "model", request.Model, "probe", r.Header.Get("X-Probe"),
 		"said", len(c.said), "call", next.called(), "text", next.text, "failure", next.failure)
 	if next.status != 0 {
@@ -1103,7 +1153,6 @@ func (m *mock) responses(w http.ResponseWriter, r *http.Request) {
 	send("response.completed", map[string]any{"response": response})
 }
 
-// messages serves the Messages API, which Claude Code uses.
 func (m *mock) messages(w http.ResponseWriter, r *http.Request) {
 	var request struct {
 		Model    string `json:"model"`
@@ -1179,6 +1228,29 @@ func (m *mock) messages(w http.ResponseWriter, r *http.Request) {
 	}
 	c.tools, c.shell = tools, findShell(tools)
 	next := m.next(c)
+	var calls []*call
+	if word, rest, _ := c.instructed(); word == "background" && (c.toolOutput == nil || c.searched) {
+		agent, _ := findTool(c.tools, "", "Agent")
+		if search := c.search(agent, "Agent"); search != nil {
+			next = *search
+		} else if agent == nil {
+			refuse(w, http.StatusBadRequest, "the harness offered no Agent tool")
+			return
+		} else {
+			for i, prompt := range strings.Split(rest, "|") {
+				input, _ := json.Marshal(map[string]any{
+					"prompt": strings.TrimSpace(prompt), "description": fmt.Sprintf("Child %d", i+1),
+					"subagent_type": "general-purpose", "run_in_background": true,
+				})
+				calls = append(calls, &call{name: agent.name, arguments: string(input)})
+			}
+		}
+	}
+	if len(calls) > 0 {
+		next = answer{call: calls[0]}
+	} else if next.call != nil {
+		calls = []*call{next.call}
+	}
 	slog.Info("answered", "api", "messages", "model", request.Model, "probe", r.Header.Get("X-Probe"),
 		"said", len(c.said), "call", next.called(), "text", next.text, "failure", next.failure)
 	if next.status != 0 {
@@ -1215,15 +1287,16 @@ func (m *mock) messages(w http.ResponseWriter, r *http.Request) {
 		send("content_block_stop", map[string]any{"index": index})
 		index++
 	}
-	if next.call != nil {
+	for _, called := range calls {
 		stop = "tool_use"
 		send("content_block_start", map[string]any{"index": index, "content_block": map[string]any{
-			"type": "tool_use", "id": newID("toolu_"), "name": next.call.name, "input": map[string]any{},
+			"type": "tool_use", "id": newID("toolu_"), "name": called.name, "input": map[string]any{},
 		}})
 		send("content_block_delta", map[string]any{"index": index, "delta": map[string]any{
-			"type": "input_json_delta", "partial_json": next.call.arguments,
+			"type": "input_json_delta", "partial_json": called.arguments,
 		}})
 		send("content_block_stop", map[string]any{"index": index})
+		index++
 	}
 	// The usage of a message_delta event is the total so far.
 	send("message_delta", map[string]any{

@@ -10,8 +10,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use agent_client_protocol::v1::schema::{
-    ContentBlock, PermissionOptionId, RequestPermissionOutcome, RequestPermissionRequest,
-    RequestPermissionResponse, SelectedPermissionOutcome,
+    ContentBlock, PermissionOptionId, RequestPermissionOutcome, RequestPermissionResponse,
+    SelectedPermissionOutcome,
 };
 use agent_client_protocol::{Error as AcpError, Responder, V1};
 use futures::channel::mpsc;
@@ -19,13 +19,14 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use tokio::sync::{oneshot, watch};
 
-use crate::control::{Execution, Input};
+use crate::control::{Execution, Input, SessionWriter};
 use crate::event;
 use crate::mcp;
 use crate::resources;
 use crate::show::Reply;
 use crate::surfaces::{self, Acted, Show};
 
+mod activity;
 mod execution;
 mod generation;
 pub use execution::Outcome;
@@ -59,6 +60,9 @@ pub const SURFACE_CANCELLED: &str = "surface.cancelled";
 pub struct Start {
     /// The user's message: what the harness is given, in order.
     pub prompt: Vec<ContentBlock>,
+    /// The Supervisor is ready to consume the session stream.
+    #[serde(default)]
+    pub session_events: bool,
     #[serde(default)]
     pub(crate) output_limit: generation::Limit,
     /// The agent's instructions, written to the instructions file before
@@ -148,8 +152,8 @@ pub struct Runner {
 
 #[derive(Default)]
 struct Session {
-    fork: Option<crate::control::Fork>,
     current: Option<Turn>,
+    activity: Option<activity::Activity>,
     // A reservation leaves the previous execution available for replay.
     pending: Option<Reservation>,
     blocked: Option<Blocked>,
@@ -178,6 +182,7 @@ struct Turn {
     texts: u64,
     /// Whether the agent draws surfaces in the turn.
     draws: bool,
+    session_events: bool,
     shown: mcp::ShowCalls,
     /// How many requests for a person the turn has made: its approval
     /// requests and the calls of show that wait on a surface.
@@ -195,9 +200,60 @@ enum Phase {
     Ended,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+pub enum Origin {
+    Prompt,
+    Parent,
+    Child,
+    Untracked,
+}
+
+pub enum ReplyTo {
+    V1(Responder<RequestPermissionResponse, V1>),
+    V2(
+        agent_client_protocol::v2::Responder<
+            agent_client_protocol::v2::schema::RequestPermissionResponse,
+        >,
+    ),
+}
+
+impl ReplyTo {
+    fn respond(self, reply: RequestPermissionResponse) -> Result<(), AcpError> {
+        use agent_client_protocol::v2::schema as v2;
+        match self {
+            Self::V1(to) => to.respond(reply),
+            Self::V2(to) => {
+                let outcome = match reply.outcome {
+                    RequestPermissionOutcome::Selected(choice) => {
+                        v2::RequestPermissionOutcome::Selected(v2::SelectedPermissionOutcome::new(
+                            choice.option_id.0,
+                        ))
+                    }
+                    _ => v2::RequestPermissionOutcome::Cancelled(
+                        v2::CancelledPermissionOutcome::new(),
+                    ),
+                };
+                to.respond(v2::RequestPermissionResponse::new(outcome))
+            }
+        }
+    }
+}
+
 struct Approval {
     options: Vec<PermissionOptionId>,
-    responder: Responder<RequestPermissionResponse, V1>,
+    responder: ReplyTo,
+}
+
+impl Approval {
+    fn withdrawn(&self) -> bool {
+        matches!(&self.responder, ReplyTo::V2(to) if to.cancellation().is_cancelled())
+    }
+
+    fn cancel(self) -> Result<(), AcpError> {
+        self.responder.respond(RequestPermissionResponse::new(
+            RequestPermissionOutcome::Cancelled,
+        ))
+    }
 }
 
 /// A call of show that waits for a person to answer on a surface.
@@ -399,9 +455,7 @@ impl Turn {
         self.cancel_surface(why);
         let mut result = Ok(());
         for (id, approval) in std::mem::take(&mut self.approvals) {
-            let sent = approval.responder.respond(RequestPermissionResponse::new(
-                RequestPermissionOutcome::Cancelled,
-            ));
+            let sent = approval.cancel();
             self.cancel_approval(id);
             result = result.and(sent);
         }
@@ -432,7 +486,12 @@ impl Runner {
             Some(turn) => Some(turn.before()),
             None => kept(),
         };
-        let Input { start, fingerprint } = input;
+        let Input {
+            mut start,
+            fingerprint,
+        } = input;
+        start.session_events &=
+            crate::harness::uses_v2() || env::var("AVIARY_ACP_SUBAGENTS").as_deref() == Ok("1");
         keep(&Before {
             turn: id.clone(),
             left: true,
@@ -459,6 +518,7 @@ impl Runner {
             gathered: None,
             texts: 0,
             draws: start.surfaces,
+            session_events: start.session_events,
             shown: mcp::ShowCalls::default(),
             requests: 0,
             approvals: BTreeMap::new(),
@@ -499,17 +559,22 @@ impl Runner {
     /// has a batch, a piece of text that the agent says or thinks is gathered
     /// with those that follow it, and they are one event once the batch has
     /// passed since the first of them, or once anything else happens.
-    pub fn emit(self: &Arc<Self>, name: &'static str, data: &Value) {
+    pub fn emit(self: &Arc<Self>, name: &'static str, mut data: Value) {
         let mut session = self.session.lock().expect("session lock poisoned");
-        if let Some(turn) = session
-            .current
-            .as_mut()
-            .filter(|turn| turn.phase != Phase::Ended)
-        {
+        let Session {
+            current, activity, ..
+        } = &mut *session;
+        if let Some(turn) = current.as_mut().filter(|turn| turn.phase != Phase::Ended) {
             if turn.exhausted && !matches!(name, FINISHED | FAILED) {
                 return;
             }
-            if let Some((text, message)) = piece(name, data).filter(|_| !turn.batch.is_zero()) {
+            if turn.session_events
+                && matches!(name, STARTED | FINISHED | FAILED)
+                && let Some(activity) = activity
+            {
+                data["session_stream"] = activity.position();
+            }
+            if let Some((text, message)) = piece(name, &data).filter(|_| !turn.batch.is_zero()) {
                 if let Some(gathered) = turn.gathered.as_mut().filter(|gathered| {
                     gathered.name == name
                         && gathered.message.as_ref() == message
@@ -549,8 +614,12 @@ impl Runner {
                 }
                 _ => {}
             }
-            if !turn.push(name, data) && turn.phase == Phase::Ended {
-                turn.settle(FAILED, &crate::harness::Failure::limit().to_json());
+            if !turn.push(name, &data) && turn.phase == Phase::Ended {
+                let mut failure = crate::harness::Failure::limit().to_json();
+                if let Some(position) = data.get_mut("session_stream") {
+                    failure["session_stream"] = position.take();
+                }
+                turn.settle(FAILED, &failure);
             }
         }
         drop(session);
@@ -580,44 +649,70 @@ impl Runner {
         true
     }
 
-    /// Publish the request and retain its responder together, only while a
-    /// prompt can still take an answer.
+    /// Publish the request and retain its responder under the same lock.
     pub fn request_approval(
         &self,
-        request: RequestPermissionRequest,
-        responder: Responder<RequestPermissionResponse, V1>,
+        request: event::Permission,
+        responder: ReplyTo,
         titles: &mcp::Titles,
-    ) -> Result<(), AcpError> {
+        origin: Origin,
+    ) -> Result<bool, AcpError> {
         let mut session = self.session.lock().expect("session lock poisoned");
-        let Some(turn) = session
-            .current
-            .as_mut()
-            .filter(|turn| turn.phase == Phase::Running)
-        else {
-            return responder.respond(RequestPermissionResponse::new(
-                RequestPermissionOutcome::Cancelled,
-            ));
-        };
-        turn.requests += 1;
-        let id = turn.requests;
-        let mut data = event::requested(&id.to_string(), &request);
+        let mut data = event::requested("", &request);
         titles.mark(&mut data["tool_call"]);
         let options = request
             .options
             .into_iter()
             .map(|option| option.option_id)
             .collect();
+        let approval = Approval { options, responder };
+        if origin != Origin::Prompt {
+            let Some(activity) = session
+                .activity
+                .as_mut()
+                .filter(|a| a.accepts_requests(&request.session_id, origin))
+            else {
+                return approval.cancel().map(|_| true);
+            };
+            return Ok(activity.request(request.session_id, data, approval));
+        }
+        let Some(turn) = session
+            .current
+            .as_mut()
+            .filter(|turn| turn.phase == Phase::Running)
+        else {
+            return approval.cancel().map(|_| true);
+        };
+        turn.requests += 1;
+        let id = turn.requests;
+        data["id"] = json!(id.to_string());
         turn.report();
-        turn.approvals.insert(id, Approval { options, responder });
+        turn.approvals.insert(id, approval);
         if !turn.push(REQUESTED, &data) {
             let approval = turn.approvals.remove(&id).unwrap();
-            return approval.responder.respond(RequestPermissionResponse::new(
-                RequestPermissionOutcome::Cancelled,
-            ));
+            return approval.cancel().map(|_| true);
         }
         keep(&turn.before());
         self.changed.send_replace(());
-        Ok(())
+        Ok(true)
+    }
+
+    // The SDK marks the matching responder before dispatching $/cancel_request.
+    // Settle under the same lock as answers. Idle alone does not withdraw a request.
+    pub fn withdraw_permissions(&self) {
+        let mut session = self.session.lock().expect("session lock poisoned");
+        if let Some(activity) = &mut session.activity {
+            activity.withdraw_permissions();
+        }
+        if let Some(turn) = &mut session.current
+            && let Some((&id, _)) = turn.approvals.iter().find(|(_, a)| a.withdrawn())
+        {
+            turn.report();
+            let _ = turn.approvals.remove(&id).unwrap().cancel();
+            turn.cancel_approval(id);
+            keep(&turn.before());
+            self.changed.send_replace(());
+        }
     }
 
     /// Ignore unknown requests, repeated answers and choices the harness did not offer.
@@ -642,7 +737,8 @@ impl Runner {
             return Ok(());
         }
         let approval = entry.remove();
-        let selected = turn.stage(RESOLVED, &event::resolved(request, Some(option)));
+        let selected =
+            !approval.withdrawn() && turn.stage(RESOLVED, &event::resolved(request, Some(option)));
         let outcome = if selected {
             RequestPermissionOutcome::Selected(SelectedPermissionOutcome::new(choice))
         } else {
@@ -668,6 +764,16 @@ impl Runner {
     /// no call, also from a command that finds the runner's socket.
     pub fn show(&self, show: Show) -> Result<Shown, String> {
         let mut session = self.session.lock().expect("session lock poisoned");
+        // The shared MCP socket carries no ACP session ID.
+        if session
+            .activity
+            .as_ref()
+            .is_some_and(activity::Activity::active)
+        {
+            return Err(
+                "Cannot identify the caller of show while background work is active.".to_owned(),
+            );
+        }
         let Some(turn) = session
             .current
             .as_mut()
@@ -799,14 +905,19 @@ impl Runner {
         notify: impl FnOnce() -> Result<(), AcpError>,
     ) -> Result<(), AcpError> {
         let mut session = self.session.lock().expect("session lock poisoned");
-        let Some(turn) = session
-            .current
+        let Session {
+            current, activity, ..
+        } = &mut *session;
+        let Some(turn) = current
             .as_mut()
             .filter(|turn| turn.phase == Phase::Stopping)
         else {
             return Ok(());
         };
         notify()?;
+        if let Some(activity) = activity {
+            activity.response_cancelled();
+        }
         turn.report();
         let sent = turn.cancel_pending("The turn was stopped.");
         keep(&turn.before());
@@ -833,18 +944,23 @@ impl Runner {
     fn stream(self: &Arc<Self>, turn: &Turn, after: usize) -> Events {
         Events {
             runner: Arc::clone(self),
-            execution: turn.execution,
+            source: Source::Turn(turn.execution),
             changed: self.changed.subscribe(),
             after,
         }
     }
 }
 
+enum Source {
+    Turn(Execution),
+    Session(SessionWriter),
+}
+
 /// A subscription belongs to the writer that opened it. Adoption wakes even
 /// an idle reader so it can observe that its authority has ended.
 pub struct Events {
     runner: Arc<Runner>,
-    execution: Execution,
+    source: Source,
     changed: watch::Receiver<()>,
     after: usize,
 }
@@ -855,16 +971,27 @@ impl Events {
             self.changed.borrow_and_update();
             {
                 let session = self.runner.session.lock().expect("session lock poisoned");
-                let turn = session
-                    .current
-                    .as_ref()
-                    .filter(|turn| turn.execution == self.execution)?;
-                if let Some(event) = turn.events.get(self.after) {
+                let event = match self.source {
+                    Source::Turn(execution) => {
+                        let turn = session
+                            .current
+                            .as_ref()
+                            .filter(|turn| turn.execution == execution)?;
+                        let next = turn.events.get(self.after);
+                        if next.is_none() && turn.phase == Phase::Ended {
+                            return None;
+                        }
+                        next
+                    }
+                    Source::Session(writer) => {
+                        let activity = session.activity.as_ref()?;
+                        activity.authorize(writer).ok()?;
+                        activity.next(self.after).ok()?
+                    }
+                };
+                if let Some(event) = event {
                     self.after += 1;
                     return Some((self.after, event.clone()));
-                }
-                if turn.phase == Phase::Ended {
-                    return None;
                 }
             }
             self.changed.changed().await.ok()?;

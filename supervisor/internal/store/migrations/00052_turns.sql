@@ -28,8 +28,6 @@ create table turns (
     execution_id uuid,
     -- Keep the two dispatch orders independent across restarts.
     dispatched_awake boolean,
-    -- A fork copies the grant decision without taking over the execution.
-    copied_after_grant boolean not null default false,
 
     cancel_requested_at timestamptz,
     cancelled_by_issuer text,
@@ -81,7 +79,6 @@ create table turns (
         (state <> 'running' or execution_id is not null)
         and (execution_id is null or (state = 'running' or ended_at is not null)
              and execution_id <> '00000000-0000-0000-0000-000000000000'::uuid)
-        and (not copied_after_grant or (ended_at is not null and execution_id is null))
         and (not outcome_unknown or ended_at is not null)
     ),
     constraint turns_control check (

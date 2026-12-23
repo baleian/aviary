@@ -36,9 +36,8 @@ func (a *api) signingIn() bool {
 	return a.callers.People != nil
 }
 
-// everything reports whether the caller may do everything: anyone where
-// callers do not sign in, and an administrator where they do.
-func (a *api) everything(ctx context.Context) bool {
+// Access to all spaces does not grant ownership of their sessions.
+func (a *api) allSpaces(ctx context.Context) bool {
 	return !a.signingIn() || callerOf(ctx).admin
 }
 
@@ -69,12 +68,10 @@ func (a *api) roleIn(ctx context.Context, space store.Space) role {
 	return noRole
 }
 
-// mayIn returns nil if the caller may do what needs the role in the space:
-// a caller who may do everything, or one with the role or a greater one. It
-// returns errNotFound for a caller without a role in the space, who does not
-// see what is in it, and errForbidden for one with a lesser role.
+// Hide the space from callers without access. Those with a lesser
+// role know it exists and get a permission error.
 func (a *api) mayIn(ctx context.Context, spaceID uuid.UUID, need role) error {
-	if a.everything(ctx) {
+	if a.allSpaces(ctx) {
 		return nil
 	}
 	space, err := a.store.Space(ctx, spaceID)
@@ -91,10 +88,10 @@ func (a *api) mayIn(ctx context.Context, spaceID uuid.UUID, need role) error {
 }
 
 // spacesWith returns whether the caller has the role or a greater one in a
-// space, by its ID, which lists use to leave out the rest. A caller who may
-// do everything has every role in every space.
+// space, by its ID, which lists use to leave out the rest. Administrators have
+// every role in every space.
 func (a *api) spacesWith(ctx context.Context, need role) (func(uuid.UUID) bool, error) {
-	if a.everything(ctx) {
+	if a.allSpaces(ctx) {
 		return func(uuid.UUID) bool { return true }, nil
 	}
 	spaces, err := a.store.Spaces(ctx)
@@ -128,11 +125,15 @@ func (a *api) nameOf(ctx context.Context) string {
 	return ""
 }
 
-// mayActIn reports whether the caller may act in a session of an agent that
-// it sees: send to it, answer and cancel its turns, title it and end it.
-// Those are anyone where callers do not sign in, and otherwise the session's
-// owner and administrators. Each turn runs as its sender. Whoever sees the
-// agent reads its sessions.
-func (a *api) mayActIn(ctx context.Context, session store.Session) bool {
-	return a.everything(ctx) || (!session.Owner.IsZero() && session.Owner == personOf(ctx))
+func (a *api) owns(ctx context.Context, session store.Session) bool {
+	if session.Owner.IsZero() {
+		return !a.signingIn()
+	}
+	return session.Owner == personOf(ctx)
+}
+
+// An agent calling on behalf of an administrator cannot stop other owners' work.
+func (a *api) mayManage(ctx context.Context, session store.Session) bool {
+	who := callerOf(ctx)
+	return a.owns(ctx, session) || (who.admin && who.session == nil)
 }

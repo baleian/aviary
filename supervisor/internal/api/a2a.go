@@ -123,9 +123,7 @@ var _ a2asrv.RequestHandler = a2aHandler{}
 // agent's.
 var errNoTask = a2a.NewError(a2a.ErrTaskNotFound, "no such task")
 
-// errNotOwnContext refuses to act in a context to a caller who may only read
-// it.
-var errNotOwnContext = coded(a2a.ErrUnauthorized, "only the context's owner and administrators may do this", errNotOwner.body.Code)
+var errNotOwnContext = coded(a2a.ErrUnauthorized, "only the context's owner may send messages or answers", errNotOwner.body.Code)
 
 // errTaskEnded refuses what only a task that has not ended takes.
 var errTaskEnded = coded(a2a.ErrUnsupportedOperation, "the task has ended", "turn_ended")
@@ -143,6 +141,8 @@ func coded(kind error, message, code string) *a2a.Error {
 // that the request failed.
 func refused(err error) error {
 	switch {
+	case errors.Is(err, store.ErrNotOwner):
+		return errNotOwnContext
 	case errors.Is(err, store.ErrSessionEnded):
 		return coded(a2a.ErrUnsupportedOperation, "the context has ended", errSessionOver.body.Code)
 	case errors.Is(err, store.ErrAgentDeleted):
@@ -281,7 +281,7 @@ func (h a2aHandler) accept(ctx context.Context, request *a2a.SendMessageRequest,
 		if found == nil {
 			return store.Turn{}, nil, a2a.NewError(a2a.ErrInvalidParams, "message.contextId is not a context of the agent")
 		}
-		if !h.mayActIn(ctx, *found) {
+		if !h.owns(ctx, *found) {
 			return store.Turn{}, nil, errNotOwnContext
 		}
 		session = found.ID
@@ -309,7 +309,7 @@ func (h a2aHandler) accept(ctx context.Context, request *a2a.SendMessageRequest,
 	// A retry can reach a limit or find an upload already claimed
 	// before the transaction gets to the unique key.
 	switch err {
-	case store.ErrSubmitted, errNoFile, store.ErrSessionEnded, store.ErrStorageRate, store.ErrStorageFull, store.ErrWorkerLimit:
+	case store.ErrSubmitted, store.ErrDelegation, errNoFile, store.ErrSessionEnded, store.ErrStorageRate, store.ErrStorageFull, store.ErrWorkerLimit:
 		turn, err = h.previousSubmission(ctx, in, message, err)
 	}
 	if err != nil {
@@ -319,10 +319,15 @@ func (h a2aHandler) accept(ctx context.Context, request *a2a.SendMessageRequest,
 }
 
 func (h a2aHandler) submit(ctx context.Context, in *store.Submission, message *a2a.Message, blocking bool, caller uuid.UUID) (store.Turn, error) {
+	// Even without a unique parent, a retry can find an existing task
+	// and wait for it. Check the caller's place before taking that path.
 	if blocking {
 		if err := h.driver.CheckDelegation(ctx, in.Sender, caller, in.SessionID); err != nil {
 			return store.Turn{}, err
 		}
+	}
+	if caller != uuid.Nil && in.Delegation.Parent == uuid.Nil {
+		return store.Turn{}, store.ErrDelegation
 	}
 	var err error
 	in.Files, err = h.filesOf(ctx, message, in.SessionID)
@@ -347,7 +352,7 @@ func (h a2aHandler) previousSubmission(ctx context.Context, in store.Submission,
 	if err != nil {
 		return store.Turn{}, err
 	}
-	turn, err := h.turnToAct(ctx, a2a.TaskID(id.String()))
+	turn, err := h.ownedTurn(ctx, a2a.TaskID(id.String()))
 	if err != nil {
 		return store.Turn{}, err
 	}
@@ -395,7 +400,7 @@ func takes(message *a2a.Message) error {
 }
 
 func (h a2aHandler) answerTurn(ctx context.Context, message *a2a.Message) (store.Turn, error) {
-	turn, err := h.turnToAct(ctx, message.TaskID)
+	turn, err := h.ownedTurn(ctx, message.TaskID)
 	switch {
 	case err != nil:
 		return store.Turn{}, err
@@ -439,11 +444,9 @@ func (h a2aHandler) turnOf(ctx context.Context, task a2a.TaskID) (store.Turn, st
 	return turn, session, err
 }
 
-// turnToAct returns the turn of the task, as turnOf does, if the caller may
-// act in the turn's session.
-func (h a2aHandler) turnToAct(ctx context.Context, task a2a.TaskID) (store.Turn, error) {
+func (h a2aHandler) ownedTurn(ctx context.Context, task a2a.TaskID) (store.Turn, error) {
 	turn, session, err := h.turnOf(ctx, task)
-	if err == nil && !h.mayActIn(ctx, session) {
+	if err == nil && !h.owns(ctx, session) {
 		return store.Turn{}, errNotOwnContext
 	}
 	return turn, err
@@ -665,7 +668,10 @@ func (h a2aHandler) CancelTask(ctx context.Context, request *a2a.CancelTaskReque
 	if err != nil {
 		return nil, err
 	}
-	turn, err := h.turnToAct(ctx, request.ID)
+	turn, session, err := h.turnOf(ctx, request.ID)
+	if err == nil && !h.mayManage(ctx, session) {
+		err = coded(a2a.ErrUnauthorized, "only the owner or an administrator may cancel a task", errForbidden.body.Code)
+	}
 	if err == nil && turn.EndedAt == nil {
 		turn, err = h.driver.Cancel(ctx, turn.ID, personOf(ctx), h.nameOf(ctx))
 	}

@@ -9,6 +9,7 @@ import { Api, type Excerpt, type Turn } from "../../../client/api.ts";
 import { TurnView } from "./TurnView.tsx";
 import { TurnIndex } from "../TurnIndex.tsx";
 import { Ask } from "./Ask.tsx";
+import { Step } from "./Steps.tsx";
 import { remainingItems } from "../queries.ts";
 import { Details } from "./Details.tsx";
 
@@ -616,3 +617,37 @@ test.each(["input", "meta", "output"])(
     expect(errors).not.toHaveBeenCalled();
   },
 );
+
+test("shows v2 paths and patch lines on the tool and a patchless operation for approval", () => {
+  const content = {
+    type: "diff",
+    changes: [{ operation: "modify", path: "/app.ts" }],
+    patch: {
+      format: "git_patch",
+      text: "--- /app.ts\n+++ /app.ts\n@@ -1 +1 @@\n-alpha\n+beta\n",
+    },
+  };
+  const call = {
+    id: "edit",
+    kind: "edit",
+    status: "completed",
+    content: [content],
+  };
+  const { rerender } = render(
+    <Step call={{ type: "tool_call", ...call }} over />,
+  );
+  expect(screen.getByText("beta")).toBeTruthy();
+  expect(screen.getByText("alpha")).toBeTruthy();
+  rerender(
+    <Ask
+      request={{
+        type: "approval",
+        id: "permission",
+        tool_call: { ...call, content: [{ ...content, patch: undefined }] },
+      }}
+    />,
+  );
+  expect(screen.getAllByText("/app.ts").length).toBeGreaterThan(0);
+  expect(screen.getByText("Modified · Line changes unavailable")).toBeTruthy();
+  expect(screen.queryByText("alpha")).toBeNull();
+});

@@ -5,8 +5,9 @@ edition = "2024"
 publish = false
 
 [dependencies]
-agent-client-protocol = { version = "5.2.0", features = ["process", "unstable_end_turn_token_usage"] }
+agent-client-protocol = { version = "5.2.0", features = ["process", "unstable_end_turn_token_usage", "unstable_subagents", "unstable_protocol_v2"] }
 axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "query", "tokio", "ws"] }
+base64 = "0.22.1"
 form_urlencoded = "1.2.2"
 futures = { version = "0.3.34", default-features = false, features = ["async-await", "std"] }
 http-body-util = "0.1.5"

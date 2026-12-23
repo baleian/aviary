@@ -38,8 +38,7 @@ type installation struct {
 	config   Config
 }
 
-// install returns an installation with the harness opencode, whose sandboxes
-// and event log are in memory.
+// install uses an in-memory sandbox service and event log.
 func install(t *testing.T, changes ...func(*Config)) *installation {
 	t.Helper()
 	log := memorylog.New()
@@ -116,8 +115,13 @@ func (i *installation) session(agent store.Agent) *store.Session {
 // turn: its first message was cancelled in the queue.
 func (i *installation) idle() *store.Session {
 	i.t.Helper()
+	return i.idleAs(store.Person{})
+}
+
+func (i *installation) idleAs(owner store.Person) *store.Session {
+	i.t.Helper()
 	session := i.session(store.Agent{})
-	begun, turn, _, err := i.store.CreateSession(ctx, session.AgentID, uuid.New(), nil, 0, nil, store.Person{}, "")
+	begun, turn, _, err := i.store.CreateSession(ctx, session.AgentID, uuid.New(), nil, 0, nil, owner, "")
 	if err != nil {
 		i.t.Fatal(err)
 	}
@@ -146,7 +150,7 @@ func sent(text string) json.RawMessage {
 // of a session that has not begun.
 func (i *installation) send(driver *Driver, session *store.Session, text string) store.Turn {
 	i.t.Helper()
-	turn, err := driver.Accept(ctx, store.Submission{AgentID: session.AgentID, SessionID: session.ID, Message: sent(text), Sender: store.Person{}})
+	turn, err := driver.Accept(ctx, store.Submission{AgentID: session.AgentID, SessionID: session.ID, Message: sent(text), Sender: session.Owner})
 	if err != nil {
 		i.t.Fatal(err)
 	}
@@ -279,6 +283,9 @@ func TestATurnRunsInTheSandboxOfItsSession(t *testing.T) {
 	given.Tell("message.delta", map[string]string{"text": "hi"})
 	given.Tell("finished", map[string]any{"stop_reason": "end_turn", "usage": map[string]int{"total_tokens": 7, "input_tokens": 5, "output_tokens": 2}})
 	ended := i.ended(turn.ID)
+	if _, err := i.store.Receiver(ctx, session.ID); err != store.ErrNotFound {
+		t.Fatalf("receiver without a session stream: %v", err)
+	}
 	if ended.State != store.TurnCompleted || ended.StopReason == nil || *ended.StopReason != "end_turn" ||
 		ended.Usage == nil || ended.Usage.TotalTokens != 7 || ended.StartedAt == nil {
 		t.Errorf("ended turn = %+v", ended)
@@ -1266,11 +1273,16 @@ func (i *installation) claim(d *Driver, id uuid.UUID) *run {
 // follow lets a test interleave runner events and reads of the same turn.
 func (i *installation) follow(log events.Log) (*Driver, *run) {
 	i.t.Helper()
+	return i.followAs(log, store.Person{})
+}
+
+func (i *installation) followAs(log events.Log, owner store.Person) (*Driver, *run) {
+	i.t.Helper()
 	d := New(i.config, i.service, i.store, events.New(log, time.Hour), metrics.New(nil))
-	turn := i.send(d, i.session(store.Agent{}), "hello")
-	if _, err := i.store.DispatchTurn(ctx, turn.ID); err != nil {
-		i.t.Fatal(err)
-	}
+	session := i.session(store.Agent{})
+	session.Owner = owner
+	turn := i.send(d, session, "hello")
+	storetest.Dispatch(i.t, i.store)
 	r := i.claim(d, turn.ID)
 	i.grant(d, r)
 	return d, r
@@ -1280,6 +1292,9 @@ func (i *installation) answer(id uuid.UUID, request string, reply json.RawMessag
 	i.t.Helper()
 	message, _ := json.Marshal(map[string]string{"messageId": uuid.NewString()})
 	answer := turnrecord.Answer{Reply: reply, Message: message}
+	if sender := i.turn(id).Sender; !sender.IsZero() {
+		answer.By = &turnrecord.Person{Issuer: sender.Issuer, Subject: sender.Subject}
+	}
 	if reply == nil {
 		answer.OptionID = "once"
 	}
@@ -1405,74 +1420,27 @@ func (i *installation) ageSession(id uuid.UUID, by time.Duration, turns ...uuid.
 		set created_at = created_at - $2::interval, active_at = active_at - $2::interval where id = $1`, id, by)
 }
 
-// The source's last message is older than Retention. Its snapshot is
-// still available, and its record goes away as soon as the fork opens.
-func forkOfOldSession(t *testing.T) (*installation, *Driver, store.Session) {
-	t.Helper()
-	i := install(t, func(config *Config) {
-		config.Retention = 24 * time.Hour
-		config.SnapshotRetention = 7 * 24 * time.Hour
-	})
-	driver := New(i.config, i.service, i.store, i.events, metrics.New(nil))
-	session := i.session(store.Agent{})
-	first := i.send(driver, session, "hello")
-	driver.dispatch(t.Context())
-	given := i.service.Turn(t)
-	given.Tell("started", started)
-	given.Tell("finished", finished)
-	i.ended(first.ID)
-	i.ageSession(session.ID, 48*time.Hour, first.ID)
-	if _, err := driver.EndSession(ctx, session.ID); err != nil {
-		t.Fatal(err)
-	}
-	fork, err := driver.Fork(ctx, session.ID, store.Person{}, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := driver.DeleteSession(ctx, session.ID); err != nil {
-		t.Fatal(err)
-	}
-	return i, driver, i.sessionOf(fork.ID)
-}
-
-func TestForkRetention(t *testing.T) {
-	i, driver, fork := forkOfOldSession(t)
-	turns, err := i.store.Turns(ctx, fork.ID, 2, 1)
-	if err != nil || len(turns) != 1 || !turns[0].CreatedAt.Before(fork.CreatedAt.Add(-i.config.Retention)) ||
-		!fork.ActiveAt.Equal(fork.CreatedAt) || fork.ForkedFrom != uuid.Nil {
-		t.Fatalf("fork = %+v, history = %+v, %v", fork, turns, err)
-	}
-	driver.look(ctx)
-	if kept := i.sessionOf(fork.ID); kept.EndedAt != nil || i.service.State(fork.Sandbox) != sandbox.Asleep {
-		t.Fatalf("first look ended the new fork: %+v", kept)
-	}
-	i.ageSession(fork.ID, 25*time.Hour)
-	driver.look(ctx)
-	if kept := i.sessionOf(fork.ID); kept.EndReason != store.EndExpired || kept.Sandbox != "" || kept.Snapshot == "" {
-		t.Errorf("unused fork after Retention = %+v, want it expired with its snapshot kept", kept)
-	}
-}
-
 // A message arrives and its turn ends between listing sessions and
 // comparing them with their sandboxes.
-func TestForkRetentionAfterANewMessage(t *testing.T) {
-	i, driver, fork := forkOfOldSession(t)
-	i.ageSession(fork.ID, 25*time.Hour)
+func TestRetentionAfterANewMessage(t *testing.T) {
+	i, driver, session := runningSandbox(t)
+	driver.config.Retention = 24 * time.Hour
+	i.ageSession(session.ID, 25*time.Hour)
 	listed, err := i.store.SessionsWithSandbox(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	next := i.send(driver, &fork, "go on")
+	next := i.send(driver, &session, "go on")
 	if _, err := driver.Cancel(ctx, next.ID, store.Person{}, ""); err != nil {
 		t.Fatal(err)
 	}
 	driver.compare(ctx, listed)
 	driver.look(ctx)
-	if kept := i.sessionOf(fork.ID); kept.EndedAt != nil || !kept.ActiveAt.Equal(next.CreatedAt) {
-		t.Errorf("fork that just received a message = %+v, want it still open", kept)
+	if kept := i.sessionOf(session.ID); kept.EndedAt != nil || !kept.ActiveAt.Equal(next.CreatedAt) {
+		t.Errorf("session that just received a message = %+v, want it still open", kept)
 	}
-	i.service.Lose(fork.Sandbox)
-	again := i.send(driver, &fork, "try again")
+	i.service.Lose(session.Sandbox)
+	again := i.send(driver, &session, "try again")
 	driver.dispatch(t.Context())
 	given := i.service.Turn(t)
 	given.Tell("started", started)
@@ -1480,34 +1448,6 @@ func TestForkRetentionAfterANewMessage(t *testing.T) {
 	if ended := i.ended(again.ID); ended.State != store.TurnCompleted {
 		t.Errorf("turn after a recent message = %+v, want completed", ended)
 	}
-}
-
-func TestForkRetentionWithALostSandbox(t *testing.T) {
-	i, driver, fork := forkOfOldSession(t)
-	i.service.Lose(fork.Sandbox)
-	next := i.send(driver, &fork, "go on")
-	// The message arrived in time, but waited longer than Retention in the queue.
-	i.ageSession(fork.ID, 25*time.Hour, next.ID)
-	driver.look(ctx)
-	driver.dispatch(t.Context())
-	given := i.service.Turn(t)
-	given.Tell("started", started)
-	given.Tell("finished", finished)
-	if ended := i.ended(next.ID); ended.State != store.TurnCompleted {
-		t.Errorf("the fork did not continue in a new sandbox: %+v", ended)
-	}
-}
-
-func TestForkAfterRetentionWithALostSandbox(t *testing.T) {
-	i, driver, fork := forkOfOldSession(t)
-	i.ageSession(fork.ID, 25*time.Hour)
-	i.service.Lose(fork.Sandbox)
-	next := i.send(driver, &fork, "too late")
-	driver.dispatch(t.Context())
-	if ended := i.ended(next.ID); !failed(ended, store.FailureSessionExpired) {
-		t.Errorf("turn after Retention = %+v, want session_expired", ended)
-	}
-	i.eventually("the fork expires", func() bool { return i.sessionOf(fork.ID).EndReason == store.EndExpired })
 }
 
 func TestASessionThatIsNotUsedForLongerThanRetentionEnds(t *testing.T) {

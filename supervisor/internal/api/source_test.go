@@ -109,22 +109,14 @@ func TestSourceTransfer(t *testing.T) {
 	if _, err := st.FinishTurnRecord(ctx, cp.WriterID, cp, nil, store.Outcome{StopReason: "end_turn"}); err != nil {
 		t.Fatal(err)
 	}
-	// Pause at the socket boundary. The fork and the parent's deletion must
-	// be able to commit while the response is still in progress.
-	var child uuid.UUID
-	t.Run("fork and delete", func(t *testing.T) {
+	t.Run("delete during response", func(t *testing.T) {
 		response := httptest.NewRecorder()
 		defer func() {
 			if v := recover(); v != http.ErrAbortHandler || response.Body.Len() != 1<<20 {
-				t.Errorf("read past parent deletion: %v, %d bytes", v, response.Body.Len())
+				t.Errorf("read past session deletion: %v, %d bytes", v, response.Body.Len())
 			}
 		}()
 		err := h.readSource(firstBatch{response, func() {
-			fork, err := st.ForkSession(ctx, turn.SessionID, store.Fork{ID: uuid.New(), Seq: 1, Sandbox: "copy", SandboxUID: uuid.NewString()})
-			if err != nil {
-				t.Fatal(err)
-			}
-			child = fork.ID
 			if _, err := st.EndSession(ctx, turn.SessionID, ""); err != nil {
 				t.Fatal(err)
 			}
@@ -134,29 +126,6 @@ func TestSourceTransfer(t *testing.T) {
 		}}, req(path))
 		t.Fatal("transfer finished", err)
 	})
-	w = httptest.NewRecorder()
-	var forkPage v1.Turns
-	if err := h.turnPage(w, req("/"), child, 2, 1); err != nil || json.Unmarshal(w.Body.Bytes(), &forkPage) != nil || len(forkPage.Turns) != 1 {
-		t.Fatal("fork page", err)
-	}
-	forked := forkPage.Turns[0]
-	if forked.Revision == nil || *forked.Revision != 0 || len(forked.Excerpts) != 1 {
-		t.Fatal("missing fork revision or field")
-	}
-	r := req("/?revision=0")
-	r.SetPathValue("session", child.String())
-	r.SetPathValue("turn", forked.ID)
-	if err := h.moreItems(httptest.NewRecorder(), r); err != nil {
-		t.Fatal("read fork at revision zero", err)
-	}
-	copied := forked.Excerpts[0]
-	if copied.TurnID == ref.TurnID {
-		t.Fatal("shared parent identity")
-	}
-	full, err := st.SessionSource(ctx, child, copied.Source, 0, copied.End)
-	if err != nil || string(full.Data) != text+"later" {
-		t.Fatal("missing copied bytes", err)
-	}
 }
 
 func TestSourceRange(t *testing.T) {

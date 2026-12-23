@@ -108,11 +108,10 @@ func TestStorageRateSurvivesDeletion(t *testing.T) {
 	}
 }
 
-func TestStorageForkAndCleanup(t *testing.T) {
+func TestStorageUntilFileCleanup(t *testing.T) {
 	t.Parallel()
 	st := open(t)
 	agent := st.agentOf("opencode")
-	alice := store.Person{Issuer: "issuer", Subject: "alice"}
 	bob := store.Person{Issuer: "issuer", Subject: "bob"}
 	original := store.File{ID: uuid.New(), AgentID: agent.ID, SpaceID: agent.Space, Uploader: bob, Name: "file", Size: 4096}
 	if err := st.CreateFile(ctx, original); err != nil {
@@ -126,69 +125,26 @@ func TestStorageForkAndCleanup(t *testing.T) {
 		t.Fatal(err)
 	}
 	a := st.WithStorageLimits(store.StorageLimits{FileBytes: original.Size})
-	other := st.another()
-	for _, expire := range []bool{true, false} {
-		copyID := uuid.New()
-		f := store.Fork{ID: uuid.New(), Seq: 1, Owner: alice, Sandbox: "copy", SandboxUID: uuid.NewString(), Files: map[uuid.UUID]uuid.UUID{original.ID: copyID}}
-		if err := a.ReserveFork(ctx, source.ID, &f, time.Minute); err != nil {
+	if _, err := st.EndSession(ctx, source.ID, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.DeleteSession(ctx, source.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.CreateFile(ctx, store.File{ID: uuid.New(), AgentID: agent.ID, Uploader: bob, Size: 1}); !errors.Is(err, store.ErrStorageFull) {
+		t.Fatalf("released before DELETE: %v", err)
+	}
+	batch, err := st.another().ClaimSessionCleanup(ctx, nil, 1, time.Minute)
+	if err != nil || len(batch) != 1 || batch[0].FileID == nil || *batch[0].FileID != original.ID {
+		t.Fatalf("expected file cleanup: %+v, %v", batch, err)
+	}
+	for range 2 {
+		if err := a.FinishSessionCleanup(ctx, []int64{batch[0].ID}); err != nil {
 			t.Fatal(err)
 		}
-		checkFull := func() {
-			t.Helper()
-			if err := a.CreateFile(ctx, store.File{ID: uuid.New(), AgentID: agent.ID, Uploader: alice, Size: 1}); !errors.Is(err, store.ErrStorageFull) {
-				t.Fatalf("released before DELETE: %v", err)
-			}
-		}
-		checkFull()
-		if expire {
-			storetest.Exec(t, st.database, "update fork_storage set expires_at = now() - interval '1 second'")
-			if err := other.ExpireForks(ctx); err != nil {
-				t.Fatal(err)
-			}
-			if _, err := a.ForkSession(ctx, source.ID, f); !errors.Is(err, store.ErrChanged) {
-				t.Fatal(err)
-			}
-		} else {
-			if _, err := a.ForkSession(ctx, source.ID, f); err != nil {
-				t.Fatal(err)
-			}
-			// Simulate losing the COMMIT reply and trying to clean up the fork.
-			if err := other.AbandonFork(ctx, f.ID); err != nil {
-				t.Fatal(err)
-			}
-			if pending, err := other.ClaimSessionCleanup(ctx, &f.ID, 10, time.Minute); err != nil || len(pending) != 0 {
-				t.Fatal(pending, err)
-			}
-			checkFull()
-			if _, err := a.EndSession(ctx, f.ID, ""); err != nil {
-				t.Fatal(err)
-			}
-			if err := a.DeleteSession(ctx, f.ID); err != nil {
-				t.Fatal(err)
-			}
-		}
-		checkFull()
-		batch, err := other.ClaimSessionCleanup(ctx, &f.ID, 10, time.Minute)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var ids []int64
-		for _, item := range batch {
-			if item.FileID != nil && *item.FileID == copyID {
-				ids = append(ids, item.ID)
-			}
-		}
-		if len(ids) != 1 {
-			t.Fatalf("expected copy cleanup: %+v", batch)
-		}
-		for range 2 {
-			if err := a.FinishSessionCleanup(ctx, ids); err != nil {
-				t.Fatal(err)
-			}
-		}
-		if got := rows(t, st.database, "select records, files from storage_accounts order by subject"); fmt.Sprint(got) != "[0 0 5124 4096]" {
-			t.Fatalf("charges for alice and bob: %v", got)
-		}
+	}
+	if got := rows(t, st.database, "select records, files from storage_accounts"); fmt.Sprint(got) != "[0 0]" {
+		t.Fatalf("charges after cleanup: %v", got)
 	}
 }
 
@@ -257,35 +213,20 @@ func TestStorageRunnerMessageID(t *testing.T) {
 		t.Fatalf("written after append = %v, want %d", got, written)
 	}
 
-	copyID := uuid.New()
-	fork := store.Fork{
-		ID: copyID, Owner: store.Person{Issuer: "issuer", Subject: "reader"},
-		Seq: turn.Seq, Sandbox: "copy", SandboxUID: uuid.NewString(),
+	check := func(want int) {
+		t.Helper()
+		if got := rows(t, st.database, "select records from storage_accounts"); fmt.Sprint(got) != fmt.Sprintf("[%d]", want) {
+			t.Fatalf("retained = %v, want %d", got, want)
+		}
 	}
-	if _, err := st.ForkSession(ctx, session, fork); err != nil {
+	check(2*4096 + written)
+	if _, err := st.EndSession(ctx, session, ""); err != nil {
 		t.Fatal(err)
 	}
-	check := func(original, copied int) {
-		t.Helper()
-		if got := rows(t, st.database, "select records from storage_accounts order by subject"); fmt.Sprint(got) != fmt.Sprintf("[%d %d]", original, copied) {
-			t.Fatalf("retained = %v, want %d and %d", got, original, copied)
-		}
+	if err := st.DeleteSession(ctx, session); err != nil {
+		t.Fatal(err)
 	}
-	remove := func(id uuid.UUID) {
-		t.Helper()
-		if _, err := st.EndSession(ctx, id, ""); err != nil {
-			t.Fatal(err)
-		}
-		if err := st.DeleteSession(ctx, id); err != nil {
-			t.Fatal(err)
-		}
-	}
-	total := 2*4096 + written
-	check(total, total)
-	remove(session)
-	check(0, total)
-	remove(copyID)
-	check(0, 0)
+	check(0)
 }
 
 func TestStorageExpiredUpload(t *testing.T) {
@@ -318,7 +259,8 @@ func TestStorageExpiredUpload(t *testing.T) {
 func TestStorageAccountDoesNotBlockQueue(t *testing.T) {
 	t.Parallel()
 	st := open(t)
-	first, second := st.session(), st.session()
+	bob := store.Person{Issuer: "issuer", Subject: "bob"}
+	first, second := st.session(), st.sessionAs(bob)
 	tx := st.hold("select * from storage_accounts where issuer='' and subject='' for update")
 	_, blocked := blockedBy(t, tx, tx.Conn().PgConn().PID(), func() error {
 		_, _, err := st.CreateTurn(t.Context(), uuid.New(), first, nil, store.Person{}, "", 1)
@@ -326,7 +268,6 @@ func TestStorageAccountDoesNotBlockQueue(t *testing.T) {
 	})
 	live, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	bob := store.Person{Issuer: "issuer", Subject: "bob"}
 	if _, n, err := st.CreateTurn(live, uuid.New(), second, nil, bob, "", 1); err != nil || n != 1 {
 		t.Fatalf("other sender: queued %d, %v", n, err)
 	}

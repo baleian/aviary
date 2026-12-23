@@ -5,6 +5,7 @@ import { when } from "../../ui/when.ts";
 
 function dotOf(state: State) {
   if (state === "idle" || state === "ended") return;
+  if (state === "background") return "well";
   return state === "needs" || state === "waits" ? "waiting" : state;
 }
 

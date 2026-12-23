@@ -14,7 +14,6 @@ create table sessions (
     parent_id uuid references sessions (id),
     root_id uuid references sessions (id),
     depth integer not null default 0,
-    forked_from uuid references sessions (id) on delete set null,
 
     sandbox text,
     sandbox_uid text,
@@ -23,8 +22,6 @@ create table sessions (
     -- Workspace users can keep the sandbox awake between turns.
     sandbox_used_until timestamptz,
     sandbox_sleep_lease_until timestamptz,
-    snapshot text,
-    snapshot_until timestamptz,
 
     -- Totals for ended turns. Optional counts stay null until first reported.
     total_tokens bigint not null default 0,
@@ -49,9 +46,7 @@ create index sessions_owner_active on sessions (agent_id, owner_subject, owner_i
     where owner_subject is not null;
 create index sessions_parent on sessions (parent_id) where parent_id is not null;
 create index sessions_root on sessions (root_id) where root_id is not null;
-create index sessions_forked_from on sessions (forked_from) where forked_from is not null;
 create index sessions_with_sandbox on sessions (id) where sandbox is not null;
-create index sessions_snapshot_until on sessions (snapshot_until) where snapshot is not null;
 
 -- Only overrides of the agent's server selection have a row here.
 create table session_mcp_servers (
@@ -71,19 +66,12 @@ create table session_cleanup (
     file_id uuid,
     sandbox text,
     sandbox_uid text,
-    snapshot text,
-    -- A lost CreateActor reply leaves the fork's source tag as evidence.
-    -- Only snapshot authorizes deleting a tag.
-    fork_source text,
     retry_at timestamptz not null default now(),
 
     constraint session_cleanup_sandbox_identity check (
         (sandbox is null) = (sandbox_uid is null) and sandbox_uid <> ''
     ),
-    constraint session_cleanup_target check (
-        (file_id is not null) <> (sandbox is not null or snapshot is not null or fork_source is not null)
-        and (fork_source is null or (fork_source <> '' and sandbox is null))
-    )
+    constraint session_cleanup_target check ((file_id is null) <> (sandbox is null))
 );
 
 create index session_cleanup_session on session_cleanup (session_id);

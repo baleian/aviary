@@ -20,7 +20,7 @@ export interface Me {
   issuer?: string;
   subject?: string;
   name?: string;
-  // Whether the caller may do everything.
+  // True for administrators and where callers do not sign in.
   admin: boolean;
   // The caller's roles, by the names of the spaces in which it has one.
   roles?: Record<string, Role>;
@@ -243,11 +243,6 @@ export interface Session {
   ended_at?: string;
   end_reason?: string;
   sandbox?: "awake" | "asleep" | "lost";
-  // The session that it was forked from.
-  forked_from?: string;
-  // Of a session that has ended: until when the snapshot of its sandbox is
-  // kept, from which it can be forked.
-  snapshot_until?: string;
   last_turn?: TurnState;
   // The turn to answer can be older than the last message in the queue.
   waiting_turn_id?: string;
@@ -255,6 +250,17 @@ export interface Session {
   // for those that the session turned on or off for itself.
   mcp_servers?: { id: string; name: string }[];
   usage?: Usage;
+  background?: Background;
+}
+
+// What goes on in a session beside its turns, if anything does: how many
+// commands and subagents run, how many requests for leave wait for the
+// session's owner, and whether the agent writes without a message to
+// reply to.
+export interface Background {
+  running?: number;
+  waiting?: number;
+  responding?: boolean;
 }
 
 export function waitingTurn(session: Session): string | undefined {
@@ -262,6 +268,15 @@ export function waitingTurn(session: Session): string | undefined {
   return (
     session.waiting_turn_id ??
     (session.last_turn?.waiting ? session.last_turn.id : undefined)
+  );
+}
+
+// Whether the session waits for its owner to answer: in a turn, or in what
+// goes on beside its turns.
+export function waits(session: Session): boolean {
+  return (
+    waitingTurn(session) !== undefined ||
+    (!session.ended_at && !!session.background?.waiting)
   );
 }
 
@@ -329,6 +344,89 @@ export interface Turn extends TurnState, ItemPage {
   // request of its harness with this ID.
   forgotten_at?: string;
   forgotten_after?: string;
+  // The last responses that the agent began by itself after the turn, in
+  // order, and whether there are more before them.
+  follow_ups?: Work[];
+  earlier_follow_ups?: boolean;
+}
+
+// What an agent does beside the turns of its session: a command that runs
+// in the background, an agent that it gave a task, or a response that it
+// began without a message to reply to. It goes on as the turn that started
+// it ends.
+export interface Work {
+  id: string;
+  kind: "terminal" | "subagent" | "response";
+  // The command, or what the harness calls a subagent, and what else it
+  // says of the subagent. Both are cut short.
+  title?: string;
+  description?: string;
+  // A subagent waits for an answer. The harness does not say how work is
+  // that is unknown, or it was lost with its sandbox if it has ended.
+  state: "running" | "waiting" | "ended" | "unknown";
+  stop_reason?: string;
+  // The turn that started the work, if it is known, or that a response
+  // follows.
+  turn_id?: string;
+  turn_seq?: number;
+  subagent_id?: string;
+  started_at: string;
+  ended_at?: string;
+  // Whether the harness can stop this work alone.
+  cancellable?: boolean;
+  // Whether later output of a command was not kept.
+  output_truncated?: boolean;
+  // The last request to stop it. The harness has until confirm_by to end
+  // the work, which can be asked for again after that.
+  cancel?: { at: string; by?: Person; confirm_by: string };
+  // The last events of a response, in the list of turns, where that has room
+  // for them.
+  events?: WorkEvents;
+}
+
+// An event of work, as those of a turn are. omitted has the size of each
+// field of a tool call that a list leaves out.
+export interface WorkEvent {
+  seq: number;
+  type: string;
+  at: string;
+  data: Record<string, unknown>;
+  omitted?: Record<string, number>;
+}
+
+// Events of work, in order, the positions that they cover, and whether
+// there are more in the direction in which they were read.
+export interface WorkEvents {
+  events: WorkEvent[];
+  first?: number;
+  last?: number;
+  more?: boolean;
+}
+
+// A request for a person's leave that no turn waits for: the work that
+// asks, if the harness says, the answer that the owner gave, which the
+// harness has until confirm_by to take, and the outcome once it is closed.
+export interface WorkApproval extends Pick<
+  Approval,
+  "id" | "tool_call" | "options" | "option_id"
+> {
+  work_id?: string;
+  asked_at: string;
+  answered_at?: string;
+  confirm_by?: string;
+  outcome?: "selected" | "cancelled" | "unknown";
+}
+
+// The commands and subagents of a session, those that go on oldest first or
+// those that have ended last first, and its open requests, oldest first.
+// tracked tells whether the harness reports what it runs in the background,
+// once a turn has started. A session's stream adds the response that the
+// agent writes or, if it writes none, the last one after the newest turn.
+export interface SessionWork {
+  work: Work[];
+  approvals: WorkApproval[];
+  tracked?: boolean;
+  response?: Work;
 }
 
 // A message, as A2A has it: with what its extensions say in its metadata,
@@ -419,12 +517,18 @@ export interface Resources {
 // session's harness is, how much of the CPU and memory of its sandbox is in
 // use while a turn runs, and how the session's sandbox is readied for a
 // turn: it starts or wakes, and then it is ready, or the turn has ended
-// before. id is the event's, from which a later stream goes on.
+// before. Of what goes on beside the turns it tells all as a stream begins,
+// then each work and each request as it changes, and that work has more
+// events. id is the event's, from which a later stream goes on.
 export type SessionEvent = { id?: string } & (
   | { type: "session"; session: Session }
   | { type: "task"; task: string; seq: number; sender?: Person }
   | { type: "context"; context: Context }
   | { type: "resources"; resources: Resources }
+  | { type: "background"; background: SessionWork }
+  | { type: "work"; work: Work }
+  | { type: "approval"; approval: WorkApproval }
+  | { type: "output" }
   | {
       type: "sandbox";
       task: string;
@@ -555,6 +659,8 @@ export interface ToolContent extends Block {
   path?: string;
   old_text?: string | null;
   new_text?: string;
+  changes?: { operation: string; path: string; oldPath?: string }[];
+  patch?: { format: string; text: string };
 }
 
 // What the server tells as something of a space changes: a session of the
@@ -575,7 +681,13 @@ export function titleOf(text: string): string {
 
 // How many a page of each list has, and the list of an agent's newest
 // sessions. A page with fewer is the last.
-export const pageSize = { sessions: 50, turns: 20, recent: 5, entries: 200 };
+export const pageSize = {
+  sessions: 50,
+  turns: 20,
+  recent: 5,
+  entries: 200,
+  work: 50,
+};
 
 // A request that the API refused, with the code and the message of its
 // answer.
@@ -778,14 +890,13 @@ export class Api {
     return listed.turns;
   }
 
-  // A queue of newer messages can put the waiting turn outside the first page.
-  async waiting(session: string, id: string, signal: AbortSignal) {
+  // One turn of the session, which may be far before those that were read.
+  async turn(session: string, id: string, signal: AbortSignal) {
     const page = await this.#get<{ turns: Turn[] }>(
       `/v1/sessions/${encodeURIComponent(session)}/turns?turn=${encodeURIComponent(id)}`,
       signal,
     );
-    const turn = page.turns[0];
-    return turn?.id === id && turn.waiting ? turn : null;
+    return page.turns.find((turn) => turn.id === id) ?? null;
   }
 
   async items(
@@ -844,24 +955,91 @@ export class Api {
     return body;
   }
 
+  // The commands and subagents that go on in the session, and its open
+  // requests.
+  work(session: string, signal?: AbortSignal): Promise<SessionWork> {
+    return this.#get(
+      `/v1/sessions/${encodeURIComponent(session)}/work`,
+      signal,
+    );
+  }
+
+  // Those that have ended, the last first, or those that ended before the
+  // one with the ID.
+  endedWork(
+    session: string,
+    before?: string,
+    signal?: AbortSignal,
+  ): Promise<SessionWork> {
+    const query = new URLSearchParams({
+      ended: "true",
+      limit: String(pageSize.work),
+    });
+    if (before) query.set("before", before);
+    return this.#get(
+      `/v1/sessions/${encodeURIComponent(session)}/work?${query}`,
+      signal,
+    );
+  }
+
+  // The last events of the work, those before a position, or the first after
+  // one.
+  workEvents(
+    session: string,
+    work: string,
+    from: { before?: number; after?: number } = {},
+    signal?: AbortSignal,
+  ): Promise<WorkEvents> {
+    const query = new URLSearchParams();
+    if (from.before !== undefined) query.set("before", String(from.before));
+    if (from.after !== undefined) query.set("after", String(from.after));
+    return this.#get(
+      `${workOf(session, work)}/events${query.size ? "?" + query : ""}`,
+      signal,
+    );
+  }
+
+  // The event of the work with all that it has.
+  workEvent(session: string, work: string, seq: number): Promise<WorkEvent> {
+    return this.#get(`${workOf(session, work)}/events/${seq}`);
+  }
+
+  // Asks the harness to stop the work alone. The work has ended only once
+  // the session's stream tells so.
+  cancelWork(session: string, work: string): Promise<Work> {
+    return this.#send("POST", `${workOf(session, work)}/cancel`);
+  }
+
+  // Answers a request that no turn waits for with one of its options.
+  answerApproval(
+    session: string,
+    approval: string,
+    option: string,
+  ): Promise<WorkApproval> {
+    return this.#send(
+      "POST",
+      `/v1/sessions/${encodeURIComponent(session)}/approvals/${encodeURIComponent(approval)}`,
+      { body: { option_id: option } },
+    );
+  }
+
+  // The responses that the agent began by itself after the turn, before the
+  // one with the ID, and whether there are earlier ones.
+  followUps(
+    session: string,
+    turn: string,
+    before: string,
+  ): Promise<{ follow_ups: Work[]; earlier?: boolean }> {
+    return this.#get(
+      `/v1/sessions/${encodeURIComponent(session)}/turns/${encodeURIComponent(turn)}/follow-ups?${new URLSearchParams({ before })}`,
+    );
+  }
+
   // Gives the session the title, or takes its title away if that is empty.
   retitle(id: string, title: string): Promise<Session> {
     return this.#send("PUT", `/v1/sessions/${encodeURIComponent(id)}`, {
       body: { title },
     });
-  }
-
-  // Opens a session that goes on from the session's last turn, with copies
-  // of its turns and its sandbox, and resolves with it: under title, or the
-  // session's title without one. The API refuses while a turn of the session
-  // has not ended, and once the snapshot of an ended session is no longer
-  // kept.
-  fork(id: string, title?: string): Promise<Session> {
-    return this.#send(
-      "POST",
-      `/v1/sessions/${encodeURIComponent(id)}/fork`,
-      title === undefined ? undefined : { body: { title } },
-    );
   }
 
   // Ends the session, which deletes its sandbox. The API refuses while a
@@ -1203,6 +1381,14 @@ export class Api {
           yield { type, id, context: told as Context };
         } else if (type === "resources") {
           yield { type, id, resources: told as Resources };
+        } else if (type === "background") {
+          yield { type, id, background: told as SessionWork };
+        } else if (type === "work") {
+          yield { type, id, work: told as Work };
+        } else if (type === "approval") {
+          yield { type, id, approval: told as WorkApproval };
+        } else if (type === "output") {
+          yield { type, id };
         } else if (type === "sandbox") {
           yield {
             type,
@@ -1310,6 +1496,10 @@ export class Api {
 // The path of the requests about the session's workspace.
 function workspaceOf(session: string): string {
   return `/v1/sessions/${encodeURIComponent(session)}/workspace`;
+}
+
+function workOf(session: string, work: string): string {
+  return `/v1/sessions/${encodeURIComponent(session)}/work/${encodeURIComponent(work)}`;
 }
 
 // What stands in front of the API may refuse a request too, and not as the

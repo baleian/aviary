@@ -1,10 +1,51 @@
-import { useQueries, useSuspenseInfiniteQuery } from "@tanstack/react-query";
-import { useCallback, useState, useSyncExternalStore } from "react";
+import {
+  type QueryClient,
+  skipToken,
+  useQueries,
+  useQuery,
+  useQueryClient,
+  useSuspenseInfiniteQuery,
+} from "@tanstack/react-query";
+import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import { ApiError, type ItemPage, type Turn } from "../../client/api.ts";
 import { blocked } from "../../client/turn.ts";
 import { useApi, useTalk } from "../../shell/queries.ts";
 import { paced } from "./paced.ts";
 import { remainingItems, turnsQuery } from "./queries.ts";
+
+const soughtKey = (session: string) => ["sought-turn", session];
+
+// A turn that another panel had the conversation go to. One that is far
+// before the turns that were read stays once the conversation is there.
+interface Sought {
+  id: string;
+  seq: number;
+  there?: boolean;
+}
+
+// Has the conversation of the session go to the turn, or to none any more.
+export function seekTurn(client: QueryClient, session: string, turn?: Sought) {
+  client.setQueryData<Sought | null>(soughtKey(session), turn ?? null);
+}
+
+// One that the conversation has gone to is over as the person leaves it.
+export function useSoughtTurn(session: string): Sought | undefined {
+  const client = useQueryClient();
+  useEffect(
+    () => () => {
+      client.setQueryData<Sought | null>(soughtKey(session), (sought) =>
+        sought?.there ? null : sought,
+      );
+    },
+    [client, session],
+  );
+  return (
+    useQuery<Sought | null>({
+      queryKey: soughtKey(session),
+      queryFn: skipToken,
+    }).data ?? undefined
+  );
+}
 
 // The turns of a session as the window has them, the oldest first: what
 // the server has of them, read, and with what their streams tell of those

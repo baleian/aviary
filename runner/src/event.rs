@@ -1,8 +1,8 @@
 //! The data of a turn's events, made from what the harness sends over ACP.
 
 use agent_client_protocol::v1::schema::{
-    ContentBlock, ContentChunk, PromptResponse, RequestPermissionRequest, SessionUpdate,
-    ToolCallContent, ToolCallUpdate,
+    ContentBlock, ContentChunk, PermissionOption, PromptResponse, RequestPermissionRequest,
+    SessionId, SessionUpdate, ToolCallContent, ToolCallUpdate, Usage,
 };
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -75,7 +75,7 @@ pub fn of(update: SessionUpdate) -> Option<(&'static str, Value)> {
 
 /// Returns the data of a tool call update, which also describes the tool call
 /// of an approval request. Only the fields that the harness sets are included.
-fn tool_update(update: ToolCallUpdate) -> Value {
+pub fn tool_update(update: ToolCallUpdate) -> Value {
     object([
         ("id", Some(json!(update.tool_call_id.to_string()))),
         ("title", update.fields.title.map(Value::from)),
@@ -106,7 +106,7 @@ fn content(pieces: &[ToolCallContent]) -> Value {
 }
 
 /// Returns an entry of a tool call's content.
-fn entry(piece: &ToolCallContent) -> Value {
+pub fn entry(piece: &ToolCallContent) -> Value {
     match piece {
         ToolCallContent::Content(piece) => {
             let mut block = serde_json::to_value(&piece.content).unwrap_or(Value::Null);
@@ -152,12 +152,27 @@ fn delta(chunk: ContentChunk) -> Value {
         ),
     ])
 }
+pub struct Permission {
+    pub session_id: SessionId,
+    pub tool: Value,
+    pub options: Vec<PermissionOption>,
+}
+
+impl From<RequestPermissionRequest> for Permission {
+    fn from(request: RequestPermissionRequest) -> Self {
+        Self {
+            session_id: request.session_id,
+            tool: tool_update(request.tool_call),
+            options: request.options,
+        }
+    }
+}
 
 /// Returns the data of an approval.requested event.
-pub fn requested(id: &str, request: &RequestPermissionRequest) -> Value {
+pub fn requested(id: &str, request: &Permission) -> Value {
     json!({
         "id": id,
-        "tool_call": tool_update(request.tool_call.clone()),
+        "tool_call": request.tool,
         "options": request
             .options
             .iter()
@@ -195,26 +210,28 @@ pub fn finished(outcome: PromptResponse, context_told: bool) -> Value {
         .as_ref()
         .filter(|usage| !context_told && usage.total_tokens > 0)
         .map(|usage| json!({"used": usage.total_tokens}));
-    let usage = outcome.usage.map(|usage| {
-        object([
-            ("total_tokens", Some(json!(usage.total_tokens))),
-            ("input_tokens", Some(json!(usage.input_tokens))),
-            ("output_tokens", Some(json!(usage.output_tokens))),
-            ("thought_tokens", usage.thought_tokens.map(Value::from)),
-            (
-                "cached_read_tokens",
-                usage.cached_read_tokens.map(Value::from),
-            ),
-            (
-                "cached_write_tokens",
-                usage.cached_write_tokens.map(Value::from),
-            ),
-        ])
-    });
     object([
         ("stop_reason", Some(json!(name(&outcome.stop_reason)))),
-        ("usage", usage),
+        ("usage", outcome.usage.map(usage)),
         ("context", context),
+    ])
+}
+
+/// Returns the token usage of a turn, or of a response that no turn has.
+pub fn usage(usage: Usage) -> Value {
+    object([
+        ("total_tokens", Some(json!(usage.total_tokens))),
+        ("input_tokens", Some(json!(usage.input_tokens))),
+        ("output_tokens", Some(json!(usage.output_tokens))),
+        ("thought_tokens", usage.thought_tokens.map(Value::from)),
+        (
+            "cached_read_tokens",
+            usage.cached_read_tokens.map(Value::from),
+        ),
+        (
+            "cached_write_tokens",
+            usage.cached_write_tokens.map(Value::from),
+        ),
     ])
 }
 
@@ -497,7 +514,7 @@ mod tests {
         }))
         .expect("parse permission request");
         assert_eq!(
-            requested("3", &request),
+            requested("3", &request.into()),
             json!({
                 "id": "3",
                 "tool_call": {

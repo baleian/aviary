@@ -68,7 +68,7 @@ func TestQueueIsolation(t *testing.T) {
 			other := st.another()
 			agent := st.agentOf("opencode")
 			sender := store.Person{Issuer: "issuer", Subject: "alice"}
-			session := st.sessionOf(agent.ID)
+			session := st.ownedSession(agent.ID, sender)
 			before, err := st.Session(ctx, session)
 			if err != nil {
 				t.Fatal(err)
@@ -113,7 +113,7 @@ func TestQueueIsolation(t *testing.T) {
 				t.Fatalf("independent next turn: queued %d, %v", n, err)
 			}
 			bob := store.Person{Issuer: sender.Issuer, Subject: "bob"}
-			if _, n, err := other.CreateTurn(live, uuid.New(), opened.ID, message, bob, "Bob", limit); err != nil || n != limit {
+			if _, _, n, err := other.CreateSession(live, free.ID, uuid.New(), message, limit, nil, bob, "Bob"); err != nil || n != limit {
 				t.Fatalf("last place: queued %d, %v", n, err)
 			}
 			if err := tx.Rollback(ctx); err != nil {
@@ -185,7 +185,7 @@ func TestQueueWithOneConnection(t *testing.T) {
 	}
 }
 
-func TestConcurrentQueueAndFork(t *testing.T) {
+func TestConcurrentQueueLimit(t *testing.T) {
 	t.Parallel()
 	st := open(t)
 	others := st.supervisors(8)
@@ -194,14 +194,7 @@ func TestConcurrentQueueAndFork(t *testing.T) {
 		const limit = 4
 		numbers := make([]int, len(others))
 		ids := make([]uuid.UUID, len(others))
-		fork := store.Fork{ID: uuid.New(), Seq: 1, Sandbox: uuid.NewString(), SandboxUID: uuid.NewString()}
-		atOnce(len(others)+1, func(i int) {
-			if i == len(others) {
-				if _, err := st.ForkSession(ctx, session, fork); err != nil && !errors.Is(err, store.ErrSessionBusy) {
-					t.Error(err)
-				}
-				return
-			}
+		atOnce(len(others), func(i int) {
 			turn, _, err := others[i].CreateTurn(ctx, uuid.New(), session, nil, store.Person{}, "", limit)
 			if err != nil && !errors.Is(err, store.ErrQueueFull) {
 				t.Error(err)
@@ -395,7 +388,7 @@ func TestConcurrentSenderLimit(t *testing.T) {
 	}
 	// A matching subject at another issuer is a different sender.
 	second := store.Person{Issuer: "two", Subject: sender.Subject}
-	if _, n, err := st.CreateTurn(ctx, uuid.New(), first.SessionID, nil, second, "", limit); err != nil || n != limit {
+	if _, _, n, err := st.CreateSession(ctx, agent.ID, uuid.New(), nil, limit, nil, second, ""); err != nil || n != limit {
 		t.Fatalf("last place: queued %d, %v", n, err)
 	}
 	if _, _, err := st.CreateTurn(ctx, uuid.New(), first.SessionID, nil, sender, "", limit); !errors.Is(err, store.ErrQueueFull) {
@@ -404,7 +397,7 @@ func TestConcurrentSenderLimit(t *testing.T) {
 	if _, _, err := st.CancelTurn(ctx, first.ID, sender, ""); err != nil {
 		t.Fatal(err)
 	}
-	if turn, n, err := st.CreateTurn(ctx, uuid.New(), first.SessionID, nil, sender, "", limit); err != nil || n != limit || turn.Seq != 3 {
+	if turn, n, err := st.CreateTurn(ctx, uuid.New(), first.SessionID, nil, sender, "", limit); err != nil || n != limit || turn.Seq != 2 {
 		t.Fatalf("after cancellation: %+v, queued %d, %v", turn, n, err)
 	}
 }
@@ -419,7 +412,7 @@ func TestSenderLimitRollback(t *testing.T) {
 		t.Fatal(err)
 	}
 	agent := st.agentOf("codex")
-	session := st.sessionOf(agent.ID)
+	session := st.ownedSession(agent.ID, sender)
 	before, err := st.Session(ctx, session)
 	if err != nil {
 		t.Fatal(err)
@@ -469,7 +462,7 @@ func TestSenderQueueSizes(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			st := open(t)
-			session := st.session()
+			session := st.sessionAs(tc.sender)
 			for j := range tc.accepted {
 				if _, n, err := st.CreateTurn(ctx, uuid.New(), session, nil, tc.sender, "", tc.limit); err != nil || n != j+1 {
 					t.Fatalf("turn %d: queued %d, %v", j+1, n, err)

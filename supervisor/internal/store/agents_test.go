@@ -201,19 +201,6 @@ func TestDeleteAgent(t *testing.T) {
 	}
 }
 
-// sessionOf returns a new session of the agent without an unfinished turn.
-func (s supervisor) sessionOf(agent uuid.UUID) uuid.UUID {
-	s.t.Helper()
-	session, turn, _, err := s.CreateSession(ctx, agent, uuid.New(), nil, 0, nil, store.Person{}, "")
-	if err != nil {
-		s.t.Fatal(err)
-	}
-	if _, _, err := s.CancelTurn(ctx, turn.ID, store.Person{}, ""); err != nil {
-		s.t.Fatal(err)
-	}
-	return session.ID
-}
-
 // While an agent is deleted, each message to it is either refused or keeps
 // the agent: no unfinished turn is left with a deleted agent.
 func TestConcurrentDeleteAgent(t *testing.T) {

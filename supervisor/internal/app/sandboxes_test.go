@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"slices"
@@ -229,11 +230,18 @@ func TestAgentsCallAsTheirSenders(t *testing.T) {
 		t.Errorf("an agent's request under /v1 where callers sign in: %s, want forbidden", code)
 	}
 
-	// The administrator's turn in ali's session calls as the administrator.
+	// The administrator's agent cannot take over ali's session.
 	given.Tell("finished", finished)
 	remote := s.remoteAs(caller.ID, both)
 	eventually(t, "ali's task completes", func() bool { return task(t, remote, sent.ID).Status.State == a2a.TaskStateCompleted })
-	adminTurn, _, actor := begin(admin, sent.ContextID)
+	adminTurn, _, actor := begin(admin, "")
+	delegate := s.sandboxRemote(callee.ID, actor)
+	if _, err := delegate.CancelTask(t.Context(), &a2a.CancelTaskRequest{ID: opened.ID}); !errors.Is(err, a2a.ErrUnauthorized) {
+		t.Fatalf("agent cancels ali's task as an administrator: %v", err)
+	}
+	if _, err := delegate.SendMessage(t.Context(), &a2a.SendMessageRequest{Message: saying(opened.ContextID, "join"), Config: &a2a.SendMessageConfig{ReturnImmediately: true}}); !errors.Is(err, a2a.ErrUnauthorized) {
+		t.Fatalf("agent writes in ali's session as an administrator: %v", err)
+	}
 	opened = tell(t, s.sandboxRemote(callee.ID, actor), saying("", "hello from the administrator's turn"))
 	if child := checkDelegation(t, s, opened, adminTurn, adminTurn); child.Sender.Subject != "ada" {
 		t.Errorf("administrator's call attributed to %+v", child.Sender)

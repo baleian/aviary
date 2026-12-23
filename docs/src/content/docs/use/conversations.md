@@ -40,25 +40,25 @@ A session runs one turn at a time: a message that comes while a turn runs
 waits for it. Turns also wait for room on a worker: see
 [Capacity](../operate/capacity.md).
 
+## Background work
+
+An agent can leave a command or a subagent running when its turn ends, such
+as a development server, and you can go on talking to it. Once that work
+ends, the agent can tell you the result without another message from you.
+
+A change of the agent's model, instructions or MCP servers takes effect once
+that work has ended, and a message that you send before then waits for it.
+
+You can stop one piece of work while the rest goes on. Ending the session
+stops all of it. Over the API, see
+[Background work](../reference/api/sessions.md#background-work).
+
 ## Sleeping sessions
 
-A session with no running turn is put to sleep after five minutes by
-default, or sooner when another session needs its room. A snapshot holds its
+A session with no running turn or background work is put to sleep after five
+minutes by default, or sooner when another session needs its room. A snapshot holds its
 sandbox, which then uses no CPU or memory. The next message wakes it, and
 the harness continues where it left off.
-
-## Fork a session
-
-```bash
-aviary sessions fork 0193a8b0-4f1c-7b22-8e6d-91a3c5f7e2b4
-```
-
-A fork is a new session that goes on from the last turn of another, with
-its conversation, the agent's memory and the files in its sandbox. From
-then on the two go their own ways: fork a session to try another direction
-and keep the first. A session forks while none of its turns runs, and once
-it has ended, for as long as its snapshot is kept. See
-[Forks](../reference/api/sessions.md#forks) in the API reference.
 
 ## Open a shell in the sandbox
 
@@ -81,8 +81,7 @@ aviary shell 0193a8b0-4f1c-7b22-8e6d-91a3c5f7e2b4 -- ls /home/.attachments
 
 A shell wakes a sleeping session and keeps it awake. A shell with no input or
 output for as long as an idle session stays awake closes: open it again to
-go on. Where callers sign in, only a session's owner and administrators open
-shells in it.
+go on. Where callers sign in, only the session owner can open a shell.
 
 ## Copy files out of the sandbox
 
@@ -104,10 +103,9 @@ aviary sessions delete 0193a8b0-4f1c-7b22-8e6d-91a3c5f7e2b4
 Where callers [sign in](../operate/sign-in.md#sessions), the list has the
 sessions of everyone in the agent's space, and `--mine` only yours.
 
-Ending a session deletes its sandbox. The sandbox's snapshot, with the
-agent's memory and the files, is kept for 30 days by default, while the
-session can be forked, and then deleted. An installation can also end
-sessions that have been idle for too long: see
+Save any workspace files you need before ending a session. Ending it
+deletes the sandbox and its files, and stops background work. An installation can also end idle
+sessions automatically. See
 [When sessions end](../operate/storage.md#when-sessions-end).
 
 What is said in each turn, including the agent's thoughts and tool calls, is

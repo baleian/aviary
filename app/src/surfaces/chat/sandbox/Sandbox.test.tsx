@@ -227,12 +227,10 @@ test("opens a file of a session's sandbox beside the conversation, where its tex
     within(session).getByRole("textbox", { name: /^Message/ }),
     "Rename the module.{Enter}",
   );
-  await waitFor(
-    async () =>
-      expect((await written("go.mod")).value).toBe(
-        "module example.com/billing\n",
-      ),
-    { timeout: 3000 },
+  await waitFor(async () =>
+    expect((await written("go.mod")).value).toBe(
+      "module example.com/billing\n",
+    ),
   );
 
   // A file that changed while the person wrote in it is not written over

@@ -29,10 +29,8 @@ const (
 	recheck = 5 * time.Second
 	// nextTurns bounds each of the two groups read for dispatch.
 	nextTurns = 1000
-	// lulled caps the number of idle sandboxes that one look puts to sleep,
-	// and dropped the number of snapshots that it deletes.
-	lulled  = 1000
-	dropped = 100
+	// lulled caps idle suspensions per sweep.
+	lulled = 1000
 	// Dispatch allows one placing interval for sandbox creation and
 	// another to observe worker assignment. The restore can take longer.
 	placing = time.Second
@@ -60,9 +58,6 @@ type Sandboxes interface {
 	Suspend(ctx context.Context, name string, durable bool) (sandbox.Sandbox, error)
 	Revert(ctx context.Context, name string) (sandbox.Sandbox, error)
 	Delete(ctx context.Context, name, uid string) error
-	Tag(ctx context.Context, name, tag string) (string, error)
-	CreateFrom(ctx context.Context, request sandbox.Request, tag string) (string, error)
-	DeleteTag(ctx context.Context, tag string) error
 	Draining(ctx context.Context, atespaces []string) ([]sandbox.Assignment, error)
 	Runner(name string) *sandbox.Runner
 }
@@ -86,10 +81,6 @@ type Config struct {
 	// Retention is how long a session is kept after it opens or receives
 	// a message. Zero disables expiration.
 	Retention time.Duration
-	// SnapshotRetention is how long the snapshot of an ended session's sandbox
-	// is kept after the sandbox is deleted, from which the session can be
-	// forked. Zero deletes the snapshot with the sandbox.
-	SnapshotRetention time.Duration
 	// MaxStartup limits the time from dispatch until the harness is ready for
 	// the message, which includes waking the sandbox on its worker. Zero means
 	// no limit.
@@ -142,6 +133,7 @@ type Driver struct {
 	events    *events.Streams
 	metrics   *metrics.Metrics
 	wake      chan struct{}
+	receive   chan uuid.UUID
 
 	lastDispatch atomic.Int64
 	lastSweep    atomic.Int64
@@ -169,7 +161,7 @@ func New(config Config, sandboxes Sandboxes, st *store.Store, ev *events.Streams
 	}
 	return &Driver{
 		config: config, sandboxes: sandboxes, store: st.WithStorageLimits(config.Storage), events: ev, metrics: m,
-		wake: make(chan struct{}, 1), following: map[uuid.UUID]*follower{}, sandboxTold: map[uuid.UUID]string{},
+		receive: make(chan uuid.UUID, 64), wake: make(chan struct{}, 1), following: map[uuid.UUID]*follower{}, sandboxTold: map[uuid.UUID]string{},
 	}
 }
 
@@ -233,8 +225,8 @@ func (d *Driver) Accept(ctx context.Context, in store.Submission) (store.Turn, e
 	}
 	d.metrics.Accepted(queued)
 	told := events.SessionTold{Turn: id, Seq: turn.Seq, SenderName: in.Name}
-	if !in.Sender.IsZero() {
-		told.Sender = &in.Sender
+	if !turn.Sender.IsZero() {
+		told.Sender = &turn.Sender
 	}
 	// The turn runs without it: a client that follows the session misses it.
 	if err := d.events.TellSession(ctx, turn.SessionID, told); err != nil {
@@ -282,28 +274,21 @@ func (d *Driver) Cancel(ctx context.Context, id uuid.UUID, by store.Person, name
 	return turn, nil
 }
 
-// EndSession ends the session and deletes its sandbox, whose snapshot is kept
-// for SnapshotRetention. It returns the errors of store.EndSession. If the
-// sandbox cannot be deleted, the session still ends and the error is
-// returned. The deletion is retried when the session is ended again, and at
-// every look at the sandboxes.
+// EndSession commits the end before deleting the sandbox. Maintenance retries failed deletes.
 func (d *Driver) EndSession(ctx context.Context, id uuid.UUID) (store.Session, error) {
 	session, err := d.store.EndSession(ctx, id, "")
 	if err != nil {
 		return session, err
 	}
 	if session.Sandbox != "" {
-		if err := d.discard(ctx, session, true); err != nil {
+		if err := d.discard(ctx, session); err != nil {
 			return session, err
 		}
 	}
 	return d.store.Session(ctx, id)
 }
 
-// DeleteAgent deletes the agent, which ends its sessions, and deletes their
-// sandboxes and snapshots, since they can no longer be forked. It returns the
-// errors of store.DeleteAgent. What cannot be deleted is deleted at a later
-// look at the sandboxes.
+// DeleteAgent ends the agent's sessions and removes their sandboxes.
 func (d *Driver) DeleteAgent(ctx context.Context, id uuid.UUID) (store.Agent, error) {
 	agent, ended, err := d.store.DeleteAgent(ctx, id)
 	if err != nil {
@@ -311,7 +296,7 @@ func (d *Driver) DeleteAgent(ctx context.Context, id uuid.UUID) (store.Agent, er
 	}
 	for _, session := range ended {
 		if session.Sandbox != "" {
-			if err := d.discard(ctx, session, false); err != nil {
+			if err := d.discard(ctx, session); err != nil {
 				slog.ErrorContext(ctx, "delete sandbox of ended session", "session", session.ID, "sandbox", session.Sandbox, "error", err)
 			}
 		}
@@ -319,15 +304,7 @@ func (d *Driver) DeleteAgent(ctx context.Context, id uuid.UUID) (store.Agent, er
 	return agent, nil
 }
 
-// discard deletes an ended session's sandbox and removes it from the
-// session. If keep is set, the sandbox's snapshot is kept for
-// SnapshotRetention first, unless that is zero.
-func (d *Driver) discard(ctx context.Context, session store.Session, keep bool) error {
-	if keep && d.config.SnapshotRetention > 0 && session.Snapshot == "" {
-		if err := d.keep(ctx, session); err != nil {
-			return fmt.Errorf("keep the snapshot of session %s: %w", session.ID, err)
-		}
-	}
+func (d *Driver) discard(ctx context.Context, session store.Session) error {
 	// An idle suspension can still be finishing when the session ends.
 	return d.patiently(ctx, func() error {
 		_, err := d.deleteSandbox(ctx, session.ID, session.Sandbox, session.SandboxUID)
@@ -368,11 +345,13 @@ func (d *Driver) Run(ctx context.Context) {
 		})
 	})
 	loops.Go(func() { d.dispatching(ctx) })
+	// A previous configuration may still have work to hand over.
+	loops.Go(func() { d.receivers(ctx) })
 
 	// Neither a slow sandbox nor a scan of all dispatched turns may
 	// delay renewal of the turns this Supervisor already follows.
 	loops.Go(func() { every(ctx, lookEvery*d.config.Sweep, d.maintain) })
-	loops.Go(func() { every(ctx, lookEvery*d.config.Sweep, d.retrySessionCleanup) })
+	loops.Go(func() { every(ctx, lookEvery*d.config.Sweep, func(ctx context.Context) { d.cleanSessions(ctx, nil) }) })
 	loops.Go(func() {
 		d.sweep(ctx)
 		every(ctx, d.config.Sweep, d.sweep)
@@ -483,6 +462,7 @@ func (d *Driver) ended(ctx context.Context, turn store.Turn, writer uuid.UUID) {
 	slog.InfoContext(ctx, "turn ended", "turn", turn.ID, "state", turn.State)
 	// The next turn of the session, if one is queued, may leave the queue.
 	d.Wake()
+	d.tell(turn.SessionID, func(f *follower) chan struct{} { return f.answers })
 	if turn.StartedAt == nil {
 		d.readied(ctx, turn.SessionID, turn.ID, events.SandboxEnded)
 	}

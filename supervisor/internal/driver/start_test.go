@@ -366,7 +366,7 @@ func TestReplacementCannotReceiveGrantedCommands(t *testing.T) {
 	if current.State != store.TurnRunning || !current.Quarantined || current.ExecutionID != g.ExecutionID || i.service.Woken(g.Sandbox) != 0 {
 		t.Fatalf("replacement was used or turn released: %+v", current)
 	}
-	if _, err := i.store.RunningTurn(ctx, session.ID); !errors.Is(err, store.ErrNotFound) {
+	if _, err := i.store.SandboxCaller(ctx, session.ID); !errors.Is(err, store.ErrNotFound) {
 		t.Fatal("actor still authorized")
 	}
 
@@ -393,40 +393,8 @@ func TestReplacementCannotReceiveGrantedCommands(t *testing.T) {
 	}
 }
 
-type replacedFork struct {
-	*sandboxtest.Service
-	child sandbox.Request
-}
-
-func (s *replacedFork) CreateFrom(ctx context.Context, child sandbox.Request, tag string) (string, error) {
-	uid, err := s.Service.CreateFrom(ctx, child, tag)
-	if err != nil {
-		return "", err
-	}
-	s.child = child
-	s.Lose(sandbox.ID(child.Atespace, child.Session))
-	_, err = s.Create(ctx, child)
-	return uid, err
-}
-
-func TestForkNeverBindsAReplacement(t *testing.T) {
-	i, _, parent := forkOfOldSession(t)
-	service := &replacedFork{Service: i.service}
-	d := New(i.config, service, i.store, i.events, metrics.New(nil))
-	if _, err := d.Fork(ctx, parent.ID, store.Person{}, nil); !errors.Is(err, errActorChanged) {
-		t.Fatalf("fork with a replacement: %v", err)
-	}
-	name := sandbox.ID(service.child.Atespace, service.child.Session)
-	if service.UID(name) == "" || service.Woken(name) != 0 || service.UID(parent.Sandbox) != parent.SandboxUID {
-		t.Fatal("the replacement or the parent was disturbed")
-	}
-	if _, err := i.store.Session(ctx, service.child.Session); !errors.Is(err, store.ErrNotFound) {
-		t.Fatalf("unverified fork was published: %v", err)
-	}
-}
-
 func TestQueuedTurnNeverWakesAReplacement(t *testing.T) {
-	i, d, session := forkOfOldSession(t)
+	i, d, session := runningSandbox(t)
 	i.service.Lose(session.Sandbox)
 	if _, err := i.service.Create(ctx, sandbox.Request{Session: session.ID}); err != nil {
 		t.Fatal(err)

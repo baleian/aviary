@@ -14,8 +14,8 @@ import (
 // ErrWorkerLimit means a different sandbox would take another sender's room.
 var ErrWorkerLimit = errors.New("sender has no more worker places")
 
-// ReserveWorkerPlace holds a sandbox's place during placement, restore
-// or fork. A queued turn must still be eligible and unclaimed.
+// ReserveWorkerPlace holds a sandbox's place during placement or restore.
+// A queued turn must still be eligible and unclaimed.
 // A zero token means another operation won that race.
 func (s *Store) ReserveWorkerPlace(ctx context.Context, sender Person, session uuid.UUID, queued *QueuedTurn, limit int, lease time.Duration) (uuid.UUID, error) {
 	return s.reservePlace(ctx, sender, session, queued, "", limit, lease)
@@ -47,12 +47,16 @@ func (s *Store) reservePlace(ctx context.Context, sender Person, session uuid.UU
 	}
 	defer tx.Rollback(ctx)
 	q := s.queries.WithTx(tx)
-	if queued != nil || uid != "" {
-		if _, err := q.LockSession(ctx, session); errors.Is(err, pgx.ErrNoRows) {
-			return uuid.Nil, nil
-		} else if err != nil {
-			return uuid.Nil, err
-		}
+	// Take the session lock before the sender lock, including on resume.
+	row, err := q.LockSession(ctx, session)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return uuid.Nil, nil
+	}
+	if err != nil || row.EndedAt != nil {
+		return uuid.Nil, err
+	}
+	if uid == "" && storedPerson(row.OwnerIssuer, row.OwnerSubject) != sender {
+		return uuid.Nil, ErrNotOwner
 	}
 	// Count in a new statement after the previous holder commits. No
 	// database lock or connection is held while waiting for a worker.

@@ -46,6 +46,9 @@ const cancelChannel = "turns:cancel"
 // answerChannel announces answers to waiting requests.
 const answerChannel = "turns:answer"
 
+// outputChannel announces the sessions whose background work goes on.
+const outputChannel = "sessions:output"
+
 // Kept is the default retention of an event stream.
 const Kept = time.Hour
 
@@ -235,6 +238,19 @@ func (s *Streams) AnnounceAnswer(ctx context.Context, turnID uuid.UUID) error {
 // unreachable.
 func (s *Streams) WatchAnswers(ctx context.Context, answered func(turnID uuid.UUID)) {
 	s.log.Watch(ctx, answerChannel, answered)
+}
+
+// AnnounceOutput tells every Supervisor that more events of the session's
+// work are saved, for the clients that show them.
+func (s *Streams) AnnounceOutput(ctx context.Context, sessionID uuid.UUID) error {
+	return s.log.Announce(ctx, outputChannel, sessionID)
+}
+
+// WatchOutputs calls saved for every session announced by AnnounceOutput,
+// until ctx is done. Like WatchCancels, it misses announcements while the log
+// is unreachable.
+func (s *Streams) WatchOutputs(ctx context.Context, saved func(sessionID uuid.UUID)) {
+	s.log.Watch(ctx, outputChannel, saved)
 }
 
 // Final contains the fields of the terminal notice. The API adds the
