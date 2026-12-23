@@ -26,18 +26,19 @@ export function useNow(): string {
   return new Date(useSyncExternalStore(watch, () => now)).toISOString();
 }
 
-// Whether the time has come, once there is one.
-export function usePast(time?: string): boolean {
+// Whether the time that the server gave, from one moment until another, is
+// over, once it gave some. If the clock here is behind the server's, it is
+// counted from when it was first shown.
+export function usePast(from?: string, until?: string): boolean {
   const [seen, setSeen] = useState(() => Date.now());
-  const at = time === undefined ? Infinity : Date.parse(time);
-  const past = seen >= at;
+  const [start, end] =
+    from && until ? [Date.parse(from), Date.parse(until)] : [0, Infinity];
+  const past = seen >= end;
   useEffect(() => {
-    if (past || at === Infinity) return;
-    const later = setTimeout(
-      () => setSeen(Date.now()),
-      Math.max(at - Date.now(), 0) + 1,
-    );
+    if (past || end === Infinity) return;
+    const left = Math.min(end - Date.now(), end - start);
+    const later = setTimeout(() => setSeen(end), left);
     return () => clearTimeout(later);
-  }, [at, past]);
+  }, [start, end, past]);
   return past;
 }

@@ -23,7 +23,7 @@ function told(
 }
 
 export function WorkState({ work }: { work: Work }) {
-  const late = usePast(work.cancel?.confirm_by);
+  const late = usePast(work.cancel?.at, work.cancel?.confirm_by);
   const [words, dot] = told(work, late);
   return (
     <span className={styles.state} data-dot={dot}>

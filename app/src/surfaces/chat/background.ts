@@ -37,13 +37,25 @@ const eventsKey = (session: string, work: string) => [
   work,
 ];
 
-// What goes on in a session beside its turns, as the window has it: its open
-// requests, its work that goes on or that ended since, and in order, without
-// a gap, the last responses that the agent began by itself.
-export interface Beside extends Omit<SessionWork, "response"> {
-  responses: readonly Work[];
+// The last responses that the agent began by itself after a turn, in order,
+// and whether there are some before them.
+export interface FollowUps {
+  works: readonly Work[];
+  earlier: boolean;
 }
-const none: Beside = { work: [], approvals: [], responses: [] };
+
+// What goes on in a session beside its turns, as the window has it: its open
+// requests, its work that goes on or that ended since, and what followed each
+// of its turns.
+export interface Beside extends Omit<SessionWork, "response"> {
+  followUps: Readonly<Record<string, FollowUps>>;
+}
+const none: Beside = { work: [], approvals: [], followUps: {} };
+
+const inOrder = (a: { id: string }, b: { id: string }) =>
+  a.id < b.id ? -1 : 1;
+const responses = (followUps: Beside["followUps"]) =>
+  Object.values(followUps).flatMap(({ works }) => works);
 
 // What a work is called: a command as it was run, and a subagent as its
 // harness names it.
@@ -58,7 +70,7 @@ export function nameOf(work: Work): string {
 // Whether the work can be asked to stop: again too, if it did not in the
 // time that the harness had.
 export function useStoppable(work: Work): boolean {
-  const late = usePast(work.cancel?.confirm_by);
+  const late = usePast(work.cancel?.at, work.cancel?.confirm_by);
   return !work.ended_at && !!work.cancellable && (!work.cancel || late);
 }
 
@@ -89,47 +101,107 @@ export function keepBackground(
   session: string,
   { response, ...told }: SessionWork,
 ) {
-  const { work, responses } =
+  const { work, followUps } =
     client.getQueryData<Beside>(openKey(session)) ?? none;
-  const missed = missesResponse(client, session, responses, response);
+  // One that is new to the window can have come after others that no stream
+  // told of, and one that went on has ended if it is not the last any more.
+  // The turns have them all, if they still have the turn that it followed.
+  const read = client.getQueryData<InfiniteData<Turn[]>>(["turns", session]);
+  const missed =
+    !!read?.pages
+      .flat()
+      .flatMap(({ id }) => followUps[id]?.works ?? [])
+      .some((one) => !one.ended_at && one.id !== response?.id) ||
+    (!!response && !responses(followUps).some(({ id }) => id === response.id));
   client.setQueryData<Beside>(openKey(session), {
     ...told,
     work: once([...told.work, ...work.filter((one) => one.ended_at)]),
-    responses: withResponse(missed ? [] : responses, response),
+    followUps: response ? withResponse(followUps, response) : followUps,
   });
   if (missed) void client.invalidateQueries({ queryKey: ["turns", session] });
   void client.invalidateQueries({ queryKey: endedKey(session) });
   heard(client, session);
 }
 
-// Whether the session had responses that no stream told of. One that is new
-// to the window can have come after others, and one that went on has ended if
-// it is not the last any more. The turns have them all.
-function missesResponse(
+// What followed the turns with another response, or with one of them as it is
+// now. One that has ended does not change.
+function withResponse(
+  all: Beside["followUps"],
+  one: Work,
+): Beside["followUps"] {
+  const turn = one.turn_id!;
+  const { works, earlier } = all[turn] ?? { works: [], earlier: false };
+  const had = works.find(({ id }) => id === one.id);
+  if (had?.ended_at) return all;
+  const others = works.filter((other) => other !== had);
+  return {
+    ...all,
+    [turn]: {
+      works: [...others, { ...had, ...one }].sort(inOrder),
+      earlier,
+    },
+  };
+}
+
+// Keeps what followed the turns, which were read with the last of it, and
+// returns the turns alone.
+export function keepFollowUps(
   client: QueryClient,
   session: string,
-  had: readonly Work[],
-  last?: Work,
-): boolean {
-  if (had.some((one) => !one.ended_at && one.id !== last?.id)) return true;
-  if (!last || had.some((one) => one.id === last.id)) return false;
-  const read = client.getQueryData<InfiniteData<Turn[]>>(["turns", session]);
-  return !read?.pages.some((page) =>
-    page.some((turn) => turn.follow_ups?.some((one) => one.id === last.id)),
+  read: readonly Turn[],
+): Turn[] {
+  client.setQueryData<Beside>(openKey(session), (was = none) => {
+    const followUps = { ...was.followUps };
+    for (const { id, follow_ups, earlier_follow_ups } of read) {
+      if (!follow_ups?.length) continue;
+      const last = { works: follow_ups, earlier: !!earlier_follow_ups };
+      followUps[id] = followUps[id] ? withRead(followUps[id], last) : last;
+    }
+    return { ...was, followUps };
+  });
+  return read.map(
+    ({ follow_ups: _last, earlier_follow_ups: _more, ...turn }) => turn,
   );
 }
 
-// The responses with another one, or with one of them as it is now. One that
-// has ended does not change.
-export function withResponse(
-  all: readonly Work[],
-  one?: Work,
-): readonly Work[] {
-  const had = all.find((other) => other.id === one?.id);
-  if (!one || had?.ended_at) return all;
-  return [...all.filter((other) => other !== had), { ...had, ...one }].sort(
-    (a, b) => (a.id < b.id ? -1 : 1),
-  );
+// What the window has with what was read, which has the last ones, but may be
+// older than what the stream told meanwhile.
+function withRead(had: FollowUps, read: FollowUps): FollowUps {
+  const known = new Map(had.works.map((one) => [one.id, one]));
+  const first = read.works[0]!.id;
+  const last = read.works.at(-1)!.id;
+  // Without the first of those read, some before it may be missing.
+  const before = known.has(first)
+    ? had.works.filter(({ id }) => id < first)
+    : [];
+  return {
+    works: [
+      ...before,
+      ...read.works.map((one) => {
+        const was = known.get(one.id);
+        return one.ended_at && !was?.ended_at ? one : { ...one, ...was };
+      }),
+      ...had.works.filter(({ id }) => id > last),
+    ],
+    earlier: before.length > 0 ? had.earlier : read.earlier,
+  };
+}
+
+// Keeps what followed the turn before the response, which was the first that
+// the window had when it was read.
+export function keepEarlier(
+  client: QueryClient,
+  session: string,
+  turn: string,
+  before: string,
+  read: FollowUps,
+) {
+  client.setQueryData<Beside>(openKey(session), (was = none) => {
+    const had = was.followUps[turn];
+    if (had?.works[0]?.id !== before) return was;
+    const all = { ...read, works: [...read.works, ...had.works] };
+    return { ...was, followUps: { ...was.followUps, [turn]: all } };
+  });
 }
 
 // Nothing goes on in a session that has ended.
@@ -142,7 +214,7 @@ export function endBackground(client: QueryClient, session: string) {
 export function keepWork(client: QueryClient, session: string, work: Work) {
   client.setQueryData<Beside>(openKey(session), (was = none) =>
     work.kind === "response"
-      ? { ...was, responses: withResponse(was.responses, work) }
+      ? { ...was, followUps: withResponse(was.followUps, work) }
       : { ...was, work: once([work, ...was.work]) },
   );
 }
@@ -172,7 +244,7 @@ export function keepApproval(
       ...was,
       approvals: approval.outcome
         ? others
-        : [...others, approval].toSorted((a, b) => (a.id < b.id ? -1 : 1)),
+        : [...others, approval].sort(inOrder),
     };
   });
 }
@@ -193,9 +265,9 @@ export function useWorkActions(session: string) {
   return {
     stop: async (work: Work) => {
       const asked = await api.cancelWork(session, work.id);
-      const { work: all, responses } = now();
+      const { work: all, followUps } = now();
       if (
-        [...all, ...responses].some(
+        [...all, ...responses(followUps)].some(
           (other) => other.id === asked.id && !other.ended_at,
         )
       ) {

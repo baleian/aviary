@@ -339,6 +339,65 @@ test("goes to the turn that started a work, though it has not been read yet", as
   expect(article()).toBeTruthy();
 });
 
+test("reads a turn that is far before the others alone, and leaves it for the latest", async () => {
+  const session = probes();
+  const all = turns.get(session.id)!;
+  const newest = all.at(-1)!;
+  const [said] = newest.follow_ups!;
+  all[0]!.follow_ups = [{ ...said!, id: "first", turn_id: all[0]!.id }];
+  for (let seq = newest.seq + 1; seq <= 130; seq++) {
+    all.push({ ...newest, id: `turn-${seq}`, seq, follow_ups: undefined });
+  }
+  const reads: string[] = [];
+  let refuse = true;
+  const { user, region } = await panel(chat(session), async (input, init) => {
+    const { pathname, search } = new URL(String(input));
+    if (pathname.endsWith("/turns")) reads.push(search);
+    return refuse && search.startsWith("?turn=")
+      ? Response.json({ code: "busy", message: "busy" }, { status: 503 })
+      : exampleFetch(input, init);
+  });
+  await user.click(await region.findByTitle(server));
+  await user.click(await region.findByRole("button", { name: "Turn #1" }));
+  const failed = await screen.findByRole("alert");
+  expect(failed.textContent).toContain("Could not load turn #1");
+  refuse = false;
+  await user.click(within(failed).getByRole("button", { name: "Retry" }));
+
+  const article = () =>
+    document.querySelector<HTMLElement>(`[data-turn="${all[0]!.id}"]`);
+  await waitFor(() => expect(document.activeElement).toBe(article()));
+  expect(article()).toBeTruthy();
+  expect(screen.queryByRole("alert")).toBeNull();
+  // It is shown with what followed it, and none of those between are read.
+  expect(
+    await screen.findByRole("article", { name: "Follow-up" }),
+  ).toBeTruthy();
+  expect(reads.filter((search) => search.includes("before="))).toEqual([]);
+  expect(document.querySelectorAll("[data-turn]")).toHaveLength(21);
+
+  // It is read again as the person returns to the window. It stays, and
+  // nothing is said, if that fails.
+  const before = reads.length;
+  refuse = true;
+  act(() => void window.dispatchEvent(new Event("visibilitychange")));
+  await waitFor(() =>
+    expect(reads.slice(before).some((one) => one.startsWith("?turn="))).toBe(
+      true,
+    ),
+  );
+  await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
+  expect(article()).toBeTruthy();
+  expect(screen.queryByRole("alert")).toBeNull();
+
+  // Nothing is laid out here: the thread is as tall as this, and at its top.
+  const thread = article()!.parentElement!.parentElement!;
+  Object.defineProperty(thread, "scrollHeight", { value: 1000 });
+  fireEvent.scroll(thread, { target: { scrollTop: 0 } });
+  await user.click(screen.getByRole("button", { name: "Back to latest" }));
+  await waitFor(() => expect(article()).toBeNull());
+});
+
 test("reads what ended a page at a time, and says so where the harness tells of none", async () => {
   const session = titled("Fizz buzz in Go");
   beside.set(session.id, { kept: [], approvals: [], tracked: true });

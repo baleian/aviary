@@ -171,6 +171,15 @@
   color: var(--red-ink);
   font: var(--text-small);
 }
+.refused button {
+  margin-left: 8px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-decoration: underline;
+}
 
 /* What is said reads in a column, however wide the sheet. */
 .column {

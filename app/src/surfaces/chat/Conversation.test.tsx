@@ -937,6 +937,46 @@ function inView() {
   );
 }
 
+test("stays at a request that a long queue follows", async () => {
+  inView();
+  const asking = sessions.find(
+    (other) => other.title === "Rotate the staging DB credentials",
+  )!;
+  const all = turns.get(asking.id)!;
+  const waits = all.at(-1)!;
+  for (let seq = waits.seq + 1; seq <= waits.seq + 45; seq++) {
+    const { message, created_at } = waits;
+    all.push({
+      id: `queued-${seq}`,
+      seq,
+      state: "queued",
+      message,
+      created_at,
+    });
+  }
+  asking.last_turn = { ...all.at(-1)! };
+  const reads: string[] = [];
+  const user = userEvent.setup();
+  open(`/s/platform/chat/${asking.id}`, {
+    send: (input, init) => {
+      const { pathname, search } = new URL(String(input));
+      if (pathname.endsWith("/turns")) reads.push(search);
+      return exampleFetch(input, init);
+    },
+  });
+  expect(
+    await screen.findByRole("group", { name: "Waits for an answer" }),
+  ).toBeTruthy();
+  const shown = () => document.querySelectorAll("[data-turn]").length;
+  await waitFor(() => expect(shown()).toBe(21));
+  // The rest of the queue would push it out of view. It is read when asked.
+  const more = () => reads.filter((search) => search.includes("before="));
+  expect(more()).toEqual([]);
+  await user.click(screen.getByRole("button", { name: "Earlier turns" }));
+  await waitFor(() => expect(shown()).toBe(41));
+  expect(more()).toHaveLength(1);
+});
+
 test("attaches files to a message, and shows them in the conversation", async () => {
   inView();
   const user = userEvent.setup();

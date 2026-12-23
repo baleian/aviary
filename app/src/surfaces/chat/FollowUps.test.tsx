@@ -106,6 +106,26 @@ test("tells that a follow-up did not stop in time, and stops it again", async ()
   expect(await followUp.findByText("Stopped")).toBeTruthy();
 });
 
+test("stops a follow-up again in time though the clock here is behind", async () => {
+  const user = userEvent.setup();
+  const { session, respond } = lunch();
+  const { work } = respond();
+  // The server's clock is an hour ahead, and it gave the harness this long.
+  const at = Date.now() + 3_600_000;
+  work.cancel = {
+    at: new Date(at).toISOString(),
+    confirm_by: new Date(at + 300).toISOString(),
+  };
+  open(`/s/default/chat/${session.id}`);
+  const followUp = within(
+    await screen.findByRole("article", { name: "Follow-up" }),
+  );
+  expect(followUp.getByText("Stopping")).toBeTruthy();
+  expect(await followUp.findByText("Stop not confirmed")).toBeTruthy();
+  await user.click(screen.getByRole("button", { name: "Stop" }));
+  expect(await followUp.findByText("Stopped")).toBeTruthy();
+});
+
 test("says why a follow-up did not stop", async () => {
   const user = userEvent.setup();
   const { session, respond } = lunch();
@@ -128,6 +148,29 @@ test("says why a follow-up did not stop", async () => {
   await user.click(screen.getByRole("button", { name: "Stop" }));
   expect(await screen.findByText("Stopped")).toBeTruthy();
   expect(screen.queryByRole("alert")).toBeNull();
+});
+
+test("does not go on with a follow-up that ended unseen, many turns ago", async () => {
+  const { session, turn, respond } = lunch();
+  const { work } = respond();
+  open(`/s/default/chat/${session.id}`);
+  expect(await screen.findByRole("button", { name: "Stop" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Running" })).toBeTruthy();
+
+  // While the stream is cut, it ends, and more turns come than a page has.
+  Object.assign(work, { state: "ended", ended_at: new Date().toISOString() });
+  const all = turns.get(session.id)!;
+  for (let seq = turn.seq + 1; seq <= turn.seq + 25; seq++) {
+    all.push({ ...turn, id: `turn-${seq}`, seq, follow_ups: undefined });
+  }
+  const now = { ...backgroundOf(session), response: undefined };
+  act(() => happened(session.id, "background", now));
+  await waitFor(() =>
+    expect(document.querySelector('[data-turn="turn-26"]')).toBeTruthy(),
+  );
+  expect(document.querySelector(`[data-turn="${turn.id}"]`)).toBeNull();
+  expect(screen.queryByRole("button", { name: "Stop" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Running" })).toBeNull();
 });
 
 test("reads the earlier of many that follow one turn", async () => {

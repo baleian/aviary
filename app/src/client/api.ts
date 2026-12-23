@@ -888,14 +888,13 @@ export class Api {
     return listed.turns;
   }
 
-  // A queue of newer messages can put the waiting turn outside the first page.
-  async waiting(session: string, id: string, signal: AbortSignal) {
+  // One turn of the session, which may be far before those that were read.
+  async turn(session: string, id: string, signal: AbortSignal) {
     const page = await this.#get<{ turns: Turn[] }>(
       `/v1/sessions/${encodeURIComponent(session)}/turns?turn=${encodeURIComponent(id)}`,
       signal,
     );
-    const turn = page.turns[0];
-    return turn?.id === id && turn.waiting ? turn : null;
+    return page.turns.find((turn) => turn.id === id) ?? null;
   }
 
   async items(

@@ -17,6 +17,7 @@ import {
   waits,
 } from "../../client/api.ts";
 import { owns } from "../../shell/roles.ts";
+import { keepFollowUps } from "./background.ts";
 
 // A page of a list of sessions, and whether the list has more after it.
 interface Page {
@@ -157,19 +158,42 @@ export async function remainingItems(
   };
 }
 
+async function whole(
+  api: Api,
+  session: string,
+  turn: Turn,
+  signal: AbortSignal,
+): Promise<Turn> {
+  return turn.next_item
+    ? { ...turn, ...(await remainingItems(api, session, turn, signal)) }
+    : turn;
+}
+
+// The turn that waits for the person. A queue of newer messages can put it
+// outside the first page.
 export const requestQuery = (api: Api, session: Session) => {
   const id = waitingTurn(session);
   return queryOptions({
     queryKey: ["waiting", session.id, id],
     queryFn: async ({ signal }) => {
-      const turn = id ? await api.waiting(session.id, id, signal) : null;
-      return turn?.next_item
-        ? { ...turn, ...(await remainingItems(api, session.id, turn, signal)) }
-        : turn;
+      const turn = id ? await api.turn(session.id, id, signal) : null;
+      return turn?.waiting ? whole(api, session.id, turn, signal) : null;
     },
     enabled: !!id,
   });
 };
+
+// A turn that is far before those that were read, with what followed it.
+export const farTurnQuery = (api: Api, session: string, id?: string) =>
+  queryOptions({
+    queryKey: ["far-turn", session, id],
+    queryFn: async ({ client, signal }) => {
+      const read = await api.turn(session, id!, signal);
+      const [turn] = keepFollowUps(client, session, read ? [read] : []);
+      return turn ? whole(api, session, turn, signal) : null;
+    },
+    enabled: !!id,
+  });
 
 // The few sessions of an agent that got a message last, of those that
 // have not ended.
@@ -189,7 +213,12 @@ export const sessionQuery = (api: Api, id: string) =>
 export const turnsQuery = (api: Api, session: string) =>
   infiniteQueryOptions({
     queryKey: ["turns", session],
-    queryFn: ({ pageParam, signal }) => api.turns(session, pageParam, signal),
+    queryFn: async ({ client, pageParam, signal }) =>
+      keepFollowUps(
+        client,
+        session,
+        await api.turns(session, pageParam, signal),
+      ),
     initialPageParam: undefined as number | undefined,
     getNextPageParam: (page) => {
       const oldest = page.at(-1)?.seq;
@@ -302,6 +331,8 @@ export function dropSession(queryClient: QueryClient, id: string) {
   for (const read of [
     "session",
     "turns",
+    "far-turn",
+    "sought-turn",
     "waiting",
     "background",
     "ended-work",

@@ -472,7 +472,7 @@ function Detail({
         type="button"
         onClick={() => {
           if (!visible.includes("chat")) focusPanel("chat");
-          seekTurn(client, session, turn);
+          seekTurn(client, session, { id: turn, seq: work.turn_seq! });
         }}
       >
         Turn #{work.turn_seq}

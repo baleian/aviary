@@ -16,7 +16,7 @@ export function Asking({
   card?: boolean;
   onAnswer?: (approval: string, option: string) => Promise<void>;
 }) {
-  const late = usePast(approval.confirm_by);
+  const late = usePast(approval.answered_at, approval.confirm_by);
   return (
     <Ask
       // An answer that was not taken in time can be sent again.
