@@ -405,6 +405,44 @@ test("stops a turn, and takes back a message that waits", async () => {
   expect(within(session).queryByRole("button", { name: "Stop" })).toBeNull();
 });
 
+test("says why a turn did not stop, for as long as the turn goes on", async () => {
+  const user = userEvent.setup();
+  pacing.ms = 40;
+  let refuse = true;
+  open(`/s/default/chat/${lunch.id}`, {
+    send: async (input, init) =>
+      refuse && String(input).endsWith(":cancel")
+        ? Response.json(
+            { error: { code: 503, message: "try again later" } },
+            { status: 503 },
+          )
+        : exampleFetch(input, init),
+  });
+  const session = await screen.findByRole("region", { name: "점심 메뉴 추천" });
+  const field = within(session).getByRole("textbox");
+  const press = async (name: string) =>
+    user.click(await within(session).findByRole("button", { name }));
+  const why = () => within(session).queryByRole("alert")?.textContent;
+  await user.type(field, "하나{Enter}");
+  await press("Stop");
+  await waitFor(() => expect(why()).toBe("Not stopped: try again later"));
+  // One that waits is taken back in the same way.
+  await user.type(field, "둘{Enter}");
+  refuse = false;
+  await press("Cancel");
+  await waitFor(() =>
+    expect(within(session).getAllByText("Stopped")).toHaveLength(1),
+  );
+  expect(why()).toBeUndefined();
+
+  // A turn that ends by itself leaves nothing to stop.
+  refuse = true;
+  await press("Stop");
+  await waitFor(() => expect(why()).toBe("Not stopped: try again later"));
+  expect(await within(session).findByText(/^You said: “하나”/)).toBeTruthy();
+  await waitFor(() => expect(why()).toBeUndefined());
+});
+
 test("gives a message back that the server did not take, with why", async () => {
   const user = userEvent.setup();
   const send: Fetch = async (input, init) =>

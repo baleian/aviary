@@ -162,6 +162,16 @@
   overflow-y: auto;
 }
 
+/* Why what the person stopped goes on, over the composer if there is one. */
+.refused {
+  flex: none;
+  width: calc(100% - 64px);
+  max-width: calc(var(--column) - 64px);
+  margin: 0 auto 8px;
+  color: var(--red-ink);
+  font: var(--text-small);
+}
+
 /* What is said reads in a column, however wide the sheet. */
 .column {
   display: flex;

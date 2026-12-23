@@ -269,17 +269,34 @@ export function Conversation() {
   // What a turn is given to act with stays the same from one drawing of
   // the conversation to the next, so that a turn that did not change is
   // not drawn again.
+  const [refused, setRefused] = useState<{ id: string; why: string }>();
+  const stopped = useCallback((one: string, asked: Promise<void>) => {
+    setRefused(undefined);
+    asked.catch((error: unknown) =>
+      setRefused({
+        id: one,
+        why: error instanceof Error ? error.message : String(error),
+      }),
+    );
+  }, []);
   const stop = useCallback(
-    (turn: string) => void talk.stop(agentId, id, turn),
-    [talk, agentId, id],
+    (turn: string) => stopped(turn, talk.stop(agentId, id, turn)),
+    [stopped, talk, agentId, id],
   );
   // A turn that runs is what the person stops, before a response that the
   // agent began by itself.
   const stopping = running
     ? () => stop(running.id)
     : responding?.cancellable
-      ? () => void stopWork(responding)
+      ? () => stopped(responding.id, stopWork(responding))
       : undefined;
+  // One that has ended meanwhile, as it may just before it is asked to stop,
+  // leaves nothing to tell.
+  const goesOn =
+    refused &&
+    [running, responding, ...shown.filter((turn) => !ended(turn))].some(
+      (one) => one?.id === refused.id,
+    );
   const answer = useCallback(
     (turn: string, request: string, option: string) =>
       talk.answer(agentId, id, turn, request, option),
@@ -613,6 +630,11 @@ export function Conversation() {
           </button>
         )}
       </div>
+      {goesOn && (
+        <p role="alert" className={styles.refused}>
+          Not stopped: {refused.why}
+        </p>
+      )}
       {mine && !session.ended_at && (
         <Composer
           // What is written to a session stays with the session.

@@ -106,6 +106,30 @@ test("tells that a follow-up did not stop in time, and stops it again", async ()
   expect(await followUp.findByText("Stopped")).toBeTruthy();
 });
 
+test("says why a follow-up did not stop", async () => {
+  const user = userEvent.setup();
+  const { session, respond } = lunch();
+  respond();
+  let refuse = true;
+  open(`/s/default/chat/${session.id}`, {
+    send: async (input, init) =>
+      refuse && String(input).endsWith("/cancel")
+        ? Response.json(
+            { code: "busy", message: "try again later" },
+            { status: 503 },
+          )
+        : exampleFetch(input, init),
+  });
+  await user.click(await screen.findByRole("button", { name: "Stop" }));
+  expect((await screen.findByRole("alert")).textContent).toBe(
+    "Not stopped: try again later",
+  );
+  refuse = false;
+  await user.click(screen.getByRole("button", { name: "Stop" }));
+  expect(await screen.findByText("Stopped")).toBeTruthy();
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
 test("reads the earlier of many that follow one turn", async () => {
   const user = userEvent.setup();
   const { session, respond } = lunch();
