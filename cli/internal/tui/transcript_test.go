@@ -101,3 +101,19 @@ func TestSurfaceItemPositions(t *testing.T) {
 		}
 	}
 }
+
+func TestFileOperationsInApproval(t *testing.T) {
+	var call toolCall
+	if err := json.Unmarshal([]byte(`{"content":[{"type":"diff","changes":[{"operation":"move","oldPath":"/old","path":"/new"}]},{"type":"diff","changes":[{"operation":"modify","path":"/file"}],"patch":{"format":"git_patch","text":"-alpha\n+beta\n"}}]}`), &call); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(changes(call.Content), ","); got != "move /new from /old,modify /file" {
+		t.Fatal(got)
+	}
+	got := ansi.Strip(strings.Join(call.preview(80), "\n"))
+	for _, text := range []string{"move /new from /old", "modify /file", "-alpha", "+beta"} {
+		if !strings.Contains(got, text) {
+			t.Error(got)
+		}
+	}
+}

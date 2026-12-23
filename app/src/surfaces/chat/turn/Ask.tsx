@@ -59,7 +59,10 @@ export function Ask({
         call.input != null && <pre>{JSON.stringify(call.input, null, 2)}</pre>
       )}
       {changes.map(({ content, line }, index) => (
-        <Diff key={index} parts={changeOf(content, line).parts} />
+        <div key={index}>
+          {content.operation && <pre>{content.path}</pre>}
+          <Diff {...changeOf(content, line)} />
+        </div>
       ))}
       {onAnswer && (
         <div className={styles.options}>

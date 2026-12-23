@@ -1,6 +1,12 @@
 // @vitest-environment node
+import { formatPatch, structuredPatch } from "diff";
 import { expect, test } from "vitest";
-import { Api, type Item, type Turn } from "../../../client/api.ts";
+import {
+  Api,
+  type Item,
+  type ToolCall,
+  type Turn,
+} from "../../../client/api.ts";
 import {
   type Change,
   changedIn,
@@ -464,4 +470,433 @@ test("review the first edit beyond item 32 with its exact content and locations"
   await expect(
     reviewChanges(stale, "s", first, new AbortController().signal),
   ).rejects.toThrow(/turn changed/);
+});
+
+function patch(
+  id: string,
+  operation: string,
+  text?: string,
+  path = "/a",
+): ToolCall {
+  return {
+    type: "tool_call",
+    id,
+    status: "completed",
+    content: [
+      {
+        type: "diff",
+        changes: [{ operation, path }],
+        patch: text ? { format: "git_patch", text } : undefined,
+      },
+    ],
+  };
+}
+
+test("uses reported operations with or without a matching git patch", () => {
+  const t = turn();
+  const path = "/home/workspace/app.ts";
+  t.items = [
+    patch(
+      "write",
+      "add",
+      "diff --git /home/workspace/app.ts /home/workspace/app.ts\nnew file mode 100644\n--- /dev/null\n+++ /home/workspace/app.ts\n@@ -0,0 +1 @@\n+alpha\n",
+      path,
+    ),
+    patch(
+      "edit",
+      "modify",
+      "diff --git /home/workspace/app.ts /home/workspace/app.ts\n--- /home/workspace/app.ts\n+++ /home/workspace/app.ts\n@@ -1 +1 @@\n-alpha\n+beta\n",
+      path,
+    ),
+    {
+      type: "tool_call",
+      id: "rename",
+      status: "completed",
+      content: [
+        {
+          type: "diff",
+          changes: [
+            { operation: "move", path: "/to", oldPath: "/from" },
+            { operation: "modify", path: "/other" },
+          ],
+        },
+      ],
+    },
+  ];
+  expect(changedTurns([t])).toEqual([t]);
+  const files = changedIn(t);
+  expect(files).toMatchObject([
+    {
+      path,
+      summary: "Added",
+      added: 1,
+      removed: 0,
+      parts: [{ at: 1, lines: [{ sign: "+", text: "beta" }] }],
+    },
+    { path: "/to", summary: "Moved from /from", incomplete: true, parts: [] },
+    { path: "/other", incomplete: true, parts: [] },
+  ]);
+});
+
+test("keeps the file list authoritative when a patch is missing or malformed", () => {
+  const shown = shownBy({
+    content: [
+      {
+        type: "diff",
+        changes: [{ path: "/file", operation: "modify" }],
+        patch: {
+          format: "git_patch",
+          text: "--- /other\n+++ /other\n@@ -1 +1 @@\n-false\n+wrong\n",
+        },
+      },
+    ],
+  });
+  expect(changeOf(shown[0]!.content)).toMatchObject({
+    incomplete: true,
+    summary: "Modified",
+    parts: [],
+  });
+});
+
+test("a missing patch invalidates only that file, even after the next edit", () => {
+  const write = patch(
+    "write",
+    "add",
+    "--- /dev/null\n+++ /a\n@@ -0,0 +1 @@\n+alpha\n",
+  );
+  const unknown = patch("unknown", "modify");
+  const later = patch(
+    "later",
+    "modify",
+    "--- /a\n+++ /a\n@@ -1 +1 @@\n-beta\n+gamma\n",
+  );
+  const other = patch(
+    "other",
+    "modify",
+    "--- /b\n+++ /b\n@@ -7 +7 @@\n-x\n+y\n",
+    "/b",
+  );
+  for (const items of [
+    [write, unknown, other],
+    [write, unknown, other, later],
+  ]) {
+    const files = changedIn({ ...turn(), items });
+    expect(files).toMatchObject([
+      {
+        path: "/a",
+        summary: "Added",
+        incomplete: true,
+        added: 0,
+        removed: 0,
+        parts: [],
+      },
+      { path: "/b", added: 1, removed: 1 },
+    ]);
+    expect(told(files[1]!)).toEqual([["7-x", "7+y"]]);
+  }
+  expect(told(changeOf(shownBy(later)[0]!.content))).toEqual([
+    ["1-beta", "1+gamma"],
+  ]);
+});
+
+test("a replacement before the last completed edit updates the review", () => {
+  const first = patch("one", "modify", "--- /a\n+++ /a\n@@ -1 +1 @@\n-a\n+b\n");
+  const last = patch(
+    "two",
+    "modify",
+    "--- /b\n+++ /b\n@@ -1 +1 @@\n-x\n+y\n",
+    "/b",
+  );
+  const review = (item: ToolCall) =>
+    changedIn({ ...turn(), items: [item, last] });
+  expect(told(review(first)[0]!)).toEqual([["1-a", "1+b"]]);
+  const replaced = patch(
+    "one",
+    "modify",
+    "--- /a\n+++ /a\n@@ -1 +1 @@\n-a\n+c\n",
+  );
+  expect(told(review(replaced)[0]!)).toEqual([["1-a", "1+c"]]);
+});
+
+test("keeps the original line numbers and end-of-file markers when drawing and merging patches", () => {
+  const first = patch(
+    "first",
+    "modify",
+    "--- /a\n+++ /a\n@@ -1 +1 @@\n-before\n\\ No newline at end of file\n+before\n",
+  );
+  const direct = changeOf(shownBy(first)[0]!.content);
+  expect(direct).toMatchObject({ added: 1, removed: 1 });
+  expect(told(direct)).toEqual([
+    ["1-before", "\\ No newline at end of file", "1+before"],
+  ]);
+  const last = patch(
+    "last",
+    "modify",
+    "--- /a\n+++ /a\n@@ -1 +1 @@\n-before\n+after\n",
+  );
+  expect(told(changedIn({ ...turn(), items: [first, last] })[0]!)).toEqual([
+    ["1-before", "\\ No newline at end of file", "1+after"],
+  ]);
+  const many = patch(
+    "many",
+    "modify",
+    "--- /a\n+++ /a\n@@ -1 +1,2 @@\n a\n+b\n@@ -8 +9 @@\n-c\n+d\n",
+  );
+  expect(told(changeOf(shownBy(many)[0]!.content))).toEqual([
+    ["1 a", "2+b"],
+    ["8-c", "9+d"],
+  ]);
+});
+
+test("loads and merges a large git patch without passing its lines as arguments", async () => {
+  const write = patch(
+    "create",
+    "add",
+    "--- /dev/null\n+++ /a\n@@ -0,0 +1,130000 @@\n" + "+x\n".repeat(130000),
+  );
+  const text = JSON.stringify(write.content![0]) + "\n";
+  const t = turn();
+  t.items = [{ ...write, content: undefined }];
+  t.excerpts = [
+    {
+      turn_id: t.id,
+      item: 1,
+      field: "content",
+      format: "blocks",
+      end: text.length,
+      generation: 1,
+    },
+  ];
+  const api = new Api(
+    "https://api.example.com",
+    async () => new Response(text),
+  );
+  const review = () => reviewChanges(api, "s", t, new AbortController().signal);
+  const [initial] = await review();
+  expect(initial!.added).toBe(130000);
+  expect(initial!.parts[0]!.lines.at(-1)).toEqual({
+    sign: "+",
+    text: "x",
+    number: 130000,
+  });
+  t.items.push(
+    patch(
+      "edit",
+      "modify",
+      "--- /a\n+++ /a\n@@ -130000 +130000 @@\n-x\n+last\n",
+    ),
+  );
+  const [merged] = await review();
+  expect(merged!.added).toBe(130000);
+  expect(merged!.parts[0]!.lines.at(-1)).toEqual({
+    sign: "+",
+    text: "last",
+    number: 130000,
+  });
+});
+
+// An edit of a file from one text to another, as a harness tells it with
+// the patch, or without one if a text is not known.
+const edit = (operation: string, before?: string, after?: string) =>
+  patch(
+    operation,
+    operation,
+    before === undefined || after === undefined
+      ? undefined
+      : formatPatch(
+          structuredPatch(
+            operation === "add" ? "/dev/null" : "/a",
+            operation === "delete" ? "/dev/null" : "/a",
+            before,
+            after,
+          ),
+        ),
+  );
+
+const one = "1\n2\n3\n";
+const two = "1\ntwo\n3\n";
+
+test.each<[string, ToolCall[], string | undefined, string[]]>([
+  [
+    "created and changed",
+    [edit("add", "", one), edit("modify", one, two)],
+    "Added",
+    ["1+1", "2+two", "3+3"],
+  ],
+  [
+    "changed and deleted",
+    [edit("modify", one, two), edit("delete", two, "")],
+    "Deleted",
+    ["1-1", "2-2", "3-3"],
+  ],
+  [
+    "created and deleted",
+    [edit("add", "", one), edit("modify", one, two), edit("delete", two, "")],
+    undefined,
+    [],
+  ],
+  [
+    "deleted and created the same",
+    [edit("delete", one, ""), edit("add", "", one)],
+    undefined,
+    [],
+  ],
+  [
+    "deleted and created with another text",
+    [edit("delete", one, ""), edit("add", "", two)],
+    "Modified",
+    ["1 1", "2-2", "2+two", "3 3"],
+  ],
+  [
+    "deleted, created and deleted",
+    [edit("delete", one, ""), edit("add", "", two), edit("delete", two, "")],
+    "Deleted",
+    ["1-1", "2-2", "3-3"],
+  ],
+  [
+    "created, deleted by a command and created",
+    [edit("add", "", one), edit("add", "", two)],
+    "Added",
+    ["1+1", "2+two", "3+3"],
+  ],
+  [
+    "changed and changed back",
+    [edit("modify", one, two), edit("modify", two, one)],
+    undefined,
+    [],
+  ],
+])("tells what a turn did to a file that was %s", (_, items, summary, left) => {
+  const [file] = changedIn({ ...turn(), items });
+  expect(file!.summary).toBe(summary);
+  expect(file!.incomplete).toBeUndefined();
+  expect(told(file!).flat()).toEqual(left);
+  const signs = (sign: string) =>
+    left.filter((line) => line[1] === sign).length;
+  expect([file!.added, file!.removed]).toEqual([signs("+"), signs("-")]);
+});
+
+test.each([
+  ["Deleted", [edit("add", "", one), edit("modify"), edit("delete", two, "")]],
+  ["Modified", [edit("delete", one, ""), edit("add")]],
+  ["Modified", [edit("delete"), edit("add", "", one)]],
+])(
+  "never tells that nothing is left of edits without a patch (%s)",
+  (summary, items) => {
+    const files = changedIn({ ...turn(), items });
+    expect(files).toEqual([
+      {
+        path: "/a",
+        summary,
+        incomplete: true,
+        parts: [],
+        added: 0,
+        removed: 0,
+      },
+    ]);
+  },
+);
+
+test("keeps the change of a file exact through edits after a large rewrite of it", () => {
+  const count = 5000;
+  const rewrite = patch(
+    "rewrite",
+    "modify",
+    `--- /a\n+++ /a\n@@ -1,${count * 3} +1,${count * 3} @@\n` +
+      Array.from(
+        { length: count },
+        (_, at) => ` ${at}\n-old\n-was ${at}\n+new\n+is ${at}\n`,
+      ).join(""),
+  );
+  const later = patch(
+    "later",
+    "modify",
+    "--- /a\n+++ /a\n@@ -3 +3 @@\n-is 0\n+last\n",
+  );
+  const other = patch(
+    "other",
+    "modify",
+    "--- /b\n+++ /b\n@@ -7 +7 @@\n-x\n+y\n",
+    "/b",
+  );
+  const [file, last] = changedIn({ ...turn(), items: [rewrite, later, other] });
+  expect(file).toMatchObject({
+    summary: "Modified",
+    added: count * 2,
+    removed: count * 2,
+  });
+  const [lines] = told(file!);
+  expect(lines!.slice(0, 6)).toEqual([
+    "1 0",
+    "2-old",
+    "3-was 0",
+    "2+new",
+    "3+last",
+    "4 1",
+  ]);
+  expect(lines!.at(-1)).toBe(`${count * 3}+is ${count - 1}`);
+  expect(told(last!)).toEqual([["7-x", "7+y"]]);
+});
+
+// Functions that have a brace and an empty line in common, as in source code.
+const functions = (from: number, to: number) =>
+  Array.from(
+    { length: to - from },
+    (_, at) => `function run${from + at}() {\n  step(${from + at});\n}\n\n`,
+  ).join("");
+
+test.each([
+  {
+    name: "is taken out",
+    before: functions(0, 2500),
+    after: functions(0, 500) + functions(2000, 2500),
+    removed: 6000,
+    added: 0,
+  },
+  {
+    name: "is put in",
+    before: functions(0, 500) + functions(2000, 2500),
+    after: functions(0, 2500),
+    removed: 0,
+    added: 6000,
+  },
+  {
+    name: "is taken out and lines before and after it change",
+    before: functions(0, 2500),
+    after: (functions(0, 500) + functions(1300, 2500))
+      .replace("step(1)", "first()")
+      .replace("step(2499)", "last()"),
+    removed: 3202,
+    added: 2,
+  },
+])(
+  "tells only the lines that changed when a large block $name",
+  ({ before, after, ...counts }) => {
+    const change = changeOf(
+      { type: "diff", path: "a", old_text: before, new_text: after },
+      1,
+    );
+    expect(change).toMatchObject({
+      added: counts.added,
+      removed: counts.removed,
+    });
+  },
+);
+
+test("tells lines that moved about too much to compare as taken out and put in", () => {
+  const count = 2000;
+  const change = changeOf(
+    {
+      type: "diff",
+      path: "numbers",
+      old_text: lines(1, count),
+      new_text: lines(1, count).split("\n").reverse().join("\n"),
+    },
+    1,
+  );
+  expect(change).toMatchObject({ added: count, removed: count });
+  expect(change.incomplete).toBeUndefined();
+  const [told1] = told(change);
+  expect(told1![0]).toBe("1-1");
+  expect(told1![count]).toBe(`1+${count}`);
+  expect(told1!.at(-1)).toBe(`${count}+1`);
 });

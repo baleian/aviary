@@ -61,8 +61,9 @@ Adopting an execution closes the previous writer's event stream.
 ## Session events
 
 `input.session_events: true` means the Supervisor can consume the session
-stream. The Runner advertises ACP subagents only when the image also sets
-`AVIARY_ACP_SUBAGENTS=1`. In that case the turn's `started` and
+stream. The image opts in with `AVIARY_ACP_SUBAGENTS=1` for v1 subagents
+or `AVIARY_ACP_VERSION=2` for v2 sessions. Without a receiver the Runner
+uses v1 without subagents. With a stream the turn's `started` and
 terminal events carry `session_stream` with the stream `id`, the current
 `harness_id` and the session position `through`. A new harness gets a
 new ID even when it resumes the same ACP session. Restarting the Runner
@@ -76,9 +77,13 @@ position as `after`. Send `confirm_session` only after committing a
 contiguous prefix. This releases that prefix and is safe to repeat.
 
 Each event carries the harness ID, the outer ACP `session_id` and `data`.
-A child's `work.start` identifies its activity by the first session event
+An activity's `work.start` identifies its activity by the first session event
 of that run. Its `turn_id` is present only for a known origin. A parent
 message outside a prompt can have no work or turn.
+
+In ACP v2, `parent.running` starts an autonomous parent response.
+Keep the harness available until `parent.idle` with the same `work.start`,
+even if the terminal has already exited. A new prompt can join that run.
 
 Keep ACP message updates as patches. In each outer session,
 `session.message` updates the message with that `messageId` and
@@ -102,6 +107,18 @@ ACP child, wait for the parent's `subagent.update` with `idle` and
 `stopReason` of `cancelled`. A normal completion can win the race.
 A child session can run again with a different start position. Never
 substitute a parent cancellation for an unsupported child cancellation.
+
+For a background terminal use the same `work.start` across prompts and
+writer changes. The initial `terminal.update` identifies the terminal by
+`session_id` and `data.terminalId`. It can link the originating tool by
+`data.toolCallId`. Later updates patch the terminal. `data.output` replaces
+the output and `terminal.output` appends the bytes in `data.data`. Decode
+each base64 segment separately. Send `stop_work` only when the terminal
+advertises `capabilities.cancel`. Wait for a non-null `exitStatus` even
+after cancellation. An empty status confirms exit without giving a cause.
+If the adapter refuses the request, the next delivery can try again until
+the original confirmation deadline. An outstanding or accepted request
+suppresses repeat sends.
 
 ## Status
 

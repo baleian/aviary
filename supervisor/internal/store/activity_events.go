@@ -17,6 +17,7 @@ type ActivityEvent struct {
 }
 
 type envelope struct {
+	Session string    `json:"session_id"`
 	Harness uuid.UUID `json:"harness_id"`
 	Work    *struct {
 		Start int64
@@ -57,6 +58,8 @@ func (s *Store) SaveActivity(ctx context.Context, r Receiver, events []ActivityE
 	}
 
 	ended := false
+	followUp := false
+	parentRunning := false
 	charges := make(map[int64]uuid.UUID)
 	totals := make(map[uuid.UUID]Generation)
 	rows := make([][]any, 0, len(events))
@@ -97,8 +100,19 @@ func (s *Store) SaveActivity(ctx context.Context, r Receiver, events []ActivityE
 		g.Bytes += int64(len(event.Name) + len(event.Body))
 		totals[origin] = g
 		if e.Harness == r.Harness && !ended {
-			if err := projectActivity(ctx, tx, r, event, e, origin); err != nil {
-				return r, err
+			// Output from a long-lived terminal cannot keep renewing access.
+			if event.Name == "terminal.update" {
+				exited, err := updateTerminal(ctx, tx, r, event.Seq, e, origin)
+				if err != nil {
+					return r, err
+				}
+				followUp = followUp || exited
+			} else if event.Name != "terminal.output" {
+				followUp = true
+				parentRunning = parentRunning || event.Name == "parent.running"
+				if err := projectActivity(ctx, tx, r, event, e, origin); err != nil {
+					return r, err
+				}
 			}
 		}
 		r.Through++
@@ -120,8 +134,9 @@ func (s *Store) SaveActivity(ctx context.Context, r Receiver, events []ActivityE
 	err = tx.QueryRow(ctx, `update session_receivers r set through = $2, recover_by = case when $2 < required_through then recover_by end,
 		busy = exists (select from session_work where session_id = r.session_id and ended_at is null)
 		or exists (select from session_questions where session_id = r.session_id and outcome is null),
-		tail_until = case when not $3 then now()+interval '2 seconds' end
-		where r.session_id = $1 returning busy, recover_by`, r.Session, r.Through, ended).Scan(&r.Busy, &r.RecoverBy)
+		model_until = case when $3 or $5 then null else model_until end,
+		tail_until = case when $3 then null when $4 then now()+interval '2 seconds' else tail_until end
+		where r.session_id = $1 returning busy, recover_by, coalesce(model_until > now(), false)`, r.Session, r.Through, ended, followUp, parentRunning).Scan(&r.Busy, &r.RecoverBy, &r.AwaitingModel)
 	if err != nil {
 		return r, err
 	}
@@ -168,6 +183,26 @@ func chargeActivity(ctx context.Context, tx pgx.Tx, session, turn uuid.UUID, g G
 
 func projectActivity(ctx context.Context, tx pgx.Tx, r Receiver, event ActivityEvent, e envelope, origin uuid.UUID) error {
 	switch event.Name {
+	case "parent.running", "parent.idle":
+		// Autonomous activity has no known parent prompt. It holds the same
+		// receiver and generation as other work, without delegating authority.
+		if e.Work == nil || e.Work.Turn != uuid.Nil || e.Session == "" {
+			return ErrChanged
+		}
+		if event.Name == "parent.running" {
+			if e.Work.Start != event.Seq {
+				return ErrChanged
+			}
+			_, err := tx.Exec(ctx, `insert into session_work(session_id, stream_id, start_seq, charged_to, parent, cancellable, state)
+                values ($1,$2,$3,$4,$5,false,'running')`, r.Session, r.ID, event.Seq, origin, e.Session)
+			return err
+		}
+		tag, err := tx.Exec(ctx, `update session_work set state='idle',ended_at=now()
+            where session_id=$1 and stream_id=$2 and start_seq=$3 and parent=$4 and ended_at is null`, r.Session, r.ID, e.Work.Start, e.Session)
+		if err == nil && tag.RowsAffected() != 1 {
+			return ErrChanged
+		}
+		return err
 	case "subagent.update":
 		return updateChild(ctx, tx, r, event.Seq, e, origin)
 	case "approval.requested", "approval.resolved":
@@ -267,4 +302,50 @@ func updateChild(ctx context.Context, tx pgx.Tx, r Receiver, seq int64, e envelo
 		return ErrChanged
 	}
 	return nil
+}
+
+// A terminal may outlive both its tool call and the turn. Its output stays
+// in session_events. Only changes to the live handle need a row update.
+func updateTerminal(ctx context.Context, tx pgx.Tx, r Receiver, seq int64, e envelope, origin uuid.UUID) (bool, error) {
+	var patch struct {
+		TerminalID   string
+		Command      json.RawMessage
+		Capabilities json.RawMessage
+		ExitStatus   *struct{}
+	}
+	if e.Work == nil || e.Session == "" || json.Unmarshal(e.Data, &patch) != nil || patch.TerminalID == "" {
+		return false, ErrChanged
+	}
+	var title *string
+	if patch.Command != nil && json.Unmarshal(patch.Command, &title) != nil {
+		return false, ErrChanged
+	}
+	var caps struct{ Cancel *struct{} }
+	if patch.Capabilities != nil && json.Unmarshal(patch.Capabilities, &caps) != nil {
+		return false, ErrChanged
+	}
+	exited := patch.ExitStatus != nil
+	if e.Work.Start == seq {
+		if exited {
+			return false, ErrChanged
+		}
+		_, err := tx.Exec(ctx, `insert into session_work(session_id, stream_id, start_seq, turn_id, charged_to,
+			terminal_session, terminal_id, title, cancellable, state)
+			values ($1,$2,$3,$4,$5,$6,$7,$8,$9,'running')`,
+			r.Session, r.ID, seq, optionalID(e.Work.Turn), origin, e.Session, patch.TerminalID, title, caps.Cancel != nil)
+		return false, err
+	}
+	if !exited && patch.Capabilities == nil && patch.Command == nil {
+		return false, nil
+	}
+	tag, err := tx.Exec(ctx, `update session_work set title = case when $6 then $7 else title end,
+		cancellable = case when $8 then false when $9 then $10 else cancellable end,
+		state = case when $8 then 'idle' else state end, ended_at = case when $8 then now() end
+		where session_id = $1 and stream_id = $2 and start_seq = $3 and terminal_session = $4 and terminal_id = $5
+		and ended_at is null and turn_id is not distinct from $11`, r.Session, r.ID, e.Work.Start, e.Session, patch.TerminalID,
+		patch.Command != nil, title, exited, patch.Capabilities != nil, caps.Cancel != nil, optionalID(e.Work.Turn))
+	if err == nil && tag.RowsAffected() != 1 {
+		return false, ErrChanged
+	}
+	return exited, err
 }

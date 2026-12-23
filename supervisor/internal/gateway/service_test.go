@@ -33,6 +33,7 @@ type installation struct {
 	*Service
 	t        *testing.T
 	store    *store.Store
+	database string
 	provider store.Provider
 	// used is an MCP server of the agent, and unused one that it does not
 	// use.
@@ -58,11 +59,12 @@ func (t tokens) Token(_ context.Context, person store.Person) ([]byte, bool, err
 
 func install(t *testing.T) *installation {
 	t.Helper()
-	st := storetest.Open(t, storetest.New(t))
+	database := storetest.New(t)
+	st := storetest.Open(t, database)
 	keys, held := secrettest.Keys(t), tokens{}
 	in := &installation{
 		Service: New(st, "aviary", "host.example.com", Sources{Keys: keys, Tokens: held}),
-		t:       t, store: st, turn: uuid.New(), keys: keys, tokens: held,
+		t:       t, store: st, database: database, turn: uuid.New(), keys: keys, tokens: held,
 	}
 	provider := store.Provider{
 		ID: uuid.New(), Name: "Example", URL: "https://api.example.com/v1",
@@ -188,6 +190,32 @@ func TestProviderAccessFollowsStartAuthorization(t *testing.T) {
 		t.Fatal(err)
 	}
 	denied("after cancellation")
+}
+
+func TestProviderLookupBeforeParentRunning(t *testing.T) {
+	t.Parallel()
+	in := install(t)
+	in.run()
+	in.finish(store.Outcome{StopReason: "end_turn"})
+	// Only the follow-up window remains after a terminal exits.
+	storetest.Exec(t, in.database, `insert into session_receivers
+		(session_id, sandbox_uid, stream_id, harness_id, turn_id, tail_until)
+		values ($1, 'uid', $2, $3, $4, now() + interval '2 seconds')`, in.session, uuid.New(), uuid.New(), in.turn)
+	key := ProviderKey(in.provider.ID, sandbox.Host{TLS: true, Name: "api.example.com", Port: 443})
+	if value, err := in.fetch(key); err != nil || value != "sk-1" {
+		t.Fatal("follow-up model request", err)
+	}
+	storetest.Exec(t, in.database, "update session_receivers set tail_until=now()")
+	if r, err := in.store.Receiver(ctx, in.session); err != nil || r.Retirable || r.Busy {
+		t.Fatal("expected a pending model response", r, err)
+	}
+	if value, err := in.fetch(key); err != nil || value != "sk-1" {
+		t.Fatal("refused a retry of the model request", err)
+	}
+	storetest.Exec(t, in.database, "update session_receivers set model_until=now()")
+	if _, err := in.fetch(key); status.Code(err) != codes.PermissionDenied {
+		t.Fatal("provider access outlived the model wait", err)
+	}
 }
 
 func TestFetchSecret(t *testing.T) {

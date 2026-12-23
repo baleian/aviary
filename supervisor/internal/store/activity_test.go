@@ -617,3 +617,269 @@ func TestUnconfirmedSessionPrefix(t *testing.T) {
 		t.Fatal("confirmed child should allow a concurrent prompt", ready, err)
 	}
 }
+
+func TestTerminalActivity(t *testing.T) {
+	t.Parallel()
+	s := open(t)
+	owner := store.Person{Issuer: "local", Subject: "alice"}
+	session := s.sessionAs(owner)
+	pos := store.SessionPosition{ID: uuid.New(), Harness: uuid.New()}
+	turn := s.startActivity(session, pos)
+	r := s.claimActivity(session)
+	start := activity(pos, 1, 1, turn.ID, "terminal.update", `{"terminalId":"job","command":"build","capabilities":{"cancel":{}}}`)
+	r = s.saveActivity(r, start)
+	if !r.Busy {
+		t.Fatal("no active terminal")
+	}
+	if err := s.finishActivity(turn, r.SessionPosition); err != nil {
+		t.Fatal(err)
+	}
+	if idle, err := s.IdleSandboxes(ctx, 10); err != nil || len(idle) != 0 {
+		t.Fatal(idle, err)
+	}
+	body := activity(pos, 2, 1, turn.ID, "terminal.output", `{"terminalId":"job","data":"b2s="}`)
+	r = s.saveActivity(r, body)
+	if _, _, err := s.RunningProvider(ctx, session); !errors.Is(err, store.ErrNotFound) {
+		t.Fatal("the terminal alone must not authorize model requests", err)
+	}
+	id := store.ActivityID{Session: session, Stream: pos.ID, Seq: 1}
+	if err := s.CancelWork(ctx, id, owner, false, time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	before, err := s.ActivityCommands(ctx, r)
+	if err != nil || len(before) != 1 {
+		t.Fatal(before, err)
+	}
+	if err := s.CancelWork(ctx, id, owner, false, time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	other := s.another()
+	next := other.claimActivity(session)
+	if pending, err := other.ActivityCommands(ctx, next); err != nil || len(pending) != 1 || pending[0] != before[0] || pending[0].Seq != 1 {
+		t.Fatal(pending, err)
+	}
+	second := s.startActivity(session, r.SessionPosition)
+	if caller, err := s.SandboxCaller(ctx, session); err != nil || caller.Parent != uuid.Nil {
+		t.Fatal("attributed a possible terminal call to the next prompt", caller, err)
+	}
+	exit := activity(pos, 3, 1, turn.ID, "terminal.update", `{"terminalId":"job","exitStatus":{}}`)
+	for _, bad := range []store.ActivityEvent{
+		activity(pos, 3, 1, second.ID, exit.Name, `{"terminalId":"job","exitStatus":{}}`),
+		activity(pos, 3, 1, turn.ID, exit.Name, `{"terminalId":"other","exitStatus":{}}`),
+	} {
+		if _, err := other.SaveActivity(ctx, next, []store.ActivityEvent{bad}); !errors.Is(err, store.ErrChanged) {
+			t.Fatalf("accepted another terminal's exit: %v", err)
+		}
+	}
+	next = other.saveActivity(next, exit)
+	if next.Busy {
+		t.Fatal("terminal exit did not release work")
+	}
+	if got := rows(t, s.database, `select title from session_work where state='idle' and stop_reason is null and ended_at is not null and not cancellable`); len(got) != 1 || got[0] != "build" {
+		t.Fatal(got)
+	}
+	// Later child updates can refresh tail_until. They must not restart
+	// the ambiguity window of an old terminal exit.
+	storetest.Exec(t, s.database, "update session_work set ended_at=now()-interval '1 minute'")
+	next = other.saveActivity(next, activity(pos, 4, 4, second.ID, "subagent.update", `{"sessionId":"child","state":{"state":"running"}}`))
+	if err := s.finishActivity(second, next.SessionPosition); err != nil {
+		t.Fatal(err)
+	}
+	if caller, err := s.SandboxCaller(ctx, session); err != nil || caller.Parent != second.ID {
+		t.Fatal("old exit prevents single child attribution", caller, err)
+	}
+}
+
+func TestParentFollowUpWhileQuiet(t *testing.T) {
+	t.Parallel()
+	s := open(t)
+	alice := store.Person{Issuer: "local", Subject: "alice"}
+	session := s.sessionAs(alice)
+	pos := store.SessionPosition{ID: uuid.New(), Harness: uuid.New()}
+	first := s.startActivity(session, pos)
+	r := s.saveActivity(s.claimActivity(session), activity(pos, 1, 1, first.ID, "terminal.update", `{"terminalId":"job"}`))
+	if err := s.finishActivity(first, r.SessionPosition); err != nil {
+		t.Fatal(err)
+	}
+	s.saveActivity(r, activity(pos, 2, 1, first.ID, "terminal.update", `{"terminalId":"job","exitStatus":{}}`))
+	// The model can be called before parent.running arrives. A second
+	// credential lookup for the same request must not restart the wait.
+	if err := s.AwaitModel(ctx, session); err != nil {
+		t.Fatal(err)
+	}
+	until := func() string { return rows(t, s.database, "select model_until from session_receivers")[0] }
+	deadline := until()
+	other := s.another()
+	if err := other.AwaitModel(ctx, session); err != nil || until() != deadline {
+		t.Fatal("model wait renewed", err)
+	}
+	storetest.Exec(t, s.database, "update session_receivers set tail_until=now()-interval '1 minute'")
+	current := other.claimActivity(session)
+	if current.Busy || current.Retirable {
+		t.Fatal("expected only a pending response", current)
+	}
+	// The harness can send a failed request again, but not delegate.
+	if origin, _, err := other.RunningProvider(ctx, session); err != nil || origin.Owner != alice || origin.TurnID != uuid.Nil {
+		t.Fatal("refused a retry of the model request", origin, err)
+	}
+	if caller, err := other.SandboxCaller(ctx, session); err != nil || caller.Parent != uuid.Nil {
+		t.Fatal("model wait authorized delegation", caller, err)
+	}
+	if retired, err := other.RetireReceiver(ctx, current); err != nil || retired {
+		t.Fatal("retired before the first model response", retired, err)
+	}
+	if until, err := s.BeginSandboxSleep(ctx, session, first.SandboxUID, time.Minute); err != nil || !until.IsZero() {
+		t.Fatal("sleep before the first model response", until, err)
+	}
+	if got := rows(t, s.database, "select session_id::text from held_worker_places"); len(got) != 1 || got[0] != session.String() {
+		t.Fatal("worker released before the first model response", got)
+	}
+	current = other.saveActivity(current, activity(pos, 3, 3, uuid.Nil, "parent.running", "{}"))
+	storetest.Exec(t, s.database, "update session_receivers set tail_until=now()-interval '1 minute'")
+	current = other.claimActivity(session)
+	if !current.Busy || current.Retirable {
+		t.Error("parent no longer protected", current)
+	}
+	if origin, _, err := other.RunningProvider(ctx, session); err != nil || origin.Owner != alice || origin.TurnID != uuid.Nil {
+		t.Error("parent provider", origin, err)
+	}
+	if caller, err := other.SandboxCaller(ctx, session); err != nil || caller.Parent != uuid.Nil {
+		t.Error("ambiguous parent", caller, err)
+	}
+	if until, err := s.BeginSandboxSleep(ctx, session, first.SandboxUID, time.Minute); err != nil || !until.IsZero() {
+		t.Error("sleep during parent response", until, err)
+	}
+	if retired, err := other.RetireReceiver(ctx, current); err != nil || retired {
+		t.Fatal("retired during parent response", retired, err)
+	}
+	id, _, grant := s.prepareActivity(session)
+	if ok, err := s.PrepareSession(ctx, id, s.writer, grant.SandboxUID, []byte("different")); err != nil || ok {
+		t.Fatal("replaced active harness", ok, err)
+	}
+	current = other.saveActivity(current, activity(pos, 4, 3, uuid.Nil, "message.delta", `{"text":"late"}`), activity(pos, 5, 3, uuid.Nil, "parent.idle", "{}"))
+	if current.Busy || current.Through != 5 {
+		t.Fatal(current)
+	}
+	storetest.Exec(t, s.database, "update session_receivers set tail_until=now()")
+	if ok, err := s.PrepareSession(ctx, id, s.writer, grant.SandboxUID, []byte("different")); err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+	if retired, err := other.RetireReceiver(ctx, current); err != nil || !retired {
+		t.Fatal(retired, err)
+	}
+}
+
+func TestModelRetryBesideTerminal(t *testing.T) {
+	t.Parallel()
+	s := open(t)
+	session := s.sessionAs(store.Person{Issuer: "local", Subject: "alice"})
+	pos := store.SessionPosition{ID: uuid.New(), Harness: uuid.New()}
+	turn := s.startActivity(session, pos)
+	r := s.saveActivity(s.claimActivity(session),
+		activity(pos, 1, 1, turn.ID, "terminal.update", `{"terminalId":"job"}`),
+		activity(pos, 2, 2, turn.ID, "terminal.update", `{"terminalId":"server"}`))
+	if err := s.finishActivity(turn, r.SessionPosition); err != nil {
+		t.Fatal(err)
+	}
+	s.saveActivity(r, activity(pos, 3, 1, turn.ID, "terminal.update", `{"terminalId":"job","exitStatus":{}}`))
+	if err := s.AwaitModel(ctx, session); err != nil {
+		t.Fatal(err)
+	}
+	storetest.Exec(t, s.database, "update session_receivers set tail_until=now()")
+	if origin, _, err := s.RunningProvider(ctx, session); err != nil || origin.TurnID != uuid.Nil {
+		t.Fatal("refused a retry of the model request", origin, err)
+	}
+	storetest.Exec(t, s.database, "update session_receivers set model_until=now()")
+	if _, _, err := s.RunningProvider(ctx, session); !errors.Is(err, store.ErrNotFound) {
+		t.Fatal("the other terminal must not authorize model requests", err)
+	}
+}
+
+func TestParentModelWaitExpires(t *testing.T) {
+	t.Parallel()
+	s := open(t)
+	session := s.sessionAs(store.Person{Issuer: "local", Subject: "alice"})
+	pos := store.SessionPosition{ID: uuid.New(), Harness: uuid.New()}
+	first := s.startActivity(session, pos)
+	r := s.saveActivity(s.claimActivity(session), activity(pos, 1, 1, first.ID, "terminal.update", `{"terminalId":"job"}`))
+	if err := s.finishActivity(first, r.SessionPosition); err != nil {
+		t.Fatal(err)
+	}
+	s.saveActivity(r, activity(pos, 2, 1, first.ID, "terminal.update", `{"terminalId":"job","exitStatus":{}}`))
+	if err := s.AwaitModel(ctx, session); err != nil {
+		t.Fatal(err)
+	}
+	storetest.Exec(t, s.database, "update session_receivers set tail_until=now()")
+	second := s.startActivity(session, s.claimActivity(session).SessionPosition)
+	if origin, err := s.SandboxCaller(ctx, session); err != nil || origin.Parent != uuid.Nil {
+		t.Fatal("attributed follow-up to new prompt", origin, err)
+	}
+	r = s.claimActivity(session)
+	if err := s.finishActivity(second, r.SessionPosition); err != nil {
+		t.Fatal(err)
+	}
+	if retired, err := s.RetireReceiver(ctx, r); err != nil || retired {
+		t.Fatal("next prompt lost the wait", retired, err)
+	}
+	storetest.Exec(t, s.database, "update session_receivers set model_until=now()")
+	if _, _, err := s.RunningProvider(ctx, session); !errors.Is(err, store.ErrNotFound) {
+		t.Fatal("credential access outlived the model wait", err)
+	}
+	if retired, err := s.RetireReceiver(ctx, r); err != nil || !retired {
+		t.Fatal("unbounded model wait", retired, err)
+	}
+}
+
+func TestParentFollowUpWithdrawal(t *testing.T) {
+	t.Parallel()
+	s := open(t)
+	alice := store.Person{Issuer: "local", Subject: "alice"}
+	session := s.sessionAs(alice)
+	pos := store.SessionPosition{ID: uuid.New(), Harness: uuid.New()}
+	first := s.startActivity(session, pos)
+	if err := s.finishActivity(first, pos); err != nil {
+		t.Fatal(err)
+	}
+	r := s.saveActivity(s.claimActivity(session),
+		activity(pos, 1, 1, uuid.Nil, "parent.running", "{}"),
+		activity(pos, 2, 1, uuid.Nil, "approval.requested", `{"id":"2","options":[{"id":"once"}]}`),
+		activity(pos, 3, 1, uuid.Nil, "parent.idle", "{}"))
+	// Idle alone leaves the question open across a handoff.
+	storetest.Exec(t, s.database, "update session_receivers set tail_until=now()")
+	other := s.another()
+	r = other.claimActivity(session)
+	if !r.Busy || r.Retirable {
+		t.Fatal("lost pending permission", r)
+	}
+	if room, err := other.HasWorkerRoom(ctx, alice, uuid.New(), 1); err != nil || room {
+		t.Fatal("unsettled permission released worker", room, err)
+	}
+	if until, err := other.BeginSandboxSleep(ctx, session, first.SandboxUID, time.Minute); err != nil || !until.IsZero() {
+		t.Fatal("slept with pending permission", until, err)
+	}
+	// An answer can be recorded before the withdrawal reaches the new writer.
+	id := store.ActivityID{Session: session, Stream: pos.ID, Seq: 2}
+	if err := s.AnswerActivity(ctx, id, alice, "once", time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	r = other.saveActivity(r, activity(pos, 4, 0, uuid.Nil, "approval.resolved", `{"id":"2","outcome":"cancelled"}`))
+	if r.Busy {
+		t.Fatal(r)
+	}
+	if err := s.AnswerActivity(ctx, id, alice, "once", time.Minute); !errors.Is(err, store.ErrChanged) {
+		t.Fatal("late answer", err)
+	}
+	if commands, err := other.ActivityCommands(ctx, r); err != nil || len(commands) != 0 {
+		t.Fatal(commands, err)
+	}
+	storetest.Exec(t, s.database, "update session_receivers set tail_until=now()")
+	if retired, err := other.RetireReceiver(ctx, r); err != nil || !retired {
+		t.Fatal(retired, err)
+	}
+	if room, err := other.HasWorkerRoom(ctx, alice, uuid.New(), 1); err != nil || !room {
+		t.Fatal("worker still held", room, err)
+	}
+	if until, err := other.BeginSandboxSleep(ctx, session, first.SandboxUID, time.Minute); err != nil || until.IsZero() {
+		t.Fatal("sleep blocked", until, err)
+	}
+}

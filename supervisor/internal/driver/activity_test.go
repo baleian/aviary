@@ -5,12 +5,15 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	credprovider "go.ate.dev/substrate/api/credprovider/v1"
 
+	"aviary/supervisor/internal/gateway"
 	"aviary/supervisor/internal/sandbox"
 	"aviary/supervisor/internal/store"
 	"aviary/supervisor/internal/store/storetest"
@@ -145,6 +148,7 @@ func TestSessionActivityHandoff(t *testing.T) {
 	}
 }
 
+// An empty event closes the stream.
 func (i *installation) holdSessionEvents() chan<- string {
 	output := make(chan string, 1)
 	i.service.SessionControl = func(w http.ResponseWriter, req *http.Request, op string, _ json.RawMessage) {
@@ -157,6 +161,9 @@ func (i *installation) holdSessionEvents() chan<- string {
 		for {
 			select {
 			case event := <-output:
+				if event == "" {
+					return
+				}
 				fmt.Fprint(w, event)
 				w.(http.Flusher).Flush()
 			case <-req.Context().Done():
@@ -546,5 +553,310 @@ func TestDispatchReusesBackgroundPlace(t *testing.T) {
 		if i.ended(want.ID).State != store.TurnCompleted {
 			t.Fatal("follow-up failed")
 		}
+	}
+}
+
+func TestTerminalStopAndParentFollowUp(t *testing.T) {
+	i := install(t)
+	events := i.holdSessionEvents()
+	serve := i.service.SessionControl
+	var stops atomic.Int32
+	i.service.SessionControl = func(w http.ResponseWriter, req *http.Request, op string, body json.RawMessage) {
+		if op == "stop_work" {
+			var c sessionCommand
+			if err := json.Unmarshal(body, &c); err != nil || c.Work != 1 {
+				t.Error(c, err)
+			}
+			stops.Add(1)
+		}
+		serve(w, req, op, body)
+	}
+	d, stop := i.supervisor()
+	session := i.session(store.Agent{})
+	first := i.send(d, session, "start job")
+	runner := i.service.Turn(t)
+	pos := store.SessionPosition{ID: uuid.New(), Harness: uuid.New()}
+	runner.Tell("started", map[string]any{"harness_session_id": "s", "session_stream": pos})
+	send := func(work int, name, data string) {
+		pos.Through++
+		events <- fmt.Sprintf("id: %d\nevent: %s\ndata: "+`{"harness_id":%q,"session_id":"s","work":{"start":%d},"data":%s}`+"\n\n", pos.Through, name, pos.Harness, work, data)
+	}
+	send(1, "terminal.update", `{"terminalId":"job","capabilities":{"cancel":{}}}`)
+	runner.Tell("finished", map[string]any{"stop_reason": "end_turn", "session_stream": pos})
+	if i.ended(first.ID).State != store.TurnCompleted {
+		t.Fatal("parent failed")
+	}
+	id := store.ActivityID{Session: session.ID, Stream: pos.ID, Seq: 1}
+	if err := d.CancelWork(ctx, id, session.Owner, false); err != nil {
+		t.Fatal(err)
+	}
+	// The Runner acknowledges delivery before the adapter can refuse it.
+	i.eventually("redelivered before exit", func() bool { return stops.Load() >= 2 })
+	send(1, "terminal.update", `{"terminalId":"job","exitStatus":{}}`)
+	send(3, "parent.running", "{}")
+	i.eventually("parent running", func() bool {
+		r, err := i.store.Receiver(ctx, session.ID)
+		return err == nil && r.Through == 3 && r.Busy
+	})
+	stop()
+	storetest.Exec(t, i.database, "update session_receivers set tail_until=now()-interval '1 minute'")
+	i.supervisor()
+	i.eventually("quiet parent adopted", func() bool {
+		r, err := i.store.Receiver(ctx, session.ID)
+		return err == nil && r.Control > 1 && !r.Retirable
+	})
+	send(3, "message.delta", `{"text":"late"}`)
+	send(3, "parent.idle", "{}")
+	i.eventually("parent settled", func() bool {
+		r, err := i.store.Receiver(ctx, session.ID)
+		return err == nil && r.Through == 5 && !r.Busy
+	})
+	id.Seq = 4
+	if data, _, err := i.store.ActivityRange(ctx, id, 0, 4096); err != nil || !strings.Contains(string(data), "late") {
+		t.Fatal(string(data), err)
+	}
+}
+
+func TestModelResponseAfterTerminal(t *testing.T) {
+	t.Run("evacuation", func(t *testing.T) { delayedParent(t, false) })
+	t.Run("other child", func(t *testing.T) { delayedParent(t, true) })
+}
+
+// Delay the harness's first parent.running until after a worker handoff
+// or the last child exits. No new prompt should be needed to read it.
+func delayedParent(t *testing.T, child bool) {
+	i := install(t)
+	i.service.KeepProcesses()
+	events := i.holdSessionEvents()
+	provider, err := i.store.CreateProvider(ctx, store.Provider{
+		Name: "models", URL: "https://models.example.com/v1", APIKey: store.Credential{Plain: "sk-1"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	agent, err := i.store.CreateAgent(ctx, store.Agent{Name: "agent", Harness: "opencode", Provider: provider.ID, Model: "model"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	session := &store.Session{AgentID: agent.ID}
+	d, stop := i.supervisor()
+	pos := store.SessionPosition{ID: uuid.New(), Harness: uuid.New()}
+	send := func(work int64, turn uuid.UUID, name, data string) {
+		pos.Through++
+		events <- fmt.Sprintf("id: %d\nevent: %s\ndata: "+`{"harness_id":%q,"session_id":"s","work":{"start":%d,"turn_id":%q},"data":%s}`+"\n\n", pos.Through, name, pos.Harness, work, turn, data)
+	}
+	start := func(name, data string) store.Turn {
+		t.Helper()
+		turn := i.send(d, session, name)
+		runner := i.service.Turn(t)
+		runner.Tell("started", map[string]any{"harness_session_id": "s", "session_stream": pos})
+		send(pos.Through+1, turn.ID, name, data)
+		runner.Tell("finished", map[string]any{"stop_reason": "end_turn", "session_stream": pos})
+		if i.ended(turn.ID).State != store.TurnCompleted {
+			t.Fatal("prompt failed")
+		}
+		return turn
+	}
+	saved := func() {
+		t.Helper()
+		i.eventually("session events committed", func() bool {
+			r, err := i.store.Receiver(ctx, session.ID)
+			return err == nil && r.Through == pos.Through
+		})
+	}
+	var first store.Turn
+	if child {
+		first = start("subagent.update", `{"sessionId":"A","state":{"state":"running"}}`)
+		if caller, err := i.store.SandboxCaller(ctx, session.ID); err != nil || caller.Parent != first.ID {
+			t.Fatal("single child", caller, err)
+		}
+	}
+	job := start("terminal.update", `{"terminalId":"B"}`)
+	send(pos.Through, job.ID, "terminal.update", `{"terminalId":"B","exitStatus":{}}`)
+	saved()
+	if caller, err := i.store.SandboxCaller(ctx, session.ID); err != nil || caller.Parent != uuid.Nil {
+		t.Error("attributed possible parent response to child", caller, err)
+	}
+	if child {
+		in := store.Submission{AgentID: agent.ID, Delegation: first.Delegate()}
+		if _, _, _, err := i.store.Submit(ctx, uuid.New(), in, 0); !errors.Is(err, store.ErrDelegation) {
+			t.Fatalf("accepted a new delegation for A after B exited: %v", err)
+		}
+	}
+	service := gateway.New(i.store, "aviary", "", gateway.Sources{})
+	key := gateway.ProviderKey(provider.ID, sandbox.Host{TLS: true, Name: "models.example.com", Port: 443})
+	answer, err := service.FetchSecret(ctx, &credprovider.FetchSecretRequest{Uri: key, ActorSpiffeId: "spiffe://substrate-actor.local/actor/aviary/" + i.sandbox(session)})
+	if err != nil || string(answer.GetOpaqueBytes()) != "sk-1" {
+		t.Fatal("model request", err)
+	}
+	if child {
+		send(1, first.ID, "subagent.update", `{"sessionId":"A","state":{"state":"idle"}}`)
+		saved()
+	}
+	stop()
+	storetest.Exec(t, i.database, "update session_receivers set tail_until=now()")
+	before, err := i.store.Receiver(ctx, session.ID)
+	if err != nil || before.Busy || before.CatchingUp || !before.AwaitingModel {
+		t.Fatal(before, err)
+	}
+	if !child {
+		i.service.Drain(i.sandbox(session))
+		d.evacuate(ctx)
+		if i.sessionOf(session.ID).SandboxState != store.SandboxAsleep {
+			t.Fatal("evacuation did not suspend")
+		}
+		// The other Supervisor may have stopped before it saw the sleep.
+		storetest.Exec(t, i.database, "update session_receivers set recover_by=now()-interval '1 minute'")
+	}
+	i.supervisor()
+	i.eventually("resumed for the model response", func() bool {
+		r, err := i.store.Receiver(ctx, session.ID)
+		if errors.Is(err, store.ErrNotFound) {
+			t.Fatal("receiver retired before the response")
+		}
+		return err == nil && r.Control > before.Control && i.sessionOf(session.ID).SandboxState == store.SandboxAwake
+	})
+	work := pos.Through + 1
+	send(work, uuid.Nil, "parent.running", "{}")
+	send(work, uuid.Nil, "message.delta", `{"text":"late reply"}`)
+	send(work, uuid.Nil, "parent.idle", "{}")
+	saved()
+	id := store.ActivityID{Session: session.ID, Stream: pos.ID, Seq: work + 1}
+	if data, _, err := i.store.ActivityRange(ctx, id, 0, 4096); err != nil || !strings.Contains(string(data), "late reply") {
+		t.Fatal(string(data), err)
+	}
+	if r, err := i.store.Receiver(ctx, session.ID); err != nil || r.Busy || r.AwaitingModel {
+		t.Fatal("parent did not settle", r, err)
+	}
+}
+
+// background is a session whose Runner the test plays.
+type background struct {
+	*installation
+	session *store.Session
+	pos     store.SessionPosition
+	events  chan<- string
+}
+
+func (i *installation) background() *background {
+	i.t.Helper()
+	i.service.KeepProcesses()
+	return &background{i, i.session(store.Agent{}), store.SessionPosition{ID: uuid.New(), Harness: uuid.New()}, i.holdSessionEvents()}
+}
+
+func (b *background) emit(work int64, name, data string) {
+	b.pos.Through++
+	b.events <- fmt.Sprintf("id: %d\nevent: %s\ndata: "+`{"harness_id":%q,"session_id":"s","work":{"start":%d},"data":%s}`+"\n\n", b.pos.Through, name, b.pos.Harness, work, data)
+}
+
+func (b *background) prompt(d *Driver, during func()) {
+	b.t.Helper()
+	turn := b.send(d, b.session, "prompt")
+	runner := b.service.Turn(b.t)
+	runner.Tell("started", map[string]any{"harness_session_id": "s", "session_stream": b.pos})
+	during()
+	runner.Tell("finished", map[string]any{"stop_reason": "end_turn", "session_stream": b.pos})
+	if end := b.ended(turn.ID); end.State != store.TurnCompleted {
+		b.t.Fatal(end.State, end.Failure)
+	}
+}
+
+func (b *background) receiver() store.Receiver {
+	b.t.Helper()
+	r, err := b.store.Receiver(ctx, b.session.ID)
+	if err != nil {
+		b.t.Fatal("session events are no longer received: ", err)
+	}
+	return r
+}
+
+func (b *background) settled() {
+	b.t.Helper()
+	b.eventually("the receiver settles", func() bool {
+		_, err := b.store.Receiver(ctx, b.session.ID)
+		return errors.Is(err, store.ErrNotFound)
+	})
+}
+
+// Whether the stream closes before or after the sleep is recorded, a model
+// wait outlives the recovery window and ends at its own deadline.
+func TestEvacuationWithoutWorkers(t *testing.T) {
+	t.Run("stream closes first", func(t *testing.T) { evacuatedWait(t, true, true) })
+	t.Run("sleep recorded first", func(t *testing.T) { evacuatedWait(t, false, true) })
+	t.Run("no worker in time", func(t *testing.T) { evacuatedWait(t, true, false) })
+}
+
+func evacuatedWait(t *testing.T, cutFirst, inTime bool) {
+	t.Parallel()
+	b := install(t).background()
+	d := b.driverWithLog(b.log)
+	sleep := blockedSleep{b.service, make(chan string, 1), make(chan struct{})}
+	d.sandboxes = sleep
+	b.start(d)
+	b.prompt(d, func() { b.emit(1, "terminal.update", `{"terminalId":"job"}`) })
+	b.emit(1, "terminal.update", `{"terminalId":"job","exitStatus":{}}`)
+	b.eventually("the exit is saved", func() bool { return !b.receiver().Busy })
+	if err := b.store.AwaitModel(ctx, b.session.ID); err != nil || !b.receiver().AwaitingModel {
+		t.Fatal(b.receiver(), err)
+	}
+
+	// Another sandbox takes the last place.
+	other := uuid.New()
+	if _, err := b.service.Create(ctx, sandbox.Request{Session: other}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.service.Resume(ctx, sandbox.Name(other)); err != nil {
+		t.Fatal(err)
+	}
+	b.service.Room(1)
+	b.service.Drain(b.sandbox(b.session))
+	sleep.expect(t, b.sandbox(b.session))
+	if cutFirst {
+		b.events <- ""
+		b.eventually("the interruption is recorded", func() bool { return b.receiver().RecoverBy != nil })
+	}
+	close(sleep.reply)
+	b.eventually("the sleep is recorded", func() bool { return b.sessionOf(b.session.ID).SandboxState == store.SandboxAsleep })
+	if cutFirst {
+		storetest.Exec(t, b.database, "update session_receivers set recover_by=now()-interval '1 minute' where recover_by is not null")
+	} else {
+		b.events <- ""
+	}
+	control := b.receiver().Control
+	b.eventually("the receiver retries", func() bool { return b.receiver().Control >= control+2 })
+
+	if inTime {
+		b.service.Room(2)
+		b.eventually("the sandbox wakes", func() bool { return b.sessionOf(b.session.ID).SandboxState == store.SandboxAwake })
+		work := b.pos.Through + 1
+		b.emit(work, "parent.running", "{}")
+		b.emit(work, "message.delta", `{"text":"late reply"}`)
+		b.emit(work, "parent.idle", "{}")
+		b.eventually("the follow-up is saved", func() bool { r := b.receiver(); return r.Through == b.pos.Through && !r.Busy })
+	} else {
+		storetest.Exec(t, b.database, "update session_receivers set model_until=now(), tail_until=now()")
+		b.settled()
+		b.service.Room(2)
+	}
+	b.prompt(d, func() {})
+}
+
+func TestTakeoverAfterRecoveryDeadline(t *testing.T) {
+	b := install(t).background()
+	d, stop := b.supervisor()
+	b.prompt(d, func() { b.emit(1, "terminal.update", `{"terminalId":"job"}`) })
+	stop()
+	name := b.sandbox(b.session)
+	b.service.Drain(name)
+	d.evacuate(ctx)
+	storetest.Exec(t, b.database, "update session_receivers set recover_by=now()-interval '1 minute'")
+	d, _ = b.supervisor()
+	b.settled()
+	if b.service.Woken(name) != 1 {
+		t.Fatal("resumed the job after its deadline")
+	}
+	next := b.send(d, b.session, "next")
+	if got := b.ended(next.ID); !failed(got, store.FailureSandboxLost) {
+		t.Fatal(got.State, got.Failure)
 	}
 }

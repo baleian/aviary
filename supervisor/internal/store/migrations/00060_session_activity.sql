@@ -16,6 +16,8 @@ create table session_receivers (
     listening boolean not null default true,
     busy boolean not null default false,
     tail_until timestamptz,
+    -- Keep receiving the first model response without extending access.
+    model_until timestamptz,
     recover_by timestamptz,
     lost_at timestamptz,
     check (not listening or (stream_id is not null and harness_id is not null))
@@ -32,7 +34,7 @@ create view held_worker_places as
     -- A prompt can time out before its first child event arrives.
     select r.session_id, s.owner_issuer, s.owner_subject
     from session_receivers r join sessions s on s.id = r.session_id
-    where r.listening and (r.busy or r.tail_until > now() or r.through < r.required_through)
+    where r.listening and (r.busy or greatest(r.tail_until, r.model_until) > now() or r.through < r.required_through)
       and s.sandbox_state is distinct from 'asleep';
 
 create table session_events (
@@ -63,7 +65,11 @@ create table session_work (
     start_seq bigint not null,
     turn_id uuid,
     charged_to uuid not null,
-    child text not null,
+    parent text,
+    child text,
+    terminal_session text,
+    terminal_id text,
+    check (num_nonnulls(parent, child, terminal_id) = 1 and (terminal_session is null) = (terminal_id is null)),
     title text,
     cancellable boolean not null,
     state text not null,
@@ -76,6 +82,9 @@ create table session_work (
     primary key (session_id, stream_id, start_seq)
 );
 create index open_work on session_work (session_id, turn_id) where ended_at is null;
+
+create index terminal_exits on session_work (session_id, stream_id, ended_at)
+    where terminal_id is not null and state = 'idle';
 
 create table session_questions (
     session_id uuid not null references sessions on delete cascade,
@@ -143,7 +152,7 @@ $$;
 -- +goose StatementBegin
 create function aviary_close_receiver() returns trigger language plpgsql as $$
 begin
-    update session_receivers set listening = false, busy = false, tail_until = null, lost_at = now()
+    update session_receivers set listening = false, busy = false, tail_until = null, model_until = null, lost_at = now()
     where session_id = new.id and listening;
     if found then
         perform aviary_lose_activity(new.id);
@@ -162,21 +171,38 @@ create trigger end_receiver after update of ended_at on sessions
 -- +goose StatementBegin
 create function aviary_caller(target uuid) returns uuid language sql stable as $$
     with receiver as (
-        select session_id, listening, busy, tail_until, recover_by, lost_at from session_receivers
+        select session_id, stream_id, listening, busy, tail_until, model_until, recover_by, lost_at from session_receivers
         where session_id = target and sandbox_uid = (select sandbox_uid from sessions where id = target)
     ), callers as (
-        select t.id as turn_id from turns t
+        select t.id as turn_id, true as authorized from turns t
         where t.session_id = target and t.state = 'running' and t.ended_at is null
           and t.cancel_requested_at is null and t.failure_reason is null
           and not exists (select from receiver where lost_at is not null)
         union all
-        select w.turn_id from receiver r
+        -- A terminal can make the origin ambiguous, but cannot authorize
+        -- calls by itself. A parent waiting for input can still answer,
+        -- and one waiting for the model can send its request again.
+        select case when w.child is not null then w.turn_id end,
+            w.terminal_id is null or greatest(r.tail_until, r.model_until) > now() or exists (
+                select from session_questions q where q.session_id = r.session_id and q.outcome is null)
+        from receiver r
         left join session_work w on w.session_id = r.session_id and w.ended_at is null
-        where r.listening and (r.busy or r.tail_until > now())
+        where r.listening and (r.busy or greatest(r.tail_until, r.model_until) > now())
           and (r.recover_by is null or r.recover_by > now())
     )
-    select case when count(*) = 0 then null
-                when count(turn_id) = count(*) and count(distinct turn_id) = 1 then min(turn_id::text)::uuid
+    select case when bool_or(authorized) is not true then null
+                -- The parent can be responding to a terminal exit even
+                -- when a single child remains. Child output can extend
+                -- tail_until, so check the exit's own timestamp.
+                when count(turn_id) = count(*) and count(distinct turn_id) = 1
+                  and not exists (
+                    select from receiver r where r.model_until > now() or
+                      (r.tail_until > now() and exists (
+                        select from session_work w
+                        where w.session_id = r.session_id and w.stream_id = r.stream_id
+                          and w.terminal_id is not null and w.state = 'idle'
+                          and w.ended_at > now() - interval '2 seconds')))
+                then min(turn_id::text)::uuid
                 else '00000000-0000-0000-0000-000000000000'::uuid end
     from callers
 $$;

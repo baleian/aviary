@@ -18,9 +18,14 @@ export function Counts({ added, removed }: { added: number; removed: number }) {
 // scroll. The lines of a change that stays the same are drawn once.
 export const Diff = memo(function Diff({
   parts,
+  summary,
+  incomplete,
   flat = false,
   wrap = false,
-}: Pick<Change, "parts"> & { flat?: boolean; wrap?: boolean }) {
+}: Pick<Change, "parts" | "summary" | "incomplete"> & {
+  flat?: boolean;
+  wrap?: boolean;
+}) {
   const numbered = parts.some((part) => part.at !== undefined);
   return (
     <div
@@ -28,6 +33,12 @@ export const Diff = memo(function Diff({
       data-numbered={numbered || undefined}
       data-wrap={wrap || undefined}
     >
+      {summary && (
+        <p>
+          {summary}
+          {incomplete && " · Line changes unavailable"}
+        </p>
+      )}
       {parts.map((part, index) => (
         <div key={index} className={styles.part}>
           {index > 0 && (

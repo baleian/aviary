@@ -19,12 +19,13 @@ type SessionPosition struct {
 
 type Receiver struct {
 	SessionPosition
-	Session    uuid.UUID
-	Control    int64
-	Busy       bool
-	CatchingUp bool
-	Retirable  bool
-	RecoverBy  *time.Time
+	Session       uuid.UUID
+	Control       int64
+	Busy          bool
+	CatchingUp    bool
+	AwaitingModel bool
+	Retirable     bool
+	RecoverBy     *time.Time
 }
 
 var (
@@ -40,7 +41,7 @@ func (s *Store) PrepareSession(ctx context.Context, turn, writer uuid.UUID, uid 
 		select t.session_id, t.id, $3, false, $4 from turns t
 		where t.id = $1 and t.writer_id = $2 and t.state = 'dispatching' and t.ended_at is null
 		on conflict (session_id) do update set setup = $3
-		where (r.setup = $3 or (not r.busy and (r.tail_until is null or r.tail_until <= now())))
+		where (r.setup = $3 or (not r.busy and greatest(r.tail_until, r.model_until, '-infinity') <= now()))
 		and (not r.listening or r.through >= r.required_through)
 		returning lost_at is not null and sandbox_uid is not distinct from $4`, turn, writer, setup, uid).Scan(&lost)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -86,6 +87,7 @@ func startReceiver(ctx context.Context, tx pgx.Tx, session, turn uuid.UUID, pos 
 		through = excluded.through, required_through = $5,
 		busy = r.harness_id = $3 and r.busy,
 		tail_until = case when r.stream_id = $2 and r.harness_id = $3 then r.tail_until end,
+		model_until = case when r.stream_id = $2 and r.harness_id = $3 then r.model_until end,
 		lost_at = null, recover_by = least(excluded.recover_by, case when r.harness_id = $3 then r.recover_by end)
 		where r.lost_at is null or r.sandbox_uid is distinct from excluded.sandbox_uid`,
 		session, pos.ID, pos.Harness, turn, pos.Through, through, until)
@@ -122,15 +124,28 @@ func (s *Store) AwaitSession(ctx context.Context, writer uuid.UUID, from TurnChe
 	return err
 }
 
+// AwaitModel keeps the receiver open when a follow-up uses the provider
+// before the harness reports parent.running. The first request sets a fixed
+// deadline, until which it can be sent again. Retries and additional headers
+// do not renew it.
+func (s *Store) AwaitModel(ctx context.Context, session uuid.UUID) error {
+	_, err := s.pool.Exec(ctx, `update session_receivers r set model_until = now() + interval '1 minute'
+		where session_id = $1 and listening and tail_until > now()
+		and (model_until is null or model_until <= now())
+		and exists (select from turns t where t.id = r.turn_id and t.ended_at is not null)
+		and not exists (select from session_work where session_id = $1 and parent is not null and ended_at is null)`, session)
+	return err
+}
+
 // A sleeping session may still need its last generation grant settled.
 // The receiver retires it before attempting to connect to the Runner.
 func (s *Store) Receiving(ctx context.Context) ([]uuid.UUID, error) {
 	rows, err := s.pool.Query(ctx, `select r.session_id from session_receivers r
 		join sessions s on s.id = r.session_id
-		where r.listening and (r.busy or r.through < r.required_through
+		where r.listening and (r.busy or r.through < r.required_through or r.model_until > now()
 			or (s.sandbox_state is distinct from 'asleep'
 				and (s.sandbox_sleep_lease_until is null or s.sandbox_sleep_lease_until <= now()))
-			or ((r.tail_until is null or r.tail_until <= now())
+			or (greatest(r.tail_until, r.model_until, '-infinity') <= now()
 				and not exists (select from turns t where t.id = r.turn_id and t.ended_at is null)))`)
 	if err != nil {
 		return nil, err
@@ -140,11 +155,11 @@ func (s *Store) Receiving(ctx context.Context) ([]uuid.UUID, error) {
 
 func (s *Store) Receiver(ctx context.Context, id uuid.UUID) (Receiver, error) {
 	r := Receiver{Session: id}
-	err := s.pool.QueryRow(ctx, `select stream_id, harness_id, through, control_seq, busy, recover_by, through < required_through,
-		not busy and through >= required_through and (tail_until is null or tail_until <= now())
+	err := s.pool.QueryRow(ctx, `select stream_id, harness_id, through, control_seq, busy, recover_by, through < required_through, coalesce(model_until > now(), false),
+		not busy and through >= required_through and greatest(tail_until, model_until, '-infinity') <= now()
 		and exists (select from turns t where t.id = r.turn_id and t.ended_at is not null)
 		from session_receivers r
-		where session_id = $1 and listening`, id).Scan(&r.ID, &r.Harness, &r.Through, &r.Control, &r.Busy, &r.RecoverBy, &r.CatchingUp, &r.Retirable)
+		where session_id = $1 and listening`, id).Scan(&r.ID, &r.Harness, &r.Through, &r.Control, &r.Busy, &r.RecoverBy, &r.CatchingUp, &r.AwaitingModel, &r.Retirable)
 	if errors.Is(err, pgx.ErrNoRows) {
 		err = ErrNotFound
 	}
@@ -154,8 +169,8 @@ func (s *Store) Receiver(ctx context.Context, id uuid.UUID) (Receiver, error) {
 func (s *Store) ClaimReceiver(ctx context.Context, r Receiver) (Receiver, error) {
 	err := s.pool.QueryRow(ctx, `update session_receivers set control_seq = control_seq+1
 		where session_id = $1 and stream_id = $2 and control_seq = $3 and listening
-		returning control_seq, through, harness_id, busy, recover_by, through < required_through`,
-		r.Session, r.ID, r.Control).Scan(&r.Control, &r.Through, &r.Harness, &r.Busy, &r.RecoverBy, &r.CatchingUp)
+		returning control_seq, through, harness_id, busy, recover_by, through < required_through, coalesce(model_until > now(), false)`,
+		r.Session, r.ID, r.Control).Scan(&r.Control, &r.Through, &r.Harness, &r.Busy, &r.RecoverBy, &r.CatchingUp, &r.AwaitingModel)
 	if errors.Is(err, pgx.ErrNoRows) {
 		err = ErrChanged
 	}
@@ -191,7 +206,7 @@ func (s *Store) LoseReceiver(ctx context.Context, r Receiver) error {
 		return err
 	}
 	defer tx.Rollback(ctx)
-	tag, err := tx.Exec(ctx, `update session_receivers set listening = false, busy = false, tail_until = null,
+	tag, err := tx.Exec(ctx, `update session_receivers set listening = false, busy = false, tail_until = null, model_until = null,
 		recover_by = null, lost_at = now() where session_id = $1 and stream_id = $2 and control_seq = $3 and listening and through = $4 and harness_id = $5`, r.Session, r.ID, r.Control, r.Through, r.Harness)
 	if err != nil {
 		return err
@@ -213,9 +228,9 @@ func (s *Store) RetireReceiver(ctx context.Context, r Receiver) (bool, error) {
 		return false, err
 	}
 	defer tx.Rollback(ctx)
-	tag, err := tx.Exec(ctx, `update session_receivers r set listening = false, tail_until = null, recover_by = null
+	tag, err := tx.Exec(ctx, `update session_receivers r set listening = false, tail_until = null, model_until = null, recover_by = null
 		where session_id = $1 and stream_id = $2 and control_seq = $3 and listening and not busy
-		and through >= required_through and (tail_until is null or tail_until <= now())
+		and through >= required_through and greatest(tail_until, model_until, '-infinity') <= now()
 		and exists (select from turns t where t.id = r.turn_id and t.ended_at is not null)`, r.Session, r.ID, r.Control)
 	if err != nil || tag.RowsAffected() == 0 {
 		return false, err

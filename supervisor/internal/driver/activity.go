@@ -50,13 +50,6 @@ func (d *Driver) receiveActivity(ctx context.Context, f *follower) {
 		return
 	}
 	for ctx.Err() == nil {
-		if r.RecoverBy != nil && !time.Now().Before(*r.RecoverBy) {
-			err = d.store.LoseReceiver(ctx, r)
-			if err != nil {
-				slog.WarnContext(ctx, "mark session work lost", "session", id, "error", err)
-			}
-			return
-		}
 		err = d.receiveOnce(ctx, f, &r)
 		if ctx.Err() != nil || err == nil {
 			return
@@ -78,6 +71,12 @@ func (d *Driver) receiveActivity(ctx context.Context, f *follower) {
 			r.RecoverBy = &until
 		}
 		slog.WarnContext(ctx, "interrupted session events", "session", id, "error", err)
+		if due(time.Now(), *r.RecoverBy) {
+			if err = d.store.LoseReceiver(ctx, r); err != nil {
+				slog.WarnContext(ctx, "mark session work lost", "session", id, "error", err)
+			}
+			return
+		}
 		select {
 		case <-ctx.Done():
 			return
@@ -91,7 +90,9 @@ func (d *Driver) receiveActivity(ctx context.Context, f *follower) {
 	}
 }
 
-func (d *Driver) sessionRunner(ctx context.Context, f *follower, r store.Receiver) (*sandbox.Runner, error) {
+var errRecoveryExpired = errors.New("session work was not recovered in time")
+
+func (d *Driver) sessionRunner(ctx context.Context, f *follower, r *store.Receiver) (*sandbox.Runner, error) {
 	session, err := d.store.Session(ctx, r.Session)
 	if err != nil || session.EndedAt != nil {
 		return nil, err
@@ -103,13 +104,23 @@ func (d *Driver) sessionRunner(ctx context.Context, f *follower, r store.Receive
 	if err != nil {
 		return nil, err
 	}
-	if seen.State == sandbox.Asleep {
-		if !r.Busy && !r.CatchingUp {
-			if r.RecoverBy != nil {
-				return nil, d.store.Recovered(ctx, r)
+	if seen.State == sandbox.Asleep && !r.Busy && !r.CatchingUp {
+		// An evacuation can close the stream before its sleep is recorded.
+		// Nothing is left to recover, and a model wait has its own deadline.
+		if r.RecoverBy != nil {
+			if err = d.store.Recovered(ctx, *r); err != nil {
+				return nil, err
 			}
+			r.RecoverBy = nil
+		}
+		if !r.AwaitingModel {
 			return nil, nil
 		}
+	}
+	if r.RecoverBy != nil && due(time.Now(), *r.RecoverBy) {
+		return nil, errRecoveryExpired
+	}
+	if seen.State == sandbox.Asleep {
 		held, free, err := d.usePlace(ctx, session.Owner, r.Session, "", true)
 		if err != nil {
 			return nil, err
@@ -139,7 +150,7 @@ func (d *Driver) receiveOnce(ctx context.Context, f *follower, r *store.Receiver
 		}
 	}
 	setup, done := context.WithTimeout(ctx, storeTimeout)
-	runner, err := d.sessionRunner(setup, f, *r)
+	runner, err := d.sessionRunner(setup, f, r)
 	done()
 	if err != nil || runner == nil {
 		return err

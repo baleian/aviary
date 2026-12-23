@@ -30,6 +30,30 @@ use tokio::process::{Child, Command};
 use tokio_util::compat::{TokioAsyncReadCompatExt, TokioAsyncWriteCompatExt};
 
 mod pace;
+mod v2;
+
+#[derive(Clone)]
+pub(crate) enum Peer {
+    V1(ConnectionTo<Agent>),
+    V2(agent_client_protocol::v2::ConnectionTo<Agent>),
+}
+
+impl Peer {
+    pub fn cancel(&self, session: &SessionId) -> Result<(), agent_client_protocol::Error> {
+        match self {
+            Peer::V1(c) => c.send_notification(CancelNotification::new(session.clone())),
+            Peer::V2(c) => c.send_notification(
+                agent_client_protocol::v2::schema::CancelSessionNotification::new(
+                    session.0.clone(),
+                ),
+            ),
+        }
+    }
+}
+
+pub fn uses_v2() -> bool {
+    env::var("AVIARY_ACP_VERSION").as_deref() == Ok("2")
+}
 
 use crate::confine;
 use crate::event;
@@ -197,154 +221,181 @@ async fn run_harness(
         in_prompt: AtomicBool::new(false),
         session_events,
         context_told: AtomicBool::new(false),
+        prompt: Default::default(),
     });
     // The turn that needs a new harness.
     let mut left = None;
     // The runner's own failure, if it ends the connection.
     let unready = Cell::new(None);
 
-    let connection = Client
-        .v1()
-        .on_receive_notification(
-            {
-                let report = report.clone();
-                let mut follow_up = None;
-                async move |notification: SessionNotification, _| {
-                    dispatch(report.update(notification, &mut follow_up)).await
-                }
-            },
-            agent_client_protocol::on_receive_notification!(),
-        )
-        .on_receive_request(
-            {
-                let report = report.clone();
-                async move |request: RequestPermissionRequest, responder, _| {
-                    let origin = report.origin(&request.session_id);
-                    let accepted = report.runner.request_approval(
-                        request, responder, &report.titles, origin,
-                    )?;
-                    dispatch(accepted).await
-                }
-            },
-            agent_client_protocol::on_receive_request!(),
-        )
-        .connect_with(harness, async |harness: ConnectionTo<Agent>| {
-            // Cancellation before a prompt still reports the session. Exhaustion
-            // must also interrupt a harness stuck in initialize, new or resume.
-            let mut cancelled = false;
-            let ready = tokio::select! {
-                result = open_session(&harness, session.clone(), cwd, drawing, &mcp_servers, &report) => result,
-                _ = async {
-                    while let Some(command) = first.told.next().await {
-                        match command {
-                            Told::Exhausted => break,
-                            Told::Stop => cancelled = true,
-                            _ => {}
-                        }
+    let serve = async |harness: Peer| {
+        // Cancellation before a prompt still reports the session. Exhaustion
+        // must also interrupt a harness stuck in initialize, new or resume.
+        let mut cancelled = false;
+        let ready = tokio::select! {
+            result = open_session(&harness, session.clone(), cwd, drawing, &mcp_servers, &report) => result,
+            _ = async {
+                while let Some(command) = first.told.next().await {
+                    match command {
+                        Told::Exhausted => break,
+                        Told::Stop => cancelled = true,
+                        _ => {}
                     }
-                } => Err(Failure::limit()),
-            };
-            let (session_id, unsupported) = ready.map_err(|failure| {
-                unready.set(Some(failure));
-                agent_client_protocol::Error::internal_error()
-            })?;
-            if session_events {
-                runner.connected(harness.clone());
-            }
-            let mut next = Some(first);
-            *session = Some(session_id.clone());
-            loop {
-                let Order {
-                    start,
-                    mut told,
-                    before,
-                } = match next.take() {
-                    Some(order) => order,
-                    // The harness first: a turn that comes as it exits is
-                    // left to a new one.
-                    None => futures::select_biased! {
-                        status = ended => {
-                            // No turn runs on a harness between turns, so
-                            // its exit fails none.
-                            eprintln!("{}", Failure::harness(match status {
-                                Ok(status) => format!("harness exited ({status})"),
-                                Err(error) => format!("wait for harness: {error}"),
-                            }));
-                            return Ok(());
-                        }
-                        order = orders.next() => match order {
-                            Some(order) => order,
-                            None => return Ok(()),
-                        },
+                }
+            } => Err(Failure::limit()),
+        };
+        let (session_id, unsupported) = ready.map_err(|failure| {
+            unready.set(Some(failure));
+            agent_client_protocol::Error::internal_error()
+        })?;
+        if session_events {
+            runner.connected(harness.clone());
+        }
+        let mut next = Some(first);
+        *session = Some(session_id.clone());
+        loop {
+            let Order {
+                start,
+                mut told,
+                before,
+            } = match next.take() {
+                Some(order) => order,
+                // The harness first: a turn that comes as it exits is
+                // left to a new one.
+                None => futures::select_biased! {
+                    status = ended => {
+                        // No turn runs on a harness between turns, so
+                        // its exit fails none.
+                        eprintln!("{}", Failure::harness(match status {
+                            Ok(status) => format!("harness exited ({status})"),
+                            Err(error) => format!("wait for harness: {error}"),
+                        }));
+                        return Ok(());
+                    }
+                    order = orders.next() => match order {
+                        Some(order) => order,
+                        None => return Ok(()),
                     },
-                };
-                *assigned = true;
-                if start.environment != environment
-                    || start.instructions != instructions
-                    || start.mcp_servers != mcp_servers
-                    || start.surfaces != surfaces
-                    || start.session_events != session_events
-                {
-                    if runner.has_activity() {
-                        let failure = Failure::new("harness_busy", "Cannot replace a harness with active work.");
-                        runner.emit(FAILED, failure.to_json());
-                        *assigned = false;
-                        continue;
-                    }
-                    left = Some(Order {
-                        start,
-                        told,
-                        before,
-                    });
-                    return Ok(());
-                }
-                // Again for every turn, since the agent can change the file.
-                if let Err(failure) = instruct(&start.instructions) {
-                    unready.set(Some(failure));
-                    return Err(agent_client_protocol::Error::internal_error());
-                }
-                let mut started = json!({"harness_session_id": session_id.to_string()});
-                if let Some(before) = &before {
-                    started["before"] = json!(before);
-                }
-                runner.emit(STARTED, started);
-                // Every turn of the harness goes without them, and says so.
-                if !unsupported.is_empty() {
-                    runner.emit(UNSUPPORTED, json!({"servers": unsupported}));
-                }
-                // A turn cancelled before its prompt is sent is never sent: a
-                // harness may fail if it is cancelled just as it receives the
-                // prompt.
-                while let Ok(told) = told.try_recv() {
-                    cancelled |= matches!(told, Told::Stop | Told::Exhausted);
-                }
-                if std::mem::take(&mut cancelled) {
-                    runner.emit(FINISHED, json!({"stop_reason": "cancelled"}));
+                },
+            };
+            *assigned = true;
+            if start.environment != environment
+                || start.instructions != instructions
+                || start.mcp_servers != mcp_servers
+                || start.surfaces != surfaces
+                || start.session_events != session_events
+            {
+                if runner.has_activity() {
+                    let failure =
+                        Failure::new("harness_busy", "Cannot replace a harness with active work.");
+                    runner.emit(FAILED, failure.to_json());
                     *assigned = false;
                     continue;
                 }
-                report.context_told.store(false, Ordering::Relaxed);
-                let mut prompt = start.prompt;
-                // The A2UI message that tells the agent of the action goes
-                // after the message's text.
-                if let Some(action) = &start.action {
-                    let text = prompt
-                        .iter()
-                        .take_while(|block| matches!(block, ContentBlock::Text(_)))
-                        .count();
-                    prompt.insert(text, ContentBlock::Text(TextContent::new(action.told())));
-                }
-                let outcome = run_turn(&harness, &session_id, prompt, &mut told, &report)
-                    .await
-                    .map_err(|failure| {
-                        unready.set(Some(failure));
-                        agent_client_protocol::Error::internal_error()
-                    })?;
-                let context_told = report.context_told.load(Ordering::Relaxed);
-                runner.emit(FINISHED, event::finished(outcome, context_told));
-                *assigned = false;
+                left = Some(Order {
+                    start,
+                    told,
+                    before,
+                });
+                return Ok(());
             }
-        });
+            // Again for every turn, since the agent can change the file.
+            if let Err(failure) = instruct(&start.instructions) {
+                unready.set(Some(failure));
+                return Err(agent_client_protocol::Error::internal_error());
+            }
+            let mut started = json!({"harness_session_id": session_id.to_string()});
+            if let Some(before) = &before {
+                started["before"] = json!(before);
+            }
+            runner.emit(STARTED, started);
+            // Every turn of the harness goes without them, and says so.
+            if !unsupported.is_empty() {
+                runner.emit(UNSUPPORTED, json!({"servers": unsupported}));
+            }
+            // A turn cancelled before its prompt is sent is never sent: a
+            // harness may fail if it is cancelled just as it receives the
+            // prompt.
+            while let Ok(told) = told.try_recv() {
+                cancelled |= matches!(told, Told::Stop | Told::Exhausted);
+            }
+            if std::mem::take(&mut cancelled) {
+                runner.emit(FINISHED, json!({"stop_reason": "cancelled"}));
+                *assigned = false;
+                continue;
+            }
+            report.context_told.store(false, Ordering::Relaxed);
+            let mut prompt = start.prompt;
+            // The A2UI message that tells the agent of the action goes
+            // after the message's text.
+            if let Some(action) = &start.action {
+                let text = prompt
+                    .iter()
+                    .take_while(|block| matches!(block, ContentBlock::Text(_)))
+                    .count();
+                prompt.insert(text, ContentBlock::Text(TextContent::new(action.told())));
+            }
+            match run_turn(&harness, &session_id, prompt, &mut told, &report).await {
+                Ok(outcome) => {
+                    let context_told = report.context_told.load(Ordering::Relaxed);
+                    runner.emit(FINISHED, event::finished(outcome, context_told));
+                }
+                // Rejecting an input or reporting idle with an error
+                // does not end independent work on this connection.
+                Err(failure)
+                    if matches!(harness, Peer::V2(_))
+                        && runner.has_activity()
+                        && failure.reason == "harness_error" =>
+                {
+                    runner.emit(FAILED, failure.to_json());
+                }
+                Err(failure) => {
+                    unready.set(Some(failure));
+                    return Err(agent_client_protocol::Error::internal_error());
+                }
+            }
+            *assigned = false;
+        }
+    };
+    let connection = async {
+        if uses_v2() && session_events {
+            v2::connect(harness, report.clone(), async |peer| {
+                serve(Peer::V2(peer)).await
+            })
+            .await
+        } else {
+            Client
+                .v1()
+                .on_receive_notification(
+                    {
+                        let report = report.clone();
+                        let mut follow_up = None;
+                        async move |notification: SessionNotification, _| {
+                            dispatch(report.update(notification, &mut follow_up)).await
+                        }
+                    },
+                    agent_client_protocol::on_receive_notification!(),
+                )
+                .on_receive_request(
+                    {
+                        let report = report.clone();
+                        async move |request: RequestPermissionRequest, responder, _| {
+                            let origin = report.origin(&request.session_id);
+                            let accepted = report.runner.request_approval(
+                                request.into(),
+                                crate::turn::ReplyTo::V1(responder),
+                                &report.titles,
+                                origin,
+                            )?;
+                            dispatch(accepted).await
+                        }
+                    },
+                    agent_client_protocol::on_receive_request!(),
+                )
+                .connect_with(harness, async |peer| serve(Peer::V1(peer)).await)
+                .await
+        }
+    };
     match limit {
         Some(limit) => futures::future::Abortable::new(connection, limit)
             .await
@@ -359,13 +410,17 @@ async fn run_harness(
 }
 
 async fn open_session(
-    harness: &ConnectionTo<Agent>,
+    harness: &Peer,
     session: Option<SessionId>,
     cwd: PathBuf,
     drawing: Option<McpServer>,
     mcp_servers: &[crate::mcp::Server],
     report: &Arc<Report>,
 ) -> Result<(SessionId, Vec<Value>), Failure> {
+    let harness = match harness {
+        Peer::V1(peer) => peer,
+        Peer::V2(peer) => return v2::open(peer, session, cwd, drawing, mcp_servers, report).await,
+    };
     // A harness that cannot send notices may put them in the agent's
     // messages instead.
     let notices = ClientSessionCapabilities::new().notices(NoticeCapabilities::new());
@@ -438,7 +493,7 @@ async fn open_session(
 
 /// Passes cancellations and answers to the harness in order until the prompt ends.
 async fn run_turn(
-    harness: &ConnectionTo<Agent>,
+    harness: &Peer,
     session: &SessionId,
     prompt_blocks: Vec<ContentBlock>,
     told: &mut mpsc::UnboundedReceiver<Told>,
@@ -446,28 +501,37 @@ async fn run_turn(
 ) -> Result<PromptResponse, Failure> {
     let runner = &report.runner;
     let (send, prompt) = oneshot::channel();
-    let report = Arc::clone(report);
-    report.in_prompt.store(true, Ordering::Release);
-    // Close the prompt in ACP dispatch order. A block_task waiter can wake
-    // after the first autonomous notification has already been delivered.
-    harness
-        .prepare_request(PromptRequest::new(session.clone(), prompt_blocks))
-        .on_receiving_result(async move |result| {
-            report.in_prompt.store(false, Ordering::Release);
-            let _ = send.send(result);
-            Ok(())
-        })
-        .map_err(Failure::answered)?;
-    let mut prompt = prompt.fuse();
+    let wait = async {
+        match harness {
+            Peer::V2(peer) => v2::prompt(peer, session, prompt_blocks, report, send).await?,
+            Peer::V1(harness) => {
+                let report = Arc::clone(report);
+                report.in_prompt.store(true, Ordering::Release);
+                // Close the prompt in ACP dispatch order. A block_task waiter can wake
+                // after the first autonomous notification has already been delivered.
+                harness
+                    .prepare_request(PromptRequest::new(session.clone(), prompt_blocks))
+                    .on_receiving_result(async move |result| {
+                        report.in_prompt.store(false, Ordering::Release);
+                        let _ = send.send(result.map_err(Failure::answered));
+                        Ok(())
+                    })
+                    .map_err(Failure::answered)?;
+            }
+        }
+        prompt.await.map_err(Failure::harness)?
+    }
+    .fuse();
+    futures::pin_mut!(wait);
     loop {
         futures::select_biased! {
-            outcome = prompt => return outcome.map_err(Failure::harness)?.map_err(Failure::answered),
+            outcome = wait => return outcome,
             told = told.select_next_some() => match told {
                 // Drop this harness even if it ignores cancellation or is
                 // blocked writing to stdout. The turn owns the failure.
                 Told::Exhausted => return Err(Failure::limit()),
                 Told::Stop => runner.stop_waiting(|| {
-                    harness.send_notification(CancelNotification::new(session.clone()))
+                    harness.cancel(session)
                 }).map_err(Failure::answered)?,
                 Told::Approval { request, option_id } => {
                     runner.answer_approval(&request, &option_id).map_err(Failure::answered)?;
@@ -497,6 +561,7 @@ struct Report {
     session_events: bool,
     /// Whether the harness has told how full its context is in the turn.
     context_told: AtomicBool,
+    prompt: v2::Prompt,
 }
 
 impl Report {
@@ -583,15 +648,25 @@ impl Report {
         if foreground && matches!(update, SessionUpdate::UsageUpdate(_)) {
             self.context_told.store(true, Ordering::Relaxed);
         }
-        let Some((name, mut data)) = event::of(update) else {
+        let Some((name, data)) = event::of(update) else {
             return true;
         };
+        self.publish(&session_id, foreground, name, data)
+    }
+
+    fn publish(
+        &self,
+        session_id: &SessionId,
+        foreground: bool,
+        name: &'static str,
+        mut data: Value,
+    ) -> bool {
         let tool = matches!(name, "tool.call" | "tool.update");
         if !foreground {
             if tool {
                 self.titles.mark(&mut data);
             }
-            return self.runner.session_update(&session_id, name, data);
+            return self.runner.session_update(session_id, name, data);
         }
         if tool {
             self.runner.tool(&self.titles, name, data);

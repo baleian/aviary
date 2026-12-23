@@ -1190,7 +1190,7 @@ left join lateral (select turns.ended_at from turns
                    where turns.session_id = sessions.id order by turns.seq desc limit 1) as last on true
 where sessions.sandbox is not null and sessions.sandbox_state = 'awake'
   and not exists (select from session_receivers r where r.session_id = sessions.id
-                  and (r.busy or r.tail_until > now() or r.recover_by is not null or r.listening and r.through < r.required_through))
+                  and (r.busy or greatest(r.tail_until, r.model_until) > now() or r.recover_by is not null or r.listening and r.through < r.required_through))
   and (@subject::text = '' or (oldest.sender_issuer = @issuer::text and oldest.sender_subject = @subject::text
                              and oldest.waiting_since is not null))
   and (oldest.id is null or (@pressure::boolean and oldest.state = 'queued' and oldest.sender_subject is not null
@@ -1211,7 +1211,7 @@ limit @max;
 update sessions set sandbox_sleep_lease_until = clock_timestamp() + make_interval(secs => @seconds::float8)
 where sessions.id = @id and sandbox_uid = @uid::text and sessions.ended_at is null and sandbox_state = 'awake'
   and not exists (select from session_receivers r where r.session_id = sessions.id
-                  and (r.busy or r.tail_until > now() or r.recover_by is not null or r.listening and r.through < r.required_through))
+                  and (r.busy or greatest(r.tail_until, r.model_until) > now() or r.recover_by is not null or r.listening and r.through < r.required_through))
   and not exists (select 1 from worker_places p where p.session_id = sessions.id
                   and p.workspace_uid = sessions.sandbox_uid and p.expires_at > clock_timestamp())
   and (sandbox_sleep_lease_until is null or sandbox_sleep_lease_until <= clock_timestamp())
@@ -1340,7 +1340,7 @@ from sessions
 join agents on agents.id = sessions.agent_id
 join spaces on spaces.id = agents.space_id
 left join turns on turns.session_id = sessions.id and turns.ended_at is null and turns.state <> 'queued'
-left join session_receivers r on r.session_id = sessions.id and r.listening and (r.busy or r.tail_until > now())
+left join session_receivers r on r.session_id = sessions.id and r.listening and (r.busy or greatest(r.tail_until, r.model_until) > now())
 where sessions.id = @session_id;
 
 -- name: StartTurn :one

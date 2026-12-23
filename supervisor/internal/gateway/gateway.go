@@ -247,23 +247,9 @@ func (s *Service) FetchSecret(ctx context.Context, request *credprovider.FetchSe
 	if err != nil {
 		return nil, status.Error(codes.NotFound, err.Error())
 	}
-	release, err := s.store.SandboxRequest(ctx, sessionID)
+	origin, provider, err := s.providerFor(ctx, id, sessionID, what)
 	if err != nil {
-		return nil, failed(ctx, "admit gateway lookup", err)
-	}
-	origin, provider, err := s.store.RunningProvider(ctx, sessionID)
-	release()
-	switch {
-	case errors.Is(err, store.ErrNotFound):
-		return nil, status.Error(codes.PermissionDenied, "no turn runs in the session")
-	case err != nil:
-		return nil, failed(ctx, "look up the running turn of a session", err)
-	case origin.Sandbox != id:
-		return nil, errNotTheSandbox
-	case what.id != provider.ID:
-		return nil, status.Error(codes.PermissionDenied, "the model provider is not that of the turn's agent")
-	case !s.at(provider.URL, what.endpoint):
-		return nil, status.Error(codes.PermissionDenied, "the value is for another endpoint than the model provider's")
+		return nil, err
 	}
 	if what.header == "" && provider.Auth == store.AuthUserToken {
 		token, err := s.userToken(ctx, origin)
@@ -290,6 +276,35 @@ func (s *Service) FetchSecret(ctx context.Context, request *credprovider.FetchSe
 	}
 	logger(origin).InfoContext(ctx, "value put into a request of a sandbox", "provider", provider.ID, "header", header)
 	return &credprovider.FetchSecretResponse{OpaqueBytes: []byte(value)}, nil
+}
+
+// Keep the lookup and any follow-up wait under the same admission.
+// Opening a credential can involve an external secret store.
+func (s *Service) providerFor(ctx context.Context, id string, sessionID uuid.UUID, what asked) (store.Origin, store.Provider, error) {
+	release, err := s.store.SandboxRequest(ctx, sessionID)
+	if err != nil {
+		return store.Origin{}, store.Provider{}, failed(ctx, "admit gateway lookup", err)
+	}
+	defer release()
+	origin, provider, err := s.store.RunningProvider(ctx, sessionID)
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		return store.Origin{}, store.Provider{}, status.Error(codes.PermissionDenied, "no turn runs in the session")
+	case err != nil:
+		return store.Origin{}, store.Provider{}, failed(ctx, "look up the running turn of a session", err)
+	case origin.Sandbox != id:
+		return store.Origin{}, store.Provider{}, errNotTheSandbox
+	case what.id != provider.ID:
+		return store.Origin{}, store.Provider{}, status.Error(codes.PermissionDenied, "the model provider is not that of the turn's agent")
+	case !s.at(provider.URL, what.endpoint):
+		return store.Origin{}, store.Provider{}, status.Error(codes.PermissionDenied, "the value is for another endpoint than the model provider's")
+	}
+	if origin.TurnID == uuid.Nil {
+		if err := s.store.AwaitModel(ctx, sessionID); err != nil {
+			return store.Origin{}, store.Provider{}, failed(ctx, "await the model response", err)
+		}
+	}
+	return origin, provider, nil
 }
 
 // mcpHeaders returns the headers of the MCP server for a request of the

@@ -1357,7 +1357,9 @@ func (call toolCall) preview(width int) []string {
 	}
 	for _, entry := range call.Content {
 		if entry.Type == "diff" {
-			lines = append(lines, "  "+mutedStyle.Render(cut(entry.Path, width)))
+			if entry.Path != "" {
+				lines = append(lines, "  "+mutedStyle.Render(cut(entry.Path, width)))
+			}
 			for _, line := range diffPreview(entry, false, previewLines, width) {
 				lines = append(lines, "  "+line)
 			}

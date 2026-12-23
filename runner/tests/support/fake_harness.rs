@@ -19,6 +19,8 @@
 //!   ask [<n>]          sends n permission requests at once (default 1), then
 //!                      says the option or outcome that each one got
 //!   ask-any <n>        like ask, but goes on after the first answer
+//!   offer <n>          sends n requests without waiting for answers
+//!   withdraw <index>   withdraws one of those requests, counting from zero
 //!   ask-for <title>    sends a permission request for a tool call with the
 //!                      title, then says the option or outcome that it got
 //!   show <arguments>   calls show on the runner's MCP server with the JSON
@@ -93,6 +95,8 @@ fn main() {
         calls: 0,
         leaving: false,
         notices: false,
+        v2: false,
+        refused_stop: false,
         subagents: false,
         parent: String::new(),
         instructed: instructions(),
@@ -120,6 +124,8 @@ struct Harness {
     leaving: bool,
     /// Whether the client takes notices.
     notices: bool,
+    v2: bool,
+    refused_stop: bool,
     subagents: bool,
     parent: String,
     /// The instructions when the process started, as `instructions` says them.
@@ -350,6 +356,13 @@ impl Harness {
         match message["method"].as_str() {
             Some("initialize") => {
                 thread::sleep(pause("FAKE_HARNESS_START_MS"));
+                self.v2 = params["protocolVersion"] == 2;
+                if self.v2 {
+                    return answer(
+                        id,
+                        json!({"protocolVersion":2,"info":{"name":"fake","version":"1"},"capabilities":{"session":{"mcp":{"stdio":{}}}}}),
+                    );
+                }
                 self.subagents = params["clientCapabilities"]["subagents"].is_object();
                 self.notices = params["clientCapabilities"]["session"]["notices"].is_object();
                 let takes = env::var("FAKE_HARNESS_MCP").unwrap_or_default();
@@ -408,7 +421,44 @@ impl Harness {
                 let (script, after) = text.split_once(" ; after ").unwrap_or((text, ""));
                 // Another prompt can arrive while a child waits on a permission.
                 let previous = (self.cancels, self.deaf);
+                let late = self.v2 && env::var_os("FAKE_LATE_ACK").is_some();
+                if self.v2 {
+                    // A parent may wake on its own before inserting this prompt.
+                    let running = json!({"sessionUpdate":"state_update","state":"running"});
+                    let idle =
+                        json!({"sessionUpdate":"state_update","state":"idle","background":[]});
+                    let joined = script.starts_with("join ");
+                    if joined || script.starts_with("follow-up ") {
+                        self.update(&session, running.clone());
+                        self.update(&session, json!({"sessionUpdate":"agent_message_chunk","messageId":"previous","content":{"type":"text","text":"previous"}}));
+                        if !joined {
+                            self.update(&session, idle.clone());
+                        }
+                    }
+                    if script.starts_with("reject ") {
+                        refuse(id, "not inserted");
+                        return;
+                    }
+                    if !late {
+                        answer(id, json!({"messageId":"input"}));
+                    }
+                    self.update(
+                        &session,
+                        json!({"sessionUpdate":"user_message","messageId":"input"}),
+                    );
+                    if !joined {
+                        // The old idle snapshot may be repeated on acceptance.
+                        self.update(&session, idle);
+                        self.update(&session, running);
+                    }
+                }
+                let script = script
+                    .strip_prefix("follow-up ")
+                    .or_else(|| script.strip_prefix("join "))
+                    .unwrap_or(script);
                 match self.turn(&session, script) {
+                    Ending::Stopped(reason) if self.v2 => self.update(&session,json!({"sessionUpdate":"state_update","state":"idle","stopReason":reason})),
+                    Ending::Failed(message) if self.v2 => self.update(&session,json!({"sessionUpdate":"state_update","state":"idle","stopReason":"error","error":{"code":-32603,"message":message}})),
                     Ending::Stopped(reason) => answer(
                         id,
                         json!({
@@ -418,6 +468,9 @@ impl Harness {
                     ),
                     Ending::Failed(message) => refuse(id, &message),
                 }
+                if late {
+                    answer(id, json!({"messageId":"input"}));
+                }
                 if !after.is_empty() {
                     self.turn(&session, after);
                 }
@@ -425,6 +478,16 @@ impl Harness {
                 if self.leaving {
                     process::exit(0);
                 }
+            }
+            Some("terminal/cancel") => {
+                if params["terminalId"] == "retry" && !self.refused_stop {
+                    self.refused_stop = true;
+                    refuse(id, "busy");
+                    self.update(params["sessionId"].as_str().unwrap(),json!({"sessionUpdate":"terminal_output_chunk","terminalId":"retry","data":"bm8="}));
+                    return;
+                }
+                answer(id, json!({}));
+                self.update(params["sessionId"].as_str().unwrap(),json!({"sessionUpdate":"terminal_output_chunk","terminalId":params["terminalId"],"data":"c3RvcA=="}));
             }
             Some("session/cancel") => {
                 let target = params["sessionId"].as_str().unwrap();
@@ -451,10 +514,11 @@ impl Harness {
     }
 
     fn say(&self, session: &str, text: &str) {
-        self.update(
-            session,
-            json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}}),
-        );
+        let mut chunk = json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}});
+        if self.v2 {
+            chunk["messageId"] = json!("reply");
+        }
+        self.update(session, chunk);
     }
 
     /// Handles incoming messages for `duration`.
@@ -482,7 +546,7 @@ impl Harness {
             .map(|request| format!("permission-{request}"))
             .collect();
         for (request, call) in requests.iter().zip(calls) {
-            send(json!({
+            let mut question = json!({
                 "jsonrpc": "2.0", "id": request, "method": "session/request_permission",
                 "params": {
                     "sessionId": session,
@@ -493,7 +557,14 @@ impl Harness {
                         {"optionId": "never", "name": "Never", "kind": "reject_once"},
                     ],
                 },
-            }));
+            });
+            if self.v2 {
+                let params = &mut question["params"];
+                params["title"] = call["title"].clone();
+                params.as_object_mut().unwrap().remove("toolCall");
+                params["subject"] = json!({"type":"tool_call","toolCall":call});
+            }
+            send(question);
         }
         let mut given = vec![String::from("nothing"); requests.len()];
         let until = Instant::now() + Duration::from_secs(5);
@@ -684,7 +755,11 @@ impl Harness {
                     }
                     self.update(session, info);
                 }
-                "ask" | "ask-any" => {
+                "withdraw" => send(json!({
+                    "jsonrpc":"2.0", "method":"$/cancel_request",
+                    "params":{"requestId":format!("permission-{rest}")},
+                })),
+                "ask" | "ask-any" | "offer" => {
                     let calls: Vec<Value> = (0..rest.parse().unwrap_or(1))
                         .map(|call| {
                             json!({
@@ -693,8 +768,19 @@ impl Harness {
                             })
                         })
                         .collect();
+                    if word == "offer" {
+                        self.ask(session, &calls, 0);
+                        continue;
+                    }
                     let answers = if word == "ask-any" { 1 } else { calls.len() };
                     let given = self.ask(session, &calls, answers);
+                    self.say(session, &given.join(" "));
+                }
+                "ask-edit" => {
+                    let call = json!({"toolCallId":"write","kind":"edit","title":"Edit","content":[
+                        {"type":"diff","changes":[{"operation":"modify","path":"/file"}]}
+                    ]});
+                    let given = self.ask(session, &[call], 1);
                     self.say(session, &given.join(" "));
                 }
                 "ask-for" => {

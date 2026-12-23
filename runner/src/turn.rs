@@ -10,8 +10,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use agent_client_protocol::v1::schema::{
-    ContentBlock, PermissionOptionId, RequestPermissionOutcome, RequestPermissionRequest,
-    RequestPermissionResponse, SelectedPermissionOutcome,
+    ContentBlock, PermissionOptionId, RequestPermissionOutcome, RequestPermissionResponse,
+    SelectedPermissionOutcome,
 };
 use agent_client_protocol::{Error as AcpError, Responder, V1};
 use futures::channel::mpsc;
@@ -208,12 +208,47 @@ pub enum Origin {
     Untracked,
 }
 
+pub enum ReplyTo {
+    V1(Responder<RequestPermissionResponse, V1>),
+    V2(
+        agent_client_protocol::v2::Responder<
+            agent_client_protocol::v2::schema::RequestPermissionResponse,
+        >,
+    ),
+}
+
+impl ReplyTo {
+    fn respond(self, reply: RequestPermissionResponse) -> Result<(), AcpError> {
+        use agent_client_protocol::v2::schema as v2;
+        match self {
+            Self::V1(to) => to.respond(reply),
+            Self::V2(to) => {
+                let outcome = match reply.outcome {
+                    RequestPermissionOutcome::Selected(choice) => {
+                        v2::RequestPermissionOutcome::Selected(v2::SelectedPermissionOutcome::new(
+                            choice.option_id.0,
+                        ))
+                    }
+                    _ => v2::RequestPermissionOutcome::Cancelled(
+                        v2::CancelledPermissionOutcome::new(),
+                    ),
+                };
+                to.respond(v2::RequestPermissionResponse::new(outcome))
+            }
+        }
+    }
+}
+
 struct Approval {
     options: Vec<PermissionOptionId>,
-    responder: Responder<RequestPermissionResponse, V1>,
+    responder: ReplyTo,
 }
 
 impl Approval {
+    fn withdrawn(&self) -> bool {
+        matches!(&self.responder, ReplyTo::V2(to) if to.cancellation().is_cancelled())
+    }
+
     fn cancel(self) -> Result<(), AcpError> {
         self.responder.respond(RequestPermissionResponse::new(
             RequestPermissionOutcome::Cancelled,
@@ -455,7 +490,8 @@ impl Runner {
             mut start,
             fingerprint,
         } = input;
-        start.session_events &= env::var("AVIARY_ACP_SUBAGENTS").as_deref() == Ok("1");
+        start.session_events &=
+            crate::harness::uses_v2() || env::var("AVIARY_ACP_SUBAGENTS").as_deref() == Ok("1");
         keep(&Before {
             turn: id.clone(),
             left: true,
@@ -616,8 +652,8 @@ impl Runner {
     /// Publish the request and retain its responder under the same lock.
     pub fn request_approval(
         &self,
-        request: RequestPermissionRequest,
-        responder: Responder<RequestPermissionResponse, V1>,
+        request: event::Permission,
+        responder: ReplyTo,
         titles: &mcp::Titles,
         origin: Origin,
     ) -> Result<bool, AcpError> {
@@ -660,6 +696,24 @@ impl Runner {
         Ok(true)
     }
 
+    // The SDK marks the matching responder before dispatching $/cancel_request.
+    // Settle under the same lock as answers. Idle alone does not withdraw a request.
+    pub fn withdraw_permissions(&self) {
+        let mut session = self.session.lock().expect("session lock poisoned");
+        if let Some(activity) = &mut session.activity {
+            activity.withdraw_permissions();
+        }
+        if let Some(turn) = &mut session.current
+            && let Some((&id, _)) = turn.approvals.iter().find(|(_, a)| a.withdrawn())
+        {
+            turn.report();
+            let _ = turn.approvals.remove(&id).unwrap().cancel();
+            turn.cancel_approval(id);
+            keep(&turn.before());
+            self.changed.send_replace(());
+        }
+    }
+
     /// Ignore unknown requests, repeated answers and choices the harness did not offer.
     pub fn answer_approval(&self, request: &str, option: &str) -> Result<(), AcpError> {
         let mut session = self.session.lock().expect("session lock poisoned");
@@ -682,7 +736,8 @@ impl Runner {
             return Ok(());
         }
         let approval = entry.remove();
-        let selected = turn.stage(RESOLVED, &event::resolved(request, Some(option)));
+        let selected =
+            !approval.withdrawn() && turn.stage(RESOLVED, &event::resolved(request, Some(option)));
         let outcome = if selected {
             RequestPermissionOutcome::Selected(SelectedPermissionOutcome::new(choice))
         } else {

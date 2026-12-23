@@ -32,45 +32,51 @@ drives it over the [Agent Client Protocol](https://agentclientprotocol.com)
 
 ### The ACP session
 
-- **Start.** The runner sends `initialize`, announcing that it takes
-  notices, then `session/new` in `/home/workspace`. A harness that starts
-  again, in the same sandbox or after it wakes, gets `session/resume` with
-  the ID that the runner keeps in `/home/.aviary/harness-session`. If the
-  harness cannot resume, the turn fails with `resume_failed`.
-- **MCP servers.** `session/new` and `session/resume` carry the agent's MCP
-  servers: a server at a URL as `http`, with its headers, whose values are
-  the placeholder, and a command as `stdio`. Servers at a URL are left out,
-  and each turn says so, if the harness does not announce `http` in the
-  `mcpCapabilities` of its `initialize` response. A harness that draws
-  surfaces also gets the runner's own server, `aviary`, as `stdio`: its tool
-  `show` draws them, written as the skill `aviary-a2ui` says.
-- **Turns.** Each turn is a `session/prompt` with the message's content, as
-  [Send a message](../reference/api/a2a.md#send-a-message) describes it, and
-  ends when the prompt returns. The files that the message names are in
-  `/home/.attachments` before the turn, and the prompt links them. The
-  harness stays for the next turn. It is started again, and resumes, when
-  it has exited or failed a turn, or when the turn's model, instructions or
-  MCP servers or surface support change. A turn that
-  needs a different setup waits for active children to finish.
-- **Events.** From `session/update`, the runner reports message and thought
-  chunks, tool calls and their updates, plans, the session's title, and how
-  full the context is (`usage_update`). It records the token usage that
-  `session/prompt` returns. Notices go to the runner's log, not to the turn.
-- **Subagents.** With `AVIARY_ACP_SUBAGENTS=1` the runner advertises
-  [ACP v1 subagents](https://agentclientprotocol.com/protocol/v1/subagents)
-  and keeps receiving child updates after the prompt returns. The sandbox
-  stays awake until all children report `idle`. While a child is active,
-  `show` cannot identify its caller and refuses new calls. A shell command
-  without a child session has no separate lifecycle here.
-- **Parent replies.** Report each child's output under its own `sessionId`.
+- **Start.** The runner sends `initialize`, then `session/new` in
+  `/home/workspace`. When it restarts the harness, it sends `session/resume`
+  with the ID kept in `/home/.aviary/harness-session`. If the harness
+  cannot resume, the turn fails with `resume_failed`.
+- **MCP servers.** The runner passes the agent's servers at session
+  creation and resume. It omits unsupported transports and reports them
+  on each turn. With ACP v2, the image needs `/usr/bin/env` to run stdio
+  servers by name. A harness that draws surfaces also gets the runner's
+  `aviary` server and its `show` tool over stdio.
+- **Turns.** Each turn sends the [message](../reference/api/a2a.md#send-a-message)
+  in `session/prompt` with links to its files in `/home/.attachments`.
+  In ACP v1 the response ends the turn. In ACP v2 the response confirms
+  insertion. Report foreground work as `running` or `requires_action`,
+  then `idle` when it finishes. The runner reuses the harness across
+  turns. A change to the model, instructions, MCP servers or surface
+  support waits for active work to finish before restarting the harness.
+- **Events.** Send messages and thoughts as chunks, tool calls and their
+  updates, plans, titles and context usage through `session/update`.
+  Include token usage in the v1 prompt response or the v2 idle update.
+- **Background work.** The runner tracks
+  [v1 subagents](https://agentclientprotocol.com/protocol/v1/subagents)
+  when enabled. With ACP v2 it tracks child sessions and
+  [background terminals](https://agentclientprotocol.com/protocol/v2/prompt-lifecycle#background-work).
+  Keep reporting each terminal until its `terminal_update` includes
+  `exitStatus`, even after the tool returns or another turn starts.
+  Send the last output before reporting the exit. Missing exits can keep
+  the sandbox awake. While background work is
+  active, `show` cannot identify its caller and refuses new calls.
+- **Parent replies.** In v2, echo each accepted prompt as a `user_message`
+  with the same `messageId` as the insertion response. Report `running` when
+  the parent starts a follow-up on its own and `idle` when it finishes.
+  Send `running` before waiting for the model. If the gateway looks up a
+  provider credential during the two seconds after a terminal exits,
+  Aviary keeps listening for up to one minute for the parent to start.
+  Until then the harness can send a failed model request again.
+  Report each child's output under its own `sessionId`.
   Keep the same `messageId` across chunks so a parent message that starts
   between prompts stays in the session even if a new prompt arrives.
-  ACP v1 does not identify which prompt triggered a parent message.
+  A parent message need not identify the prompt that triggered it.
   If the parent starts reporting a child's result during a later prompt,
   the message appears in that turn's stream, history and A2A `response` artifact.
 - **Cancellation.** The runner sends `session/cancel` to the selected
   session and cancels its open permission requests. A child must advertise
-  `capabilities.cancel` to accept a separate cancellation.
+  `capabilities.cancel` to accept a separate cancellation. A v2 terminal
+  with that capability receives `terminal/cancel` for its own ID.
 - **Approval.** The runner passes a prompt's `session/request_permission`
   on to a person with the harness's options and answers with the option
   that the person picks. Use subagents only for work that can run without
@@ -111,10 +117,11 @@ drives it over the [Agent Client Protocol](https://agentclientprotocol.com)
    surfaces, the runner writes the skill `aviary-a2ui` there, and removes it
    for one that does not. Without it, the harness learns of the skill from
    the description of `show`.
-9. **`AVIARY_ACP_SUBAGENTS=1`**, optionally, for a harness that reports
-   child sessions, their output and their state through ACP v1. Leave it
-   unset to disable tracking. The harness decides whether to allow
-   delegation independently of this setting.
+9. **ACP version.** The runner uses ACP v1 by default. Set
+   `AVIARY_ACP_SUBAGENTS=1` to track v1 child sessions. Set
+   `AVIARY_ACP_VERSION=2` only for an adapter that supports the v2
+   [session lifecycle](#the-acp-session), including terminal exits
+   during later turns. The harness decides whether to allow delegation.
 10. **A shell and `tar`**, for people's commands in the sandbox:
    `aviary shell` opens a login shell, bash if the image has it, and
    `aviary cp` runs `tar`.

@@ -14,7 +14,7 @@ COPY --chmod=755 claude-agent-acp-aviary /usr/local/bin/claude-agent-acp-aviary
 # session home, and skills from that directory too. Its ACP adapter titles an
 # MCP tool call "server: tool".
 ENV CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 \
-    AVIARY_ACP_SUBAGENTS=1 \
+    AVIARY_ACP_VERSION=2 \
     AVIARY_HARNESS_COMMAND=claude-agent-acp-aviary \
     AVIARY_INSTRUCTIONS_FILE=/home/.claude/CLAUDE.md \
     AVIARY_SKILLS_DIR=/home/.claude/skills \

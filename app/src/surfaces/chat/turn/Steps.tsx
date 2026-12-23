@@ -358,7 +358,7 @@ export const Step = memo(function Step({
       <span className={styles.what} title={description}>
         {description}
       </span>
-      {changes.length > 0 && (
+      {changes.length > 0 && !changes.some((change) => change.incomplete) && (
         <Counts
           added={changes.reduce((sum, change) => sum + change.added, 0)}
           removed={changes.reduce((sum, change) => sum + change.removed, 0)}
@@ -379,11 +379,13 @@ export const Step = memo(function Step({
         <Icon glyph={ChevronRight} size={14} />
       </summary>
       <div className={styles.under}>
-        {changes.map(({ path, parts }, index) => (
+        {changes.map(({ path, ...change }, index) => (
           <div key={index}>
             {/* The line names the file of a call that changed one. */}
-            {changes.length > 1 && <p className={styles.path}>{path}</p>}
-            <Diff parts={parts} />
+            {(changes.length > 1 || change.summary) && (
+              <p className={styles.path}>{path}</p>
+            )}
+            <Diff {...change} />
           </div>
         ))}
         {shown && <ToolText text={shown} loaded={!!details?.has("content")} />}

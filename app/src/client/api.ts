@@ -550,6 +550,8 @@ export interface ToolContent extends Block {
   path?: string;
   old_text?: string | null;
   new_text?: string;
+  changes?: { operation: string; path: string; oldPath?: string }[];
+  patch?: { format: string; text: string };
 }
 
 // What the server tells as something of a space changes: a session of the

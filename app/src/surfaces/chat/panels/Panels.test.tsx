@@ -658,6 +658,21 @@ test.each([false, true])(
             items: [
               call("3", diff("a.ts", middle, "final")),
               call("4", diff("later.ts", "", "created")),
+              {
+                ...call("5"),
+                content: [
+                  {
+                    type: "diff",
+                    changes: [
+                      {
+                        operation: "move",
+                        oldPath: "/old.ts",
+                        path: "/new.ts",
+                      },
+                    ],
+                  },
+                ],
+              },
             ],
           });
         }
@@ -691,6 +706,10 @@ test.each([false, true])(
       expect(
         panel.getByRole("button", { name: /Open later\.ts in workspace/ }),
       ).toBeTruthy();
+      expect(
+        panel.getByText("Moved from /old.ts · Line changes unavailable"),
+      ).toBeTruthy();
+      expect(panel.queryByText("No net line changes")).toBeNull();
       expect(panel.getByText(/original/)).toBeTruthy();
       expect(panel.getByText(/final/)).toBeTruthy();
       expect(panel.queryByText(/intermediate/)).toBeNull();
@@ -699,3 +718,64 @@ test.each([false, true])(
     expect(panel.queryByText("No changes")).toBeNull();
   },
 );
+
+test("a turn that is chosen shows neither the changes nor the search of the last one while it is read", async () => {
+  const user = userEvent.setup();
+  const release: Record<string, () => void> = {};
+  const body = (name: string) =>
+    [1, 2, 3, 4, 5, 6]
+      .map((at) => ({
+        type: "diff",
+        path: `${name}${at}.ts`,
+        old_text: "old",
+        new_text: name,
+      }))
+      .map((block) => JSON.stringify(block) + "\n")
+      .join("");
+  const turn = (seq: number, id: string) => ({
+    id,
+    seq,
+    state: "completed",
+    created_at: "2025-01-01T00:00:00Z",
+    message: { role: "ROLE_USER", messageId: id, parts: [{ text: id }] },
+    items: [{ type: "tool_call", status: "completed", id }],
+    excerpts: [
+      {
+        turn_id: id,
+        item: 1,
+        field: "content",
+        format: "blocks",
+        generation: 1,
+        end: body(id).length,
+      },
+    ],
+  });
+  open(ledger, {
+    send: async (input, init) => {
+      const url = new URL(String(input));
+      if (url.pathname.endsWith("/turns"))
+        return Response.json({ turns: [turn(2, "second"), turn(1, "first")] });
+      const id = /(first|second)\/source$/.exec(url.pathname)?.[1];
+      if (!id) return exampleFetch(input, init);
+      await new Promise<void>((resolve) => (release[id] = resolve));
+      return new Response(body(id));
+    },
+  });
+  await user.click(await screen.findByRole("button", { name: "Changes" }));
+  const panel = within(await screen.findByRole("region", { name: "Changes" }));
+  const history = () =>
+    panel.getByRole("button", { name: "Choose a turn to review" });
+  await waitFor(() => release.second!());
+  await panel.findByText("6 / 6");
+  await user.type(panel.getByRole("searchbox"), "second1");
+  expect(panel.getByText("1 / 6")).toBeTruthy();
+
+  await user.click(history());
+  await user.click(await screen.findByRole("button", { name: /Turn #1 ·/ }));
+  expect(await panel.findByText("Checking for changes…")).toBeTruthy();
+  expect(history().textContent).toBe("Turn #1");
+  expect(panel.queryByText("second1.ts")).toBeNull();
+  await waitFor(() => release.first!());
+  expect(await panel.findByText("6 / 6")).toBeTruthy();
+  expect(panel.getByRole<HTMLInputElement>("searchbox").value).toBe("");
+});

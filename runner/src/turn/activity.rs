@@ -4,12 +4,12 @@
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::Arc;
 
-use agent_client_protocol::Agent;
-use agent_client_protocol::v1::ConnectionTo;
+use crate::harness::Peer;
 use agent_client_protocol::v1::schema::{
-    CancelNotification, PermissionOptionId, RequestPermissionOutcome, RequestPermissionResponse,
+    PermissionOptionId, RequestPermissionOutcome, RequestPermissionResponse,
     SelectedPermissionOutcome, SessionId, StateUpdate, SubagentUpdate,
 };
+use agent_client_protocol::v2::schema::TerminalId;
 use futures::future::{AbortHandle, AbortRegistration};
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -19,6 +19,8 @@ use uuid::{NonNilUuid, Uuid};
 use super::{Approval, Event, REQUESTED, RESOLVED, Runner, SessionWriter, generation::Limit};
 use crate::control::Rejection;
 use crate::event;
+mod terminals;
+use terminals::Terminal;
 
 #[derive(Clone, Copy, Serialize)]
 struct Work {
@@ -52,8 +54,10 @@ pub(super) struct Activity {
     events: VecDeque<Event>,
     bytes: usize,
     limit: Limit,
-    harness: Option<ConnectionTo<Agent>>,
+    harness: Option<Peer>,
+    parent: Option<(SessionId, Work)>,
     children: HashMap<SessionId, Child>,
+    terminals: HashMap<(SessionId, TerminalId), Terminal>,
     questions: BTreeMap<usize, Question>,
     stop: AbortHandle,
 }
@@ -76,7 +80,9 @@ impl Activity {
             events: VecDeque::new(),
             bytes: 0,
             limit: Limit::default(),
+            parent: None,
             children: HashMap::new(),
+            terminals: HashMap::new(),
             harness: None,
             questions: BTreeMap::new(),
             stop,
@@ -160,10 +166,17 @@ impl Activity {
     }
 
     pub(super) fn active(&self) -> bool {
-        !self.questions.is_empty() || self.children.values().any(|c| c.work.is_some())
+        self.parent.is_some()
+            || !self.questions.is_empty()
+            || self.terminals.values().any(|t| t.work.is_some())
+            || self.children.values().any(|c| c.work.is_some())
     }
 
-    fn forget_children(&mut self) {
+    fn forget_work(&mut self) {
+        self.parent = None;
+        for ((session, id), terminal) in self.terminals.drain() {
+            self.bytes -= session.0.len() + id.0.len() + terminal.size();
+        }
         for (id, child) in self.children.drain() {
             self.bytes -= id.0.len() + child.parent.0.len();
         }
@@ -173,7 +186,7 @@ impl Activity {
         if self.stop.is_aborted() {
             return;
         }
-        self.forget_children();
+        self.forget_work();
         for (_, question) in std::mem::take(&mut self.questions) {
             self.bytes -= question.reserved;
             let _ = question.approval.cancel();
@@ -212,22 +225,38 @@ impl Activity {
         .expect("encode session event");
         // Outstanding approvals reserve a resolution even after confirmation.
         // One loss record closes the generation if the consumer falls behind.
-        if self.bytes + name.len() + body.len() + 256 > self.limit.bytes as usize
-            || self.events.len() + self.children.len() + self.questions.len() + 2
-                > self.limit.events
-        {
-            self.end("output_limit");
-            self.stop.abort();
+        if !self.fits(name.len() + body.len()) {
             return false;
         }
         self.append(name, body);
         true
     }
 
+    fn fits(&mut self, extra: usize) -> bool {
+        if self.bytes + extra + 256 > self.limit.bytes as usize
+            || self.events.len()
+                + self.terminals.len()
+                + self.children.len()
+                + self.questions.len()
+                + 2
+                > self.limit.events
+        {
+            self.end("output_limit");
+            self.stop.abort();
+            return false;
+        }
+        true
+    }
+
     pub(super) fn output(&mut self, from: &SessionId, name: &'static str, data: Value) -> bool {
         self.record(
             from,
-            self.children.get(from).and_then(|c| c.work),
+            self.children.get(from).and_then(|c| c.work).or_else(|| {
+                self.parent
+                    .as_ref()
+                    .filter(|(id, _)| id == from)
+                    .map(|(_, w)| *w)
+            }),
             name,
             data,
         )
@@ -302,6 +331,9 @@ impl Activity {
     }
 
     pub(super) fn cancel(&mut self, start: usize) -> Result<(), Rejection> {
+        if self.cancel_terminal(start)? {
+            return Ok(());
+        }
         let (id, child) = self
             .children
             .iter_mut()
@@ -317,7 +349,7 @@ impl Activity {
         self.harness
             .as_ref()
             .ok_or(Rejection::NotActive)?
-            .send_notification(CancelNotification::new(id.clone()))
+            .cancel(&id)
             .map_err(|_| Rejection::NotActive)?;
         child.stopping = true;
         self.cancel_questions(&id);
@@ -359,10 +391,17 @@ impl Activity {
         self.output(&session, REQUESTED, data)
     }
 
+    pub(super) fn withdraw_permissions(&mut self) {
+        if let Some((&id, _)) = self.questions.iter().find(|(_, q)| q.approval.withdrawn()) {
+            self.resolve(id, None);
+        }
+    }
+
     pub(super) fn resolve(&mut self, id: usize, option: Option<&str>) {
         let Some(question) = self.questions.get(&id) else {
             return;
         };
+        let option = option.filter(|_| !question.approval.withdrawn());
         let choice = option.map(PermissionOptionId::new);
         if choice
             .as_ref()
@@ -419,7 +458,7 @@ impl Runner {
         Ok(registration)
     }
 
-    pub fn connected(&self, harness: ConnectionTo<Agent>) {
+    pub fn connected(&self, harness: Peer) {
         let mut session = self.session.lock().expect("session lock poisoned");
         session.activity.as_mut().expect("attached harness").harness = Some(harness);
     }
@@ -431,8 +470,29 @@ impl Runner {
             if activity.active() {
                 activity.end("disconnected");
             } else {
-                activity.forget_children();
+                activity.forget_work();
             }
+        }
+    }
+
+    // Only autonomous runs need a separate hold. A prompt joining one
+    // must not release it until the parent actually reports idle.
+    pub fn parent_running(&self, from: &SessionId, running: bool) -> bool {
+        let mut session = self.session.lock().unwrap();
+        let Some(a) = &mut session.activity else {
+            return true;
+        };
+        if running {
+            let work = Work {
+                start: a.through() + 1,
+                turn_id: None,
+            };
+            a.parent = Some((from.clone(), work));
+            a.record(from, Some(work), "parent.running", json!({}))
+        } else if let Some((_, work)) = a.parent.take() {
+            a.record(from, Some(work), "parent.idle", json!({}))
+        } else {
+            true
         }
     }
 

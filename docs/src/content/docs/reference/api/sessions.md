@@ -504,8 +504,8 @@ Kubernetes' `Status`, `4` a new size of its terminal, as
 closes the input. In a terminal, the error output is on `1` too. The
 WebSocket closes once the command has ended.
 
-Through the proxy, the command reaches what the agent can: while a turn
-runs, also the agent's model provider and MCP servers, with their keys. A sleeping
+Through the proxy, the command reaches what the agent can: while the agent
+is working, also its model provider and MCP servers, with their keys. A sleeping
 sandbox wakes up for the command, and does not sleep while the command
 runs. A command that has no input or output for
 `sandbox.idleSeconds` is closed. A WebSocket that closes before the

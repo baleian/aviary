@@ -195,6 +195,7 @@ func (s *Service) Resume(_ context.Context, name string) (sandbox.Sandbox, error
 	case s.room > 0 && s.awake() >= s.room:
 		return sandbox.Sandbox{}, fmt.Errorf("sandbox %s: %w", name, sandbox.ErrNoWorker)
 	}
+	delete(s.draining, name)
 	m.version++
 	m.woken++
 	m.state = sandbox.Running
@@ -386,7 +387,8 @@ func (s *Service) Crash(name, why string) {
 	})
 }
 
-// Drain marks the sandbox's worker as going away.
+// Drain marks the sandbox's worker as going away. A sandbox that wakes up again
+// has another worker.
 func (s *Service) Drain(name string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

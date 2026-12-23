@@ -6,6 +6,8 @@
 //	say <text>     replies with the text
 //	drawl <text>   replies with the text slowly, a word every half second,
 //	               which leaves time to stop the turn in the middle of it
+//	terminal <command>
+//	               asks the shell tool to start a background command
 //	background <instruction> [| <instruction> ...]
 //	               asks for a child with spawn_agent or parallel children with Agent
 //	run <command>  runs the command with the harness's shell tool, then
@@ -17,7 +19,7 @@
 //	               then replies with the tool's output. The tool is the first
 //	               that the harness offers whose name ends with the server's
 //	               name and the tool's, such as "server_tool" or
-//	               "mcp__server__tool"
+//	               "mcp__server__tool". Use - for a built-in tool.
 //	describe <server> <tool>
 //	               replies, as JSON, with the description of an MCP server's
 //	               tool as the harness offers it, the names of its parameters
@@ -445,6 +447,19 @@ func (c conversation) next() answer {
 		return answer{failure: rest, status: http.StatusUnauthorized}
 	case word == "flaky":
 		return answer{text: rest, flaky: true}
+	case word == "terminal" && c.shell != nil:
+		_, offered := findTool(c.tools, "", c.shell.name)
+		args := map[string]any{c.shell.argument: rest}
+		switch {
+		case offered.Parameters.Properties["run_in_background"] != nil:
+			args["run_in_background"] = true
+		case offered.Parameters.Properties["yield_time_ms"] != nil:
+			args["yield_time_ms"] = 100
+		default:
+			return answer{failure: "the shell cannot return before exit", status: http.StatusBadRequest}
+		}
+		encoded, _ := json.Marshal(args)
+		return answer{call: &call{name: c.shell.name, arguments: string(encoded)}}
 	case word == "run" && c.shell == nil:
 		return answer{text: "mock: the harness offers no tool that runs a command"}
 	case word == "run":
@@ -570,8 +585,12 @@ func (c conversation) use(rest string) answer {
 	if server == "" || name == "" {
 		return answer{text: "mock: use takes the name of an MCP server and of its tool"}
 	}
+	// A dash selects a built-in tool without an MCP server.
+	if server == "-" {
+		server = ""
+	}
 	called, _ := findTool(c.tools, server, name)
-	if search := c.search(called, server+" "+name); search != nil {
+	if search := c.search(called, strings.TrimSpace(server+" "+name)); search != nil {
 		return *search
 	}
 	if called == nil {
@@ -628,7 +647,7 @@ func (c conversation) describe(rest string) answer {
 func instruction(message string) (word, rest string, found bool) {
 	word, rest, _ = strings.Cut(strings.TrimSpace(message), " ")
 	switch word {
-	case "say", "drawl", "background", "run", "read", "use", "describe", "attached", "pictures", "recall", "find", "chain", "fail", "flaky", "whose":
+	case "say", "drawl", "background", "terminal", "run", "read", "use", "describe", "attached", "pictures", "recall", "find", "chain", "fail", "flaky", "whose":
 		return word, strings.TrimSpace(rest), true
 	}
 	return "", "", false

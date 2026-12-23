@@ -308,22 +308,42 @@ func background(t *testing.T, harness string) {
 	agent := agentOf(t, harness)
 	peer := talk(t, agent)
 	peer.run("say idle")
-	flag, status := execute(t, peer.session, false, "sh", "-ec", `test -n "$AVIARY_HARNESS_COMMAND"; echo "${AVIARY_ACP_SUBAGENTS:-0}"`)
+	flag, status := execute(t, peer.session, false, "sh", "-ec", `test -n "$AVIARY_HARNESS_COMMAND"; if test "${AVIARY_ACP_VERSION:-1}" = 2; then echo 2; else echo "${AVIARY_ACP_SUBAGENTS:-0}"; fi`)
 	if flag == "0\n" {
 		t.Skip("image does not declare ACP subagents")
 	}
-	if flag != "1\n" {
+	if flag != "1\n" && flag != "2\n" {
 		t.Fatalf("read image declaration: %q %s", flag, status)
+	}
+	waitForStart := func(c *conversation) {
+		if out, status := execute(t, c.session, false, "sh", "-c", "timeout 20 sh -c 'until test -e started; do sleep 0.2; done' && echo started"); out != "started\n" {
+			t.Fatalf("background work did not start: %q %s", out, status)
+		}
+	}
+	var shell *conversation
+	if flag == "2\n" {
+		shell = talk(t, agent)
+		shell.run("terminal touch started; until test -e ready; do sleep 0.2; done; touch finished")
+		waitForStart(shell)
 	}
 	c := talk(t, agent)
 	word := unique("child")
 	first := c.run("background run touch started; until test -e ready; do sleep 0.2; done; echo " + word)
-	if out, status := execute(t, c.session, false, "sh", "-c", "timeout 20 sh -c 'until test -e started; do sleep 0.2; done' && echo started"); out != "started\n" {
-		t.Fatalf("child did not start: %q %s", out, status)
-	}
+	waitForStart(c)
 	eventually(t, 2*time.Minute, "idle peer did not sleep", func() bool {
 		return sessionOf(t, peer.session).Sandbox == "asleep"
 	})
+	if shell != nil {
+		if sessionOf(t, shell.session).Sandbox != "awake" {
+			t.Fatal("the sandbox slept with a running terminal")
+		}
+		if reply := shell.run("say second"); strings.TrimSpace(reply.said()) != "second" {
+			t.Fatalf("unexpected reply during terminal work: %+v", reply)
+		}
+		if out, status := execute(t, shell.session, false, "sh", "-c", "touch ready && timeout 20 sh -c 'until test -e finished; do sleep 0.2; done' && echo finished"); out != "finished\n" {
+			t.Fatalf("terminal did not finish: %q %s", out, status)
+		}
+	}
 	if sessionOf(t, c.session).Sandbox != "awake" {
 		t.Fatal("the sandbox slept with an active child")
 	}
@@ -341,6 +361,11 @@ func background(t *testing.T, harness string) {
 		}
 		return false
 	})
+	if shell != nil {
+		eventually(t, 2*time.Minute, "sandbox stayed awake after terminal exit", func() bool {
+			return sessionOf(t, shell.session).Sandbox == "asleep"
+		})
+	}
 }
 
 // A session whose sandbox has slept recalls its conversation when it wakes,

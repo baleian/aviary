@@ -385,6 +385,18 @@ struct Sitting {
 }
 
 impl Sitting {
+    async fn uses_v2(&self) -> bool {
+        docker(&[
+            "exec",
+            &self.harness,
+            "sh",
+            "-c",
+            r#"echo "$AVIARY_ACP_VERSION""#,
+        ])
+        .await
+            == "2"
+    }
+
     /// Returns the container's log, which holds the output of the runner and
     /// the harness.
     fn log(&self) -> String {
@@ -1849,7 +1861,7 @@ async fn background_work_follows_the_image_contract() {
             &session.harness,
             "sh",
             "-c",
-            r#"echo "$AVIARY_ACP_SUBAGENTS""#,
+            r#"echo "${AVIARY_ACP_VERSION:-1}:$AVIARY_ACP_SUBAGENTS""#,
         ])
         .await;
         let probe = session
@@ -1859,7 +1871,7 @@ async fn background_work_follows_the_image_contract() {
             })
             .await;
         probe.completed().says("ready");
-        let enabled = declared == "1";
+        let enabled = declared == "1:1" || declared.starts_with("2:");
         for event in [&probe.events[0], probe.events.last().unwrap()] {
             assert_eq!(
                 event.data.get("session_stream").is_some(),
@@ -1875,7 +1887,9 @@ async fn background_work_follows_the_image_contract() {
         let requests = bench.logged().await;
         match requests.iter().find_map(|line| line["api"].as_str()) {
             Some("responses") => cancel_streaming_child(&session).await,
-            Some("messages") => cancel_one_of_two_children(&session).await,
+            Some("messages") => {
+                cancel_one_of_two_children(&session, declared.starts_with("2:")).await
+            }
             other => panic!("no background scenario for {other:?}"),
         }
     })
@@ -1934,7 +1948,7 @@ async fn cancel_streaming_child(session: &Sitting) {
         .says("continued");
 }
 
-async fn cancel_one_of_two_children(session: &Sitting) {
+async fn cancel_one_of_two_children(session: &Sitting, v2: bool) {
     // The lock lasts as long as the command, even if ACP reports idle first.
     session
         .write(
@@ -2036,9 +2050,169 @@ echo "$1-done"
         }
     }
     assert!(sibling.contains("sibling-done"), "{sibling}");
+    let work = if v2 {
+        let start = stream.until("parent.running").await;
+        assert_eq!(start.data["work"]["start"], start.seq);
+        assert!(start.data["work"].get("turn_id").is_none());
+        Some(start.data["work"].clone())
+    } else {
+        None
+    };
     let reply = stream.until("message.delta").await;
     assert_eq!(reply.data["session_id"], parent);
-    assert!(reply.data.get("work").is_none());
+    assert_eq!(reply.data.get("work"), work.as_ref());
     assert!(!said(&second.events).contains("sibling-done"));
     workspace("test -e sibling.done && test -e prompt.done && test ! -e first.done").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the harness images"]
+async fn terminal_outlives_the_tool_and_stops_independently() {
+    each(|bench| async move {
+        let session = bench.session().await;
+        if !session.uses_v2().await {
+            return;
+        }
+        time::timeout(PATIENCE, check_terminal(&session))
+            .await
+            .expect("terminal session");
+    })
+    .await;
+}
+
+async fn check_terminal(session: &Sitting) {
+    session
+        .write(
+            "/home/workspace/job.sh",
+            br#"set -e
+exec 9>"$1.lock"
+flock 9
+touch "$1.started"
+until test -e "$1.release"; do sleep .1; done
+touch "$1.done"
+echo "$1-done"
+"#,
+        )
+        .await;
+    let first = session.say("terminal bash job.sh first").await;
+    first.completed();
+    let (writer, mut stream) = session.activity(&first).await;
+    let start = stream.until("terminal.update").await;
+    let data = &start.data["data"];
+    assert!(data["command"].as_str().unwrap().ends_with("job.sh first"));
+    assert_eq!(start.data["work"]["start"], start.seq);
+    assert!(tools(&first.events).contains(data["toolCallId"].as_str().unwrap()));
+    let mut next = session
+        .start(Message {
+            text: "run bash job.sh next",
+            ..Message::default()
+        })
+        .await;
+    next.until("second prompt", |log| find(log, "tool.call").is_some())
+        .await;
+    let workspace = async |check: &str| {
+        docker(&[
+            "exec",
+            "--workdir",
+            "/home/workspace",
+            &session.harness,
+            "timeout",
+            "15",
+            "sh",
+            "-ec",
+            check,
+        ])
+        .await;
+    };
+    workspace("until test -e first.started && test -e next.started; do sleep .1; done; ! flock -n first.lock true").await;
+    let stop = json!({"stop_work":{"writer":writer,"work":start.seq}});
+    let response = session.runner.control(stop).await;
+    let cancel = data["capabilities"]["cancel"].is_object();
+    if cancel {
+        assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    } else {
+        assert!(!response.status().is_success());
+        workspace("touch first.release").await;
+    }
+    loop {
+        let event = stream.until("terminal.update").await;
+        assert_eq!(event.data["work"], start.data["work"]);
+        assert_eq!(event.data["data"]["terminalId"], data["terminalId"]);
+        if event.data["data"]["exitStatus"].is_object() {
+            break;
+        }
+    }
+    workspace("flock -w 10 first.lock true; touch first.release next.release").await;
+    if cancel {
+        workspace("test ! -e first.done").await;
+    } else {
+        workspace("test -e first.done").await;
+    }
+    let second = next.end().await;
+    second.completed();
+    workspace("test -e next.done").await;
+
+    // Verify the output of a shell that finishes normally, after
+    // the foreground call has returned and before another prompt.
+    let last = session.say("terminal bash job.sh normal").await;
+    last.completed();
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let normal = stream.until("terminal.update").await;
+    assert!(
+        normal.data["data"]["command"]
+            .as_str()
+            .unwrap()
+            .ends_with("job.sh normal")
+    );
+    workspace("touch normal.release").await;
+    let mut bytes = Vec::new();
+    loop {
+        let event = stream.next().await.unwrap();
+        if event.data["work"] != normal.data["work"] {
+            continue;
+        }
+        let data = &event.data["data"];
+        if event.name == "terminal.output" {
+            STANDARD
+                .decode_vec(data["data"].as_str().unwrap(), &mut bytes)
+                .unwrap();
+        } else if let Some(encoded) = data["output"]["data"].as_str() {
+            bytes = STANDARD.decode(encoded).unwrap();
+        }
+        if data["exitStatus"].is_object() {
+            break;
+        }
+    }
+    assert!(String::from_utf8_lossy(&bytes).contains("normal-done"));
+    let started = stream.until("parent.running").await;
+    let end = stream.until("parent.idle").await;
+    assert_eq!(started.data["work"]["start"], started.seq);
+    assert_eq!(end.data["work"], started.data["work"]);
+    session.say("say actual").await.completed().says("actual");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the harness images"]
+async fn edits_keep_the_reported_file_changes() {
+    each(|bench| async move {
+        let session = bench.session().await;
+        if !session.uses_v2().await {
+            return;
+        }
+        for (text, operation, expected) in [
+            (r#"use - Write {"file_path":"/home/workspace/app.ts","content":"alpha\n"}"#, "add", "+alpha"),
+            (r#"use - Edit {"file_path":"/home/workspace/app.ts","old_string":"alpha","new_string":"beta"}"#, "modify", "+beta"),
+        ] {
+            let result = session.say(text).await;
+            result.completed();
+            let diff = result.events.iter()
+                .filter_map(|e| e.data["content"].as_array())
+                .flatten()
+                .find(|p| p["type"]=="diff")
+                .expect("the adapter reported a file change");
+            assert_eq!(diff["changes"][0]["operation"],operation);
+            assert_eq!(diff["changes"][0]["path"],"/home/workspace/app.ts");
+            assert!(diff["patch"]["text"].as_str().unwrap().contains(expected));
+        }
+    }).await;
 }

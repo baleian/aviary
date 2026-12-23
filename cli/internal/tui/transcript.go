@@ -376,6 +376,8 @@ type content struct {
 	Path       string `json:"path"`
 	OldText    string `json:"old_text"`
 	NewText    string `json:"new_text"`
+	Changes    []struct{ Operation, Path, OldPath string }
+	Patch      *struct{ Format, Text string }
 	TerminalID string `json:"terminal_id"`
 	Name       string `json:"name"`
 	MimeType   string `json:"mimeType"`
@@ -446,6 +448,16 @@ func changes(entries []content) []string {
 		if entry.Type != "diff" {
 			continue
 		}
+		if len(entry.Changes) > 0 {
+			for _, file := range entry.Changes {
+				line := file.Operation + " " + file.Path
+				if file.OldPath != "" {
+					line += " from " + file.OldPath
+				}
+				out = append(out, ansi.Strip(line))
+			}
+			continue
+		}
 		added, removed := 0, 0
 		for _, line := range diffOf(entry.OldText, entry.NewText) {
 			if line.sign == '+' {
@@ -464,6 +476,22 @@ func changes(entries []content) []string {
 // if heading is set.
 func diffPreview(entry content, heading bool, limit, width int) []string {
 	var lines []string
+	if len(entry.Changes) > 0 {
+		for _, label := range changes([]content{entry}) {
+			lines = append(lines, mutedStyle.Render(cut(label, width)))
+		}
+		if entry.Patch != nil && entry.Patch.Format == "git_patch" {
+			for line := range strings.Lines(entry.Patch.Text) {
+				if limit == 0 {
+					lines = append(lines, mutedStyle.Render("…"))
+					break
+				}
+				lines = append(lines, cut(ansi.Strip(strings.TrimSuffix(line, "\n")), width))
+				limit--
+			}
+		}
+		return lines
+	}
 	if heading {
 		lines = append(lines, mutedStyle.Render(cut("--- "+entry.Path, width)), mutedStyle.Render(cut("+++ "+entry.Path, width)))
 	}
