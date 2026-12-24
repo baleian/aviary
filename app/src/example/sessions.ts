@@ -15,7 +15,13 @@ import {
 import { actsIn, manages } from "../shell/roles.ts";
 import { ended } from "../client/turn.ts";
 import { forbidden, type Handler, notFound, refused } from "./answer.ts";
-import { attendBeside, backgroundOf, furnish, goOn } from "./background.ts";
+import {
+  asks,
+  attendBeside,
+  backgroundOf,
+  furnish,
+  goOn,
+} from "./background.ts";
 import { changed, follow, tell, timed } from "./events.ts";
 import { agents, id, mcpServers, me, spaces } from "./installation.ts";
 import { discount, draft, latency, rollout, signups } from "./surfaces.ts";
@@ -126,10 +132,19 @@ const missed = Array.from(
   (_, nth) => `evt_${(1_207_000 + nth * 613).toString(36)}\n`,
 ).join("");
 
-// A command that an agent means to run, and its harness's request for a
-// person's leave to.
-const asking = (command: string, call: string): Item[] => {
-  const pending = { ...run(command), id: call, status: "pending" };
+// A command that an agent means to run, with what the agent may say that it is
+// for, and its harness's request for a person's leave to.
+const asking = (
+  command: string,
+  call: string,
+  description?: string,
+): Item[] => {
+  const pending = {
+    ...run(command),
+    id: call,
+    status: "pending",
+    input: { command, ...(description && { description }) },
+  };
   const { type: _, ...asked } = pending;
   return [
     pending,
@@ -443,7 +458,7 @@ const opened: Record<string, Opened[]> = {
       ["배치 크기를 500으로 올려줘.", work("설정 파일을 고친다.", "grep -n batch config/collector.yaml"), "failed", { failure: { reason: "sandbox_lost", message: "the sandbox of the session is gone" }, forgotten_at: ago(1953) }],
       said("처음부터 다시 봐줘. 로그 수집이 늦어.", "배치 크기가 1로 설정돼 있었습니다. 500으로 올리니 지연이 사라졌습니다."),
     ]],
-    ["release-helper", "Migrate cron jobs to the new scheduler", 2050, others[1]!, [["Migrate the cron jobs to the new scheduler.", [...work("Nine of the twelve are plain."), ...asking("kubectl apply -f cron/", "call-1")], "running"]]],
+    ["release-helper", "Migrate cron jobs to the new scheduler", 2050, others[1]!, [["Migrate the cron jobs to the new scheduler.", [...work("Nine of the twelve are plain."), ...asking("kubectl apply -f cron/", "call-1", "Apply the new schedules")], "running"]]],
     ["reviewer", "Review: idempotency keys for webhooks", 2110, ada, [said("Review the idempotency keys for webhooks.", "Looks right. One nit: the key should outlive the retry window.")]],
     ["docs-writer", "Onboarding guide for new backend engineers", 4400, ada, [said("Write an onboarding guide for new backend engineers.", "The guide is in `docs/onboarding.md`.")]],
     ["backend-engineer", "세션 만료 버그 재현", 4500, ada, [said("세션 만료 버그를 재현해줘.", "재현했습니다. 시계가 UTC가 아닌 노드에서만 일어납니다.")]],
@@ -609,7 +624,12 @@ export const sessions: Session[] = Object.entries(opened).flatMap(
 );
 
 for (const session of sessions) {
-  furnish(session, turns.get(session.id)!);
+  const all = turns.get(session.id)!;
+  furnish(session, all);
+  asks(
+    session,
+    all.find((turn) => turn.id === session.waiting_turn_id),
+  );
   timed(session, session.active_at);
 }
 

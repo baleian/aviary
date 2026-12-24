@@ -840,9 +840,9 @@ where r.turn_id = @turn_id and r.resolved_seq is null and r.answered_at is null
 order by r.request_seq limit 1;
 
 -- name: CreateTurnRequest :execrows
-insert into turn_requests (turn_id, request_id, request_seq, item_seq, surface_id, request, tool_kind, title)
+insert into turn_requests (turn_id, request_id, request_seq, item_seq, surface_id, request, tool_kind, title, description)
 values (@turn_id, @request_id, @request_seq, @item_seq, nullif(@surface_id::text, ''), sqlc.narg(request)::json,
-        nullif(left(@tool_kind::text, 200), ''), nullif(left(@title::text, 200), ''))
+        nullif(left(@tool_kind::text, 200), ''), nullif(left(@title::text, 200), ''), nullif(left(@description::text, 200), ''))
 on conflict (turn_id, request_id) do nothing;
 
 -- name: ResolveTurnRequest :execrows
@@ -1011,6 +1011,7 @@ select t.id, t.session_id, t.seq, t.state, t.created_at, t.status_changed_at, t.
        waiting.id as waiting_turn_id, st.waiting_since as session_waits_since, now()::timestamptz as observed_at,
        (asked.request_seq is not null)::boolean as asks, (asked.surface_id is not null)::boolean as asks_surface,
        coalesce(asked.tool_kind, '')::text as asks_tool_kind, coalesce(asked.title, '')::text as asks_title,
+       coalesce(asked.description, '')::text as asks_description,
        case when @history and (t.ended_at is not null or sqlc.arg(tasks)::boolean) then coalesce((
            select i.seq from turn_items i where i.turn_id=t.id and i.item::text = '{"type":"message"}'
            order by i.seq desc limit 1
@@ -1043,7 +1044,7 @@ from (
 left join turns waiting on not @history and @task_ids::uuid[] is null and waiting.session_id = t.session_id and waiting.ended_at is null
     and waiting.state <> 'queued' and waiting.waiting_since is not null
     and waiting.cancel_requested_at is null and waiting.failure_reason is null
-left join lateral (select r.request_seq, r.surface_id, r.tool_kind, r.title from turn_requests r
+left join lateral (select r.request_seq, r.surface_id, r.tool_kind, r.title, r.description from turn_requests r
                    where r.turn_id = waiting.id and r.resolved_seq is null and r.answered_at is null
                    order by r.request_seq limit 1) asked on true
 left join session_status st on not @history and @task_ids::uuid[] is null and st.session_id = t.session_id

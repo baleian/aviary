@@ -279,13 +279,24 @@ export interface Session {
   last_turn?: TurnState;
   // The turn to answer can be older than the last message in the queue.
   waiting_turn_id?: string;
-  // Since when it waits for an answer, while it does.
+  // Since when it waits for an answer, while it does, and what it asks first.
   waiting_since?: string;
+  waiting_for?: WaitingFor;
   // The MCP servers that the session's next turns use: its agent's, but
   // for those that the session turned on or off for itself.
   mcp_servers?: { id: string; name: string }[];
   usage?: Usage;
   background?: Background;
+}
+
+// What a session asks, in short, which is not enough to answer it: leave to
+// call a tool, with what the harness calls the call and what the agent says
+// that it is for, if they were told, or an answer on a surface.
+export interface WaitingFor {
+  kind: "approval" | "surface";
+  tool_kind?: string;
+  title?: string;
+  description?: string;
 }
 
 // What goes on in a session beside its turns, if anything does: how many

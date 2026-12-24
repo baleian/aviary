@@ -160,7 +160,7 @@ func waitingForShown(asked *store.Asked) *v1.WaitingFor {
 	case asked.Surface:
 		return &v1.WaitingFor{Kind: v1.WaitingForSurface}
 	}
-	return &v1.WaitingFor{Kind: v1.WaitingForApproval, ToolKind: asked.ToolKind, Title: asked.Title}
+	return &v1.WaitingFor{Kind: v1.WaitingForApproval, ToolKind: asked.ToolKind, Title: asked.Title, Description: asked.Description}
 }
 
 // personShown returns the person as a response shows the sender of a turn or

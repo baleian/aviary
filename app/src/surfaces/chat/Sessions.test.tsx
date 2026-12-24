@@ -66,6 +66,14 @@ test("lists the sessions of the space: those that wait first, then by day", asyn
   expect(
     within(waiting).getAllByRole("img", { name: "Waits for an answer" }),
   ).toHaveLength(2);
+  // What each asks is under its title, and in full for those who point at it.
+  const [asking] = within(waiting).getAllByRole("link");
+  expect(
+    within(asking!).getByText("Run git push origin retry-backoff"),
+  ).toBeTruthy();
+  expect(asking!.title.split("\n").at(-1)).toBe(
+    "Asks to run git push origin retry-backoff",
+  );
   expect(
     within(waiting).queryByRole("button", { name: /more|next/i }),
   ).toBeNull();
@@ -86,6 +94,26 @@ test("lists the sessions of the space: those that wait first, then by day", asyn
   ).toBeLessThan(sessions.findIndex((text) => text?.includes("타입 오류")));
   expect(screen.getByRole("img", { name: "Queued" })).toBeTruthy();
   expect(screen.getByRole("img", { name: "Failed" })).toBeTruthy();
+});
+
+test("tells what a session asks only where those that wait are first, if the server tells it", async () => {
+  const user = userEvent.setup();
+  const webhooks = "웹훅 발송에 재시도와 백오프 넣기";
+  const credentials = "Rotate the staging DB credentials";
+  delete sessions.find(({ title }) => title === credentials)!.waiting_for;
+  open("/s/platform/chat/new");
+  const lines = (group: string) =>
+    within(sidebar().getByRole("region", { name: group }))
+      .getAllByRole("link")
+      .map((link) => link.textContent);
+  await screen.findByRole("region", { name: "Needs you" });
+  await fromLine(user, webhooks, "Pin");
+  await screen.findByRole("region", { name: "Pinned" });
+  expect(lines("Pinned")).toEqual([webhooks]);
+  expect(lines("Needs you")).toEqual([
+    `${webhooks}Run git push origin retry-backoff`,
+    credentials,
+  ]);
 });
 
 test("lists the person's own sessions, or everyone's, a page at a time", async () => {
@@ -859,6 +887,25 @@ test("opens extra requests with the sidebar's scope and keeps changes local to s
   } finally {
     page.close();
   }
+});
+
+test("tells in the search what the sessions that wait ask", async () => {
+  const user = userEvent.setup();
+  open("/s/platform/chat/new");
+  await user.click(
+    await screen.findByRole("button", { name: "Find a session" }),
+  );
+  const found = within(
+    await screen.findByRole("dialog", { name: "Find a session" }),
+  );
+  const option = async (title: string) =>
+    (await found.findByText(title)).closest("[role=option]")!.textContent;
+  expect(await option("웹훅 발송에 재시도와 백오프 넣기")).toContain(
+    "Run git push origin retry-backoff",
+  );
+  expect(await option("Why is the checkout test flaky on CI?")).toMatch(
+    /^Why is the checkout test flaky on CI\?qa-runner/,
+  );
 });
 
 test("switches sessions from the keyboard, respects ownership, and returns to the draft on Escape", async () => {

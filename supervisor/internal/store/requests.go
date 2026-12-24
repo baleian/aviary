@@ -148,20 +148,23 @@ type Asked struct {
 	// asks for leave to call a tool otherwise.
 	Surface bool
 	// ToolKind and Title are the harness's kind of the tool and title of the
-	// call, cut to 200 characters. A request that an older release saved has
-	// neither.
-	ToolKind, Title string
+	// call, and Description what the agent says that the call is for. Each is
+	// cut to 200 characters. A request that an older release saved has none.
+	ToolKind, Title, Description string
 }
 
-// asksFor returns the kind of the tool that the request asks leave to call,
-// and the title of the call.
-func asksFor(request json.RawMessage) (kind, title string) {
+// asksFor returns what the request asks leave for.
+func asksFor(request json.RawMessage) Asked {
 	var asks struct {
-		ToolCall struct{ Kind, Title string } `json:"tool_call"`
+		ToolCall struct {
+			Kind, Title string
+			Input       struct{ Description string }
+		} `json:"tool_call"`
 	}
-	// A request without a call that can be told in short is still a request.
+	// The input is any value, and what can be read of the rest is read.
 	_ = json.Unmarshal(withoutNUL(request), &asks)
-	return asks.ToolCall.Kind, asks.ToolCall.Title
+	call := asks.ToolCall
+	return Asked{ToolKind: call.Kind, Title: call.Title, Description: call.Input.Description}
 }
 
 // Only the transaction closing the last open question reports a wait.
@@ -185,10 +188,11 @@ func saveRequest(ctx context.Context, q *db.Queries, next TurnCheckpoint, reques
 			ResolvedSeq: int64(next.RecordedSeq), Cancelled: request.Cancelled,
 		})
 	} else {
-		kind, title := asksFor(request.Question)
+		asks := asksFor(request.Question)
 		changed, err = q.CreateTurnRequest(ctx, db.CreateTurnRequestParams{
 			TurnID: next.turnID, RequestID: request.ID, SurfaceID: request.Surface, ItemSeq: int32(request.ItemSeq),
-			RequestSeq: int64(next.RecordedSeq), Request: request.Question, ToolKind: kind, Title: title,
+			RequestSeq: int64(next.RecordedSeq), Request: request.Question,
+			ToolKind: asks.ToolKind, Title: asks.Title, Description: asks.Description,
 		})
 	}
 	if err != nil {

@@ -12,7 +12,7 @@ import table from "../../ui/Table.module.css";
 import { amount, dayAndTime } from "../../ui/when.ts";
 import { SessionMenu } from "../chat/SessionMenu.tsx";
 import { StatusLabel } from "../chat/SessionState.tsx";
-import { ago, sessionTitle, stateOf } from "../overview/counts.ts";
+import { ago, asks, sessionTitle, stateOf } from "../overview/counts.ts";
 import styles from "./SessionTable.module.css";
 
 const columns: Column<never>[] = [
@@ -87,6 +87,8 @@ function Line({
     turn?.state === "failed" && !session.ended_at
       ? (turn.failure?.message ?? turn.failure?.reason)
       : undefined;
+  const state = stateOf(session, actsIn(me, session));
+  const asked = asks(session);
   const who = owner && (owner.name ?? owner.subject);
   return (
     <div role="row" className={table.row}>
@@ -109,7 +111,11 @@ function Line({
           )}
           {sessionTitle(session)}
         </Link>
-        {failure && <small title={failure}>{failure}</small>}
+        {(asked || failure) && (
+          <small title={asked || failure} data-state={asked ? state : "failed"}>
+            {asked || failure}
+          </small>
+        )}
       </span>
       <span role="cell" className={table.name}>
         <Mark name={agent} />
@@ -128,7 +134,7 @@ function Line({
         )}
       </span>
       <span role="cell">
-        <StatusLabel state={stateOf(session, actsIn(me, session))} />
+        <StatusLabel state={state} />
       </span>
       <span role="cell" className={table.number}>
         {turn?.seq.toLocaleString("en-US") ?? "—"}

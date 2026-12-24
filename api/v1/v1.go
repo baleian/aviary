@@ -368,10 +368,12 @@ type WaitingFor struct {
 	// Kind is one of the kinds of WaitingFor.
 	Kind string `json:"kind"`
 	// ToolKind is the kind of the tool, such as "execute" or "edit", and Title
-	// what the harness calls the call, such as the command. Both are cut to
-	// 200 characters, and absent if the harness did not tell them.
-	ToolKind string `json:"tool_kind,omitempty"`
-	Title    string `json:"title,omitempty"`
+	// what the harness calls the call, such as the command. Description is
+	// what the agent says that the call is for. Each is cut to 200 characters,
+	// and absent if it was not told.
+	ToolKind    string `json:"tool_kind,omitempty"`
+	Title       string `json:"title,omitempty"`
+	Description string `json:"description,omitempty"`
 }
 
 // Background counts what goes on in a session beside its turns.

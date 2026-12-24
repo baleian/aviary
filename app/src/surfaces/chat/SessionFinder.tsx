@@ -25,7 +25,7 @@ import { Mark } from "../../ui/Mark.tsx";
 import { Segmented } from "../../ui/Segmented.tsx";
 import { dayAndTime } from "../../ui/when.ts";
 import { agentsQuery } from "../agents/queries.ts";
-import { sessionTitle, since, stateOf } from "../overview/counts.ts";
+import { asks, sessionTitle, since, stateOf } from "../overview/counts.ts";
 import { listedSessions, sessionsQuery, useResponseCount } from "./queries.ts";
 import { StatusLabel } from "./SessionState.tsx";
 import styles from "./SessionFinder.module.css";
@@ -354,6 +354,8 @@ function Results({
       >
         {(session: Session, index: number) => {
           const agent = names.get(session.agent_id) ?? "Unknown agent";
+          const state = status(session);
+          const asked = asks(session);
           return (
             <Autocomplete.Item
               key={session.id}
@@ -366,15 +368,22 @@ function Results({
               <span className={styles.details}>
                 <span className={styles.name}>{sessionTitle(session)}</span>
                 <span className={styles.meta}>
-                  {agent}
-                  {session.owner?.name && ` · ${session.owner.name}`}
-                  {session.title?.trim() && (
-                    <code> · {session.id.slice(-8)}</code>
+                  {asked && (
+                    <span className={styles.asks} data-state={state}>
+                      {asked}
+                    </span>
                   )}
+                  <span>
+                    {agent}
+                    {session.owner?.name && ` · ${session.owner.name}`}
+                    {session.title?.trim() && (
+                      <code> · {session.id.slice(-8)}</code>
+                    )}
+                  </span>
                 </span>
               </span>
               <span className={styles.info}>
-                <StatusLabel state={status(session)} />
+                <StatusLabel state={state} />
                 {current === session.id ? (
                   <span className={styles.current}>Current</span>
                 ) : (

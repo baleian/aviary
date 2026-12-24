@@ -16,7 +16,13 @@ import { useSeen } from "../../ui/seen.ts";
 import { Tooltip } from "../../ui/Tooltip.tsx";
 import { dayAndTime, daysAgo } from "../../ui/when.ts";
 import { agentsQuery } from "../agents/queries.ts";
-import { sessionTitle, stateLabels, stateOf } from "../overview/counts.ts";
+import {
+  asks,
+  asksTo,
+  sessionTitle,
+  stateLabels,
+  stateOf,
+} from "../overview/counts.ts";
 import {
   listedSessions,
   sessionQuery,
@@ -33,13 +39,13 @@ import { useEnding } from "./useEnding.tsx";
 const preview = 5;
 
 // The sessions of the space that have not ended, under the space's name and
-// what begins a new one: those that wait for a person first, then those
-// that the person pinned, whatever else the list has, and then by the day
-// of their newest message. It has the sessions of the agents that the
-// person chose, or of all, and where callers sign in the person's own, or
-// everyone's. The list turns to those that have ended. With collapse, it is
-// beside a conversation and can be put away. Otherwise it has the window to
-// itself, and what the rail would have.
+// what begins a new one: those that wait for a person first, with what they
+// ask, then those that the person pinned, whatever else the list has, and
+// then by the day of their newest message. It has the sessions of the agents
+// that the person chose, or of all, and where callers sign in the person's
+// own, or everyone's. The list turns to those that have ended. With collapse,
+// it is beside a conversation and can be put away. Otherwise it has the
+// window to itself, and what the rail would have.
 export function SessionList({
   space,
   finder,
@@ -227,6 +233,7 @@ export function SessionList({
               const state = stateOf(session, actsIn(me, session));
               const agent = names.get(session.agent_id) ?? "Unknown agent";
               const title = sessionTitle(session, agent);
+              const asked = name === "Needs you" && asks(session);
               return (
                 <div key={session.id} className={styles.line}>
                   <Link
@@ -235,7 +242,14 @@ export function SessionList({
                     ref={session.id === current ? reveal : undefined}
                     className={styles.row}
                     data-untitled={!session.title?.trim() || undefined}
-                    title={`${title}\n${agent} · ${stateLabels[state]} · ${dayAndTime(session.active_at)}${session.parent_session ? "\nCalled by an agent" : ""}`}
+                    title={[
+                      title,
+                      `${agent} · ${stateLabels[state]} · ${dayAndTime(session.active_at)}`,
+                      asksTo(session),
+                      session.parent_session && "Called by an agent",
+                    ]
+                      .filter(Boolean)
+                      .join("\n")}
                   >
                     <Mark name={agent} />
                     {session.parent_session && (
@@ -247,15 +261,18 @@ export function SessionList({
                         <Icon glyph={CornerDownRight} size={13} />
                       </span>
                     )}
-                    <span className={styles.title}>
-                      {session.title?.trim() ? (
-                        title
-                      ) : (
-                        <>
-                          <span>{agent}</span>
-                          <span>{title.slice(agent.length)}</span>
-                        </>
-                      )}
+                    <span className={styles.what}>
+                      <span className={styles.title}>
+                        {session.title?.trim() ? (
+                          title
+                        ) : (
+                          <>
+                            <span>{agent}</span>
+                            <span>{title.slice(agent.length)}</span>
+                          </>
+                        )}
+                      </span>
+                      {asked && <small>{asked}</small>}
                     </span>
                     <SessionState state={state} />
                   </Link>

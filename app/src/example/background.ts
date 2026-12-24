@@ -13,6 +13,7 @@ import {
   type WorkEvent,
   type WorkEvents,
 } from "../client/api.ts";
+import { unanswered } from "../client/turn.ts";
 import { actsIn, manages } from "../shell/roles.ts";
 import { forbidden, notFound, refused } from "./answer.ts";
 import { changed, happened } from "./events.ts";
@@ -146,8 +147,31 @@ export function told(session: Session, { work }: Kept) {
   changed(session);
 }
 
+// Keeps what the session asks first, in short: what the turn does that waits,
+// or else its background work.
+export function asks(session: Session, turn?: Turn) {
+  const request = turn
+    ? turn.items?.find(unanswered)
+    : beside.get(session.id)?.approvals.find((one) => !one.option_id);
+  if (request) {
+    const { kind, title, input } = request.tool_call ?? {};
+    const { description } = (input ?? {}) as { description?: string };
+    session.waiting_for = {
+      kind: "approval",
+      ...(kind && { tool_kind: kind }),
+      ...(title && { title: title.slice(0, 200) }),
+      ...(description && { description }),
+    };
+  } else if (turn) {
+    session.waiting_for = { kind: "surface" };
+  } else {
+    delete session.waiting_for;
+  }
+}
+
 // How much goes on beside the session's turns.
 function summed(session: Session) {
+  if (!session.waiting_turn_id) asks(session);
   const { kept, approvals } = beside.get(session.id) ?? none;
   const open = kept.filter(({ work }) => !work.ended_at);
   const running = open.filter(({ work }) => work.kind !== "response").length;

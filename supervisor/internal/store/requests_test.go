@@ -284,15 +284,15 @@ func TestWhatATurnAsks(t *testing.T) {
 	asks("before it asked", nil)
 	// PostgreSQL has no NUL in a text, and the title is of any length.
 	st.request(id, writer, turnrecord.ApprovalRequested,
-		`{"id":"1","tool_call":{"kind":"exe\u0000cute","title":"`+strings.Repeat("새", 300)+`"},"options":[{"id":"once"}]}`)
-	first := &store.Asked{ToolKind: "execute", Title: strings.Repeat("새", 200)}
+		`{"id":"1","tool_call":{"kind":"exe\u0000cute","title":"`+strings.Repeat("새", 300)+`","input":{"description":"Count the birds"}},"options":[{"id":"once"}]}`)
+	first := &store.Asked{ToolKind: "execute", Title: strings.Repeat("새", 200), Description: "Count the birds"}
 	asks("an approval", first)
 	st.request(id, writer,
 		turnrecord.SurfaceUpdate, `{"id":"mail","message":{"version":"1.0"}}`,
 		turnrecord.SurfaceWaiting, `{"id":"mail","request":"2"}`)
 	asks("another request", first)
 	// An older release saves a request without what it asks in short.
-	storetest.Exec(t, st.database, "update turn_requests set tool_kind = null, title = null")
+	storetest.Exec(t, st.database, "update turn_requests set tool_kind = null, title = null, description = null")
 	asks("an approval of an older release", &store.Asked{})
 	if _, _, err := st.AnswerTurnRequest(ctx, id, "1", namedChoice("m1")); err != nil {
 		t.Fatal(err)

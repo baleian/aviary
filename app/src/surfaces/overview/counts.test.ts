@@ -2,7 +2,15 @@
 import { expect, test } from "vitest";
 import type { Agent, Session, SessionCounts } from "../../client/api.ts";
 import { periodStart, tokenDetails } from "../agents/workload.ts";
-import { activityLabel, ago, counted, happened, stateOf } from "./counts.ts";
+import {
+  activityLabel,
+  ago,
+  asks,
+  asksTo,
+  counted,
+  happened,
+  stateOf,
+} from "./counts.ts";
 
 const now = new Date("2026-12-09T12:00:00");
 const at = (hours: number) =>
@@ -41,6 +49,47 @@ const session = (
     ...turn,
   },
   ...more,
+});
+
+test("tells what a session asks in a few words, and in a sentence with the command", () => {
+  const told = (waiting_for?: Session["waiting_for"]) => {
+    const waits = session("a", 1, {}, { waiting_for });
+    return [asks(waits), asksTo(waits)];
+  };
+  const run = {
+    kind: "approval",
+    tool_kind: "execute",
+    title: "git push origin HEAD",
+  } as const;
+  expect(told(run)).toEqual([
+    "Run git push origin HEAD",
+    "Asks to run git push origin HEAD",
+  ]);
+  expect(told({ ...run, description: "Push the branch" })).toEqual([
+    "Push the branch",
+    "Asks to run git push origin HEAD",
+  ]);
+  expect(told({ ...run, title: "make\nmake install" })).toEqual([
+    "Run make …",
+    "Asks to run make …",
+  ]);
+  expect(
+    told({
+      ...run,
+      tool_kind: "edit",
+      title: "Edit /home/workspace/docs/notes.md",
+    }),
+  ).toEqual(["Edit docs/notes.md", "Asks to edit docs/notes.md"]);
+  expect(
+    told({ ...run, tool_kind: "other", title: "slack: post_message" }),
+  ).toEqual(["slack: post_message", "Asks to use slack: post_message"]);
+  expect(told({ kind: "surface" })).toEqual([
+    "Asks with a form",
+    "Asks with a form",
+  ]);
+  // An older release does not tell, or did not as it saved the request.
+  expect(told({ kind: "approval" })).toEqual([undefined, undefined]);
+  expect(told()).toEqual([undefined, undefined]);
 });
 
 test("tells how a session is, with whose answer it waits for", () => {

@@ -13,6 +13,7 @@ import type {
   Turn,
 } from "../client/api.ts";
 import { after, ended, type TurnEvent, unanswered } from "../client/turn.ts";
+import { asks } from "./background.ts";
 import { changed, happened, inUse } from "./events.ts";
 import { agents, id, me, sequence } from "./installation.ts";
 import { serversOf, sessions, turns } from "./sessions.ts";
@@ -231,6 +232,7 @@ function keep(turn: Turn): Turn {
   const waiting = told.find((other) => other.waiting && !ended(other));
   if (waiting) session.waiting_turn_id = waiting.id;
   else delete session.waiting_turn_id;
+  asks(session, waiting);
   changed(session);
   return turn;
 }

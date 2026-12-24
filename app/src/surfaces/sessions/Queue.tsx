@@ -8,7 +8,7 @@ import { useSeen } from "../../ui/seen.ts";
 import { dayAndTime } from "../../ui/when.ts";
 import { SessionMenu } from "../chat/SessionMenu.tsx";
 import { inShort } from "../chat/turn/tool.ts";
-import { ago, sessionTitle, since } from "../overview/counts.ts";
+import { ago, asks, sessionTitle, since } from "../overview/counts.ts";
 import { Request } from "../overview/Request.tsx";
 import { useRequest } from "../overview/useRequest.ts";
 import styles from "./Queue.module.css";
@@ -47,6 +47,7 @@ export function Queue({
             session={session}
             agent={names.get(session.agent_id) ?? "Unknown agent"}
             open={session.id === open.id}
+            next={at === open.at + 1}
             onOpen={() => setOpen({ id: session.id, at })}
             onAsk={(to) => onAsk(session, to)}
           />
@@ -57,11 +58,13 @@ export function Queue({
   );
 }
 
+// next tells that it opens once the open one is answered.
 function Waits({
   space,
   session,
   agent,
   open,
+  next,
   onOpen,
   onAsk,
 }: {
@@ -69,13 +72,16 @@ function Waits({
   session: Session;
   agent: string;
   open: boolean;
+  next: boolean;
   onOpen: () => void;
   onAsk: (to: "end" | "delete") => void;
 }) {
-  // What it asks is read once its line comes into view.
+  // The request is read where it is to be answered, and as its line comes into
+  // view if the session does not tell what it asks.
   const [seen, see] = useState(false);
   const line = useSeen(() => see(true));
-  const { call } = useRequest(session, open || seen);
+  const told = asks(session);
+  const { call } = useRequest(session, open || next || (seen && !told));
   const title = sessionTitle(session);
   return (
     <li ref={line} data-open={open || undefined}>
@@ -95,7 +101,9 @@ function Waits({
           </button>
         )}
         <span className={styles.agent}>{agent}</span>
-        <span className={styles.asks}>{!open && call && inShort(call)}</span>
+        <span className={styles.asks}>
+          {!open && (told ?? (call && inShort(call)))}
+        </span>
         <time
           dateTime={since(session)}
           title={`Waiting since ${dayAndTime(since(session))}`}

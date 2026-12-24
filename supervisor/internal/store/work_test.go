@@ -26,7 +26,7 @@ func (s supervisor) asked(owner store.Person) (uuid.UUID, store.Receiver, store.
 	session := s.sessionAs(owner)
 	pos := store.SessionPosition{ID: uuid.New(), Harness: uuid.New()}
 	turn := s.startActivity(session, pos)
-	question := `{"id":"%d","tool_call":{"id":"t","kind":"edit","title":%q},"options":[{"id":"once"},{"id":"no"}]}`
+	question := `{"id":"%d","tool_call":{"id":"t","kind":"edit","title":%q,"input":{"description":"Say it"}},"options":[{"id":"once"},{"id":"no"}]}`
 	r := s.saveActivity(s.claimActivity(session),
 		activity(pos, 1, 1, turn.ID, "terminal.update", `{"terminalId":"job","command":"npm run dev","capabilities":{"cancel":{}}}`),
 		activity(pos, 2, 2, turn.ID, "subagent.update", `{"sessionId":"child","description":"general-purpose","state":{"state":"running"}}`),
@@ -72,7 +72,7 @@ func TestWork(t *testing.T) {
 			t.Errorf("background = %+v, want %+v: %v", got, want, err)
 		}
 	}
-	counted(store.Background{Running: 2, Waiting: 2, Asked: store.Asked{ToolKind: "edit", Title: "Write"}})
+	counted(store.Background{Running: 2, Waiting: 2, Asked: store.Asked{ToolKind: "edit", Title: "Write", Description: "Say it"}})
 	approvals, err := s.OpenApprovals(ctx, session)
 	if err != nil || len(approvals) != 2 || approvals[0].Seq != 3 || approvals[0].Work != child.ID || !strings.Contains(string(approvals[0].Request), `"title":"Write"`) {
 		t.Fatal(approvals, err)
@@ -80,7 +80,7 @@ func TestWork(t *testing.T) {
 	if err := s.AnswerActivity(ctx, approvals[0].ActivityID, alice, "once", time.Minute); err != nil {
 		t.Fatal(err)
 	}
-	next := store.Asked{ToolKind: "edit", Title: "Write again"}
+	next := store.Asked{ToolKind: "edit", Title: "Write again", Description: "Say it"}
 	counted(store.Background{Running: 2, Waiting: 1, Asked: next})
 
 	pos := r.SessionPosition

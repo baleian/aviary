@@ -1,8 +1,9 @@
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { expect, test } from "vitest";
+import { expect, onTestFinished, test, vi } from "vitest";
 import type { Session } from "../../client/api.ts";
-import { sessions } from "../../example/sessions.ts";
+import { exampleFetch } from "../../example/fetch.ts";
+import { sessions, turns } from "../../example/sessions.ts";
 import { cells, open, openToAnyone, rows, sidebar } from "../../testing.tsx";
 
 const page = () => screen.findByRole("region", { name: "Sessions" });
@@ -25,6 +26,23 @@ test("lists the sessions of a space, whoever opened them, with how each is", asy
   expect(
     await within(list).findByRole("radio", { name: /^Running ?1$/ }),
   ).toBeTruthy();
+});
+
+test("tells under the title of a session what it asks, or why it failed", async () => {
+  open("/s/platform/sessions");
+  const list = await page();
+  await within(list).findByRole("table");
+  const told = (title: string) =>
+    cells(
+      rows(list).find((row) => row.textContent!.includes(title))!,
+    )[0]!.slice(title.length);
+  expect(told("Rotate the staging DB credentials")).toBe(
+    "Run vault kv get secret/staging/db",
+  );
+  expect(told("Bump the payment SDK to v4")).toBe(
+    "the model endpoint refused the request: 429",
+  );
+  expect(told("Why is the checkout test flaky on CI?")).toBe("");
 });
 
 test("narrows the sessions in the address, which leads back to the same list", async () => {
@@ -101,6 +119,97 @@ test("answers what waits for the person, one after another", async () => {
   await waitFor(() => expect(lines()).toHaveLength(1));
   expect(within(list).getByRole("link", { name: names[1]! })).toBeTruthy();
   await waitFor(() => expect(asked()).toHaveLength(1));
+});
+
+test("reads the request that is open and the one after it, and of the others only what the list does not tell", async () => {
+  // All of them are in view.
+  vi.stubGlobal(
+    "IntersectionObserver",
+    class {
+      readonly #seen: (entries: { isIntersecting: boolean }[]) => void;
+      constructor(seen: (entries: { isIntersecting: boolean }[]) => void) {
+        this.#seen = seen;
+      }
+      observe() {
+        this.#seen([{ isIntersecting: true }]);
+      }
+      disconnect() {}
+    },
+  );
+  const { length } = sessions;
+  onTestFinished(() => {
+    sessions.splice(length);
+    vi.unstubAllGlobals();
+  });
+  const waiting = sessions.find(
+    (session) => session.title === "Rotate the staging DB credentials",
+  )!;
+  for (let nth = 1; nth <= 6; nth++) {
+    const id = `asks-${nth}`;
+    turns.set(id, turns.get(waiting.id)!);
+    sessions.push({
+      ...waiting,
+      id,
+      title: `Asked ${nth}`,
+      waiting_since: new Date(Date.now() - (9 - nth) * 3_600_000).toISOString(),
+      waiting_for: {
+        kind: "approval",
+        // One was saved by an older release.
+        ...(nth !== 5 && { tool_kind: "execute", title: `make part-${nth}` }),
+      },
+    });
+  }
+  const read = new Set<string>();
+  open("/s/platform/sessions?view=needs", {
+    send: (input, init) => {
+      const { pathname, searchParams } = new URL(String(input));
+      if (searchParams.has("turn")) read.add(pathname.split("/")[3]!);
+      return exampleFetch(input, init);
+    },
+  });
+  const list = await page();
+  const lines = () =>
+    within(list)
+      .getAllByRole("listitem")
+      .map((line) => line.textContent!);
+  await waitFor(() => expect(lines()).toHaveLength(8));
+  await waitFor(() =>
+    expect(lines()[4]).toContain("Run vault kv get secret/staging/db"),
+  );
+  expect(lines()[1]).toContain("Run make part-2");
+  expect(lines()[5]).toContain("Run make part-6");
+  expect([...read].sort()).toEqual(["asks-1", "asks-2", "asks-5"]);
+  // Only where all of the request shows is there an answer to give.
+  expect(
+    within(list).getAllByRole("button", { name: "Allow once" }),
+  ).toHaveLength(1);
+});
+
+test("leaves a request that is too long for the list to its conversation, and does not call it a form", async () => {
+  const waiting = sessions.find(
+    (session) => session.title === "Rotate the staging DB credentials",
+  )!;
+  const turn = turns.get(waiting.id)!.at(-1)!;
+  const item = turn.items!.findIndex(({ type }) => type === "approval") + 1;
+  turn.excerpts = [
+    {
+      turn_id: turn.id,
+      item,
+      field: "request",
+      format: "json",
+      generation: 1,
+      end: 90_000,
+    },
+  ];
+  open("/s/platform/sessions?view=needs");
+  const list = await page();
+  // It has waited longest, and is open.
+  await within(list).findByRole("link", { name: waiting.title });
+  expect(
+    await within(list).findByText(/^The request is too long to show here/),
+  ).toBeTruthy();
+  expect(within(list).getByRole("link", { name: "Answer there" })).toBeTruthy();
+  expect(within(list).queryByRole("button", { name: "Allow once" })).toBeNull();
 });
 
 test("begins with what has waited longest where it is answered, and in the chat with what is newest", async () => {

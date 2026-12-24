@@ -19,7 +19,7 @@ export function Request({
 }) {
   const talk = useTalk();
   const { answer } = useWorkActions(session.id);
-  const { isPending, isError, turn, request, approval, work } =
+  const { isPending, isError, turn, request, tooLong, approval, work } =
     useRequest(session);
   if (isPending) return <p className={styles.wait}>Loading request…</p>;
   if (!request && !approval) {
@@ -27,7 +27,9 @@ export function Request({
       <p className={styles.wait}>
         {isError
           ? "Could not load the request."
-          : "It asks with a form in the conversation."}
+          : tooLong
+            ? "The request is too long to show here."
+            : "It asks with a form in the conversation."}
         <Link
           to="/s/$space/chat/$session"
           params={{ space, session: session.id }}

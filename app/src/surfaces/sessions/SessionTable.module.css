@@ -18,16 +18,25 @@
     var(--tokens) var(--opened) var(--active) var(--menu);
 }
 
-/* The title, and under it why the last turn failed. */
+/* The title, and under it what the session asks, or why the last turn
+   failed. */
 .what {
   display: grid;
 
   & small {
     overflow: hidden;
-    color: var(--red-ink);
+    color: var(--ink-3);
     font: var(--text-small);
     text-overflow: ellipsis;
     white-space: nowrap;
+
+    &[data-state="needs"] {
+      color: var(--canary-ink);
+    }
+
+    &[data-state="failed"] {
+      color: var(--red-ink);
+    }
   }
 
   & .called {

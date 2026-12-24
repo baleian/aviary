@@ -92,7 +92,7 @@
 
 .act {
   position: absolute;
-  top: 6px;
+  top: calc(50% - 12px);
   right: 6px;
   display: grid;
   place-items: center;
@@ -127,7 +127,7 @@
     visibility: hidden;
   }
 
-  & .title:last-child {
+  & .what:last-child {
     mask-image: linear-gradient(
       90deg,
       #000 calc(100% - 46px),
@@ -151,6 +151,10 @@
 
   &:hover {
     background: var(--fill-2);
+  }
+
+  &:has(small) {
+    height: 52px;
   }
 
   /* The session that the window shows is a sheet of its own. */
@@ -189,9 +193,21 @@
   }
 }
 
-.title {
+/* The title, and under it what the session asks. */
+.what {
+  display: grid;
   flex: 1;
+  grid-template-columns: minmax(0, 1fr);
   min-width: 0;
+
+  & small {
+    color: var(--ink-3);
+    font: var(--text-small);
+  }
+}
+
+.title,
+.what small {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -275,10 +291,13 @@
 @media (pointer: coarse) {
   .row {
     height: 44px;
+
+    &:has(small) {
+      height: 60px;
+    }
   }
 
   .act {
-    top: 10px;
     opacity: 1;
   }
 
@@ -290,7 +309,7 @@
     visibility: visible !important;
   }
 
-  .line .title:last-child {
+  .line .what:last-child {
     mask-image: none !important;
   }
 }

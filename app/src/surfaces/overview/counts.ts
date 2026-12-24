@@ -3,8 +3,10 @@ import {
   type Session,
   type SessionCounts,
   type SessionSummary,
+  type WaitingFor,
   waits,
 } from "../../client/api.ts";
+import { askedTo, inShort } from "../chat/turn/tool.ts";
 
 // How a session is, for an overview: it waits for the person's answer or
 // for another's, its agent answers or a turn waits in the queue, its newest
@@ -117,6 +119,27 @@ export function activityLabel(stats: SessionCounts) {
 // newest message.
 export const since = (session: Session) =>
   session.waiting_since ?? session.active_at;
+
+const callOf = ({ tool_kind, title, description }: WaitingFor) => ({
+  id: "",
+  kind: tool_kind,
+  title,
+  input: { description },
+});
+const withForm = "Asks with a form";
+
+// What a session asks, in a few words: what the agent says that its command is
+// for, or what its call does. A server may not tell.
+export function asks({ waiting_for: what }: Session): string | undefined {
+  if (what?.kind === "surface") return withForm;
+  return what?.title && inShort(callOf(what));
+}
+
+// The same in a sentence, with the command itself.
+export function asksTo({ waiting_for: what }: Session): string | undefined {
+  if (what?.kind === "surface") return withForm;
+  return what?.title && askedTo(callOf(what));
+}
 
 // How long ago a time was, briefly: now, 2m, 3h, 5d.
 export function ago(time: string, now = new Date()): string {

@@ -162,10 +162,10 @@ func TestWhatASessionWaitsFor(t *testing.T) {
 	b.tell(child, turn.ID, "approval.requested", `{"id":"2","tool_call":{"id":"c","kind":"fetch","title":"Fetch the docs"},"options":[{"id":"once"}]}`)
 	beside := &v1.WaitingFor{Kind: v1.WaitingForApproval, ToolKind: "fetch", Title: "Fetch the docs"}
 	asks(beside)
-	for id, call := range []string{`{"id":"a","kind":"execute","title":"rm -r build"}`, `{"id":"b","kind":"edit","title":"Edit notes.md"}`} {
+	for id, call := range []string{`{"id":"a","kind":"execute","title":"rm -r build","input":{"command":"rm -r build","description":"Build anew"}}`, `{"id":"b","kind":"edit","title":"Edit notes.md","input":"notes.md"}`} {
 		given.Tell("approval.requested", json.RawMessage(fmt.Sprintf(`{"id":"%d","tool_call":%s,"options":[{"id":"once","kind":"allow_once"}]}`, id+1, call)))
 	}
-	asks(&v1.WaitingFor{Kind: v1.WaitingForApproval, ToolKind: "execute", Title: "rm -r build"})
+	asks(&v1.WaitingFor{Kind: v1.WaitingForApproval, ToolKind: "execute", Title: "rm -r build", Description: "Build anew"})
 	eventually(t, "the turn asks for both", func() bool {
 		var turns v1.Turns
 		s.requestAs(alice, http.MethodGet, "/v1/sessions/"+turn.ContextID+"/turns", "", &turns)

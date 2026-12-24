@@ -221,6 +221,11 @@ export function inShort(call: Call, tense: Tense = "asked"): string {
   );
 }
 
+// What an agent asks leave to do with the call, in a sentence that has the
+// command itself.
+export const askedTo = (call: Call) =>
+  `Asks to ${(verbOf(call) || "use").toLowerCase()} ${firstLine(shortly(call))}`;
+
 // The first line of a text, marked if there are more.
 export function firstLine(text: string): string {
   const [first = "", ...rest] = text.trim().split("\n");

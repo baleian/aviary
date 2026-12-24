@@ -180,4 +180,5 @@ type TurnRequest struct {
 	Cancelled       bool
 	ToolKind        *string
 	Title           *string
+	Description     *string
 }
