@@ -274,7 +274,9 @@ func (d *Driver) Cancel(ctx context.Context, id uuid.UUID, by store.Person, name
 	return turn, nil
 }
 
-// EndSession commits the end before deleting the sandbox. Maintenance retries failed deletes.
+// EndSession ends the session, deletes its sandbox and returns the session.
+// If the sandbox cannot be deleted, the session has still ended, and
+// maintenance deletes the sandbox later.
 func (d *Driver) EndSession(ctx context.Context, id uuid.UUID) (store.Session, error) {
 	session, err := d.store.EndSession(ctx, id, "")
 	if err != nil {
@@ -282,7 +284,7 @@ func (d *Driver) EndSession(ctx context.Context, id uuid.UUID) (store.Session, e
 	}
 	if session.Sandbox != "" {
 		if err := d.discard(ctx, session); err != nil {
-			return session, err
+			slog.ErrorContext(ctx, "delete sandbox of ended session", "session", id, "sandbox", session.Sandbox, "error", err)
 		}
 	}
 	return d.store.Session(ctx, id)

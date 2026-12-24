@@ -345,16 +345,17 @@ order by listed.active_at desc, listed.id desc limit @count;
 
 -- name: ListSessionsByStatus :many
 -- Take at most one page per agent and status using the activity index.
--- Only the final page needs full session records. With @working, an idle
--- session is listed only while background work of it goes on.
+-- Only the final page needs full session records. An idle session is in the
+-- background instead while work goes on there.
 select s.* from (
     select part.* from unnest(@agent_ids::uuid[]) as agent(id)
     cross join (select distinct unnest(@statuses::text[]) as status) as wanted
     cross join lateral (
         select st.session_id, st.active_at from session_status st
-        where st.agent_id = agent.id and st.status = wanted.status
-          and (not @working::boolean or st.status <> 'idle'
-               or st.session_id in (select w.session_id from session_work w where w.ended_at is null))
+        where st.agent_id = agent.id
+          and st.status = case wanted.status when 'background' then 'idle' else wanted.status end
+          and (st.status <> 'idle' or (wanted.status = 'background')
+               = (st.session_id in (select w.session_id from session_work w where w.ended_at is null)))
           and (not @ownerless::boolean or st.owner_subject is null)
           and (sqlc.narg(owner_subject)::text is null
                or (st.owner_subject = sqlc.narg(owner_subject) and st.owner_issuer = sqlc.narg(owner_issuer)))
@@ -406,41 +407,46 @@ select sqlc.embed(sessions), page.waiting_since from (
 ) page join sessions on sessions.id = page.session_id
 order by page.waiting_since, page.session_id;
 
--- name: ListHeaviestSessions :many
--- Lists the sessions of the agents that come after (@tokens_before, @before)
--- in the order of (tokens, id), those with the most tokens first: all that
--- the session took but those that the model read again from its cache. No
--- index has this order, which would be written as each turn ends. A page
--- reads the open sessions of the agents, those that have ended, or both, each
--- from an index of its own. Filters as ListSessionsByStatus does.
+-- name: ListSortedSessions :many
+-- Lists the sessions of the agents that come after the one of the cursor in
+-- an order that is asked for now and then. By tokens, it is that of
+-- (tokens, id), the most first: all that the session took but those that the
+-- model read again from its cache. Else it is that of (active_at, id), the
+-- longest inactive first. A page sorts all that the filters leave, so that no
+-- index is written for it as a turn ends. It reads the open sessions of the
+-- agents, those that have ended, or both, each from an index of its own.
+-- Filters as ListSessionsByStatus does.
 select s.* from (
-    select scoped.id, scoped.tokens from (
-        select o.id, o.agent_id, o.title, o.owner_issuer, o.owner_subject, o.depth,
+    select scoped.id, scoped.tokens, scoped.active_at from (
+        select o.id, o.agent_id, o.title, o.owner_issuer, o.owner_subject, o.depth, o.active_at,
                o.total_tokens - coalesce(o.cached_read_tokens, 0) as tokens
         from sessions o where @open::boolean and o.agent_id = any(@agent_ids::uuid[]) and o.ended_at is null
         union all
-        select e.id, e.agent_id, e.title, e.owner_issuer, e.owner_subject, e.depth,
+        select e.id, e.agent_id, e.title, e.owner_issuer, e.owner_subject, e.depth, e.active_at,
                e.total_tokens - coalesce(e.cached_read_tokens, 0)
         from sessions e where @ended::boolean and e.agent_id = any(@agent_ids::uuid[]) and e.ended_at is not null
     ) scoped
-    where (scoped.tokens, scoped.id) < (@tokens_before::bigint, @before::uuid)
+    where (case when @by_tokens::boolean then (scoped.tokens, scoped.id) < (@tokens_before::bigint, @cursor_id::uuid)
+                else (scoped.active_at, scoped.id) > (@active_after::timestamptz, @cursor_id) end)
       and (sqlc.narg(called)::boolean is null or (scoped.depth > 0) = sqlc.narg(called))
       and (not @ownerless::boolean or scoped.owner_subject is null)
       and (sqlc.narg(owner_subject)::text is null
            or (scoped.owner_subject = sqlc.narg(owner_subject)::text and scoped.owner_issuer = sqlc.narg(owner_issuer)::text))
       and (coalesce(cardinality(@statuses::text[]), 0) = 0 or scoped.id in (
-          select st.session_id from session_status st where st.status = any(@statuses)
-            and (not @working::boolean or st.status <> 'idle'
-                 or st.session_id in (select w.session_id from session_work w where w.ended_at is null))))
+          select st.session_id from session_status st
+          where case when st.status = 'idle' and st.session_id in (select w.session_id from session_work w where w.ended_at is null)
+                     then 'background' else st.status end = any(@statuses)))
       and (@search::text = ''
            or strpos(lower(scoped.title), lower(@search)) > 0
            or right(scoped.id::text, length(@search)) = lower(@search)
            or scoped.agent_id in (select id from agents where strpos(lower(name), lower(@search)) > 0)
            or (scoped.owner_issuer, scoped.owner_subject) in
               (select issuer, subject from people where strpos(lower(name), lower(@search)) > 0))
-    order by scoped.tokens desc, scoped.id desc limit @count
+    order by case when @by_tokens then scoped.tokens end desc, case when @by_tokens then scoped.id end desc,
+             scoped.active_at, scoped.id limit @count
 ) page join sessions s on s.id = page.id
-order by page.tokens desc, page.id desc;
+order by case when @by_tokens then page.tokens end desc, case when @by_tokens then page.id end desc,
+         page.active_at, page.id;
 
 -- name: FindSessions :many
 -- Give each kind of match its own index path. UNION counts a session
@@ -488,7 +494,9 @@ order by case when @active::boolean then page.active_at end desc, page.id desc;
 -- Read just the heads of the activity indexes. Look up the status only
 -- for rows in the preview. A quiet agent still gets its entire preview.
 select recent.id, recent.agent_id, recent.title, recent.active_at,
-       (case when recent.ended_at is not null then 'ended' else coalesce(st.status, 'unknown') end)::text as status,
+       (case when recent.ended_at is not null then 'ended'
+             when st.status = 'idle' and exists (select from session_work w where w.session_id = recent.id and w.ended_at is null)
+             then 'background' else coalesce(st.status, 'unknown') end)::text as status,
        coalesce(st.status = 'waiting' and coalesce(st.owner_subject, '') = @subject::text
            and coalesce(st.owner_issuer, '') = @issuer::text, false)::boolean as needs_response
 from unnest(@agent_ids::uuid[]) as agent(id)
@@ -553,7 +561,8 @@ select agent.id::uuid as agent_id, statement_timestamp()::timestamptz as observe
        coalesce(live.opened, 0)::bigint as opened, coalesce(live.waiting, 0)::bigint as waiting,
        coalesce(live.needs_response, 0)::bigint as needs_response, coalesce(live.running, 0)::bigint as running,
        coalesce(live.queued, 0)::bigint as queued, coalesce(live.failed, 0)::bigint as failed,
-       coalesce(live.idle, 0)::bigint as idle, coalesce(working.background, 0)::bigint as background,
+       (coalesce(live.idle, 0) - coalesce(working.background, 0))::bigint as idle,
+       coalesce(working.background, 0)::bigint as background,
        coalesce(ended.ended_sessions, 0)::bigint as ended_sessions,
        coalesce(received.requests, 0)::bigint as requests, coalesce(received.distinct_sessions, 0)::bigint as distinct_sessions,
        coalesce(received.failed_requests, 0)::bigint as failed_requests,

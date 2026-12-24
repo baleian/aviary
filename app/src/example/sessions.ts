@@ -853,7 +853,9 @@ function summary(s: Session): SessionSummary {
         ? "waiting"
         : state === "running" || state === "queued" || state === "failed"
           ? state
-          : "idle",
+          : s.background
+            ? "background"
+            : "idle",
     needs_response: !!needsResponse(s),
   };
 }
@@ -871,6 +873,7 @@ function counts(
     running: 0,
     queued: 0,
     failed: 0,
+    background: 0,
     idle: 0,
     period: {
       requests: 0,
@@ -957,24 +960,38 @@ function matching(of: Session[], asked: URLSearchParams): Session[] {
     );
 }
 
-// The newest messages first, or the longest waiting, after the previous
-// page's last session.
+// A page in the order that is asked for, after the last session of the page
+// before.
 function paged(of: Session[], asked: URLSearchParams): Response {
-  const longest = asked.get("order") === "waiting";
+  const order = asked.get("order");
   if (
-    longest &&
+    order === "waiting" &&
     asked.get("needs_response") !== "true" &&
     asked.getAll("status").join() !== "waiting"
   )
     return refused(400, "invalid_request", "order=waiting lists what waits");
-  // The sessions are in the order of their cursors.
-  const cursor = ({ id, active_at, waiting_since = active_at }: Session) =>
-    `${longest ? waiting_since : active_at},${id}`;
-  const after = (a: string, b: string) => (longest ? a > b : a < b);
-  const before = asked.get("before");
+  // The sessions are in the order of their cursors: a time or a number, and
+  // the ID.
+  type Cursor = [string | number, string];
+  const cursor = (session: Session): Cursor => {
+    const { id, active_at, waiting_since = active_at, usage } = session;
+    if (order === "tokens")
+      return [
+        (usage?.total_tokens ?? 0) - (usage?.cached_read_tokens ?? 0),
+        id,
+      ];
+    return [order === "waiting" ? waiting_since : active_at, id];
+  };
+  const rises = order === "waiting" || order === "inactive";
+  const after = ([a, x]: Cursor, [b, y]: Cursor) =>
+    a === b ? (rises ? x > y : x < y) : rises ? a > b : a < b;
+  const [value, id] = asked.get("before")?.split(",") ?? [];
+  const last: Cursor | undefined = id
+    ? [order === "tokens" ? Number(value) : value!, id]
+    : undefined;
   const page = matching(of, asked)
     .toSorted((a, b) => (after(cursor(a), cursor(b)) ? 1 : -1))
-    .filter((session) => !before || after(cursor(session), before))
+    .filter((session) => !last || after(cursor(session), last))
     .slice(0, Number(asked.get("limit") ?? 20));
   return Response.json({ sessions: page });
 }

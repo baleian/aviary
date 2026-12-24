@@ -1,5 +1,5 @@
 import { CircleStop, Trash2 } from "lucide-react";
-import type { Session } from "../../client/api.ts";
+import { busy, type Session } from "../../client/api.ts";
 import { useMe } from "../../shell/queries.ts";
 import { manages } from "../../shell/roles.ts";
 import { MoreMenu } from "../../ui/MoreMenu.tsx";
@@ -22,9 +22,6 @@ export function SessionMenu({
   const me = useMe();
   const pin = usePin(space, session.id);
   const ended = !!session.ended_at;
-  const busy =
-    !!session.waiting_turn_id ||
-    (!!session.last_turn && !session.last_turn.ended_at);
   return (
     <MoreMenu
       label="Session menu"
@@ -32,7 +29,7 @@ export function SessionMenu({
       align="end"
       groups={[
         [pin],
-        !manages(me, session) || (busy && !ended)
+        !manages(me, session) || (busy(session) && !ended)
           ? []
           : [
               ended

@@ -11,6 +11,7 @@ const stats = (counts: Partial<SessionCounts> = {}): SessionCounts => ({
   running: 0,
   queued: 0,
   failed: 0,
+  background: 0,
   idle: 0,
   period: {
     requests: 0,
@@ -37,6 +38,11 @@ test("says what goes on in a space, that agents need the person before all else"
   expect(headline(rows(...Array.from({ length: 13 }, () => works)))).toBe(
     "13 agents are at work.",
   );
+  const beside = { background: 2 };
+  expect(headline(rows(works, beside))).toBe("One agent is at work.");
+  expect(headline(rows(beside, { failed: 1 }))).toBe(
+    "One agent works in the background.",
+  );
   // One that waits for someone else does not need the person.
   expect(headline(rows({ waiting: 1 }, { failed: 2 }))).toBe(
     "All quiet on the wire.",
@@ -50,6 +56,7 @@ test("has a bird at work, awake or asleep as the sessions of its agent are", () 
   expect(mood({ running: 1, waiting: 1 })).toBe("busy");
   expect(mood({ waiting: 1 })).toBe("awake");
   expect(mood({ queued: 1 })).toBe("awake");
+  expect(mood({ background: 1 })).toBe("awake");
   expect(mood({ last_active_at: "2026-12-24T11:57:00Z" })).toBe("awake");
   expect(mood({ last_active_at: "2026-12-24T11:00:00Z" })).toBe("asleep");
   expect(mood({})).toBe("asleep");

@@ -1,0 +1,36 @@
+/* Over the end of the page, however far the list is scrolled. The list ends
+   above it. */
+.under {
+  padding-bottom: 88px;
+}
+
+.picked {
+  position: absolute;
+  z-index: 3;
+  bottom: 20px;
+  left: 50%;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  width: max-content;
+  max-width: calc(100% - 2 * var(--gutter));
+  padding: 6px;
+  border-radius: 16px;
+  background: var(--raised);
+  box-shadow: var(--shadow-popover);
+  font: var(--text-row);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  translate: -50% 0;
+
+  & > [role="status"] {
+    padding: 8px 12px;
+  }
+
+  & > span:last-child:not([role]) {
+    display: flex;
+    gap: 6px;
+  }
+}

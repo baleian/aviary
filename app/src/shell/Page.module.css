@@ -1,5 +1,6 @@
 /* A page of a space: its head, what narrows it, and what scrolls. */
 .page {
+  position: relative;
   display: flex;
   flex: 1;
   flex-direction: column;

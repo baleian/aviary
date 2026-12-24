@@ -14,9 +14,12 @@ import { agentsQuery } from "../agents/queries.ts";
 import { AgentFilter } from "../chat/AgentFilter.tsx";
 import { countsQuery, listedSessions, sessionsQuery } from "../chat/queries.ts";
 import { useEnding } from "../chat/useEnding.tsx";
+import { Picked } from "./Picked.tsx";
+import { usePicking } from "./picking.ts";
 import { criteria, type SessionsSearch, type View, views } from "./search.ts";
 import { Queue } from "./Queue.tsx";
 import { SessionTable } from "./SessionTable.tsx";
+import styles from "./Picked.module.css";
 
 // All the sessions of the space, whoever opened them and with whatever
 // client, in a table that the address narrows: so a view of them can be
@@ -31,7 +34,7 @@ export function Sessions() {
   const { ask, question } = useEnding(space);
   const agents = useQuery(agentsQuery(api, space));
   const names = new Map(agents.data?.map((agent) => [agent.id, agent.name]));
-  const { view = "open", agent: chosen = [], mine = false } = search;
+  const { view = "open", agent: chosen = [], mine = false, order } = search;
   const narrow = (changed: Partial<SessionsSearch>) =>
     navigate({
       to: "/s/$space/sessions",
@@ -40,21 +43,41 @@ export function Sessions() {
       replace: true,
     });
   const [text, setText] = useSought(search.q ?? "", (q) => narrow({ q }));
-  const { which, filters } = criteria(view);
+  const { which, filters } = criteria(search);
   const sessions = useInfiniteQuery(
-    sessionsQuery(api, space, mine, chosen, which, {
-      ...filters,
-      q: search.q,
-    }),
+    sessionsQuery(api, space, mine, chosen, which, filters),
   );
   const counts = useQuery(countsQuery(api, space, mine, chosen));
   const listed = listedSessions(sessions.data);
   const older = useSeen(() => {
     if (!sessions.isFetchingNextPage) void sessions.fetchNextPage();
   });
-  // Those that wait for the person are there to be answered.
-  const List = view === "needs" ? Queue : SessionTable;
+  const picking = usePicking(space, listed);
+  // Those that wait for the person are there to be answered, and those that
+  // have ended cannot be ended.
+  const ends = view !== "needs" && view !== "ended";
+  const picks = ends && picking.on ? picking : undefined;
   const narrowed = !!search.q || view !== "open" || chosen.length > 0 || mine;
+  const more = (sessions.hasNextPage || sessions.isError) && (
+    <p className={table.note}>
+      {sessions.isError && "Could not load the sessions."}
+      <Button
+        // Seen anew after each page, in case it is still in view.
+        key={sessions.data?.pages.length}
+        ref={sessions.isError ? undefined : older}
+        tone="quiet"
+        small
+        disabled={sessions.isFetching}
+        onClick={() =>
+          sessions.isRefetchError
+            ? sessions.refetch()
+            : sessions.fetchNextPage()
+        }
+      >
+        {sessions.isError ? "Try again" : "Show more"}
+      </Button>
+    </p>
+  );
   return (
     <section className={page.page} aria-label="Sessions">
       <Heading
@@ -79,6 +102,11 @@ export function Sessions() {
                 }
               />
             )}
+            {ends && (
+              <Button onClick={picks ? picking.stop : picking.start}>
+                {picks ? "Done" : "Select"}
+              </Button>
+            )}
           </>
         }
       />
@@ -102,30 +130,23 @@ export function Sessions() {
           onChange={(view) => narrow({ view })}
         />
       </div>
-      <div className={page.scroll}>
-        {listed.length > 0 ? (
-          <List space={space} sessions={listed} names={names} onAsk={ask}>
-            {(sessions.hasNextPage || sessions.isError) && (
-              <p className={table.note}>
-                {sessions.isError && "Could not load the sessions."}
-                <Button
-                  // Seen anew after each page, in case it is still in view.
-                  key={sessions.data?.pages.length}
-                  ref={sessions.isError ? undefined : older}
-                  tone="quiet"
-                  small
-                  disabled={sessions.isFetching}
-                  onClick={() =>
-                    sessions.isRefetchError
-                      ? sessions.refetch()
-                      : sessions.fetchNextPage()
-                  }
-                >
-                  {sessions.isError ? "Try again" : "Show more"}
-                </Button>
-              </p>
-            )}
-          </List>
+      <div className={`${page.scroll} ${picks ? styles.under : ""}`}>
+        {listed.length > 0 && view === "needs" ? (
+          <Queue space={space} sessions={listed} names={names} onAsk={ask}>
+            {more}
+          </Queue>
+        ) : listed.length > 0 ? (
+          <SessionTable
+            space={space}
+            sessions={listed}
+            names={names}
+            order={order}
+            onOrder={(order) => narrow({ order })}
+            onAsk={ask}
+            picking={picks}
+          >
+            {more}
+          </SessionTable>
         ) : (
           <div className={page.none} role="status">
             {sessions.isPending ? (
@@ -162,6 +183,7 @@ export function Sessions() {
           </div>
         )}
       </div>
+      {picks && <Picked picking={picks} />}
       {question}
     </section>
   );

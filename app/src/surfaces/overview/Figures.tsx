@@ -52,6 +52,12 @@ export function Now({
           counts?.running,
           <Dot state="running" silent />,
         )}
+        {now(
+          "In background",
+          "background",
+          counts?.background,
+          <Dot state="background" silent />,
+        )}
         {now("Queued", "queued", counts?.queued)}
         {now("Failed", "failed", counts?.failed, <Dot state="failed" silent />)}
         {now("Open", "open", counts?.open)}

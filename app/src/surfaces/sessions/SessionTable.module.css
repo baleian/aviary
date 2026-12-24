@@ -22,6 +22,7 @@
    failed. */
 .what {
   display: grid;
+  padding-block: 5px;
 
   & small {
     overflow: hidden;
@@ -37,6 +38,11 @@
     &[data-state="failed"] {
       color: var(--red-ink);
     }
+
+    /* What came of ending it. */
+    &[data-whole] {
+      white-space: normal;
+    }
   }
 
   & .called {
@@ -49,6 +55,28 @@
   & [data-untitled] {
     color: var(--ink-2);
     font-weight: 400;
+  }
+
+  /* What picks the session is before all that the cell says of it. */
+  &:has(> .pick) {
+    position: static;
+    padding-left: 28px;
+  }
+}
+
+.pick {
+  & > input {
+    position: absolute;
+    top: 50%;
+    width: 16px;
+    height: 16px;
+    margin: 0 0 0 -28px;
+    translate: 0 -50%;
+    accent-color: var(--ink-1);
+  }
+
+  &:has(:disabled) {
+    color: var(--ink-3);
   }
 }
 
@@ -129,9 +157,23 @@
     --active: max-content;
 
     & > [role="row"] > :nth-child(3),
-    & > [role="row"] > :nth-child(6) {
+    [data-order]:not([data-order="tokens"]) > & > [role="row"] > :nth-child(6),
+    [data-order="tokens"] > & > [role="row"] > :nth-child(8) {
       display: none;
     }
+
+    & [data-menu] {
+      display: block;
+    }
+
+    & button:has(+ [data-menu]) {
+      display: none;
+    }
+  }
+
+  [data-order="tokens"] > .sessions {
+    --tokens: max-content;
+    --active: ;
   }
 }
 

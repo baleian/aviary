@@ -1156,7 +1156,11 @@ test("cancels a pending search and combines its replacement with the active stat
     await picker.findByRole("option", { name: /flaky.*Queued/ }),
   ).toBeTruthy();
   expect(pending?.aborted).toBe(true);
-  expect(requests.at(-1)?.getAll("status")).toEqual(["queued", "running"]);
+  expect(requests.at(-1)?.getAll("status")).toEqual([
+    "background",
+    "queued",
+    "running",
+  ]);
   expect(requests.at(-1)?.get("q")).toBe("FLAKY");
   expect(requests.at(-1)?.has("before")).toBe(false);
   expect(picker.queryByText("Search unavailable")).toBeNull();

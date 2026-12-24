@@ -249,7 +249,7 @@ func TestBackgroundWork(t *testing.T) {
 		t.Errorf("the stream begins with %+v", shown)
 	}
 
-	// The space tells of an idle session that work goes on in it, and lists it.
+	// The space tells of a session that only work beside its turns goes on in it.
 	inBackground := func(want int64, when string) {
 		t.Helper()
 		const space = "/v1/spaces/default/sessions"
@@ -257,8 +257,8 @@ func TestBackgroundWork(t *testing.T) {
 		s.requestAs(alice, http.MethodGet, space+"/stats", "", &stats)
 		var found v1.Sessions
 		s.requestAs(alice, http.MethodGet, space+"?status=background&order=active", "", &found)
-		if stats.Total.Background != want || len(found.Sessions) != int(want) || want > 0 && found.Sessions[0].ID != first.ContextID {
-			t.Errorf("%s: %d in the background, listed %+v, want %d", when, stats.Total.Background, found.Sessions, want)
+		if stats.Total.Background != want || stats.Total.Idle != 0 || len(found.Sessions) != int(want) || want > 0 && found.Sessions[0].ID != first.ContextID {
+			t.Errorf("%s: %d in the background and %d idle, listed %+v, want %d", when, stats.Total.Background, stats.Total.Idle, found.Sessions, want)
 		}
 	}
 	inBackground(1, "once the turn is over")

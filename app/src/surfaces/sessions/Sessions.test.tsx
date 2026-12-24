@@ -4,7 +4,14 @@ import { expect, onTestFinished, test, vi } from "vitest";
 import type { Session } from "../../client/api.ts";
 import { exampleFetch } from "../../example/fetch.ts";
 import { sessions, turns } from "../../example/sessions.ts";
-import { cells, open, openToAnyone, rows, sidebar } from "../../testing.tsx";
+import {
+  cells,
+  hold,
+  open,
+  openToAnyone,
+  rows,
+  sidebar,
+} from "../../testing.tsx";
 
 const page = () => screen.findByRole("region", { name: "Sessions" });
 const titles = (list: HTMLElement) => rows(list).map((row) => cells(row)[0]);
@@ -304,6 +311,144 @@ test("leads from a figure of the overview to the sessions that it counts", async
   );
   // Why it failed is told with it.
   expect(titles(list)[0]).toContain("429");
+
+  // One in which only work beside its turns goes on is not among the idle.
+  const count = async (name: RegExp) =>
+    (await within(list).findByRole("radio", { name })).textContent;
+  expect(await count(/^In background/)).toBe("In background1");
+  await user.click(within(list).getByRole("radio", { name: /^In back/ }));
+  await waitFor(() =>
+    expect(titles(list)).toEqual(["Add a /healthz probe to the worker"]),
+  );
+  await user.click(within(list).getByRole("radio", { name: /^Idle/ }));
+  await waitFor(() => expect(rows(list).length).toBeGreaterThan(10));
+  expect(titles(list)).not.toContain("Add a /healthz probe to the worker");
+});
+
+test("puts the sessions in the order of a column, which the address keeps", async () => {
+  const user = userEvent.setup();
+  const { history } = open("/s/platform/sessions?mine=true");
+  const list = await page();
+  await within(list).findByRole("table");
+  const newest = titles(list);
+  const press = (name: string) =>
+    user.click(within(list).getByRole("button", { name }));
+  const sorted = () =>
+    within(list)
+      .getAllByRole("columnheader")
+      .flatMap((head) => {
+        const sort = head.getAttribute("aria-sort");
+        return sort ? [`${head.firstChild?.textContent} ${sort}`] : [];
+      });
+  expect(sorted()).toEqual(["Last active descending"]);
+
+  await press("Tokens");
+  await waitFor(() =>
+    expect(titles(list)[0]).toBe("Summarize last week's incident reports"),
+  );
+  expect(history.location.search).toBe("?mine=true&order=tokens");
+  expect(sorted()).toEqual(["Tokens descending"]);
+  expect(cells(rows(list)[1]!)[5]).toBe("58k");
+
+  // The time of the last activity goes both ways.
+  await press("Last active");
+  await waitFor(() => expect(titles(list)).toEqual(newest));
+  expect(history.location.search).toBe("?mine=true");
+  await press("Last active");
+  await waitFor(() => expect(titles(list)).toEqual(newest.toReversed()));
+  expect(history.location.search).toBe("?mine=true&order=inactive");
+  expect(sorted()).toEqual(["Last active ascending"]);
+});
+
+test("ends the sessions that the person picks, each by itself, and tells which did not end and why", async () => {
+  const user = userEvent.setup();
+  const reached = hold();
+  const asked: string[] = [];
+  open("/s/platform/sessions?mine=true&view=idle&order=inactive", {
+    send: async (input, init) => {
+      if (init?.method === "DELETE") {
+        asked.push(new URL(String(input)).pathname);
+        await reached.pending;
+      }
+      return exampleFetch(input, init);
+    },
+  });
+  const list = await page();
+  await within(list).findByRole("table");
+  const before = titles(list);
+  expect(before[0]).toBe("Explain the slow query on orders_by_day");
+  await user.click(within(list).getByRole("button", { name: "Select" }));
+  // A row picks its session in place of leading to it.
+  expect(within(list).queryAllByRole("link")).toEqual([]);
+  const status = () => within(list).getByRole("status").textContent;
+  expect(status()).toBe("0 selected");
+  const [first, second, third] = before as [string, string, string];
+  for (const name of [first, second, third])
+    await user.click(within(list).getByRole("checkbox", { name }));
+  await user.click(within(list).getByRole("checkbox", { name: third }));
+  expect(status()).toBe("2 selected");
+  await user.click(within(list).getByRole("checkbox", { name: third }));
+
+  // A turn of one of them begins, which nobody has told the app yet.
+  const busy = sessions.find(({ title }) => title === second)!;
+  const said = turns.get(busy.id)!;
+  said.push({ ...said.at(-1)!, state: "running", ended_at: undefined });
+  await user.click(
+    within(list).getByRole("button", { name: "End 3 sessions" }),
+  );
+  const dialog = await screen.findByRole("alertdialog", {
+    name: "End 3 sessions?",
+  });
+  await user.click(
+    within(dialog).getByRole("button", { name: "End 3 sessions" }),
+  );
+  await waitFor(() => expect(status()).toBe("Ended 0 of 3"));
+  expect(asked).toHaveLength(3);
+  const row = (name: string) =>
+    rows(list).find((row) => row.textContent!.includes(name));
+  expect(cells(row(first)!)[3]).toBe("Ending");
+  expect(within(list).queryByRole("button", { name: /^End/ })).toBeNull();
+
+  reached.release();
+  await waitFor(() => expect(status()).toBe("2 ended · 1 not ended"));
+  expect(row(first)).toBeUndefined();
+  expect(row(third)).toBeUndefined();
+  expect(cells(row(second)!)[0]).toBe(
+    second + "Not ended: a turn of the session runs",
+  );
+  // It is still picked, to be tried again.
+  expect(
+    within(list).getByRole("button", { name: "End session" }),
+  ).toBeTruthy();
+  await user.click(within(list).getByRole("button", { name: "Done" }));
+  expect(within(list).queryByRole("checkbox")).toBeNull();
+  expect(cells(row(second)!)[0]).toBe(second);
+});
+
+test("lets the person pick what they may end, and nothing where nothing ends", async () => {
+  const user = userEvent.setup();
+  open("/s/platform/sessions");
+  const list = await page();
+  await within(list).findByRole("table");
+  await user.click(within(list).getByRole("button", { name: "Select" }));
+  const box = (name: RegExp) =>
+    within(list).getByRole<HTMLInputElement>("checkbox", { name });
+  // It is someone else's, or a turn of it goes on.
+  expect(box(/^Review: rate limiter/).disabled).toBe(true);
+  expect(box(/^Why is the checkout/).disabled).toBe(true);
+  expect(box(/^Add a .healthz probe/).disabled).toBe(false);
+  await user.click(within(list).getByRole("button", { name: "Select all" }));
+  const picked = within(list)
+    .getAllByRole<HTMLInputElement>("checkbox")
+    .filter(({ checked }) => checked);
+  expect(picked.length).toBeGreaterThan(10);
+  expect(picked.every(({ disabled }) => !disabled)).toBe(true);
+  await user.click(within(list).getByRole("button", { name: "Select none" }));
+  expect(box(/^Add a .healthz probe/).checked).toBe(false);
+
+  await user.click(within(list).getByRole("radio", { name: /^Ended/ }));
+  await waitFor(() => expect(within(list).queryByRole("checkbox")).toBeNull());
+  expect(within(list).queryByRole("button", { name: "Select" })).toBeNull();
 });
 
 test("offers whose sessions only where callers sign in", async () => {

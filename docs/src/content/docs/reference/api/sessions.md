@@ -38,7 +38,7 @@ a context over [A2A](./a2a.md), and its ID is that context's.
 | `POST /v1/sessions/{session}/workspace/move` | Moves a file or a directory of the workspace, and returns its entry. |
 | `DELETE /v1/sessions/{session}/workspace` | Deletes a file of the workspace, or a directory with everything in it. |
 | `GET /v1/sessions/{session}/workspace/archive` | Sends a directory of the workspace as a ZIP file. |
-| `DELETE /v1/sessions/{session}` | Ends the session, deletes its sandbox and returns the session. This stops all background work. `409 session_busy` means a turn is still in progress. With `503 sandbox_busy`, the session has ended. Repeat the request to retry cleanup. |
+| `DELETE /v1/sessions/{session}` | Ends the session and returns it. This stops all background work and deletes the session's sandbox, at once or as soon as the sandbox can be deleted. `409 session_busy` means a turn is still in progress. |
 | `DELETE /v1/sessions/{session}/record` | Deletes the record of an ended session. At `204 No Content` the session, its turns and files are inaccessible through the API. [Storage cleanup](../../operate/storage.md#when-sessions-end) can finish later. A session that has not ended returns `409 session_not_ended`. |
 
 Where callers sign in, a session is its owner's, whose token sent its first
@@ -68,8 +68,9 @@ Both lists apply these filters together before taking a page.
 A session is `waiting` while a turn or its background work waits for an
 answer, even if another message has since joined the queue. Otherwise the
 newest turn gives the session its status of `running`, `queued` or
-`failed`. All other open sessions are `idle`, including those with
-background work, which `status=background` lists alone.
+`failed`. All other open sessions are `background` while
+[background work](#background-work) of theirs goes on, and `idle` once
+nothing does.
 
 For example, `?status=running&status=queued&q=release` finds running or
 queued sessions matching “release”. Use `?needs_response=true&order=waiting`
@@ -81,7 +82,8 @@ first, by their `active_at`, and `before` takes the `active_at` and the `id`
 of the last session of a page, joined by a comma, as in
 `before=2026-12-01T09:00:12.48Z,0193a8b0-4f1c-7b22-8e6d-91a3c5f7e2b4`. A
 session that gets a message while a client reads the pages moves to the
-first page.
+first page. `order=inactive` is the other way around, with the session that
+has been inactive longest first.
 
 With `order=waiting`, the sessions that have waited longest for an answer
 come first, by their `waiting_since`, which `before` takes in the same way.
@@ -162,14 +164,14 @@ page limit.
   "observed_at": "2026-12-01T12:00:00Z",
   "total": {
     "open": 8, "waiting": 3, "needs_response": 2,
-    "running": 1, "queued": 1, "failed": 1, "idle": 2, "background": 1,
+    "running": 1, "queued": 1, "failed": 1, "background": 1, "idle": 1,
     "last_active_at": "2026-12-01T11:58:00Z"
   },
   "agents": [
     {
       "agent_id": "0193a8b0-3e4f-7051-8c6d-7e8f9a0b1c2d",
       "open": 8, "waiting": 3, "needs_response": 2,
-      "running": 1, "queued": 1, "failed": 1, "idle": 2, "background": 1,
+      "running": 1, "queued": 1, "failed": 1, "background": 1, "idle": 1,
       "last_active_at": "2026-12-01T11:58:00Z"
     }
   ]
@@ -179,8 +181,6 @@ page limit.
 Each open session counts toward one status. Of those in `waiting`,
 `needs_response` counts the ones the caller can answer. A client can use
 this number with the `needs_response=true` list without reading every page.
-Of those in `idle`, `background` counts the ones with
-[background work](#background-work), as `status=background` lists them.
 `last_active_at` is the latest activity across open and archived sessions
 and is absent for an empty selection.
 

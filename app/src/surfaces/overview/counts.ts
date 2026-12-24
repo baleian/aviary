@@ -2,25 +2,17 @@ import {
   type Agent,
   type Session,
   type SessionCounts,
+  type SessionStatus,
   type SessionSummary,
   type WaitingFor,
   waits,
 } from "../../client/api.ts";
 import { askedTo, inShort } from "../chat/turn/tool.ts";
 
-// How a session is, for an overview: it waits for the person's answer or
-// for another's, its agent answers or a turn waits in the queue, its newest
-// turn failed, only work beside the turns goes on, it is open with nothing
-// going on, or it has ended.
+// How a session is, for the person: as its status says, or it has ended. One
+// that waits needs the person, or waits for someone else.
 export type State =
-  | "needs"
-  | "waits"
-  | "running"
-  | "queued"
-  | "failed"
-  | "background"
-  | "idle"
-  | "ended";
+  "needs" | "waits" | "ended" | Exclude<SessionStatus, "waiting">;
 
 export const stateLabels: Record<State, string> = {
   idle: "Idle",
@@ -46,12 +38,10 @@ export function sessionTitle(
 // theirs to give then.
 export function stateOf(session: Session, acts: boolean): State {
   if (session.ended_at) return "ended";
-  const { last_turn: turn, background } = session;
   if (waits(session)) return acts ? "needs" : "waits";
-  if (turn?.state === "running" || background?.responding) return "running";
-  if (turn?.state === "queued") return "queued";
-  if (turn?.state === "failed") return "failed";
-  return background?.running ? "background" : "idle";
+  const turn = session.last_turn?.state;
+  if (turn === "running" || turn === "queued" || turn === "failed") return turn;
+  return session.background ? "background" : "idle";
 }
 
 // Recent sessions are links, independent of the period and of the exact
@@ -76,7 +66,7 @@ export function counted(
   for (const session of recent)
     rows.get(session.agent_id)?.sessions.push(session);
   const going = (s?: SessionCounts) =>
-    s ? s.running + s.queued + s.waiting - s.needs_response : -1;
+    s ? s.running + s.background + s.queued + s.waiting - s.needs_response : -1;
   return [...rows.values()].sort(
     (a, b) =>
       (b.stats?.needs_response ?? -1) - (a.stats?.needs_response ?? -1) ||
@@ -96,6 +86,7 @@ export function activityLabel(stats: SessionCounts) {
   const {
     needs_response: needs,
     running,
+    background,
     queued,
     waiting,
     failed,
@@ -109,6 +100,7 @@ export function activityLabel(stats: SessionCounts) {
       queued > 0 && `${queued} queued`,
       waits > 0 && `${waits} waiting`,
       failed > 0 && `${failed} failed`,
+      background > 0 && `${background} in background`,
     ]
       .filter(Boolean)
       .join(" · ") || (idle ? `${idle} idle` : "No open sessions")

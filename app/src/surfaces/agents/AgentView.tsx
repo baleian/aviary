@@ -22,6 +22,7 @@ import { amount, dayAndTime } from "../../ui/when.ts";
 import { listedSessions, sessionsQuery, type Which } from "../chat/queries.ts";
 import { useEnding } from "../chat/useEnding.tsx";
 import { Now, Usage } from "../overview/Figures.tsx";
+import type { TableOrder } from "../sessions/search.ts";
 import { SessionTable } from "../sessions/SessionTable.tsx";
 import { providersQuery } from "../space/queries.ts";
 import styles from "./AgentView.module.css";
@@ -259,9 +260,10 @@ const scopes = [
 // The sessions of the agent, whoever opened them and with whatever client.
 function AgentSessions({ agent, space }: { agent: string; space: string }) {
   const [scope, setScope] = useState<Which>("both");
+  const [order, setOrder] = useState<TableOrder>();
   const { ask, question } = useEnding(space);
   const read = useInfiniteQuery(
-    sessionsQuery(useApi(), space, false, [agent], scope),
+    sessionsQuery(useApi(), space, false, [agent], scope, { order }),
   );
   const sessions = listedSessions(read.data);
   return (
@@ -277,7 +279,14 @@ function AgentSessions({ agent, space }: { agent: string; space: string }) {
         />
       </header>
       {sessions.length > 0 && (
-        <SessionTable key={scope} space={space} sessions={sessions} onAsk={ask}>
+        <SessionTable
+          key={scope}
+          space={space}
+          sessions={sessions}
+          order={order}
+          onOrder={setOrder}
+          onAsk={ask}
+        >
           {read.hasNextPage && !read.isError && (
             <p className={table.note}>
               <Button

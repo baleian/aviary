@@ -187,6 +187,15 @@ export function fresh(usage?: Usage): number | undefined {
   return Math.max(usage.total_tokens - (usage.cached_read_tokens ?? 0), 0);
 }
 
+// What a list in the order places a session by, beside its ID.
+const placed: Record<SessionOrder, (of: Session) => string | number> = {
+  active: ({ active_at }) => active_at,
+  inactive: ({ active_at }) => active_at,
+  waiting: ({ waiting_since }) => waiting_since!,
+  tokens: ({ usage }) =>
+    (usage?.total_tokens ?? 0) - (usage?.cached_read_tokens ?? 0),
+};
+
 // What all of them took together, if that is known of each.
 export function together(all: readonly (Usage | undefined)[]) {
   const sum: Usage = {};
@@ -209,8 +218,10 @@ export interface Person {
   name?: string;
 }
 
+// How an open session is, one of these at a time. In the background only
+// work beside its turns goes on.
 export type SessionStatus =
-  "waiting" | "running" | "queued" | "failed" | "idle";
+  "waiting" | "running" | "queued" | "failed" | "background" | "idle";
 
 // One strip of recent sessions uses only this small part of each session.
 export interface SessionSummary {
@@ -240,6 +251,7 @@ export interface SessionCounts {
   running: number;
   queued: number;
   failed: number;
+  background: number;
   idle: number;
   last_active_at?: string;
   period: SessionPeriod;
@@ -253,14 +265,20 @@ export interface SessionStats {
   agents: (SessionCounts & { agent_id: string })[];
 }
 
+// Which sessions a list has first: those that were active last, or those that
+// were not for the longest, those that have waited longest for an answer, of
+// those that wait alone, or those that took the most tokens.
+export type SessionOrder = "active" | "inactive" | "waiting" | "tokens";
+
 export interface SessionFilters {
   q?: string;
   status?: readonly SessionStatus[];
-  // Only those that wait for the caller's answer: the longest waiting first,
-  // or the latest active like any others.
-  needsResponse?: "longest" | "latest";
+  // Only those that wait for the caller's answer.
+  needsResponse?: boolean;
   // Only those that agents opened, or only those that none did.
   called?: boolean;
+  // Those that were active last are first unless it says otherwise.
+  order?: SessionOrder;
 }
 
 // A session: a conversation with an agent, in a sandbox of its own.
@@ -325,6 +343,14 @@ export function waits(session: Session): boolean {
   return (
     waitingTurn(session) !== undefined ||
     (!session.ended_at && !!session.background?.waiting)
+  );
+}
+
+// Whether a turn of the session is not over, which keeps it from being ended.
+export function busy(session: Session): boolean {
+  return (
+    !!session.waiting_turn_id ||
+    (!!session.last_turn && !session.last_turn.ended_at)
   );
 }
 
@@ -898,12 +924,10 @@ export class Api {
     return stats.total;
   }
 
-  // A page of the sessions of the space's agents, those that got a message
-  // last first unless needsResponse asks for the longest waiting: the
-  // sessions after the one that the page before ended with, only the
-  // caller's own with mine, with agents only those of the agents with those
-  // IDs, and with ended only those that have ended, or only those that have
-  // not.
+  // A page of the sessions of the space's agents: those after the one that
+  // the page before ended with, only the caller's own with mine, with agents
+  // only those of the agents with those IDs, and with ended only those that
+  // have ended, or only those that have not.
   async sessions(
     space: string,
     page: SessionFilters & {
@@ -914,9 +938,9 @@ export class Api {
     } = {},
     signal?: AbortSignal,
   ): Promise<Session[]> {
-    const longest = page.needsResponse === "longest";
+    const { order = "active" } = page;
     const query = new URLSearchParams({
-      order: longest ? "waiting" : "active",
+      order,
       limit: String(pageSize.sessions),
     });
     if (page.mine) query.set("mine", "true");
@@ -926,10 +950,8 @@ export class Api {
     if (page.q) query.set("q", page.q);
     for (const status of page.status ?? []) query.append("status", status);
     if (page.needsResponse) query.set("needs_response", "true");
-    if (page.before) {
-      const { id, active_at, waiting_since } = page.before;
-      query.set("before", `${longest ? waiting_since : active_at},${id}`);
-    }
+    if (page.before)
+      query.set("before", `${placed[order](page.before)},${page.before.id}`);
     const listed = await this.#get<{ sessions: Session[] }>(
       `/v1/spaces/${encodeURIComponent(space)}/sessions?${query}`,
       signal,

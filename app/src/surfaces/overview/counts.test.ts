@@ -100,6 +100,15 @@ test("tells how a session is, with whose answer it waits for", () => {
   expect(stateOf(session("a", 1, { state: "queued" }), true)).toBe("queued");
   expect(stateOf(session("a", 1, { state: "failed" }), true)).toBe("failed");
   expect(stateOf(session("a", 1), true)).toBe("idle");
+  // What goes on beside the turns counts once no turn has more to say.
+  const beside = { background: { running: 1 } };
+  expect(stateOf(session("a", 1, {}, beside), true)).toBe("background");
+  expect(
+    stateOf(session("a", 1, {}, { background: { responding: true } }), true),
+  ).toBe("background");
+  expect(stateOf(session("a", 1, { state: "failed" }, beside), true)).toBe(
+    "failed",
+  );
   expect(
     stateOf(session("a", 1, { state: "running" }, { ended_at: at(0) }), true),
   ).toBe("ended");
@@ -112,6 +121,7 @@ const stats: SessionCounts = {
   failed: 1,
   waiting: 0,
   needs_response: 0,
+  background: 0,
   idle: 82,
   period: {
     requests: 102,
@@ -131,7 +141,14 @@ test("orders by live status across the space, independent of the recent sessions
       ["busy", stats],
       [
         "asks",
-        { ...stats, needs_response: 1, waiting: 2, running: 0, idle: 81 },
+        {
+          ...stats,
+          needs_response: 1,
+          waiting: 2,
+          running: 0,
+          background: 3,
+          idle: 78,
+        },
       ],
     ]),
     [
@@ -141,7 +158,7 @@ test("orders by live status across the space, independent of the recent sessions
   );
   expect(rows.map((row) => row.agent.id)).toEqual(["asks", "busy", "missing"]);
   expect(activityLabel(rows[0]!.stats!)).toBe(
-    "Needs you · 1 waiting · 1 failed",
+    "Needs you · 1 waiting · 1 failed · 3 in background",
   );
   expect(rows[0]!.sessions).toHaveLength(0);
   expect(rows[1]!.sessions).toHaveLength(1);

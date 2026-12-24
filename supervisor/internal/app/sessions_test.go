@@ -317,6 +317,7 @@ func TestSessions(t *testing.T) {
 	for _, query := range []string{
 		"?limit=0", "?limit=101", "?before=a", "?order=newest", "?order=active&before=" + contexts[0],
 		"?order=tokens&before=" + contexts[0], "?order=tokens&before=many," + contexts[0], "?order=tokens&before=5",
+		"?order=inactive&before=" + contexts[0],
 		"?status=", "?status=idle&status=unknown", "?needs_response=yes", "?called=yes", "?q=%00", "?q=%ff",
 	} {
 		s.refused(http.StatusBadRequest, "GET", "/v1/agents/"+agent+"/sessions"+query, "")
@@ -405,6 +406,10 @@ func TestSessions(t *testing.T) {
 		"?order=tokens&before=40," + contexts[2]:      {contexts[0], contexts[1]},
 		"?order=tokens&ended=false&status=idle&q=hel": {contexts[1]},
 		"?status=background":                          {},
+		// The first got the last message.
+		"?order=inactive": {contexts[1], contexts[2], contexts[0]},
+		"?order=inactive&before=" + url.QueryEscape(cursor): {contexts[0]},
+		"?order=inactive&limit=1&ended=false&status=idle":   {contexts[1]},
 	} {
 		for _, path := range []string{"/v1/agents/" + agent + "/sessions", "/v1/spaces/default/sessions"} {
 			s.request("GET", path+query, "", &page)
@@ -734,6 +739,7 @@ func TestTurnsTellWhatTheAgentForgot(t *testing.T) {
 	})
 }
 
+// A session ends whatever its sandbox is doing, which is deleted once it can be.
 func TestEndSessionWithBusySandbox(t *testing.T) {
 	t.Parallel()
 	s := install(t).supervisor()
@@ -746,19 +752,16 @@ func TestEndSessionWithBusySandbox(t *testing.T) {
 
 	path := "/v1/sessions/" + sent.ContextID
 	s.service.Operate(given.Sandbox, 1000)
-	if code := s.refused(http.StatusServiceUnavailable, "DELETE", path, ""); code != "sandbox_busy" {
-		t.Fatalf("code = %s", code)
-	}
-	var pending v1.Session
-	s.request("GET", path, "", &pending)
-	if pending.EndedAt == nil || pending.Sandbox == "" || s.service.UID(given.Sandbox) == "" {
-		t.Fatalf("ended session lost its pending deletion: %+v", pending)
+	var ended v1.Session
+	if status := s.request("DELETE", path, "", &ended); status != http.StatusOK || ended.EndedAt == nil || ended.Sandbox == "" || s.service.UID(given.Sandbox) == "" {
+		t.Fatalf("DELETE = %d, %+v, want the ended session with its sandbox", status, ended)
 	}
 	s.service.Operate(given.Sandbox, 1)
-	var ended v1.Session
-	if status := s.request("DELETE", path, "", &ended); status != http.StatusOK || ended.Sandbox != "" || s.service.UID(given.Sandbox) != "" {
-		t.Fatalf("retry = %d, %+v", status, ended)
-	}
+	eventually(t, "the sandbox is deleted", func() bool {
+		var read v1.Session
+		s.request("GET", path, "", &read)
+		return read.Sandbox == "" && s.service.UID(given.Sandbox) == ""
+	})
 }
 
 // A session with a turn that runs is not ended.

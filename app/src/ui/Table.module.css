@@ -68,6 +68,10 @@
       display: block;
     }
   }
+
+  & [data-menu] {
+    display: none;
+  }
 }
 
 .row {

@@ -20,7 +20,6 @@ import (
 
 	v1 "aviary/api/v1"
 	"aviary/supervisor/internal/events"
-	"aviary/supervisor/internal/sandbox"
 	"aviary/supervisor/internal/store"
 )
 
@@ -281,6 +280,7 @@ func (a *api) sessionAgents(r *http.Request) ([]uuid.UUID, error) {
 // page at a time: limit sessions after the one that before names. With
 // order=active, the sessions are in the order of when they were active last,
 // and before names a session by its active_at and its ID, joined by a comma.
+// order=inactive is the other way around.
 // With order=waiting, those that have waited longest for an answer are first,
 // and before names a session by its waiting_since in the same way. With
 // order=tokens, those with the most tokens are first, but for the tokens that
@@ -318,12 +318,12 @@ func (a *api) respondSessions(w http.ResponseWriter, r *http.Request, agents []u
 	listing := store.Listing{Limit: limit, Ended: ended, Called: called, Search: search}
 	for _, status := range query["status"] {
 		switch status {
-		case "waiting", "running", "queued", "failed", "idle", store.StatusBackground:
+		case "waiting", "running", "queued", "failed", "background", "idle":
 			if !slices.Contains(listing.Statuses, status) {
 				listing.Statuses = append(listing.Statuses, status)
 			}
 		default:
-			return invalid("status must be waiting, running, queued, failed, idle or background")
+			return invalid("status must be waiting, running, queued, failed, background or idle")
 		}
 	}
 	before := query.Get("before")
@@ -332,6 +332,9 @@ func (a *api) respondSessions(w http.ResponseWriter, r *http.Request, agents []u
 		listing.Before, err = queryID(r, "before", uuid.Max)
 	case "active":
 		listing.Order = store.LatestActiveFirst
+		listing.BeforeAt, listing.Before, err = sortedBefore(before, "active_at", rfc3339)
+	case "inactive":
+		listing.Order = store.LongestInactiveFirst
 		listing.BeforeAt, listing.Before, err = sortedBefore(before, "active_at", rfc3339)
 	case "waiting":
 		listing.Order = store.LongestWaitingFirst
@@ -342,7 +345,7 @@ func (a *api) respondSessions(w http.ResponseWriter, r *http.Request, agents []u
 			return strconv.ParseInt(text, 10, 64)
 		})
 	default:
-		err = invalid("order must be created, active, waiting or tokens")
+		err = invalid("order must be created, active, inactive, waiting or tokens")
 	}
 	if err != nil {
 		return err
@@ -571,18 +574,14 @@ func (a *api) resetSessionMcpServers(w http.ResponseWriter, r *http.Request) err
 	return a.respondSession(w, r, session)
 }
 
-// endSession ends the session and deletes its sandbox, and returns the ended
-// session. Ending a session that has ended deletes its sandbox if that
-// failed before.
+// endSession ends the session and returns it. Its sandbox is deleted now, or
+// as soon as it can be.
 func (a *api) endSession(w http.ResponseWriter, r *http.Request) error {
 	session, err := a.sessionToManage(r)
 	if err != nil {
 		return err
 	}
 	session, err = a.driver.EndSession(r.Context(), session.ID)
-	if errors.Is(err, sandbox.ErrOperating) {
-		return errSandboxBusy
-	}
 	if err != nil {
 		return err
 	}

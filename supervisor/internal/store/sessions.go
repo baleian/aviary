@@ -5,7 +5,6 @@ import (
 	_ "embed"
 	"errors"
 	"math"
-	"slices"
 	"strings"
 	"time"
 
@@ -42,8 +41,7 @@ type Listing struct {
 	Called *bool
 	// Search matches the title, the agent's or owner's name or an ID suffix.
 	Search string
-	// Statuses, if given, lists open sessions in any of these states, of
-	// which StatusBackground is a part of the idle ones.
+	// Statuses, if given, lists open sessions in any of these states.
 	Statuses []string
 	// Ownerless restricts a status listing to sessions opened without sign-in.
 	Ownerless bool
@@ -58,24 +56,6 @@ type Listing struct {
 	Limit        int
 }
 
-// StatusBackground is the state of an idle session while background work of
-// it goes on.
-const StatusBackground = "background"
-
-// statuses returns the states that the listing asks for as the database has
-// them, and whether it takes only the idle sessions with background work.
-func (l Listing) statuses() (states []string, working bool) {
-	at := slices.Index(l.Statuses, StatusBackground)
-	if at < 0 {
-		return l.Statuses, false
-	}
-	states = slices.Delete(slices.Clone(l.Statuses), at, at+1)
-	if slices.Contains(states, "idle") {
-		return states, false
-	}
-	return append(states, "idle"), true
-}
-
 // Order is the order of a list of sessions.
 type Order int
 
@@ -84,6 +64,8 @@ const (
 	NewestFirst Order = iota
 	// LatestActiveFirst goes by ActiveAt.
 	LatestActiveFirst
+	// LongestInactiveFirst goes by ActiveAt too, the other way around.
+	LongestInactiveFirst
 	// LongestWaitingFirst goes by WaitingSince, and lists only the sessions
 	// that wait for an answer.
 	LongestWaitingFirst
@@ -104,8 +86,8 @@ func (s *Store) Sessions(ctx context.Context, agents []uuid.UUID, listing Listin
 	switch listing.Order {
 	case LongestWaitingFirst:
 		return s.waitingSessions(ctx, agents, listing)
-	case MostTokensFirst:
-		return s.heaviestSessions(ctx, agents, listing)
+	case MostTokensFirst, LongestInactiveFirst:
+		return s.sortedSessions(ctx, agents, listing)
 	}
 	active := listing.Order == LatestActiveFirst
 	before := listing.Before
@@ -134,10 +116,9 @@ func (s *Store) Sessions(ctx context.Context, agents []uuid.UUID, listing Listin
 			Active: active, ActiveBefore: activeBefore, Before: before, Count: count,
 		})
 	case len(listing.Statuses) > 0:
-		states, working := listing.statuses()
 		rows, err = s.queries.ListSessionsByStatus(ctx, db.ListSessionsByStatusParams{
 			AgentIds: agents, OwnerSubject: subject, OwnerIssuer: issuer, Called: listing.Called,
-			Statuses: states, Working: working, Ownerless: listing.Ownerless, Search: listing.Search,
+			Statuses: listing.Statuses, Ownerless: listing.Ownerless, Search: listing.Search,
 			Active: active, ActiveBefore: activeBefore, Before: before, Count: count,
 		})
 	case listing.Ended != nil && !*listing.Ended && active:
@@ -203,18 +184,18 @@ func (s *Store) waitingSessions(ctx context.Context, agents []uuid.UUID, listing
 	return sessions, nil
 }
 
-func (s *Store) heaviestSessions(ctx context.Context, agents []uuid.UUID, listing Listing) ([]Session, error) {
+func (s *Store) sortedSessions(ctx context.Context, agents []uuid.UUID, listing Listing) ([]Session, error) {
 	issuer, subject := listing.Owner.nullable()
-	states, working := listing.statuses()
-	tokens, before := listing.BeforeTokens, listing.Before
-	if before == uuid.Nil {
-		tokens, before = math.MaxInt64, uuid.Max
+	byTokens := listing.Order == MostTokensFirst
+	tokens, cursor := listing.BeforeTokens, listing.Before
+	if byTokens && cursor == uuid.Nil {
+		tokens, cursor = math.MaxInt64, uuid.Max
 	}
-	rows, err := s.queries.ListHeaviestSessions(ctx, db.ListHeaviestSessionsParams{
+	rows, err := s.queries.ListSortedSessions(ctx, db.ListSortedSessionsParams{
 		AgentIds: agents, OwnerSubject: subject, OwnerIssuer: issuer, Called: listing.Called,
-		Open: listing.Ended == nil || !*listing.Ended, Ended: len(states) == 0 && (listing.Ended == nil || *listing.Ended),
-		Statuses: states, Working: working, Ownerless: listing.Ownerless, Search: listing.Search,
-		TokensBefore: tokens, Before: before, Count: int32(listing.Limit),
+		Open: listing.Ended == nil || !*listing.Ended, Ended: len(listing.Statuses) == 0 && (listing.Ended == nil || *listing.Ended),
+		Statuses: listing.Statuses, Ownerless: listing.Ownerless, Search: listing.Search,
+		ByTokens: byTokens, TokensBefore: tokens, ActiveAfter: listing.BeforeAt, CursorID: cursor, Count: int32(listing.Limit),
 	})
 	if err != nil {
 		return nil, err

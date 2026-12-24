@@ -85,7 +85,7 @@ export function SessionList({
   const requests = useInfiniteQuery({
     // Like the rest of the list: what the person was just in is on top.
     ...sessionsQuery(api, space, mine, chosen, "open", {
-      needsResponse: "latest",
+      needsResponse: true,
     }),
     enabled: !ended,
   });

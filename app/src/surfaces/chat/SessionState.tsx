@@ -23,12 +23,18 @@ export function SessionState({ state }: { state: State }) {
   );
 }
 
-export function StatusLabel({ state }: { state: State }) {
+export function StatusLabel({
+  state,
+  label = stateLabels[state],
+}: {
+  state: State;
+  label?: string;
+}) {
   const dot = dotOf(state);
   return (
     <span className={styles.status} data-state={state}>
       {dot && <Dot state={dot} silent />}
-      {stateLabels[state]}
+      {label}
     </span>
   );
 }

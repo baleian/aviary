@@ -39,7 +39,9 @@ test("shows what goes on in a space: what needs the person, the agents with thei
   const agents = rows(within(page).getByRole("region", { name: "Agents" }));
   expect(agents).toHaveLength(28);
   expect(within(agents[0]!).getByText("backend-engineer")).toBeTruthy();
-  expect(within(agents[0]!).getByText("Needs you · 1 failed")).toBeTruthy();
+  expect(
+    within(agents[0]!).getByText("Needs you · 1 failed · 1 in background"),
+  ).toBeTruthy();
   expect(within(agents[0]!).getByLabelText("8 open sessions")).toBeTruthy();
   expect(within(agents[1]!).getByText("reviewer")).toBeTruthy();
   expect(within(agents[1]!).getByText("Needs you")).toBeTruthy();

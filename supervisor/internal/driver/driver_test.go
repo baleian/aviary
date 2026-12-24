@@ -1221,8 +1221,8 @@ func TestTheSandboxOfASessionThatHasEndedIsDeleted(t *testing.T) {
 	// The sandbox cannot be deleted when the session is ended, nor later.
 	session, name := housed()
 	failing := New(i.config, stuck{i.service}, i.store, i.events, metrics.New(nil))
-	if ended, err := failing.EndSession(ctx, session.ID); err == nil || ended.EndedAt == nil {
-		t.Fatalf("EndSession = %+v, %v, want the ended session and an error", ended, err)
+	if ended, err := failing.EndSession(ctx, session.ID); err != nil || ended.EndedAt == nil {
+		t.Fatalf("EndSession = %+v, %v, want the ended session", ended, err)
 	}
 	failing.look(ctx)
 	if kept := i.sessionOf(session.ID); kept.EndedAt == nil || kept.Sandbox != name || !there(name) {

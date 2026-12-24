@@ -715,8 +715,7 @@ type AgentSessionCounts struct {
 }
 
 // SessionCounts partitions open sessions by status. NeedsResponse counts
-// the subset of Waiting that the caller may answer, and Background that of
-// Idle whose background work goes on.
+// the subset of Waiting that the caller may answer.
 type SessionCounts struct {
 	Open          int64          `json:"open"`
 	Waiting       int64          `json:"waiting"`

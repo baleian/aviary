@@ -30,9 +30,8 @@ interface Page {
 // or both.
 export type Which = "open" | "ended" | "both";
 
-// The sessions of a space, a page at a time, those that got a message last
-// first unless filters ask for the longest waiting: with agents, the sessions
-// of those agents alone. A list has the sessions that have not ended unless
+// The sessions of a space, a page at a time: with agents, the sessions of
+// those agents alone. A list has the sessions that have not ended unless
 // which says otherwise.
 export const sessionsQuery = (
   api: Api,
@@ -48,7 +47,8 @@ export const sessionsQuery = (
     ...(filters.status?.length && {
       status: [...new Set(filters.status)].sort(),
     }),
-    ...(filters.needsResponse && { needsResponse: filters.needsResponse }),
+    ...(filters.needsResponse && { needsResponse: true }),
+    ...(filters.order && { order: filters.order }),
   };
   // Apart from the filters: a session tells this itself, so the events of the
   // space keep the list.
@@ -301,8 +301,9 @@ export function keepSession(
       filter?: SessionFilters;
     };
     // Only the server knows which sessions match a search or may be
-    // answered. The space stream refreshes these lists together.
-    if (of.filter) continue;
+    // answered. The space stream refreshes these lists together. One that
+    // has ended is in none of those that are open.
+    if (of.filter && !(session.ended_at && of.which === "open")) continue;
     if (of.space !== undefined && of.space !== space) continue;
     const listed =
       (of.agent === undefined || of.agent === session.agent_id) &&

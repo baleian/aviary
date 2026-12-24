@@ -59,6 +59,10 @@
     --tile: var(--ink-1);
   }
 
+  & [data-kind="background"] {
+    --tile: var(--ink-3);
+  }
+
   & [data-kind="queued"] {
     --tile: transparent;
     --tile-edge: var(--ink-2);

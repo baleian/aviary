@@ -43,6 +43,7 @@ const more = [
   { value: "open", name: "Open" },
   { value: "waiting", name: "Waiting" },
   { value: "running", name: "Running" },
+  { value: "background", name: "In background" },
   { value: "queued", name: "Queued" },
   { value: "idle", name: "Idle" },
 ] as const;
@@ -57,9 +58,9 @@ function criteria(filter: Filter): SessionFilters {
     case "ended":
       return {};
     case "needs":
-      return { needsResponse: "longest" };
+      return { needsResponse: true, order: "waiting" };
     case "active":
-      return { status: ["running", "queued"] };
+      return { status: ["running", "background", "queued"] };
     default:
       return { status: [filter] };
   }

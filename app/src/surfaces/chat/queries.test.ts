@@ -228,7 +228,7 @@ test("keys searches by normalized criteria and lets the server decide membership
   );
   expect(search).not.toEqual(key("other"));
   const requests = sessionsQuery(api, "platform", false, [], "open", {
-    needsResponse: "latest",
+    needsResponse: true,
   }).queryKey;
   const client = read(requests[1], false);
   const other = session("f", 56);

@@ -48,7 +48,10 @@ export function Overview() {
   });
   const total = workload.stats?.total;
   const requests = useInfiniteQuery(
-    sessionsQuery(api, space, false, [], "open", { needsResponse: "longest" }),
+    sessionsQuery(api, space, false, [], "open", {
+      needsResponse: true,
+      order: "waiting",
+    }),
   );
   const needing = listedSessions(requests.data);
   // A complete inbox reflects answers immediately, before stats refresh.

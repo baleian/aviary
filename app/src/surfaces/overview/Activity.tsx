@@ -46,7 +46,7 @@ export function Activity({
       [],
       filter === "all" ? "both" : filter === "ended" ? "ended" : "open",
       filter === "needs"
-        ? { needsResponse: "latest" }
+        ? { needsResponse: true }
         : filter === "running" || filter === "failed"
           ? { status: [filter] }
           : {},

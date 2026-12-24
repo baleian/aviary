@@ -22,6 +22,7 @@ const states: State[] = [
   "needs",
   "waits",
   "running",
+  "background",
   "queued",
   "failed",
   "idle",

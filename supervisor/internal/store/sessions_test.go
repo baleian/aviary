@@ -3,6 +3,7 @@ package store_test
 import (
 	"cmp"
 	"errors"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -155,7 +156,16 @@ func TestSessions(t *testing.T) {
 	if err != nil || len(active) != 2 || active[0].ID != ids[0] || active[1].ID != ids[2] {
 		t.Errorf("Sessions by activity = %+v, %v, want the first and the newest", active, err)
 	}
-	last := active[1]
+	inactive, err := st.Sessions(ctx, agents, store.Listing{Order: store.LongestInactiveFirst, Limit: 2})
+	if err != nil || len(inactive) != 2 || inactive[0].ID != ids[1] || inactive[1].ID != ids[2] {
+		t.Errorf("Sessions by inactivity = %+v, %v, want the second and the newest", inactive, err)
+	}
+	last := inactive[1]
+	if rest, err := st.Sessions(ctx, agents, store.Listing{Order: store.LongestInactiveFirst, Before: last.ID, BeforeAt: last.ActiveAt, Limit: 2}); err != nil ||
+		len(rest) != 1 || rest[0].ID != ids[0] {
+		t.Errorf("Sessions by inactivity after the newest = %+v, %v, want the first", rest, err)
+	}
+	last = active[1]
 	if rest, err := st.Sessions(ctx, agents, store.Listing{Order: store.LatestActiveFirst, Before: last.ID, BeforeAt: last.ActiveAt, Limit: 2}); err != nil ||
 		len(rest) != 1 || rest[0].ID != ids[1] {
 		t.Errorf("Sessions by activity after the newest = %+v, %v, want the second", rest, err)
@@ -246,6 +256,20 @@ func TestFindSessions(t *testing.T) {
 			if err != nil || !slices.Equal(got, test.want) {
 				t.Errorf("Sessions with %+v = %v, %v, want %v", listing, got, err, test.want)
 			}
+		}
+		// The longest inactive first is the other way around.
+		if test.listing.Limit > 0 {
+			continue
+		}
+		listing := test.listing
+		listing.Order, listing.Limit = store.LongestInactiveFirst, 10
+		listed, err := st.Sessions(ctx, []uuid.UUID{agent.ID}, listing)
+		var got []uuid.UUID
+		for _, session := range slices.Backward(listed) {
+			got = append(got, session.ID)
+		}
+		if err != nil || !slices.Equal(got, test.want) {
+			t.Errorf("Sessions with %+v = %v backward, %v, want %v", listing, got, err, test.want)
 		}
 	}
 }
@@ -368,10 +392,10 @@ func TestHeaviestSessions(t *testing.T) {
 	}
 }
 
-// Of the idle sessions, those in the background have work that goes on there,
-// and the statistics count as many. One whose newest turn runs or failed has
-// that status, whatever goes on beside it.
-func TestIdleSessionsInTheBackground(t *testing.T) {
+// A session is in the background, and not idle, while only work beside its
+// turns goes on. One whose newest turn runs or failed has that status,
+// whatever goes on beside it.
+func TestSessionsInTheBackground(t *testing.T) {
 	t.Parallel()
 	st := open(t)
 	agent := st.agentOf("opencode")
@@ -395,7 +419,7 @@ func TestIdleSessionsInTheBackground(t *testing.T) {
 		want     []uuid.UUID
 	}{
 		{[]string{"background"}, []uuid.UUID{responds, works}},
-		{[]string{"idle"}, []uuid.UUID{responds, works, over, quiet}},
+		{[]string{"idle"}, []uuid.UUID{over, quiet}},
 		{[]string{"idle", "background"}, []uuid.UUID{responds, works, over, quiet}},
 		{[]string{"background", "failed"}, []uuid.UUID{failed, responds, works}},
 	} {
@@ -411,8 +435,17 @@ func TestIdleSessionsInTheBackground(t *testing.T) {
 		}
 	}
 	stats, err := st.SessionStats(ctx, []uuid.UUID{agent.ID}, store.StatsScope{})
-	if err != nil || len(stats) != 1 || stats[0].Opened != 6 || stats[0].Idle != 4 || stats[0].Background != 2 {
-		t.Errorf("SessionStats = %+v, %v, want 4 idle of the 6, 2 of them in the background", stats, err)
+	if err != nil || len(stats) != 1 || stats[0].Opened != 6 || stats[0].Idle != 2 || stats[0].Background != 2 {
+		t.Errorf("SessionStats = %+v, %v, want 2 of the 6 idle, and 2 in the background", stats, err)
+	}
+	recent, err := st.RecentSessions(ctx, []uuid.UUID{agent.ID}, store.StatsScope{}, 10)
+	told := map[uuid.UUID]string{}
+	for _, session := range recent {
+		told[session.ID] = session.Status
+	}
+	want := map[uuid.UUID]string{quiet: "idle", over: "idle", works: "background", responds: "background", failed: "failed", running: "queued"}
+	if err != nil || !maps.Equal(told, want) {
+		t.Errorf("RecentSessions tells %v, %v, want %v", told, err, want)
 	}
 }
 

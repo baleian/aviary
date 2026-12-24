@@ -117,7 +117,7 @@ test("passes literal search text, repeated statuses and the response filter befo
     ended: false,
     q: "한글 %_&+",
     status: ["queued", "running"],
-    needsResponse: "latest",
+    needsResponse: true,
   });
   const url = new URL(requests[0]!.url);
   expect(url.pathname).toBe("/v1/spaces/team%20a/sessions");
@@ -132,12 +132,33 @@ test("passes literal search text, repeated statuses and the response filter befo
   const waiting_since = "2026-12-14T08:00:00.123456Z";
   await api.sessions("team a", {
     before: { ...before, waiting_since },
-    needsResponse: "longest",
+    needsResponse: true,
+    order: "waiting",
   });
   const longest = new URL(requests[1]!.url).searchParams;
   expect(longest.get("needs_response")).toBe("true");
   expect(longest.get("order")).toBe("waiting");
   expect(longest.get("before")).toBe(waiting_since + ",last");
+
+  // Those with the most tokens go on from those that were new to the model,
+  // which a session that took none has 0 of.
+  await api.sessions("team a", {
+    before: { ...before, usage: { total_tokens: 90, cached_read_tokens: 60 } },
+    order: "tokens",
+  });
+  await api.sessions("team a", { before, order: "tokens" });
+  await api.sessions("team a", { before, order: "inactive" });
+  const pages = requests.slice(2).map(({ url }) => new URL(url).searchParams);
+  expect(pages.map((page) => page.get("order"))).toEqual([
+    "tokens",
+    "tokens",
+    "inactive",
+  ]);
+  expect(pages.map((page) => page.get("before"))).toEqual([
+    "30,last",
+    "0,last",
+    before.active_at + ",last",
+  ]);
 });
 
 test("counts actionable sessions in the same space, ownership and agent scope", async () => {
