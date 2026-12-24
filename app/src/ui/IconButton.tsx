@@ -19,7 +19,7 @@ export function IconButton({
   glyph: LucideIcon;
   keys?: string;
   pressed?: boolean;
-  side?: "bottom" | "right" | "top";
+  side?: "bottom" | "right";
 } & Omit<ComponentProps<"button">, "children" | "className">) {
   return (
     <Tooltip label={label} side={side} keys={keys}>

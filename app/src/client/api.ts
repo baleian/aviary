@@ -494,6 +494,8 @@ export interface WorkApproval extends Pick<
 // agent writes or, if it writes none, the last one after the newest turn.
 export interface SessionWork {
   work: Work[];
+  // How many have ended, in the list of those.
+  total?: number;
   approvals: WorkApproval[];
   tracked?: boolean;
   response?: Work;

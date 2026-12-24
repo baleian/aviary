@@ -754,7 +754,11 @@ export function attendBeside(
       .sort((a, b) => b.ended_at!.localeCompare(a.ended_at!));
     const from = ended.findIndex(({ id }) => id === before) + 1;
     const limit = Number(url.searchParams.get("limit") ?? 50);
-    return Response.json({ ...told, work: ended.slice(from, from + limit) });
+    return Response.json({
+      ...told,
+      work: ended.slice(from, from + limit),
+      total: ended.length,
+    });
   }
   const kept = of.kept.find(({ work }) => work.id === named);
   if (!kept) return notFound("no such work");

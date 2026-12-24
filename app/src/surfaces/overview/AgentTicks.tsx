@@ -1,10 +1,10 @@
 import { Link } from "@tanstack/react-router";
 import { useState } from "react";
 import type { SessionSummary } from "../../client/api.ts";
+import { Caption } from "../../ui/Caption.tsx";
 import { Mark } from "../../ui/Mark.tsx";
 import { type Column, Table } from "../../ui/Table.tsx";
 import table from "../../ui/Table.module.css";
-import { Tooltip } from "../../ui/Tooltip.tsx";
 import { amount, dayAndTime } from "../../ui/when.ts";
 import { sortValue, tokenDetails } from "../agents/workload.ts";
 import styles from "./AgentTicks.module.css";
@@ -139,21 +139,19 @@ function AgentRow({ row }: { row: Counted }) {
         >
           {recent.map((session, index) => {
             const state = tickOf(session);
-            const title = [
-              sessionTitle(session),
-              state === "unknown" ? "Unknown" : stateLabels[state],
-              `#${recent.length - index} from latest`,
-              dayAndTime(session.active_at),
-            ].join(" · ");
+            const title = sessionTitle(session);
+            const now = state === "unknown" ? "Unknown" : stateLabels[state];
+            const last = dayAndTime(session.active_at);
             return (
-              <Tooltip label={title} key={session.id}>
+              <Caption key={session.id} name={title} note={`${now} · ${last}`}>
                 <Link
+                  aria-label={`${title} · ${now} · #${recent.length - index} from latest · ${last}`}
                   className={styles.tick}
                   data-kind={state}
                   to="/s/$space/chat/$session"
                   params={{ space: agent.space, session: session.id }}
                 />
-              </Tooltip>
+              </Caption>
             );
           })}
         </span>

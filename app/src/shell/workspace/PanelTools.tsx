@@ -15,7 +15,7 @@ import { Icon } from "../../ui/Icon.tsx";
 import { IconButton } from "../../ui/IconButton.tsx";
 import menu from "../../ui/menu.module.css";
 import { useArrangement } from "./arrangement.ts";
-import { beside, shown, under, written } from "./layout.ts";
+import { beside, shown, stepFrom, under, written } from "./layout.ts";
 import styles from "./PanelTools.module.css";
 
 // What is done with a panel, in a menu at the end of its head: where it is
@@ -32,11 +32,12 @@ export function PanelTools({
     main,
     layout,
     titles,
+    visible,
     arrange,
     close,
     maximized,
     maximize,
-    cycle,
+    focusPanel,
     compact,
     reset,
   } = useArrangement();
@@ -62,6 +63,13 @@ export function PanelTools({
             })),
         ].filter(({ next }) => written(next) !== written(layout))
       : [];
+  // Going to a panel that shows already would look like nothing.
+  const steps = [
+    { label: "Previous panel", glyph: ArrowLeft, keys: "←", step: -1 },
+    { label: "Next panel", glyph: ArrowRight, keys: "→", step: 1 },
+  ]
+    .map((item) => ({ ...item, to: stepFrom(layout, name, item.step) }))
+    .filter(({ to }) => !visible.includes(to));
   return (
     <span className={styles.controls}>
       {maximized && (
@@ -110,43 +118,29 @@ export function PanelTools({
                   </kbd>
                 </Menu.Item>
               )}
-              {multiple && (
-                <>
-                  <Menu.Item
-                    className={menu.item}
-                    onClick={() => cycle(name, -1)}
-                  >
-                    <Icon glyph={ArrowLeft} />
-                    Previous panel
-                    <kbd aria-hidden className={menu.aside}>
-                      Alt Shift ←
-                    </kbd>
-                  </Menu.Item>
-                  <Menu.Item
-                    className={menu.item}
-                    onClick={() => cycle(name, 1)}
-                  >
-                    <Icon glyph={ArrowRight} />
-                    Next panel
-                    <kbd aria-hidden className={menu.aside}>
-                      Alt Shift →
-                    </kbd>
-                  </Menu.Item>
-                  {!primary && (
-                    <Menu.Item
-                      className={menu.item}
-                      onClick={() => close(name)}
-                    >
-                      <Icon glyph={X} />
-                      Close panel
-                      <kbd aria-hidden className={menu.aside}>
-                        Alt Shift W
-                      </kbd>
-                    </Menu.Item>
-                  )}
-                  <div className={menu.line} />
-                </>
+              {steps.map(({ label, glyph, keys, to }) => (
+                <Menu.Item
+                  key={label}
+                  className={menu.item}
+                  onClick={() => focusPanel(to)}
+                >
+                  <Icon glyph={glyph} />
+                  {label}
+                  <kbd aria-hidden className={menu.aside}>
+                    Alt Shift {keys}
+                  </kbd>
+                </Menu.Item>
+              ))}
+              {!primary && (
+                <Menu.Item className={menu.item} onClick={() => close(name)}>
+                  <Icon glyph={X} />
+                  Close panel
+                  <kbd aria-hidden className={menu.aside}>
+                    Alt Shift W
+                  </kbd>
+                </Menu.Item>
               )}
+              {multiple && <div className={menu.line} />}
               <Menu.Item className={menu.item} onClick={reset}>
                 <Icon glyph={RotateCcw} />
                 Reset layout

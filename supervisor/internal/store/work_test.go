@@ -121,6 +121,9 @@ func TestWork(t *testing.T) {
 	if want := []uuid.UUID{child.ID, open[1].ID, command.ID}; !slices.Equal(listed, want) {
 		t.Errorf("listed %v, want %v", listed, want)
 	}
+	if count, err := s.EndedWorkCount(ctx, session); err != nil || count != len(listed) {
+		t.Errorf("%d have ended, %v, want %d", count, err, len(listed))
+	}
 }
 
 // Work from before there were IDs gets one each. After that, an ID that the

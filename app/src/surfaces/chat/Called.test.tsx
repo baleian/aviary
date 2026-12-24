@@ -76,6 +76,12 @@ test("folds the many subagents of a turn, and opens what one did beside it", asy
       name: "Check billing for a readiness probe",
     }),
   ).toBeTruthy();
+  // On the way back the list unfolds what has ended, and is at that one.
+  await user.click(
+    within(panel).getByRole("button", { name: "Back to all background work" }),
+  );
+  const row = await within(panel).findByTitle(/^Check billing for a readiness/);
+  await waitFor(() => expect(document.activeElement).toBe(row));
 });
 
 test("finds the subagents of a turn after the many commands that ended later", async () => {

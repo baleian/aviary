@@ -228,17 +228,21 @@ func (a *api) listWork(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	ended, err := queryChoice(r, "ended")
+	choice, err := queryChoice(r, "ended")
 	if err != nil {
 		return err
 	}
+	ended := choice != nil && *choice
 	shown, err := a.sessionWork(r.Context(), session.ID, func() ([]store.Work, error) {
-		if ended != nil && *ended {
+		if ended {
 			return a.store.EndedWork(r.Context(), session.ID, before, limit)
 		}
 		works, _, err := a.openWork(r.Context(), session.ID)
 		return works, err
 	})
+	if err == nil && ended {
+		shown.Total, err = a.store.EndedWorkCount(r.Context(), session.ID)
+	}
 	if err != nil {
 		return err
 	}

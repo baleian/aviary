@@ -35,13 +35,44 @@
 
   & h3 {
     margin: 0;
-    padding: 12px 8px 4px;
-    color: var(--ink-3);
     font: var(--text-small);
-    font-weight: 550;
+
+    & button {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      width: 100%;
+      min-height: 32px;
+      padding: 0 8px;
+      border: 0;
+      border-radius: var(--r-control);
+      background: none;
+      color: var(--ink-3);
+      font: inherit;
+      font-weight: 550;
+      text-align: left;
+
+      &:hover {
+        color: var(--ink-1);
+      }
+      &:focus-visible {
+        outline-offset: -2px;
+      }
+      & > span {
+        font-weight: 400;
+        font-variant-numeric: tabular-nums;
+      }
+      & > svg {
+        color: var(--ink-4);
+        transition: rotate var(--fast) var(--ease);
+      }
+      &[aria-expanded="true"] > svg {
+        rotate: 90deg;
+      }
+    }
   }
-  & section:first-child h3 {
-    padding-top: 4px;
+  & section + section {
+    margin-top: 6px;
   }
 }
 

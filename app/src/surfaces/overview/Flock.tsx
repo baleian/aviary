@@ -3,7 +3,6 @@ import type { CSSProperties } from "react";
 import { Bird } from "../../ui/Bird.tsx";
 import { Dot } from "../../ui/Dot.tsx";
 import { useWidth } from "../../ui/room.ts";
-import { Tooltip } from "../../ui/Tooltip.tsx";
 import { moodOf } from "../agents/mood.ts";
 import { activityLabel, type Counted } from "./counts.ts";
 import styles from "./Flock.module.css";
@@ -11,9 +10,10 @@ import { perches } from "./perches.ts";
 
 // The agents of a space on a wire, as many as it has room for: those that
 // need the person stand first, over their names, and each tells how it is
-// by what it does. The canary of the house keeps the wire while there are
-// none. It is the page's picture: all that it says and leads to is in the
-// text and the tables of the page too.
+// by what it does. The name of another hangs under it while the pointer is
+// on it. The canary of the house keeps the wire while there are none. It is
+// the page's picture: all that it says and leads to is in the text and the
+// tables of the page too.
 export function Flock({
   space,
   rows,
@@ -47,31 +47,30 @@ export function Flock({
         const { agent, stats } = rows[nth]!;
         const needs = !!stats?.needs_response;
         return (
-          <Tooltip
+          <Link
             key={agent.id}
-            side="top"
-            label={
-              stats ? `${agent.name} · ${activityLabel(stats)}` : agent.name
-            }
+            tabIndex={-1}
+            className={styles.perch}
+            style={{ "--at": at, "--nth": nth } as CSSProperties}
+            to="/s/$space/agents/$agent"
+            params={{ space, agent: agent.id }}
           >
-            <Link
-              tabIndex={-1}
-              className={styles.perch}
-              style={{ "--at": at, "--nth": nth } as CSSProperties}
-              to="/s/$space/agents/$agent"
-              params={{ space, agent: agent.id }}
-            >
-              <Bird name={agent.name} size={size} state={moodOf(stats, now)} />
-              {named ? (
-                <span className={styles.tag}>
-                  <Dot state="waiting" silent />
+            <Bird name={agent.name} size={size} state={moodOf(stats, now)} />
+            {named ? (
+              <span className={styles.tag}>
+                <Dot state="waiting" silent />
+                <span>{agent.name}</span>
+              </span>
+            ) : (
+              <>
+                {needs && <Dot state="waiting" silent />}
+                <span className={`${styles.tag} ${styles.passing}`}>
                   <span>{agent.name}</span>
+                  {stats && <small>{activityLabel(stats)}</small>}
                 </span>
-              ) : (
-                needs && <Dot state="waiting" silent />
-              )}
-            </Link>
-          </Tooltip>
+              </>
+            )}
+          </Link>
         );
       })}
       {more > 0 && birds.length > 0 && (

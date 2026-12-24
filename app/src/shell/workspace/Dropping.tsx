@@ -4,7 +4,7 @@ import { type Target, targetAt } from "./drop.ts";
 import styles from "./Dropping.module.css";
 import type { Box, Layout } from "./layout.ts";
 
-// Show the destination at the size the panel will have after the drop.
+// What the pointer drags, and where it goes if it is let go there.
 export function Dropping({
   layout,
   name,
@@ -23,9 +23,10 @@ export function Dropping({
   y: number;
   title: string;
   pointerId: number;
+  // tabs is where the panels are whose tab the dragged one becomes.
   forecast: (
     target: Target,
-  ) => { box: Box; stacked: boolean; apply: () => void } | undefined;
+  ) => { tabs: Box | undefined; apply: () => void } | undefined;
   onEnd: () => void;
 }) {
   const [at, setAt] = useState({ x, y });
@@ -70,7 +71,7 @@ export function Dropping({
         <div
           key={`${found.at.join(".")} ${found.side}`}
           className={styles.place}
-          style={preview.box}
+          style={preview.tabs ?? found.box}
         />
       )}
       <div
@@ -83,7 +84,7 @@ export function Dropping({
         {title}
         {found && preview && (
           <span>
-            {preview.stacked
+            {preview.tabs
               ? "Group as tabs"
               : { left: "Left", right: "Right", top: "Above", bottom: "Below" }[
                   found.side

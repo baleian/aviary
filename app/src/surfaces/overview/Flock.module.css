@@ -3,6 +3,7 @@
 .flock {
   --sag: 58px;
   --top: 68px;
+  --wire: calc(100cqw - 2 * var(--gutter));
 
   position: relative;
   height: 142px;
@@ -92,6 +93,44 @@
 @keyframes shows {
   from {
     opacity: 0;
+  }
+}
+
+/* The name of another, and how it is, while the pointer is on it: under it,
+   but not past an end of the wire. */
+.passing {
+  display: none;
+  width: max-content;
+  margin-left: 0;
+  translate: clamp(
+    var(--at) * -1 * var(--wire),
+    -50%,
+    (1 - var(--at)) * var(--wire) - 100%
+  );
+  animation: hangs var(--slow) var(--spring);
+
+  & > small {
+    flex: none;
+    color: var(--ink-3);
+    font: var(--text-small);
+  }
+}
+
+@media (hover: hover) {
+  .perch:hover {
+    z-index: 1;
+
+    & > .tag {
+      display: flex;
+      max-width: min(320px, var(--wire));
+    }
+  }
+}
+
+@keyframes hangs {
+  from {
+    opacity: 0;
+    transform: translateY(-7px);
   }
 }
 

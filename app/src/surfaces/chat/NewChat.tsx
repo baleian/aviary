@@ -28,10 +28,10 @@ import { useSettings } from "../../shell/settings.ts";
 import { ToSessions } from "../../shell/Window.tsx";
 import { byName } from "../../ui/lists.ts";
 import { Bird } from "../../ui/Bird.tsx";
+import { Caption } from "../../ui/Caption.tsx";
 import { Confirm } from "../../ui/Confirm.tsx";
 import { Icon } from "../../ui/Icon.tsx";
 import sheet from "../../ui/sheet.module.css";
-import { Tooltip } from "../../ui/Tooltip.tsx";
 import { dayAndTime } from "../../ui/when.ts";
 import { sessionTitle, stateOf } from "../overview/counts.ts";
 import { agentsQuery } from "../agents/queries.ts";
@@ -213,7 +213,7 @@ function Start({
                 return (
                   other &&
                   id !== agent.id && (
-                    <Tooltip key={id} label={other.name} side="top">
+                    <Caption key={id} name={other.name}>
                       <button
                         type="button"
                         className={styles.other}
@@ -222,7 +222,7 @@ function Start({
                       >
                         <Bird name={other.name} size={46} />
                       </button>
-                    </Tooltip>
+                    </Caption>
                   )
                 );
               })}

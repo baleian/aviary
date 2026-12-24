@@ -499,6 +499,8 @@ type ApprovalAnswer struct {
 type SessionWork struct {
 	// Work goes on, oldest first, or has ended, last first.
 	Work []Work `json:"work"`
+	// Total is how many have ended. Only the list of those has it.
+	Total int `json:"total,omitempty"`
 	// Approvals are the open requests, oldest first.
 	Approvals []WorkApproval `json:"approvals"`
 	// Tracked reports whether the harness tells of the work that it runs in

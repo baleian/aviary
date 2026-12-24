@@ -21,7 +21,6 @@ export interface Arrangement {
   maximized?: string;
   maximize: (name: string) => void;
   focusPanel: (name: string) => void;
-  cycle: (name: string, step: number) => void;
   reset: () => void;
   arrange: (layout: Layout, moved: string) => void;
   close: (name: string) => void;
@@ -37,8 +36,10 @@ export function useArrangement(): Arrangement {
   return arrangement;
 }
 
-// What a press on something is, unless it is on what has a use of its own.
-const bare = ({ target }: MouseEvent) =>
+// Whether a press is on the head itself: not on what has a use of its own,
+// nor in what opens elsewhere from it, as a menu, which React tells it too.
+const bare = ({ target, currentTarget }: MouseEvent) =>
+  currentTarget.contains(target as Element) &&
   !(target as Element).closest("button, a, input, [role=tab]");
 
 // What the head of a panel takes: it is dragged to move the panel, and

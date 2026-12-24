@@ -76,14 +76,19 @@ test("lists what goes on in a session and what has ended, and shows what each di
   const region = within(
     await screen.findByRole("region", { name: "Background" }),
   );
-  expect(await region.findByRole("region", { name: "Ended" })).toBeTruthy();
+  // What has ended is folded, and says how many there are.
+  const ended = await region.findByRole("button", { name: "Ended 22" });
   expect(listed("Running")).toEqual([serves, watches, search, shipping]);
+  expect(listed("Ended")).toEqual([]);
+  await user.click(ended);
   // What ended last is first.
   expect(listed("Ended").slice(0, 2)).toEqual([
     "Check payments for a readiness probe",
     "Check orders for a readiness probe",
   ]);
   expect(listed("Ended")).toHaveLength(22);
+  await user.click(ended);
+  expect(listed("Ended")).toEqual([]);
 
   // A subagent has what it was told, and what it did with that.
   await user.click(region.getByTitle(new RegExp(`^${search}`)));
@@ -118,6 +123,13 @@ test("lists what goes on in a session and what has ended, and shows what each di
   expect(detail.queryByRole("textbox")).toBeNull();
   await user.keyboard("{Escape}");
   expect(await region.findByTitle(runs(server))).toBeTruthy();
+
+  // What is looked for is looked for in what has ended too.
+  const find = region.getByRole("textbox", { name: "Find background work" });
+  await user.clear(find);
+  await user.type(find, "check payments");
+  expect(listed("Ended")).toEqual(["Check payments for a readiness probe"]);
+  expect(region.getByRole("button", { name: "Ended 1" })).toBeTruthy();
 });
 
 test("stops one command, and what else goes on stays under the pointer as it was", async () => {
@@ -142,6 +154,7 @@ test("stops one command, and what else goes on stays under the pointer as it was
 
   fireEvent.pointerLeave(running);
   expect(listed("Running")).toEqual([serves, search, shipping]);
+  await user.click(region.getByRole("button", { name: /^Ended/ }));
   expect(listed("Ended")[0]).toBe(watches);
   expect(keptAs(server).work.state).toBe("running");
 });
@@ -460,7 +473,20 @@ test("reads what ended a page at a time, and says so where the harness tells of 
       ended_at: minute,
     });
   }
-  const { user, region } = await panel(chat(session, "default"));
+  const pages: string[] = [];
+  const { user, region } = await panel(
+    chat(session, "default"),
+    (input, init) => {
+      const { pathname, search } = new URL(String(input));
+      if (pathname.endsWith("/work") && search) pages.push(search);
+      return exampleFetch(input, init);
+    },
+  );
+  // While they are folded their count is known, and no more of them is read.
+  const ended = await region.findByRole("button", { name: "Ended 60" });
+  expect(region.queryByRole("button", { name: "Show older" })).toBeNull();
+  expect(pages.filter((search) => search.includes("before"))).toEqual([]);
+  await user.click(ended);
   await waitFor(() => expect(listed("Ended")).toHaveLength(50));
   await user.click(region.getByRole("button", { name: "Show older" }));
   await waitFor(() => expect(listed("Ended")).toHaveLength(60));
@@ -587,7 +613,7 @@ test("still calls a command by that long after its session has ended", async () 
   await screen.findByText(/^Ended /);
   await act(() => vi.advanceTimersByTimeAsync(3_600_000));
   fireEvent.click(screen.getByRole("button", { name: /^Background/ }));
-  await screen.findByRole("region", { name: "Ended" });
+  fireEvent.click(await screen.findByRole("button", { name: /^Ended \d/ }));
   expect(listed("Ended")).toContain(serves);
 });
 

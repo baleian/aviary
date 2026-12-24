@@ -563,6 +563,52 @@ test("reflows open panels across desktops until the person chooses a position", 
   expect(sockets).toHaveLength(1);
 });
 
+test("shows where a dragged panel goes: half of the one under the pointer, or the tabs that it joins where there is no room for more", async () => {
+  viewport(1082, 884);
+  const boxes: Record<string, DOMRect> = {
+    chat: new DOMRect(0, 0, 702, 884),
+    changes: new DOMRect(710, 0, 372, 412),
+    session: new DOMRect(710, 420, 372, 464),
+  };
+  const measured = vi
+    .spyOn(Element.prototype, "getBoundingClientRect")
+    .mockImplementation(function (this: Element) {
+      const pane = boxes[this.getAttribute("data-pane") ?? ""];
+      return pane ?? new DOMRect(0, 0, 1082, 884);
+    });
+  try {
+    const user = userEvent.setup();
+    const on = device();
+    on.settings.write(
+      "aviary.settings",
+      JSON.stringify({ panels: "chat|changes,session", autoPanels: false }),
+    );
+    open(ledger, { on });
+    const panel = await screen.findByRole("region", { name: "Session" });
+    const target = panel.querySelector("header")!;
+    const goesTo = (label: string) => {
+      const place = screen.getByText(label).closest("[aria-hidden]")!
+        .firstElementChild as HTMLElement;
+      const { left, top, width, height } = place.style;
+      return [left, top, width, height].map(parseFloat);
+    };
+    await user.pointer([
+      { keys: "[MouseLeft>]", target, coords: { clientX: 900, clientY: 440 } },
+      { target, coords: { clientX: 880, clientY: 460 } },
+      { target, coords: { clientX: 351, clientY: 750 } },
+    ]);
+    expect(goesTo("Below")).toEqual([0, 442, 702, 442]);
+    await user.pointer({ target, coords: { clientX: 70, clientY: 442 } });
+    expect(goesTo("Group as tabs")).toEqual([710, 0, 372, 412]);
+    await user.pointer({ keys: "[/MouseLeft]", target });
+    expect(JSON.parse(on.settings.read("aviary.settings")!).panels).toBe(
+      "session|chat|changes",
+    );
+  } finally {
+    measured.mockRestore();
+  }
+});
+
 test("keeps an unsent message while switching panels on a narrow screen", async () => {
   viewport(390, 760);
   const user = userEvent.setup();
@@ -707,6 +753,52 @@ test("maximizes a panel without saving the temporary view and restores focus to 
   await keys("w");
   expect(screen.queryByRole("region", { name: "Session" })).toBeNull();
   expect(document.activeElement).toBe(message);
+});
+
+test("offers the panel before or after in the menu only where that one does not show", async () => {
+  const resize = viewport(1628, 1080);
+  const user = userEvent.setup();
+  const on = device();
+  on.settings.write(
+    "aviary.settings",
+    JSON.stringify({ panels: "chat|changes|session", autoPanels: false }),
+  );
+  open(ledger, { on });
+  await screen.findByRole("region", { name: "Session" });
+  const showing = () =>
+    Array.from(document.querySelectorAll("[data-slot]"), (el) =>
+      el.getAttribute("data-slot"),
+    );
+  const menu = async (button: string, at = 0) => {
+    await user.click(screen.getAllByRole("button", { name: button })[at]!);
+    const items = await screen.findAllByRole("menuitem");
+    return items.map((item) => item.textContent!.replace(/Alt Shift.*/, ""));
+  };
+  // Beside each other, all show: the keyboard alone goes from one to the next.
+  expect(showing()).toEqual(["chat", "changes", "session"]);
+  const beside = await menu("Panel options");
+  expect(beside).toContain("Close panel");
+  expect(beside.filter((item) => /^(Previous|Next) /.test(item))).toEqual([]);
+  await user.keyboard("{Escape}");
+
+  // One with the whole workspace hides both others.
+  await user.keyboard("{Alt>}{Shift>}{Enter}{/Shift}{/Alt}");
+  expect(showing()).toHaveLength(1);
+  expect(await menu("Panel options")).toEqual(
+    expect.arrayContaining(["Previous panel", "Next panel"]),
+  );
+  await user.click(screen.getByRole("menuitem", { name: /^Next panel/ }));
+  expect(showing()).toEqual(["session"]);
+  await user.keyboard("{Alt>}{Shift>}{Enter}{/Shift}{/Alt}");
+
+  // Of two that share a place as tabs, one shows, and the other is offered.
+  resize(1000, 800);
+  expect(showing()).toEqual(["chat", "session"]);
+  const grouped = await menu("Panel options");
+  expect(grouped).toContain("Previous panel");
+  expect(grouped).not.toContain("Next panel");
+  await user.click(screen.getByRole("menuitem", { name: /^Previous panel/ }));
+  expect(showing()).toEqual(["chat", "changes"]);
 });
 
 test("resets only panel positions, closed locations and sizes, leaving the shell running", async () => {

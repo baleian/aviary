@@ -296,8 +296,8 @@ func TestBackgroundWork(t *testing.T) {
 	if s.requestAs(alice, http.MethodGet, at+"/work", "", &listed); len(listed.Work) != 1 || listed.Work[0].ID != kept.ID || listed.Work[0].State != v1.WorkRunning {
 		t.Errorf("goes on: %+v", listed.Work)
 	}
-	if s.requestAs(alice, http.MethodGet, at+"/work?ended=true", "", &listed); len(listed.Work) != 1 || listed.Work[0].ID != work.ID {
-		t.Errorf("ended: %+v", listed.Work)
+	if s.requestAs(alice, http.MethodGet, at+"/work?ended=true", "", &listed); len(listed.Work) != 1 || listed.Work[0].ID != work.ID || listed.Total != 1 {
+		t.Errorf("ended: %+v", listed)
 	}
 	if state := task(t, s.remoteAs(agent, alice), second.ID).Status.State; state != a2a.TaskStateWorking {
 		t.Errorf("the turn is %s after a command was stopped", state)

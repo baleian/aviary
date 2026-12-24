@@ -416,6 +416,22 @@ test("offers what to ask of an agent, which fills the field and is not sent", as
   expect(sent).toBe(0);
 });
 
+test("names the agent of a bird as soon as the pointer is on it, and writes to that one once it is pressed", async () => {
+  const user = userEvent.setup();
+  open("/s/platform/chat/new");
+  const birds = within(
+    await screen.findByRole("group", { name: "Other agents" }),
+  );
+  const reviewer = birds.getByRole("button", { name: "reviewer" });
+  expect(screen.queryByText("reviewer")).toBeNull();
+  await user.hover(reviewer);
+  expect(screen.getByText("reviewer")).toBeTruthy();
+  await user.click(reviewer);
+  expect(
+    screen.getByRole("textbox", { name: "Message reviewer" }),
+  ).toBeTruthy();
+});
+
 test("a new chat's pending send stays with its recipient", async () => {
   const user = userEvent.setup();
   const { send, replies } = failedSends("busy");

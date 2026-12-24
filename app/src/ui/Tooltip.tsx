@@ -12,7 +12,7 @@ export function Tooltip({
   children,
 }: {
   label: string;
-  side?: "bottom" | "right" | "top";
+  side?: "bottom" | "right";
   keys?: string;
   children: ReactElement;
 }) {

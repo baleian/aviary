@@ -8,6 +8,7 @@ import {
   Activity,
   ArrowLeft,
   Bot,
+  ChevronRight,
   CircleStop,
   Search,
   SquareTerminal,
@@ -99,10 +100,13 @@ function SessionBackground({ id }: { id: string }) {
     (last?.id === id && read.isFetching ? last : undefined);
   const shown = found(chosen) ?? (wide ? found(first) : undefined);
   if (shown && shown !== last) setLast(shown);
-  if (wide && !shown && all[0]) setFirst(all[0].id);
+  if (wide && !shown && all[0] && !all[0].ended_at) setFirst(all[0].id);
+  // What has ended is folded until the person opens it or looks for a work.
+  const [unfolded, unfold] = useState(false);
   const list = useRef<HTMLDivElement>(null);
   const back = () => {
     const from = chosen;
+    if (shown?.ended_at) unfold(true);
     choose(undefined);
     requestAnimationFrame(() =>
       list.current
@@ -128,6 +132,10 @@ function SessionBackground({ id }: { id: string }) {
   const goes = (work: Work) => !work.ended_at || held?.includes(work.id);
   const going = listed.filter(goes).toSorted((a, b) => (a.id < b.id ? -1 : 1));
   const ended = listed.filter((work) => !goes(work));
+  // The list has a page of them. The server counts them all.
+  const total = words.trim()
+    ? ended.length
+    : Math.max(pages[0]?.total ?? 0, ended.length);
   const enter = () => hold(going.map((work) => work.id));
   const older = useSeen(() => {
     if (!read.isFetchingNextPage) void read.fetchNextPage();
@@ -147,7 +155,11 @@ function SessionBackground({ id }: { id: string }) {
 
   return (
     <Panel name="background" title="Background" count={open || undefined} flat>
-      <div ref={sized} className={styles.background} data-wide={wide}>
+      <div
+        ref={sized}
+        className={styles.background}
+        data-wide={wide && !!shown}
+      >
         {all.length === 0 ? (
           <Nothing
             state={
@@ -166,7 +178,10 @@ function SessionBackground({ id }: { id: string }) {
                       label="Find background work"
                       placeholder="Command, subagent or #turn"
                       value={words}
-                      onChange={seek}
+                      onChange={(words) => {
+                        seek(words);
+                        if (words) unfold(true);
+                      }}
                     />
                   </div>
                 )}
@@ -189,8 +204,17 @@ function SessionBackground({ id }: { id: string }) {
                   )}
                   {ended.length > 0 && (
                     <section aria-label="Ended">
-                      <h3>Ended</h3>
-                      {rows(ended)}
+                      <h3>
+                        <button
+                          type="button"
+                          aria-expanded={unfolded}
+                          onClick={() => unfold(!unfolded)}
+                        >
+                          Ended <span>{total.toLocaleString("en-US")}</span>
+                          <Icon glyph={ChevronRight} size={14} />
+                        </button>
+                      </h3>
+                      {unfolded && rows(ended)}
                     </section>
                   )}
                   {listed.length === 0 && (
@@ -204,7 +228,7 @@ function SessionBackground({ id }: { id: string }) {
                       </button>
                     </p>
                   )}
-                  {read.hasNextPage && !read.isError && (
+                  {unfolded && read.hasNextPage && !read.isError && (
                     <button
                       // Seen anew after each page, in case it is still in view.
                       key={pages.length}

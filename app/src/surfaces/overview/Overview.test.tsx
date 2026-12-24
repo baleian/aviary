@@ -345,6 +345,12 @@ test("orders sessions by activity, not by state, and links each tick to its sess
   expect(links.at(-1)!.getAttribute("aria-label")).toMatch(/Needs you/);
   expect(links.at(-2)!.getAttribute("aria-label")).toMatch(/Idle/);
   expect(links.at(-4)).toBe(failed);
+  // What a tick stands for is over it as soon as the pointer is on it.
+  await user.hover(failed);
+  expect(
+    screen.getByText("Bump the payment SDK to v4", { selector: "b" }),
+  ).toBeTruthy();
+  expect(screen.getByText(/^Failed · .+ \d\d:\d\d$/)).toBeTruthy();
   await user.click(table.getByRole("button", { name: "Requests" }));
   await waitFor(() =>
     expect(cells(rows(agents)[0]!)[0]).toContain("incident-scribe"),

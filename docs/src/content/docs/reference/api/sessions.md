@@ -415,9 +415,10 @@ A session's `background` counts what goes on:
 `GET /v1/sessions/{session}/work` lists the commands and subagents that have
 not ended, oldest first, and the open
 [approval requests](#approvals-of-background-work). With `ended=true` it
-lists those that have ended in their place, the last to end first. That list
-takes `limit`, from 1 to 100, 20 by default, and `before`, the ID of the
-last entry of the page before.
+lists those that have ended in their place, the last to end first, and tells
+in `total` how many there are, unless there are none. That list takes `limit`,
+from 1 to 100, 20 by default, and `before`, the ID of the last entry of the
+page before.
 
 ```json
 {

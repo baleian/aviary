@@ -117,6 +117,14 @@ func (s *Store) EndedWork(ctx context.Context, session, before uuid.UUID, limit 
 		order by w.ended_at desc, w.id desc limit $3`, session, before, limit)
 }
 
+// EndedWorkCount returns how many of the session's commands and subagents
+// have ended.
+func (s *Store) EndedWorkCount(ctx context.Context, session uuid.UUID) (count int, err error) {
+	err = s.pool.QueryRow(ctx, `select count(*) from session_work
+		where session_id = $1 and parent is null and ended_at is not null`, session).Scan(&count)
+	return count, err
+}
+
 // Responses returns, in order, the last responses before the one with the ID
 // that the agent began by itself after each of the turns, up to limit each.
 func (s *Store) Responses(ctx context.Context, session uuid.UUID, turns []uuid.UUID, before uuid.UUID, limit int) ([]Work, error) {
