@@ -26,8 +26,8 @@ type Work struct {
 	// Title and Description are as the harness gave them, but shortened. The
 	// events have the whole text.
 	Title, Description string
-	// Child is the harness's ID for a subagent.
-	Child string
+	// Child is the harness's ID for a subagent, and Terminal for a command.
+	Child, Terminal string
 	// Turn is the turn that started the work, or uuid.Nil if it is not known.
 	// For a response, it is the newest turn that had started before.
 	Turn    uuid.UUID
@@ -38,8 +38,15 @@ type Work struct {
 	Cancellable       bool
 	// OutputTruncated reports that later output of a command was not kept.
 	OutputTruncated bool
-	StartedAt       time.Time
-	EndedAt         *time.Time
+	// Continues reports that a response goes on with its turn: the work that
+	// ended right before it, which is what a harness wakes for, was started by
+	// that turn or by a response to it. What ended before the last response is
+	// what that one was about.
+	Continues bool
+	// Usage is what a response took, once it has ended.
+	Usage     *Usage
+	StartedAt time.Time
+	EndedAt   *time.Time
 	// CancelledBy asked last to stop the work, at CancelAt. The harness has
 	// until ConfirmBy to end it.
 	CancelledBy         Person
@@ -48,17 +55,32 @@ type Work struct {
 
 const selectWork = `select w.session_id, w.stream_id, w.start_seq, w.id,
 	case when w.parent is not null then 'response' when w.child is not null then 'subagent' else 'terminal' end,
-	left(coalesce(w.title, ''), 300), left(coalesce(w.description, ''), 300), coalesce(w.child, ''),
+	left(coalesce(w.title, ''), 300), left(coalesce(w.description, ''), 300), coalesce(w.child, ''), coalesce(w.terminal_id, ''),
 	coalesce(t.id, '00000000-0000-0000-0000-000000000000'), coalesce(t.seq, 0), w.state, coalesce(w.stop_reason, ''),
-	w.cancellable, w.output_truncated, w.started_at, w.ended_at, coalesce(w.cancel_issuer, ''), coalesce(w.cancel_subject, ''), w.cancel_at, w.confirm_by
+	w.cancellable, w.output_truncated, w.started_at, w.ended_at, coalesce(w.cancel_issuer, ''), coalesce(w.cancel_subject, ''), w.cancel_at, w.confirm_by,
+	case when w.parent is not null then coalesce((select bool_and(e.charged_to = w.charged_to) from session_work e
+		where e.session_id = w.session_id and e.parent is null and e.ended_at <= w.started_at
+		and e.ended_at > greatest(w.started_at - interval '1 minute', (select p.started_at from session_work p
+			where p.session_id = w.session_id and p.stream_id = w.stream_id and p.start_seq < w.start_seq and p.parent is not null
+			order by p.start_seq desc limit 1))), false) else false end,
+	case when w.parent is not null and w.ended_at is not null then (select case when e.name = 'parent.idle' then e.body end from session_events e
+		where e.session_id = w.session_id and e.stream_id = w.stream_id and e.work = w.start_seq order by e.seq desc limit 1) end
 	from session_work w
 	left join turns t on t.id = case when w.parent is not null then w.charged_to else w.turn_id end
 	where w.session_id = $1 and `
 
 func scanWork(row pgx.CollectableRow) (Work, error) {
 	var w Work
-	err := row.Scan(&w.Session, &w.Stream, &w.Seq, &w.ID, &w.Kind, &w.Title, &w.Description, &w.Child, &w.Turn, &w.TurnSeq,
-		&w.State, &w.StopReason, &w.Cancellable, &w.OutputTruncated, &w.StartedAt, &w.EndedAt, &w.CancelledBy.Issuer, &w.CancelledBy.Subject, &w.CancelAt, &w.ConfirmBy)
+	var idle []byte
+	err := row.Scan(&w.Session, &w.Stream, &w.Seq, &w.ID, &w.Kind, &w.Title, &w.Description, &w.Child, &w.Terminal, &w.Turn, &w.TurnSeq,
+		&w.State, &w.StopReason, &w.Cancellable, &w.OutputTruncated, &w.StartedAt, &w.EndedAt, &w.CancelledBy.Issuer, &w.CancelledBy.Subject, &w.CancelAt, &w.ConfirmBy,
+		&w.Continues, &idle)
+	if err != nil || idle == nil {
+		return w, err
+	}
+	var end struct{ Data struct{ Usage *Usage } }
+	err = json.Unmarshal(idle, &end)
+	w.Usage = end.Data.Usage
 	return w, err
 }
 

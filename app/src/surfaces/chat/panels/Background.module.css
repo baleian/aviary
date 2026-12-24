@@ -215,6 +215,18 @@
   gap: 2px;
 }
 
+/* The command, under what it is for: read whole, a few lines at a time. */
+.command {
+  max-height: 68px;
+  margin: 0;
+  overflow-y: auto;
+  color: var(--ink-2);
+  font: var(--text-code);
+  letter-spacing: 0;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
 .more {
   margin: 0;
   color: var(--ink-3);

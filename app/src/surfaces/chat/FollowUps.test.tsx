@@ -89,6 +89,135 @@ test("adds what the agent says by itself after the turn that it follows, as it s
   ).toBeTruthy();
 });
 
+// What the articles beside the turns, or in the last of them, show, in order.
+const articles = (name: string) =>
+  screen.queryAllByRole("article", { name }).map((one) => one.textContent);
+
+test("goes on with the answer of a turn in it, until a response is about something else", async () => {
+  const user = userEvent.setup();
+  const { session, turn, respond } = lunch();
+  const ended = Date.parse(turn.ended_at!);
+  const after = (seconds: number) =>
+    new Date(ended + seconds * 1000).toISOString();
+  const took = {
+    total_tokens: 90_300,
+    input_tokens: 200,
+    output_tokens: 100,
+    cached_read_tokens: 90_000,
+  };
+  for (const [at, continues] of [true, true, false, true].entries()) {
+    const response = respond(after(at * 60 + 10));
+    Object.assign(response.work, {
+      started_at: after(at * 60),
+      continues,
+      usage: took,
+    });
+    add(response, "thought.delta", { text: "Look.", message_id: "t" });
+    add(response, "message.delta", { text: `알림 ${at}.`, message_id: "a" });
+    add(response, "tool.call", { id: "look", title: "look_around" });
+    add(response, "message.delta", { text: `끝 ${at}.`, message_id: "b" });
+  }
+  listed(session.id, turns.get(session.id)!);
+  open(`/s/default/chat/${session.id}`);
+  const answer = within(
+    (await screen.findByText("알림 0.")).closest<HTMLElement>("[data-turn]")!,
+  );
+  const parts = answer.getAllByRole("article", { name: "Answer, continued" });
+  expect(parts.map((part) => /알림 \d/.exec(part.textContent!)![0])).toEqual([
+    "알림 0",
+    "알림 1",
+  ]);
+  // What the agent thought before it spoke is where it was, without its words.
+  const lines = [...parts[0]!.querySelectorAll("details")].filter(
+    (one) => !one.parentElement!.closest("details"),
+  );
+  expect(lines.map((one) => one.querySelector("summary")!.textContent)).toEqual(
+    ["Thought", "look_around"],
+  );
+  // Nothing calls them follow-ups, but for the others.
+  expect(answer.queryByText("Follow-up")).toBeNull();
+  expect(articles("Follow-up")).toEqual([
+    expect.stringContaining("알림 2."),
+    expect.stringContaining("알림 3."),
+  ]);
+  // What all of it took is told once, at its end: the turn took 21 seconds,
+  // and the last part ended 70 seconds after it.
+  const foot = answer.getByText("1m 31s · 19.9k tokens");
+  expect(foot.title).toBe("18.8k in, 1.1k out, 582.4k read from cache");
+  expect(answer.getAllByText(/tokens$/)).toEqual([foot]);
+
+  // What each part said last can be copied, as before it went on.
+  const copied = vi.spyOn(navigator.clipboard, "writeText");
+  const above = answer.getAllByRole("button", {
+    name: "Copy the answer above",
+  });
+  expect(above).toHaveLength(2);
+  for (const button of above) await user.click(button);
+  await user.click(answer.getByRole("button", { name: "Copy" }));
+  const said = turn.items!.at(-1) as { text: string };
+  expect(copied.mock.calls.flat()).toEqual([said.text, "끝 0.", "끝 1."]);
+});
+
+test("says what an answer that went on took only once it is over, and if all of it is known", async () => {
+  const { session, respond } = lunch();
+  open(`/s/default/chat/${session.id}`);
+  const asked = await screen.findByText("점심 뭐 먹지?");
+  const turn = within(asked.closest<HTMLElement>("[data-turn]")!);
+  const foot = () => turn.queryByText(/tokens$/);
+  expect(foot()).toBeTruthy();
+
+  const response = respond();
+  response.work.continues = true;
+  act(() => told(session, response));
+  const part = await turn.findByRole("article", { name: "Answer, continued" });
+  expect(within(part).getByText("Working")).toBeTruthy();
+  expect(foot()).toBeNull();
+  Object.assign(response.work, {
+    state: "ended",
+    ended_at: new Date().toISOString(),
+  });
+  act(() => told(session, response));
+  // Its harness did not tell what the response took.
+  await waitFor(() => expect(within(part).queryByText("Working")).toBeNull());
+  expect(foot()).toBeNull();
+  expect(within(part).getByText(/^\d+[hms]/)).toBeTruthy();
+});
+
+test("leaves what follows a turn that did not end well apart", async () => {
+  const { session, turn, respond } = lunch();
+  Object.assign(turn, { state: "cancelled" });
+  respond(new Date().toISOString()).work.continues = true;
+  listed(session.id, turns.get(session.id)!);
+  open(`/s/default/chat/${session.id}`);
+  const followUp = await screen.findByRole("article", { name: "Follow-up" });
+  expect(followUp.closest("[data-turn]")).toBeNull();
+  expect(articles("Answer, continued")).toEqual([]);
+});
+
+test("reads the earlier parts of an answer that went on many times", async () => {
+  const user = userEvent.setup();
+  const { session, respond } = lunch();
+  for (let at = 1; at <= 14; at++) {
+    const response = respond(new Date().toISOString());
+    const usage = { total_tokens: 1000 };
+    Object.assign(response.work, { continues: true, usage });
+    add(response, "message.delta", { text: `알림 ${at}.`, message_id: "a" });
+  }
+  listed(session.id, turns.get(session.id)!);
+  open(`/s/default/chat/${session.id}`);
+  const answer = within(
+    (await screen.findByText("알림 14.")).closest<HTMLElement>("[data-turn]")!,
+  );
+  expect(articles("Answer, continued")).toHaveLength(10);
+  // It is not known yet what all of them took.
+  expect(answer.queryByText(/tokens$/)).toBeNull();
+  await user.click(answer.getByRole("button", { name: "Earlier follow-ups" }));
+  await waitFor(() => expect(articles("Answer, continued")).toHaveLength(14));
+  expect(articles("Answer, continued")[0]).toContain("알림 1.");
+  expect(answer.queryByRole("button", { name: /Earlier/ })).toBeNull();
+  expect(answer.getByText(/ · 33.3k tokens$/)).toBeTruthy();
+});
+
 test("tells that a follow-up did not stop in time, and stops it again", async () => {
   const user = userEvent.setup();
   const { session, respond } = lunch();
@@ -251,7 +380,7 @@ test("shows the pictures that a follow-up got before what it says, whether its s
   const user = userEvent.setup();
   open(`/s/research/chat/${titled("Posters for the research day").id}`);
   const followUp = within(
-    await screen.findByRole("article", { name: "Follow-up" }),
+    await screen.findByRole("article", { name: "Answer, continued" }),
   );
   const names = ["dawn", "tide", "forest", "night"].map(
     (name) => `Open poster-${name}.svg`,

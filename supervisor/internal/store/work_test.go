@@ -577,6 +577,93 @@ func TestFollowUps(t *testing.T) {
 	}
 }
 
+// A response goes on with its turn if the work that ended right before it is
+// of that turn, or of a response to it.
+func TestFollowUpContinues(t *testing.T) {
+	t.Parallel()
+	s := open(t)
+	session := s.session()
+	pos := store.SessionPosition{ID: uuid.New(), Harness: uuid.New()}
+	first := s.startActivity(session, pos)
+	r := s.claimActivity(session)
+	var seq int64
+	save := func(work int64, turn uuid.UUID, name, data string) int64 {
+		t.Helper()
+		seq++
+		r = s.saveActivity(r, activity(pos, seq, int(cmp.Or(work, seq)), turn, name, data))
+		return cmp.Or(work, seq)
+	}
+	command := func(turn uuid.UUID) int64 {
+		return save(0, turn, "terminal.update", fmt.Sprintf(`{"terminalId":"t%d","command":"sleep 20"}`, seq+1))
+	}
+	ends := func(work int64, turn uuid.UUID) {
+		save(work, turn, "terminal.update", fmt.Sprintf(`{"terminalId":"t%d","exitStatus":{}}`, work))
+	}
+	respond := func(within func()) {
+		work := save(0, uuid.Nil, "parent.running", "{}")
+		within()
+		save(work, uuid.Nil, "parent.idle", `{"stopReason":"end_turn","usage":{"total_tokens":30,"input_tokens":4,"output_tokens":1,"cached_read_tokens":25}}`)
+	}
+	later := func() {
+		storetest.Exec(t, s.database, "update session_work set started_at = started_at - interval '2 minutes', ended_at = ended_at - interval '2 minutes'")
+	}
+	nothing := func() {}
+
+	server, logs, build := command(first.ID), command(first.ID), command(first.ID)
+	if err := s.finishActivity(first, r.SessionPosition); err != nil {
+		t.Fatal(err)
+	}
+	r = s.claimActivity(session)
+	var again int64
+	ends(build, first.ID)
+	respond(func() { again = command(uuid.Nil) })
+	ends(again, uuid.Nil)
+	respond(nothing)
+	later()
+	// It is not known what this one is about.
+	respond(nothing)
+	later()
+
+	second := s.startActivity(session, r.SessionPosition)
+	r = s.claimActivity(session)
+	test, lint, bench := command(second.ID), command(second.ID), command(second.ID)
+	if err := s.finishActivity(second, r.SessionPosition); err != nil {
+		t.Fatal(err)
+	}
+	r = s.claimActivity(session)
+	ends(server, first.ID)
+	respond(nothing)
+	// The response before was about the other one.
+	ends(test, second.ID)
+	respond(nothing)
+	// One of the two is of a turn before.
+	ends(logs, first.ID)
+	ends(lint, second.ID)
+	respond(nothing)
+	// What ended long before is not what the agent responds to.
+	ends(bench, second.ID)
+	later()
+	respond(nothing)
+
+	works, err := s.Responses(ctx, session, []uuid.UUID{first.ID, second.ID}, uuid.Max, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []bool
+	for _, w := range works {
+		got = append(got, w.Continues)
+		if w.Usage == nil || w.Usage.TotalTokens != 30 || w.Usage.CachedReadTokens == nil || *w.Usage.CachedReadTokens != 25 {
+			t.Errorf("a response took %+v", w.Usage)
+		}
+	}
+	if want := []bool{true, true, false, false, true, false, false}; !slices.Equal(got, want) {
+		t.Errorf("the responses continue their turns: %v, want %v", got, want)
+	}
+	if commands, err := s.EndedWork(ctx, session, uuid.Max, 10); err != nil || len(commands) != 7 || commands[0].Continues || commands[0].Usage != nil {
+		t.Errorf("the commands are %+v: %v", commands, err)
+	}
+}
+
 // The pictures that a response gets take no room in lists, which tell of each
 // of them, and of every step before them. The event keeps all of it.
 func TestFollowUpMedia(t *testing.T) {

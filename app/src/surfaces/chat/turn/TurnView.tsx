@@ -16,15 +16,19 @@ import { useApi } from "../../../shell/queries.ts";
 import { Dot } from "../../../ui/Dot.tsx";
 import { Icon } from "../../../ui/Icon.tsx";
 import { Prose } from "../../../ui/Prose.tsx";
-import { amount, dayAndTime, lasted } from "../../../ui/when.ts";
+import { dayAndTime } from "../../../ui/when.ts";
+import { type FollowUps, goingOn } from "../background.ts";
 import { Carried } from "../files/Carried.tsx";
 import { carried } from "../files/shown.ts";
+import { useKeptPurposes } from "../purposes.ts";
 import { detailNodes, useDetails } from "./useDetails.tsx";
 import { Ask } from "./Ask.tsx";
 import { atWork, blocks, lastSaid, type Said } from "./blocks.ts";
 import { Called } from "./Called.tsx";
 import { Changed } from "./Changed.tsx";
 import { CopyAnswer } from "./CopyAnswer.tsx";
+import { GoesOn } from "./FollowUps.tsx";
+import { Foot } from "./Foot.tsx";
 import { Given } from "./Given.tsx";
 import { Plan } from "./Plan.tsx";
 import { Work } from "./Steps.tsx";
@@ -67,6 +71,7 @@ export const TurnView = memo(function TurnView({
   subagents = none,
   calls = none,
   onWork,
+  followUps,
 }: {
   turn: Turn;
   restoreInput?: boolean;
@@ -100,6 +105,7 @@ export const TurnView = memo(function TurnView({
   subagents?: readonly SubagentWork[];
   calls?: readonly Call[];
   onWork?: (work: string) => void;
+  followUps?: FollowUps;
 }) {
   const { turn, live, fields, media, previews, incomplete, input, failures } =
     useDetails(original, session, restoreInput, onMessage);
@@ -121,6 +127,7 @@ export const TurnView = memo(function TurnView({
     ended &&
     missingEdit &&
     turn.items?.some((item) => item.type === "surface" && !item.asked);
+  useKeptPurposes(session, turn.items);
   const items = turn.items ?? [];
   // File positions are absolute, even when work is folded.
   const fileKey = useMemo(() => {
@@ -159,6 +166,8 @@ export const TurnView = memo(function TurnView({
         waiting.set(item.tool_call.id, item.tool_call);
     }
   }
+  const goesOn = goingOn(turn, followUps).length > 0;
+  const answer = turn.next_item ? undefined : lastSaid(said, previews);
   // A block of what the agent said and did, at its index among those that
   // it is drawn with.
   const draw = (block: Said, index: number, all: Said[]): ReactNode =>
@@ -365,7 +374,6 @@ export const TurnView = memo(function TurnView({
           agent={agent}
           stoppedBy={stoppedBy}
           answers={onAnswer !== undefined}
-          answer={turn.next_item ? undefined : lastSaid(said, previews)}
           onAgain={
             turn.excerpts?.some(
               (ref) => ref.item === 0 && ref.field === "message",
@@ -374,7 +382,26 @@ export const TurnView = memo(function TurnView({
               : onAgain
           }
         />
+        {!goesOn &&
+          turn.state === "completed" &&
+          turn.started_at &&
+          turn.ended_at && (
+            <Foot
+              answer={answer}
+              from={turn.started_at}
+              to={turn.ended_at}
+              usage={turn.usage}
+            />
+          )}
       </div>
+      {goesOn && (
+        <GoesOn
+          session={session}
+          turn={turn}
+          all={followUps!}
+          answer={answer}
+        />
+      )}
     </article>
   );
 });
@@ -384,14 +411,12 @@ function Outcome({
   agent,
   stoppedBy,
   answers,
-  answer,
   onAgain,
 }: {
   turn: Turn;
   agent: string;
   stoppedBy?: string;
   answers: boolean;
-  answer?: string;
   onAgain?: (turn: Turn) => Promise<void>;
 }) {
   return (
@@ -449,16 +474,6 @@ function Outcome({
           The agent remembers this turn only as far as what it asked
         </p>
       )}
-      {turn.state === "completed" && turn.started_at && turn.ended_at && (
-        <p className={styles.foot}>
-          {answer && <CopyAnswer answer={answer} />}
-          <span title={spent(turn)}>
-            {lasted(turn.started_at, turn.ended_at)}
-            {turn.usage?.total_tokens !== undefined &&
-              ` · ${amount(turn.usage.total_tokens)} tokens`}
-          </span>
-        </p>
-      )}
     </>
   );
 }
@@ -468,15 +483,6 @@ const stepOf = (turn: Turn) =>
   turn.items
     ?.findLast((item) => item.type === "plan")
     ?.entries?.find(({ status }) => status === "in_progress")?.content;
-
-// The tokens that a turn took, by what they were for.
-function spent({ usage }: Turn): string | undefined {
-  const told = [
-    usage?.input_tokens !== undefined && `${amount(usage.input_tokens)} in`,
-    usage?.output_tokens !== undefined && `${amount(usage.output_tokens)} out`,
-  ].filter(Boolean);
-  return told.length > 0 ? told.join(", ") : undefined;
-}
 
 const executionNotice = {
   not_granted: "The request ended before execution.",

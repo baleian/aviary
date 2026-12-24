@@ -4,6 +4,17 @@
   gap: 11px;
   min-width: 0;
   margin-top: 26px;
+
+  /* As far apart as what is said in a turn. */
+  &[data-part] {
+    gap: 14px;
+    margin-top: 0;
+  }
+}
+
+/* The rest of an answer, as one with what is above it. */
+.goesOn {
+  margin-top: 14px;
 }
 
 /* No message began it: what it is stands where one would, with when it was

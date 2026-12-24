@@ -59,7 +59,10 @@ test("reads a session: what was said, with what was done folded", async () => {
   expect(first.getByText("Ran 4 commands, edited a file")).toBeTruthy();
   expect(first.getByRole("cell", { name: "connection reset" })).toBeTruthy();
   expect(first.getByText("webhooks/sender.go").tagName).toBe("CODE");
-  expect(first.getByText("21s · 19.3k tokens").title).toBe("18.4k in, 920 out");
+  // The tokens are those that were new to the model.
+  expect(first.getByText("21s · 19.3k tokens").title).toBe(
+    "18.4k in, 920 out, 402.4k read from cache",
+  );
   const work = first
     .getByText("Ran 4 commands, edited a file")
     .closest("details")!;
@@ -867,9 +870,11 @@ test("shows what an agent gives that is not text: a picture, and where something
   });
   expect(more).toHaveLength(0);
   expect(steps.contains(under!)).toBe(true);
-  expect(within(steps).getByText("render_chart").closest("details")).toBe(
-    steps,
-  );
+  expect(
+    within(steps)
+      .getByText("render_chart", { selector: "b" })
+      .closest("details"),
+  ).toBe(steps);
 });
 
 test("answers what a turn asks, and the turn goes on", async () => {

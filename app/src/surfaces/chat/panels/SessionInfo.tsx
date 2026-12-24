@@ -2,7 +2,12 @@ import { useSuspenseQuery } from "@tanstack/react-query";
 import { Link, useParams } from "@tanstack/react-router";
 import { ChevronRight } from "lucide-react";
 import { Fragment } from "react";
-import type { Context, Resources, Usage } from "../../../client/api.ts";
+import {
+  type Context,
+  fresh,
+  type Resources,
+  type Usage,
+} from "../../../client/api.ts";
 import { Panel } from "../../../shell/Panel.tsx";
 import { useApi } from "../../../shell/queries.ts";
 import { Section } from "../../../shell/Section.tsx";
@@ -33,7 +38,8 @@ export function SessionInfo() {
   const context = useContext(id);
   const readying = useReadying(id);
   const resources = useResources(id);
-  const total = usage?.total_tokens;
+  // Most of what a long session takes is read from the model's cache.
+  const tokens = fresh(usage);
   const caller = useCaller(session.parent_session);
   return (
     <Panel name="session" title="Session">
@@ -85,9 +91,9 @@ export function SessionInfo() {
               name="session:usage"
               title="Usage"
               summary={
-                total !== undefined && (
-                  <span title={total.toLocaleString() + " tokens"}>
-                    {amount(total)} tokens
+                tokens !== undefined && (
+                  <span title={tokens.toLocaleString() + " tokens"}>
+                    {amount(tokens)} tokens
                   </span>
                 )
               }

@@ -75,10 +75,36 @@ function counted(did: string, what: string) {
 // The kinds of the tools that are for a file.
 const files = new Set<string | undefined>(["read", "edit", "delete", "move"]);
 
+// What the tool of a call does, if it is of a known kind. A tool of an MCP
+// server goes by its name.
+const kindOfCall = ({ kind, mcp }: Call) =>
+  !mcp && kind && kind in verbs ? kind : undefined;
+
 // What the line of a call begins with: what the tool does. A tool of no
 // known kind has none, and goes by its title alone.
 export function verbOf(call: Call, tense: Tense = "asked"): string {
-  return verbs[call.kind ?? ""]?.[tense] ?? (call.mcp ? calls[tense] : "");
+  const kind = kindOfCall(call);
+  return kind ? verbs[kind]![tense] : call.mcp ? calls[tense] : "";
+}
+
+// Whether a call is told by the name of its tool, which its title is.
+export const goesByName = (call: Call) => kindOfCall(call) === undefined;
+
+// What a tool was given, in a few words that tell a call from the others: its
+// texts, and its numbers by their names.
+export function givenIn({ input }: Call): string {
+  if (typeof input !== "object" || input === null) return "";
+  return Object.entries(input)
+    .flatMap(([name, value]) =>
+      typeof value === "string"
+        ? firstLine(value)
+        : typeof value === "number" || typeof value === "boolean"
+          ? `${name} ${value}`
+          : [],
+    )
+    .filter(Boolean)
+    .join(" · ")
+    .slice(0, 200);
 }
 
 // When a call is, by how it goes. In a turn that is over, none goes on.
@@ -87,24 +113,41 @@ export function tenseOf({ status }: Call, over = false): Tense {
   return status === "in_progress" && !over ? "going" : "asked";
 }
 
-// What the calls did, in a sentence: Ran 4 commands, edited 2 files. A file
-// that was read or changed many times is one file.
+// How many tools a sentence tells by their names.
+const most = 4;
+
+// What the calls did, in a sentence: Ran 4 commands, edited 2 files,
+// get_image ×4. A file that was read or changed many times is one file.
 export function summed(calls: readonly ToolCall[]): string {
-  const kinds = new Map<string, Set<string>>();
+  const did = new Map<string, { name?: string; of: Set<string> }>();
+  let names = 0;
+  let more = 0;
   for (const call of calls) {
-    const kind = call.kind && call.kind in verbs ? call.kind : "";
-    const of = kinds.get(kind) ?? new Set<string>();
-    of.add(files.has(kind) ? about(call) || call.id : call.id);
-    kinds.set(kind, of);
+    const kind = kindOfCall(call);
+    const name = kind ? undefined : firstLine(about(call));
+    // A tool may have the name of a kind.
+    const key = kind ?? ` ${name}`;
+    let one = did.get(key);
+    if (!one) {
+      if (!kind && (!name || names === most)) {
+        more++;
+        continue;
+      }
+      if (name) names++;
+      did.set(key, (one = { name, of: new Set() }));
+    }
+    one.of.add(files.has(kind) ? about(call) || call.id : call.id);
   }
-  const told = Array.from(kinds, ([kind, { size }]) =>
-    kind
-      ? verbs[kind]!.many(size)
-      : size === 1
-        ? "used a tool"
-        : `used tools ${size} times`,
-  ).join(", ");
-  return told.charAt(0).toUpperCase() + told.slice(1);
+  const told = Array.from(did, ([kind, { name, of }], nth) => {
+    if (name) return of.size === 1 ? name : `${name} ×${of.size}`;
+    const what = verbs[kind]!.many(of.size);
+    return nth === 0 ? what.charAt(0).toUpperCase() + what.slice(1) : what;
+  });
+  if (more > 0) {
+    const others = did.size > 0 ? " more" : "";
+    told.push(`${more}${others} ${more === 1 ? "call" : "calls"}`);
+  }
+  return told.join(", ");
 }
 
 // The text under one of the names in what a tool was given, if it has one.
@@ -128,8 +171,9 @@ export function about(call: Call): string {
   const diff = call.content?.find((piece) => piece.type === "diff");
   const path =
     call.locations?.[0]?.path ?? diff?.path ?? diff?.changes?.[0]?.path;
-  const found =
-    call.kind === "execute"
+  const found = call.mcp
+    ? call.mcp.tool
+    : call.kind === "execute"
       ? given(call.input, "command", "cmd")
       : call.kind === "fetch"
         ? given(call.input, "url")
@@ -137,7 +181,7 @@ export function about(call: Call): string {
           ? given(call.input, "query", "pattern")
           : files.has(call.kind)
             ? path
-            : call.mcp?.tool;
+            : undefined;
   const title = call.title ?? "";
   return (
     found ??
@@ -165,12 +209,16 @@ export function pictureOf({ locations, input }: Call): string | undefined {
     .find((name) => kindOf(name).view === "image");
 }
 
-// The call in a few words, where there is no room for all of it: what the
-// agent said that its command is for, or how the command begins.
+// What the agent said that a command is for, as it ran it.
+export const purposeOf = (input: unknown) => given(input, "description");
+
+// The call in a few words, where there is no room for all of it: what its
+// command is for, or how the command begins.
 export function inShort(call: Call, tense: Tense = "asked"): string {
-  const purpose =
-    call.kind === "execute" ? given(call.input, "description") : undefined;
-  return purpose ?? `${verbOf(call, tense)} ${firstLine(shortly(call))}`.trim();
+  return (
+    (kindOfCall(call) === "execute" ? purposeOf(call.input) : undefined) ??
+    `${verbOf(call, tense)} ${firstLine(shortly(call))}`.trim()
+  );
 }
 
 // The first line of a text, marked if there are more.

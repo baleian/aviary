@@ -19,6 +19,8 @@ test("lists the sessions of a space, whoever opened them, with how each is", asy
   expect(agent).toContain("payments-engineer");
   expect(owner).toContain("Ada Kim");
   expect(status).toBe("Running");
+  // The tokens are those that were new to the model.
+  expect(rows(list).map((row) => cells(row)[5])).toContain("19.3k");
   // How many are how, of all that the space has.
   expect(
     await within(list).findByRole("radio", { name: /^Running ?1$/ }),

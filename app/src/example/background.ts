@@ -1,16 +1,17 @@
 // What goes on beside the turns in the sessions of the example: commands
 // that run in the background, subagents, what they ask, and what an agent
 // says by itself once they are done.
-import type {
-  Background,
-  Block,
-  Person,
-  Session,
-  Turn,
-  Work,
-  WorkApproval,
-  WorkEvent,
-  WorkEvents,
+import {
+  type Background,
+  type Block,
+  type Person,
+  type Session,
+  together,
+  type Turn,
+  type Work,
+  type WorkApproval,
+  type WorkEvent,
+  type WorkEvents,
 } from "../client/api.ts";
 import { actsIn, manages } from "../shell/roles.ts";
 import { forbidden, notFound, refused } from "./answer.ts";
@@ -43,14 +44,37 @@ const now = () => new Date().toISOString();
 const base64 = (text: string) =>
   btoa(String.fromCharCode(...new TextEncoder().encode(text)));
 
+// Whether a response goes on with the turn that it follows, as the server
+// tells: what ended since the last response, right before it, is all of that
+// turn.
+function goesOn(kept: Kept[], { turn_id, started_at }: Partial<Work>): boolean {
+  const begins = Date.parse(started_at!);
+  const last = kept.findLast(({ work }) => work.kind === "response");
+  const from = Math.max(
+    begins - 60_000,
+    last ? Date.parse(last.work.started_at) : 0,
+  );
+  const ended = kept.filter(({ work }) => {
+    const at = work.ended_at ? Date.parse(work.ended_at) : NaN;
+    return work.kind !== "response" && at > from && at <= begins;
+  });
+  return (
+    ended.length > 0 && ended.every(({ work }) => work.turn_id === turn_id)
+  );
+}
+
 // A new work of the session, which begins after the others.
 export function begin(session: string, work: Omit<Work, "id" | "state">): Kept {
   const of = beside.get(session)!;
   const at = [...beside.keys()].indexOf(session);
+  const own = id(10, at, of.kept.length);
   const kept: Kept = {
     work: {
-      id: id(10, at, of.kept.length),
+      id: own,
       state: work.ended_at ? "ended" : "running",
+      ...(work.kind === "terminal" && { terminal_id: own }),
+      ...(work.kind === "response" &&
+        goesOn(of.kept, work) && { continues: true }),
       ...work,
     },
     events: [],
@@ -72,6 +96,28 @@ export function print(kept: Kept, ...lines: string[]) {
     data: base64(lines.map((line) => `${line}\n`).join("")),
   });
 }
+
+// The call of the turn that ran the command, before what the agent said last,
+// with what the agent told that the command is for.
+function ranBy(turn: Turn, { work }: Kept, description: string) {
+  turn.items!.splice(-1, 0, {
+    type: "tool_call",
+    id: work.terminal_id!,
+    kind: "execute",
+    title: work.title,
+    status: "completed",
+    input: { command: work.title, description, run_in_background: true },
+    content: [{ type: "terminal", terminal_id: work.terminal_id }],
+  });
+}
+
+// What a response took, most of it read again from the model's cache.
+const usage = {
+  total_tokens: 208_310,
+  input_tokens: 1_840,
+  output_tokens: 470,
+  cached_read_tokens: 206_000,
+};
 
 // What an agent says, all of a message.
 function say(kept: Kept, text: string) {
@@ -176,6 +222,7 @@ function probes(session: Session, turns: Turn[]) {
     first,
     -215,
   );
+  ranBy(first, server, "Start the dev server of the admin");
   print(
     server,
     "",
@@ -235,6 +282,7 @@ function probes(session: Session, turns: Turn[]) {
     last,
     12,
   );
+  ranBy(last, watcher, "Watch the tests of the worker");
   print(
     watcher,
     "\x1b[32mPASS\x1b[0m services/worker.TestHealthz (0.01s)",
@@ -279,7 +327,10 @@ function probes(session: Session, turns: Turn[]) {
   );
   review(shipping, "shipping");
 
-  const response = start("response", "", last, 128, { ended_at: after(141) });
+  const response = start("response", "", last, 128, {
+    ended_at: after(141),
+    usage,
+  });
   say(
     response,
     "여덟 서비스의 점검이 끝났습니다. 일곱은 이미 준비 상태를 따로 알리고, `ledger`만 큐에 연결되기 전에 200을 돌려줍니다. 나머지 둘은 아직 보고 있습니다.",
@@ -369,60 +420,90 @@ export function ask(
 }
 
 // A session whose agent waited for the pictures that it had drawn, and then
-// got each of them and read it from where it was saved.
+// got each of them and read it from where it was saved. What it was asked to
+// draw next was done only after another message.
 function posters(session: Session, turns: Turn[]) {
-  const turn = turns.at(-1)!;
-  const from = Date.parse(turn.ended_at!);
-  const after = (seconds: number) =>
-    new Date(from + seconds * 1000).toISOString();
-  const of = { turn_id: turn.id, turn_seq: turn.seq };
-  const wait = begin(session.id, {
-    ...of,
-    kind: "terminal",
-    title: "sleep 20",
-    started_at: after(-1),
-    ended_at: after(19),
-  });
-  add(wait, "terminal.update", {
-    terminalId: wait.work.id,
-    command: "sleep 20",
-  });
-  const response = begin(session.id, {
-    ...of,
-    kind: "response",
-    started_at: after(19),
-    ended_at: after(31),
-    stop_reason: "end_turn",
-  });
-  call(response, "other", "studio: list_jobs", "4 done, 0 left");
-  say(response, "All four are drawn. I'll get them.");
-  for (const [name, data] of drawings) {
-    const picture = { type: "image", mimeType: "image/svg+xml", data };
-    const path = `/home/workspace/posters/${name}`;
-    const got = [{ type: "text", text: `Saved to: ${path}` }, picture];
-    add(response, "tool.update", {
-      id: `get-${name}`,
-      kind: "other",
-      title: "studio: get_image",
-      status: "completed",
-      mcp: { server: id(3, 0, 1), slug: "studio", tool: "get_image" },
-      input: { filename: name },
-      content: got,
-      output: got,
+  const [first, second, last] = turns as [Turn, Turn, Turn];
+  const after = (turn: Turn, seconds: number) =>
+    new Date(Date.parse(turn.ended_at!) + seconds * 1000).toISOString();
+  // The agent waits in the turn, and responds as the wait ends after another.
+  const wait = (by: Turn, title: string, purpose: string, ended_at: string) => {
+    const kept = begin(session.id, {
+      kind: "terminal",
+      title,
+      turn_id: by.id,
+      turn_seq: by.seq,
+      started_at: after(by, -1),
+      ended_at,
     });
-    add(response, "tool.update", {
-      id: `read-${name}`,
-      kind: "read",
-      title: `Read ${path}`,
-      status: "completed",
-      locations: [{ path }],
-      content: [picture],
+    add(kept, "terminal.update", {
+      terminalId: kept.work.id,
+      command: title,
     });
+    ranBy(by, kept, purpose);
+  };
+  const respond = (turn: Turn, from: number, to: number) => {
+    const kept = begin(session.id, {
+      kind: "response",
+      turn_id: turn.id,
+      turn_seq: turn.seq,
+      started_at: after(turn, from),
+      ended_at: after(turn, to),
+      stop_reason: "end_turn",
+      usage,
+    });
+    return {
+      says: (text: string) => say(kept, text),
+      uses: (tool: string, input: object, content: Block[]) =>
+        add(kept, "tool.update", {
+          id: `${tool}-${kept.events.length}`,
+          kind: "other",
+          title: `studio: ${tool}`,
+          status: "completed",
+          mcp: { server: id(3, 0, 1), slug: "studio", tool },
+          input,
+          content,
+          output: content,
+        }),
+      reads: (path: string, content: Block[]) =>
+        add(kept, "tool.update", {
+          id: `read-${kept.events.length}`,
+          kind: "read",
+          title: `Read ${path}`,
+          status: "completed",
+          locations: [{ path }],
+          content,
+        }),
+    };
+  };
+  const picture = (data: string) => ({
+    type: "image",
+    mimeType: "image/svg+xml",
+    data,
+  });
+  const text = (text: string) => ({ type: "text", text });
+
+  wait(first, "sleep 20", "Wait 20 seconds for the drawings", after(first, 19));
+  const drawn = respond(first, 19, 31);
+  drawn.uses("list_jobs", {}, [text("4 done, 0 left")]);
+  drawn.says("All four are drawn. I'll get them.");
+  for (const [filename, data] of drawings) {
+    const path = `/home/workspace/posters/${filename}`;
+    const got = [text(`Saved to: ${path}`), picture(data)];
+    drawn.uses("get_image", { filename }, got);
+    drawn.reads(path, [picture(data)]);
   }
-  say(
-    response,
+  drawn.says(
     "Here are four ideas: **dawn**, **tide**, **forest** and **night**. Dawn reads best from afar, and night leaves the most room for the programme. Which one should I finish?",
   );
+
+  wait(second, "sleep 300", "Wait 5 minutes for the print", after(last, 40));
+  const print = respond(last, 40, 48);
+  const [, dawn] = drawings[0]!;
+  print.uses("get_image", { filename: "dawn-a1.svg", dpi: 300 }, [
+    picture(dawn),
+  ]);
+  print.says("Dawn is ready for print: A1, 300 dpi, in `posters/dawn-a1.svg`.");
 }
 
 // Gives a session of the example what goes on beside its turns.
@@ -433,8 +514,11 @@ export function furnish(session: Session, turns: Turn[]) {
     "Posters for the research day": posters,
   }[session.title ?? ""];
   if (!make) return;
-  beside.set(session.id, { kept: [], approvals: [], tracked: true });
+  const kept: Kept[] = [];
+  beside.set(session.id, { kept, approvals: [], tracked: true });
   make(session, turns);
+  const used = kept.flatMap(({ work }) => work.usage ?? []);
+  session.usage = together([session.usage, ...used]);
   summed(session);
   listed(session.id, turns);
 }

@@ -239,6 +239,30 @@
   }
 }
 
+/* Where the answer went on, over what the agent said then. Its copy is of
+   what is above, there once the pointer or the keyboard comes to the turn. */
+.wentOn {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  height: 20px;
+  margin: 2px 0 -6px;
+  color: var(--ink-3);
+  font: var(--text-small);
+  font-variant-numeric: tabular-nums;
+
+  @media (hover: hover) {
+    & > button {
+      opacity: 0;
+      transition: opacity var(--fast) var(--ease);
+    }
+
+    .turn:is(:hover, :focus-within) & > button {
+      opacity: 1;
+    }
+  }
+}
+
 .working {
   min-width: 0;
   overflow: hidden;

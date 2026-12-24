@@ -405,7 +405,10 @@ type Work struct {
 	TurnID  string `json:"turn_id,omitempty"`
 	TurnSeq int    `json:"turn_seq,omitempty"`
 	// SubagentID is the harness's ID for a subagent, which its events name.
-	SubagentID string     `json:"subagent_id,omitempty"`
+	SubagentID string `json:"subagent_id,omitempty"`
+	// TerminalID is the harness's ID for a command, which the content of the
+	// tool call that ran it names.
+	TerminalID string     `json:"terminal_id,omitempty"`
 	StartedAt  time.Time  `json:"started_at"`
 	EndedAt    *time.Time `json:"ended_at,omitempty"`
 	// Cancellable reports whether the harness can stop this work alone.
@@ -413,6 +416,12 @@ type Work struct {
 	// OutputTruncated reports that later output of a command was not kept,
 	// since the work of its turn had printed too much.
 	OutputTruncated bool `json:"output_truncated,omitempty"`
+	// Continues reports that a response goes on with the turn that it follows:
+	// that turn, or a response to it, started the work that ended right before.
+	Continues bool `json:"continues,omitempty"`
+	// Usage is what a response took, once it has ended, if the harness
+	// reported it.
+	Usage *Usage `json:"usage,omitempty"`
 	// Cancel is the last request to stop the work.
 	Cancel *WorkCancel `json:"cancel,omitempty"`
 	// Events are the last events of a response, in the list of a session's

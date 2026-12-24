@@ -2,6 +2,7 @@ import { expect, test } from "vitest";
 import {
   type Call,
   about,
+  givenIn,
   inShort,
   pictureOf,
   summed,
@@ -50,11 +51,62 @@ test("sums up calls in a sentence, in the order that they began in", () => {
   expect(summed([...did("search", "a"), ...did("fetch", "a", "b")])).toBe(
     "Searched, fetched 2 pages",
   );
-  // Tools of no known kind are told together.
-  expect(summed([...did(undefined, "a"), ...did("other", "b")])).toBe(
-    "Used tools 2 times",
-  );
   expect(summed([])).toBe("");
+});
+
+test("tells tools of no known kind, and those of MCP servers, by their names", () => {
+  const used = (title: string, tool?: string, kind = "other") => ({
+    type: "tool_call" as const,
+    id: `${title} ${(nth += 1)}`,
+    kind,
+    title,
+    ...(tool && { mcp: { server: "s", tool } }),
+  });
+  let nth = 0;
+  const image = () => used("studio: get_image", "get_image");
+  expect(
+    summed([
+      used("ToolSearch"),
+      image(),
+      used("ls", undefined, "execute"),
+      image(),
+      image(),
+      // Whatever its harness says that it does.
+      used("studio: get_queue", "get_queue", "read"),
+    ]),
+  ).toBe("ToolSearch, get_image ×3, ran a command, get_queue");
+  expect(inShort(image(), "done")).toBe("Called get_image");
+  // One may be called as a kind is.
+  expect(summed([used("a.go", undefined, "search"), used("search")])).toBe(
+    "Searched, search",
+  );
+});
+
+test("names no more than a few tools", () => {
+  const calls = Array.from({ length: 33 }, (_, nth) => ({
+    type: "tool_call" as const,
+    id: String(nth),
+    title: `Look at file-${nth}`,
+  }));
+  expect(summed([...calls, calls[1]!])).toBe(
+    "Look at file-0, Look at file-1, Look at file-2, Look at file-3, 29 more calls",
+  );
+  const nameless = calls.map(({ type, id }) => ({ type, id }));
+  expect(summed(nameless)).toBe("33 calls");
+  expect(summed(nameless.slice(1, 2))).toBe("1 call");
+});
+
+test("tells calls of one tool apart by what they were given", () => {
+  const given = (input: unknown) => givenIn({ id: "1", input });
+  expect(given({ action: "analyze", filename: "cover.json", steps: 30 })).toBe(
+    "analyze · cover.json · steps 30",
+  );
+  expect(given({ text: "One\nTwo", tags: ["a"], dry: false, none: null })).toBe(
+    "One … · dry false",
+  );
+  expect(given({ prompt: "a".repeat(5000) })).toHaveLength(200);
+  expect(given(undefined)).toBe("");
+  expect(given("plain")).toBe("");
 });
 
 test("tells a call as asked for, going on or done", () => {

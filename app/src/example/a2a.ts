@@ -533,7 +533,12 @@ async function run(turn: string, said: string, before?: Promise<void>) {
   } else {
     happen(turn, "turn.completed", {
       stop_reason: "end_turn",
-      usage: { total_tokens: 1260, input_tokens: 1200, output_tokens: 60 },
+      usage: {
+        total_tokens: 20_260,
+        input_tokens: 1200,
+        output_tokens: 60,
+        cached_read_tokens: 19_000,
+      },
     });
     // The harness tells how full its context is as the turn ends.
     happened(session.id, "context", {

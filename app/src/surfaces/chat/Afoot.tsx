@@ -15,13 +15,16 @@ const nearlyFull = 80;
 
 // What the person should know of the session as they write in it, over the
 // composer: the work that goes on beside the turns, and that the context is
-// nearly full. Each opens the panel that tells more.
+// nearly full. Each opens the panel that tells more. purposeOf tells what a
+// command is for, if that is known.
 export function Afoot({
   session,
   work,
+  purposeOf,
 }: {
   session: string;
   work: readonly Work[];
+  purposeOf: (work: Work) => string | undefined;
 }) {
   const [, , showWork] = usePanel("background");
   const [, , showSession] = usePanel("session");
@@ -51,7 +54,7 @@ export function Afoot({
                   ? "Needs input in background"
                   : "Running in background"}
               </span>
-              <Name work={one} />
+              <Name work={one} purpose={purposeOf(one)} />
               <Since from={one.started_at} />
             </>
           ) : (
@@ -67,7 +70,7 @@ export function Afoot({
               </span>
               <span className={styles.names}>
                 {work.map((each) => (
-                  <Name key={each.id} work={each} />
+                  <Name key={each.id} work={each} purpose={purposeOf(each)} />
                 ))}
               </span>
             </>
@@ -84,13 +87,15 @@ export function Afoot({
   );
 }
 
-function Name({ work }: { work: Work }) {
+function Name({ work, purpose }: { work: Work; purpose?: string }) {
   const terminal = work.kind === "terminal";
   const name = nameOf(work);
   return (
-    <span className={styles.name}>
+    <span className={styles.name} title={purpose && name}>
       <Icon glyph={terminal ? SquareTerminal : Bot} size={14} />
-      <span data-code={terminal || undefined}>{name}</span>
+      <span data-code={(terminal && !purpose) || undefined}>
+        {purpose ?? name}
+      </span>
     </span>
   );
 }

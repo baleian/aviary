@@ -6,7 +6,14 @@ import {
   within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  expect,
+  onTestFinished,
+  test,
+  vi,
+} from "vitest";
 import {
   add,
   begin,
@@ -38,6 +45,11 @@ const keptAs = (title: string) =>
 
 const server = "npm run dev -- --host 0.0.0.0 --port 5173";
 const watcher = "gotestsum --watch --format testname ./services/worker/...";
+// What the agent told that they are for, as it ran them.
+const serves = "Start the dev server of the admin";
+const watches = "Watch the tests of the worker";
+// The row of a command, whatever it is called.
+const runs = (command: string) => (title: string) => title.endsWith(command);
 const search = "Check search for a readiness probe";
 const shipping = "Review the probe of shipping against the runbook";
 
@@ -65,7 +77,7 @@ test("lists what goes on in a session and what has ended, and shows what each di
     await screen.findByRole("region", { name: "Background" }),
   );
   expect(await region.findByRole("region", { name: "Ended" })).toBeTruthy();
-  expect(listed("Running")).toEqual([server, watcher, search, shipping]);
+  expect(listed("Running")).toEqual([serves, watches, search, shipping]);
   // What ended last is first.
   expect(listed("Ended").slice(0, 2)).toEqual([
     "Check payments for a readiness probe",
@@ -88,11 +100,11 @@ test("lists what goes on in a session and what has ended, and shows what each di
   // A command has what it printed, which can be searched.
   await user.type(
     region.getByRole("textbox", { name: "Find background work" }),
-    "npm run",
+    "dev server",
   );
   expect(screen.queryByRole("region", { name: "Ended" })).toBeNull();
-  await user.click(region.getByTitle(server));
-  detail = within(await region.findByRole("region", { name: server }));
+  await user.click(region.getByTitle(runs(server)));
+  detail = within(await region.findByRole("region", { name: serves }));
   await waitFor(() => expect(screens.at(-1)!.output()).toContain("VITE"));
   expect(detail.getByText("/workspace/shop")).toBeTruthy();
   await user.click(detail.getByRole("button", { name: "Find in output" }));
@@ -105,7 +117,7 @@ test("lists what goes on in a session and what has ended, and shows what each di
   await user.keyboard("{Escape}");
   expect(detail.queryByRole("textbox")).toBeNull();
   await user.keyboard("{Escape}");
-  expect(await region.findByTitle(server)).toBeTruthy();
+  expect(await region.findByTitle(runs(server))).toBeTruthy();
 });
 
 test("stops one command, and what else goes on stays under the pointer as it was", async () => {
@@ -117,20 +129,20 @@ test("stops one command, and what else goes on stays under the pointer as it was
   });
   const running = await region.findByRole("region", { name: "Running" });
   await user.pointer({ target: running });
-  await user.click(region.getByRole("button", { name: `Stop ${watcher}` }));
+  await user.click(region.getByRole("button", { name: `Stop ${watches}` }));
   expect(await within(running).findByText("Ended after stop")).toBeTruthy();
   expect(sent).toEqual([
     `/v1/sessions/${probes().id}/work/${keptAs(watcher).work.id}/cancel`,
   ]);
-  expect(listed("Running")).toEqual([server, watcher, search, shipping]);
-  expect(region.queryByRole("button", { name: `Stop ${watcher}` })).toBeNull();
+  expect(listed("Running")).toEqual([serves, watches, search, shipping]);
+  expect(region.queryByRole("button", { name: `Stop ${watches}` })).toBeNull();
   expect(
     await screen.findByRole("button", { name: "Background 3" }),
   ).toBeTruthy();
 
   fireEvent.pointerLeave(running);
-  expect(listed("Running")).toEqual([server, search, shipping]);
-  expect(listed("Ended")[0]).toBe(watcher);
+  expect(listed("Running")).toEqual([serves, search, shipping]);
+  expect(listed("Ended")[0]).toBe(watches);
   expect(keptAs(server).work.state).toBe("running");
 });
 
@@ -147,9 +159,9 @@ test("tells an answer that did not come in time from one that was refused, and a
       ),
     );
   });
-  const stop = { name: `Stop ${watcher}` };
+  const stop = { name: `Stop ${watches}` };
   const row = within(
-    (await region.findByTitle(watcher)).closest<HTMLElement>("div")!,
+    (await region.findByTitle(runs(watcher))).closest<HTMLElement>("div")!,
   );
   await user.click(row.getByRole("button", stop));
   expect((await row.findByRole("alert")).textContent).toBe(
@@ -169,12 +181,12 @@ test("tells an answer that did not come in time from one that was refused, and a
   await user.keyboard("{Enter}");
   expect(await row.findByText("Ended after stop")).toBeTruthy();
   expect(row.queryByRole("alert")).toBeNull();
-  expect(document.activeElement).toBe(region.getByTitle(watcher));
+  expect(document.activeElement).toBe(region.getByTitle(runs(watcher)));
 });
 
 test("says where the output of a command was cut off", async () => {
   const { user, region } = await panel(chat(probes()));
-  await user.click(await region.findByTitle(server));
+  await user.click(await region.findByTitle(runs(server)));
   await waitFor(() => expect(screens.at(-1)!.output()).toContain("VITE"));
   const note = "Later output was not kept";
   expect(region.queryByText(note)).toBeNull();
@@ -214,7 +226,7 @@ test("says what its harness cannot stop, and has nothing to stop for those who m
 test("shows someone else's background work without what stops it", async () => {
   probes().owner = { issuer: "idp", subject: "jiwoo", name: "Jiwoo Han" };
   const { user, region } = await panel(chat(probes()));
-  await user.click(await region.findByTitle(server));
+  await user.click(await region.findByTitle(runs(server)));
   await waitFor(() => expect(screens.at(-1)!.output()).toContain("VITE"));
   expect(region.queryByRole("button", { name: /^Stop/ })).toBeNull();
   await user.keyboard("{Escape}");
@@ -229,7 +241,7 @@ test("reads on from what it has while a work shows, and nothing while none does"
     if (/\/work\/[^/]+\/events/.test(pathname)) asked.push(query);
     return exampleFetch(input, init);
   });
-  await user.click(await region.findByTitle(server));
+  await user.click(await region.findByTitle(runs(server)));
   await waitFor(() => expect(screens.at(-1)!.output()).toContain("VITE"));
   const kept = keptAs(server);
   const read = kept.events.length;
@@ -250,7 +262,10 @@ test("reads on from what it has while a work shows, and nothing while none does"
   expect(asked).toEqual([]);
   // It has what came meanwhile once it opens again.
   await user.click(screen.getByRole("button", { name: /^Background/ }));
-  await user.click(await screen.findByTitle(server));
+  const again = within(
+    await screen.findByRole("region", { name: "Background" }),
+  );
+  await user.click(await again.findByTitle(runs(server)));
   await waitFor(() =>
     expect(screens.at(-1)!.output()).toContain("page reloaded again"),
   );
@@ -276,7 +291,7 @@ test("reads what a command printed before, once it is asked for", async () => {
     chat(probes()),
     refusingFirst(/\/work\/[^/]+\/events$/, /\/events\?before=/),
   );
-  await user.click(await region.findByTitle(server));
+  await user.click(await region.findByTitle(runs(server)));
   const failed = "Could not load what it did";
   expect((await region.findByRole("alert")).textContent).toContain(failed);
   await user.click(region.getByRole("button", { name: "Retry" }));
@@ -359,7 +374,7 @@ test("goes to the turn that started a work, though it has not been read yet", as
     all.push({ ...newest, id: `turn-${seq}`, seq, follow_ups: undefined });
   }
   const { user, region } = await panel(chat(probes()));
-  await user.click(await region.findByTitle(server));
+  await user.click(await region.findByTitle(runs(server)));
   const article = () =>
     document.querySelector<HTMLElement>(`[data-turn="${all[0]!.id}"]`);
   expect(article()).toBeNull();
@@ -390,7 +405,7 @@ test("reads a turn that is far before the others alone, and leaves it for the la
       ? Response.json({ code: "busy", message: "busy" }, { status: 503 })
       : exampleFetch(input, init);
   });
-  await user.click(await region.findByTitle(server));
+  await user.click(await region.findByTitle(runs(server)));
   await user.click(await region.findByRole("button", { name: "Turn #1" }));
   const failed = await screen.findByRole("alert");
   expect(failed.textContent).toContain("Could not load turn #1");
@@ -404,7 +419,7 @@ test("reads a turn that is far before the others alone, and leaves it for the la
   expect(screen.queryByRole("alert")).toBeNull();
   // It is shown with what followed it, and none of those between are read.
   expect(
-    await screen.findByRole("article", { name: "Follow-up" }),
+    within(article()!).getByRole("article", { name: "Answer, continued" }),
   ).toBeTruthy();
   expect(reads.filter((search) => search.includes("before="))).toEqual([]);
   expect(document.querySelectorAll("[data-turn]")).toHaveLength(21);
@@ -471,7 +486,9 @@ test("answers what a subagent asks, in the panel", async () => {
   ).toBeTruthy();
   expect(await region.findByText("Ended")).toBeTruthy();
   // The agent says what came of it in the conversation, by itself.
-  const followUp = await screen.findByRole("article", { name: "Follow-up" });
+  const followUp = await screen.findByRole("article", {
+    name: "Answer, continued",
+  });
   expect(
     await within(followUp).findByText(/All 15 login tickets/),
   ).toBeTruthy();
@@ -499,12 +516,79 @@ test("tells over the composer what goes on beside the turns, and opens it", asyn
   const strip = await screen.findByRole("button", {
     name: /^4 running in background/,
   });
-  expect(strip.textContent).toContain(server);
+  expect(strip.textContent).toContain(serves);
   await user.click(strip);
   expect(
     await screen.findByRole("region", { name: "Background" }),
   ).toBeTruthy();
   expect(await screen.findByRole("region", { name: "Running" })).toBeTruthy();
+});
+
+test("calls a command by what the agent ran it for, as soon as its call shows", async () => {
+  const session = titled("Fizz buzz in Go");
+  const turn = turns.get(session.id)!.at(-1)!;
+  beside.set(session.id, { kept: [], approvals: [], tracked: true });
+  const { user, region } = await panel(chat(session, "default"));
+  // The agent runs it as it says something by itself, and tells what it is
+  // for only after the command has begun.
+  const response = begin(session.id, {
+    kind: "response",
+    turn_id: turn.id,
+    turn_seq: turn.seq,
+    started_at: new Date().toISOString(),
+  });
+  const wait = begin(session.id, {
+    kind: "terminal",
+    title: "sleep 45; echo waited",
+    started_at: new Date().toISOString(),
+    cancellable: true,
+  });
+  const call = { id: "wait", kind: "execute", title: "sleep 45; echo waited" };
+  const content = [{ type: "terminal", terminal_id: wait.work.terminal_id }];
+  add(response, "tool.update", { ...call, status: "pending", content });
+  act(() => told(session, response));
+  act(() => told(session, wait));
+  const bar = () =>
+    screen.getByRole("button", { name: /^Running in background/ }).textContent;
+  await waitFor(() => expect(bar()).toContain("sleep 45; echo waited"));
+  expect(listed("Running")).toEqual(["sleep 45; echo waited"]);
+
+  const input = {
+    command: "sleep 45; echo waited",
+    description: "Wait 45 seconds for the renders",
+  };
+  add(response, "tool.update", { id: "wait", input });
+  act(() => happened(session.id, "output", {}));
+  await waitFor(() => expect(bar()).toContain(input.description));
+  expect(bar()).not.toContain("sleep");
+  expect(listed("Running")).toEqual([input.description]);
+  // It is found by either, and has both once it opens.
+  await user.click(region.getByTitle(runs(input.command)));
+  const detail = within(
+    await region.findByRole("region", { name: input.description }),
+  );
+  expect(detail.getByText(input.command)).toBeTruthy();
+  expect(
+    detail.getByRole("button", { name: `Stop ${input.description}` }),
+  ).toBeTruthy();
+});
+
+test("still calls a command by that long after its session has ended", async () => {
+  const session = probes();
+  const of = beside.get(session.id)!;
+  const now = new Date().toISOString();
+  for (const { work } of of.kept) {
+    if (!work.ended_at) Object.assign(work, { state: "ended", ended_at: now });
+  }
+  session.ended_at = now;
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  onTestFinished(() => void vi.useRealTimers());
+  open(chat(session));
+  await screen.findByText(/^Ended /);
+  await act(() => vi.advanceTimersByTimeAsync(3_600_000));
+  fireEvent.click(screen.getByRole("button", { name: /^Background/ }));
+  await screen.findByRole("region", { name: "Ended" });
+  expect(listed("Ended")).toContain(serves);
 });
 
 test("opens the only work that goes on from over the composer, which is gone with it", async () => {

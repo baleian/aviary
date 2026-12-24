@@ -180,6 +180,28 @@ export interface Usage {
   cached_write_tokens?: number;
 }
 
+// The tokens that were new to the model: all but those that it read again
+// from its cache, which are most of what a long conversation takes.
+export function fresh(usage?: Usage): number | undefined {
+  if (usage?.total_tokens === undefined) return undefined;
+  return Math.max(usage.total_tokens - (usage.cached_read_tokens ?? 0), 0);
+}
+
+// What all of them took together, if that is known of each.
+export function together(all: readonly (Usage | undefined)[]) {
+  const sum: Usage = {};
+  for (const usage of all) {
+    if (usage?.total_tokens === undefined) return undefined;
+    for (const [kind, tokens] of Object.entries(usage) as [
+      keyof Usage,
+      number,
+    ][]) {
+      sum[kind] = (sum[kind] ?? 0) + tokens;
+    }
+  }
+  return sum;
+}
+
 // A person, where callers sign in: who opened a session, or sent a message.
 export interface Person {
   issuer: string;
@@ -396,12 +418,18 @@ export interface Work {
   turn_id?: string;
   turn_seq?: number;
   subagent_id?: string;
+  // What names a command in the content of the call that ran it.
+  terminal_id?: string;
   started_at: string;
   ended_at?: string;
   // Whether the harness can stop this work alone.
   cancellable?: boolean;
   // Whether later output of a command was not kept.
   output_truncated?: boolean;
+  // Whether a response goes on with the turn that it follows, whose own work
+  // ended right before it, and what it took, once it has ended.
+  continues?: boolean;
+  usage?: Usage;
   // The last request to stop it. The harness has until confirm_by to end
   // the work, which can be asked for again after that.
   cancel?: { at: string; by?: Person; confirm_by: string };
@@ -696,6 +724,7 @@ export interface ToolContent extends Block {
   new_text?: string;
   changes?: { operation: string; path: string; oldPath?: string }[];
   patch?: { format: string; text: string };
+  terminal_id?: string;
 }
 
 // What the server tells as something of a space changes: a session of the

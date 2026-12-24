@@ -45,6 +45,8 @@ import {
   shortly,
   type Call,
   firstLine,
+  givenIn,
+  goesByName,
   inShort,
   pictureOf,
   summed,
@@ -60,14 +62,14 @@ const room = 4;
 // What the agent thought and did between two things that it said, folded
 // into a line that tells what it was: under it, a line for each thing that
 // it thought, called or asked, strung on a wire. A thought alone is its own
-// line. While the agent is at it, active, the latest lines show under that
-// line, which is there once they are more than there is room for. The pictures
-// that the calls showed are drawn whether anything is folded or not: each
-// under the line of its call, or all, each once, under the line that the work
-// is folded into. media tells the files of the calls apart, of which some are
-// still read. live tells that the last of the items is what the turn tells
-// now, and over that the turn has ended. of tells the calls from those of
-// other turns.
+// line, without its words. While the agent is at it, active, the latest lines
+// show under that line, which is there once they are more than there is room
+// for. The pictures that the calls showed are drawn whether anything is folded
+// or not: each under the line of its call, or all, each once, under the line
+// that the work is folded into. media tells the files of the calls apart, of
+// which some are still read. live tells that the last of the items is what the
+// turn tells now, and over that the turn has ended. of tells the calls from
+// those of other turns.
 export function Work({
   items,
   fields,
@@ -326,7 +328,8 @@ const told = 3;
 // lines, which are all that is drawn of it then, however long it is. A
 // thought that has been told names how it begins on its line, until it is
 // open. alone tells that it is all that the agent did between two things
-// that it said: its line is then as the one that such work folds into.
+// that it said: its line is then as the one that such work folds into, which
+// tells no more than that it thought.
 const Thought = memo(function Thought({
   text,
   live,
@@ -360,7 +363,7 @@ const Thought = memo(function Thought({
           <span className={styles.thinking}>
             {live ? "Thinking" : "Thought"}
           </span>
-          {!live && !open && (
+          {!live && !open && !alone && (
             <span className={styles.said}>
               {lines.find((line) => line.trim() !== "")}
             </span>
@@ -389,12 +392,13 @@ const Thought = memo(function Thought({
 });
 
 // A call of a tool in a line: how it went, what the tool does, and what it
-// was called on. A line whose call shows something opens to show it, but
-// for its pictures, which are drawn apart. over tells that the turn has
-// ended, when a call that did not end is not going on, refused that a person
-// did not allow the call, and of tells the call from those of other turns. A
-// call that is as it was is not drawn again, which a turn that goes on is
-// for every piece that it is told.
+// was called on, or for a tool that goes by its name, that and what it was
+// given. A line whose call shows something opens to show it, but for its
+// pictures, which are drawn apart. over tells that the turn has ended, when a
+// call that did not end is not going on, refused that a person did not allow
+// the call, and of tells the call from those of other turns. A call that is as
+// it was is not drawn again, which a turn that goes on is for every piece that
+// it is told.
 export const Step = memo(function Step({
   call,
   details,
@@ -443,7 +447,12 @@ export const Step = memo(function Step({
     call.kind === "execute" && description.trim().includes("\n")
       ? description
       : undefined;
-  const verb = verbOf(call, waiting || refused ? "asked" : tenseOf(call, over));
+  const named = goesByName(call);
+  const what = named
+    ? givenIn(call)
+    : command
+      ? firstLine(command)
+      : description;
   const line = (
     <>
       <StepMark
@@ -462,10 +471,14 @@ export const Step = memo(function Step({
                     : "running"
         }
       />
-      <b>{verb || description}</b>
-      {verb && (
-        <span className={styles.what} title={description}>
-          {command ? firstLine(command) : description}
+      <b>
+        {named
+          ? description
+          : verbOf(call, waiting || refused ? "asked" : tenseOf(call, over))}
+      </b>
+      {what && (
+        <span className={styles.what} title={command ?? what}>
+          {what}
         </span>
       )}
       {changes.length > 0 && !changes.some((change) => change.incomplete) && (
@@ -586,7 +599,10 @@ function StepMark({
       aria-label={states[state]}
     >
       <Icon
-        glyph={glyphs[call.kind ?? ""] ?? (call.mcp ? Plug : Wrench)}
+        glyph={
+          (!goesByName(call) && glyphs[call.kind!]) ||
+          (call.mcp ? Plug : Wrench)
+        }
         size={15}
       />
     </span>

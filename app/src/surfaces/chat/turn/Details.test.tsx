@@ -1,12 +1,14 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   fireEvent,
-  render,
+  render as draw,
+  type RenderOptions,
   screen,
   waitFor,
   within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import type { ReactElement } from "react";
 import { expect, onTestFinished, test, vi } from "vitest";
 import type { A2A } from "../../../client/a2a.ts";
 import { after } from "../../../client/turn.ts";
@@ -45,6 +47,17 @@ const turn: Turn = {
   revision: 3,
   items: [{ type: "message", text: "x" }],
   excerpts: [ref],
+};
+
+// A turn is drawn with the queries of its window.
+const render = (ui: ReactElement, options?: RenderOptions) => {
+  const client = new QueryClient();
+  return draw(ui, {
+    wrapper: ({ children }) => (
+      <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    ),
+    ...options,
+  });
 };
 
 test("continue at the first unread byte when a range splits a character", async () => {
@@ -335,7 +348,7 @@ test.each([false, true])(
       if (page) page.rerender(full);
       expect(send).toHaveBeenCalledTimes(64);
       expect(screen.getByText("Introduction")).toBeTruthy();
-      expect(screen.getByText("Used tools 2047 times")).toBeTruthy();
+      expect(screen.getByText("2047 calls")).toBeTruthy();
       expect(screen.getAllByText(/^Final reply/)).toHaveLength(1);
       expect(screen.queryByText("Next items")).toBeNull();
       if (long) {
@@ -448,7 +461,7 @@ test("shows a picture that two calls got once, until each call shows its own", a
   await user.keyboard("{Escape}");
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
 
-  await user.click(screen.getByText(/Used tools 3 times/));
+  await user.click(screen.getByText("get, read, draw"));
   expect(
     screen.getAllByRole("list", { name: "Pictures" }).flatMap(names),
   ).toEqual(["Open a.svg", "Open copy.svg", "Open b.svg"]);
@@ -776,6 +789,85 @@ test("a plan does not part the work that it is of", () => {
   expect(work!.textContent).toContain("Thought");
 });
 
+test("tells each tool by its name and what it was given, and no words of a thought that is alone", async () => {
+  const user = userEvent.setup();
+  const call = (id: string, tool: string, input: object): Item => ({
+    type: "tool_call",
+    id,
+    kind: "other",
+    title: `studio: ${tool}`,
+    status: "completed",
+    mcp: { server: "s", tool },
+    input,
+  });
+  const items: Item[] = [
+    { type: "thought", text: "Look at it first." },
+    { type: "message", text: "I'll see what there is." },
+    call("1", "get_workflow", { action: "list" }),
+    call("2", "get_workflow", { action: "analyze", filename: "cover.json" }),
+    call("3", "enqueue", { seed: 7 }),
+    { type: "thought", text: "Sum it up." },
+    { type: "message", text: "It is queued." },
+  ];
+  render(<TurnView {...props} turn={{ ...turn, items, excerpts: [] }} />);
+  // All of it is where it was told.
+  const [thought, steps] = [
+    screen.getAllByText("Thought")[0]!,
+    screen.getByText("get_workflow ×2, enqueue"),
+  ];
+  const lines = [
+    thought,
+    screen.getByText("I'll see what there is."),
+    steps,
+    screen.getByText("It is queued."),
+  ];
+  for (const [at, line] of lines.slice(1).entries()) {
+    expect(
+      lines[at]!.compareDocumentPosition(line) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+  }
+  expect(thought.closest("summary")!.textContent).toBe("Thought");
+  expect(screen.queryByText("Look at it first.")).toBeNull();
+  await user.click(thought);
+  expect(screen.getByText("Look at it first.")).toBeTruthy();
+
+  await user.click(steps);
+  expect(
+    [...steps.closest("details")!.querySelectorAll("b, b + span, details")].map(
+      ({ textContent }) => textContent,
+    ),
+  ).toEqual([
+    "get_workflow",
+    "list",
+    "get_workflow",
+    "analyze · cover.json",
+    "enqueue",
+    "seed 7",
+    "ThoughtSum it up.",
+  ]);
+});
+
+test("asks to allow a tool of an MCP server by its name, whatever its kind", () => {
+  const call = {
+    id: "1",
+    kind: "fetch",
+    title: "studio: get_page",
+    input: { url: "https://example.com" },
+  };
+  const asked = (mcp?: { server: string; tool: string }) =>
+    render(
+      <Ask
+        request={{ type: "approval", id: "a", tool_call: { ...call, mcp } }}
+      />,
+    );
+  asked().unmount();
+  const { container } = asked({ server: "s", tool: "get_page" });
+  expect(container.textContent).toContain("Allow this?get_page");
+  // The person answers for all that it is given.
+  expect(container.textContent).toContain("https://example.com");
+});
+
 test("a long plan that goes on shows what is done now with what is next to it", async () => {
   const user = userEvent.setup();
   const entries = Array.from({ length: 20 }, (_, at) => ({
@@ -868,7 +960,7 @@ test.each(["input", "meta", "output"])(
       />,
       { reactStrictMode: true },
     );
-    await user.click(screen.getByText("Run check"));
+    await user.click(screen.getByText("Run check", { selector: "b" }));
     expect(screen.getAllByText("ERROR-1234")).toHaveLength(1);
     if (field === "output") {
       await user.click(screen.getByText("Show full output"));

@@ -1,7 +1,7 @@
 import { Link } from "@tanstack/react-router";
 import { CornerDownRight } from "lucide-react";
 import type { ReactNode } from "react";
-import type { Session } from "../../client/api.ts";
+import { fresh, type Session } from "../../client/api.ts";
 import { useMe } from "../../shell/queries.ts";
 import { actsIn } from "../../shell/roles.ts";
 import { Avatar } from "../../ui/Avatar.tsx";
@@ -81,7 +81,7 @@ function Line({
   const me = useMe();
   const { owner, usage, last_turn: turn } = session;
   const tokens =
-    usage?.total_tokens ??
+    fresh(usage) ??
     (usage && (usage.input_tokens ?? 0) + (usage.output_tokens ?? 0));
   const failure =
     turn?.state === "failed" && !session.ended_at

@@ -5,7 +5,7 @@ import { Dot } from "../../../ui/Dot.tsx";
 import styles from "./Ask.module.css";
 import { changeOf, shownBy } from "./change.ts";
 import { Diff } from "./Diff.tsx";
-import { about } from "./tool.ts";
+import { about, goesByName } from "./tool.ts";
 
 // What the agent's harness asks before it calls a tool, by the kind of
 // the tool.
@@ -78,7 +78,7 @@ export function Ask({
     >
       <p className={styles.question}>
         <Dot state="waiting" silent />
-        {questions[call.kind ?? ""] ?? "Allow this?"}
+        {(!goesByName(call) && questions[call.kind!]) || "Allow this?"}
         {from && <span className={styles.from}>{from}</span>}
       </p>
       <div className={styles.whole}>

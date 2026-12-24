@@ -82,6 +82,7 @@ import {
   turnsQuery,
 } from "./queries.ts";
 import { usePointed } from "./pointed.ts";
+import { usePurposes } from "./purposes.ts";
 import { Servers } from "./Servers.tsx";
 import { SessionTitle } from "./SessionTitle.tsx";
 import { seekTurn, useSoughtTurn, useTurns } from "./turns.ts";
@@ -134,6 +135,8 @@ export function Conversation() {
   useSessionEvents(space, session);
   const readying = useReadying(id);
   const { work, approvals, followUps } = useBackground(id);
+  // Has them kept for the panels too, for as long as the turns show.
+  const purposeOf = usePurposes(id);
   const beside = work.filter((one) => !one.ended_at);
   const responding = shown
     .flatMap((turn) => followUps[turn.id]?.works ?? [])
@@ -496,10 +499,11 @@ export function Conversation() {
     subagents: called.subagents.get(turn.id),
     calls: called.calls.get(turn.id),
     onWork: openWork,
+    followUps: followUps[turn.id],
   });
-  const after = ({ id: turn }: Turn) =>
-    followUps[turn] && (
-      <FollowUps session={id} turn={turn} all={followUps[turn]} />
+  const after = (turn: Turn) =>
+    followUps[turn.id] && (
+      <FollowUps session={id} turn={turn} all={followUps[turn.id]!} />
     );
 
   const panels: Toggle[] = [
@@ -779,7 +783,9 @@ export function Conversation() {
           Not stopped: {refused.why}
         </p>
       )}
-      {!session.ended_at && <Afoot session={id} work={beside} />}
+      {!session.ended_at && (
+        <Afoot session={id} work={beside} purposeOf={purposeOf} />
+      )}
       {session.ended_at ? (
         <p className={styles.closed}>
           Ended {dayAndTime(session.ended_at)}

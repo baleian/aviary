@@ -235,7 +235,7 @@ func TestBackgroundWork(t *testing.T) {
 		return len(listed.Work) == 2 && task(t, s.remoteAs(agent, alice), first.ID).Status.State == a2a.TaskStateCompleted
 	})
 	work := listed.Work[0]
-	if work.Kind != v1.WorkTerminal || work.Title != "npm run dev" || work.State != v1.WorkRunning || work.TurnID != string(first.ID) || work.TurnSeq != 1 ||
+	if work.Kind != v1.WorkTerminal || work.Title != "npm run dev" || work.TerminalID != "a" || work.State != v1.WorkRunning || work.TurnID != string(first.ID) || work.TurnSeq != 1 ||
 		!work.Cancellable || work.EndedAt != nil || listed.Tracked == nil || !*listed.Tracked {
 		t.Fatalf("listed %+v, tracked %v", work, listed.Tracked)
 	}
@@ -311,6 +311,10 @@ func TestBackgroundWork(t *testing.T) {
 	told := until(t, events, "work", func(w v1.Work) bool { return w.Kind == v1.WorkResponse && w.EndedAt != nil })
 	if told.TurnID != string(second.ID) || told.StopReason != "end_turn" {
 		t.Errorf("the response %+v does not follow the newest turn", told)
+	}
+	// It is about the command of the turn before.
+	if told.Continues || told.Usage == nil || *told.Usage != (v1.Usage{TotalTokens: 18, InputTokens: 11, OutputTokens: 7}) {
+		t.Errorf("the response continues its turn: %v, and took %+v", told.Continues, told.Usage)
 	}
 	// A client that comes back learns how the response ended.
 	if again := until(t, other.watchSession(root, first.ContextID), "background", anyWork[v1.SessionWork]); again.Response == nil ||
@@ -392,8 +396,9 @@ func TestFollowUpMedia(t *testing.T) {
 	}
 	runner := i.service.TurnWith(t, string(turn.ID))
 	runner.Tell("started", b.started())
-	b.tell(0, turn.ID, "terminal.update", `{"terminalId":"draw","command":"sleep 20"}`)
+	draw := b.tell(0, turn.ID, "terminal.update", `{"terminalId":"draw","command":"sleep 20"}`)
 	runner.Tell("finished", b.finished())
+	b.tell(draw, turn.ID, "terminal.update", `{"terminalId":"draw","exitStatus":{}}`)
 	response := b.tell(0, "", "parent.running", "{}")
 	pictures := []string{strings.Repeat("robin", 60<<10), strings.Repeat("heron", 60<<10)}
 	var drawn []int64
@@ -416,6 +421,9 @@ func TestFollowUpMedia(t *testing.T) {
 	work := turns.Turns[0].FollowUps[0]
 	if work.Events == nil || work.Events.More || len(work.Events.Events) != 3 {
 		t.Fatalf("listed with %+v", work.Events)
+	}
+	if !work.Continues {
+		t.Error("the response does not continue the turn whose command ended")
 	}
 	read := func(token, path, within string) (*http.Response, string) {
 		t.Helper()

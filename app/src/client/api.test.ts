@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { expect, test, vi } from "vitest";
-import { Api, ApiError, titleOf } from "./api.ts";
+import { Api, ApiError, fresh, titleOf, together } from "./api.ts";
 
 // answering is a fetch that answers every request with the response, and
 // keeps the requests that it got.
@@ -22,6 +22,27 @@ test("asks the API at its address", async () => {
   expect(requests.map((request) => request.url)).toEqual([
     "https://aviary.example.com/v1/me",
   ]);
+});
+
+test("tells the tokens that were new to the model, of one or of many together", () => {
+  const usage = {
+    total_tokens: 1000,
+    input_tokens: 80,
+    output_tokens: 20,
+    cached_read_tokens: 900,
+  };
+  expect(fresh(usage)).toBe(100);
+  expect(fresh({ total_tokens: 300 })).toBe(300);
+  expect(fresh({ input_tokens: 300 })).toBeUndefined();
+  expect(fresh()).toBeUndefined();
+  expect(together([usage, { total_tokens: 300, thought_tokens: 7 }])).toEqual({
+    ...usage,
+    total_tokens: 1300,
+    thought_tokens: 7,
+  });
+  // What is not known of one is not known of all.
+  expect(together([usage, undefined])).toBeUndefined();
+  expect(together([usage, { input_tokens: 5 }])).toBeUndefined();
 });
 
 test("lists the spaces", async () => {

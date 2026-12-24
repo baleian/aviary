@@ -59,6 +59,15 @@ const inOrder = (a: { id: string }, b: { id: string }) =>
 const responses = (followUps: Beside["followUps"]) =>
   Object.values(followUps).flatMap(({ works }) => works);
 
+// What goes on with the answer of the turn, of what followed it: the first
+// follow-ups, as long as they are of the turn's own work. One after another
+// that is not would seem to go on with that.
+export function goingOn(turn: Turn, all?: FollowUps): readonly Work[] {
+  if (!all || turn.state !== "completed") return [];
+  const end = all.works.findIndex((work) => !work.continues);
+  return end < 0 ? all.works : all.works.slice(0, end);
+}
+
 // What a work is called: a command as it was run, and a subagent as its
 // harness names it.
 export function nameOf(work: Work): string {
