@@ -83,6 +83,7 @@ const (
 	sandboxAtespace    = "AVIARY_SANDBOX_ATESPACE"
 	sandboxPool        = "AVIARY_SANDBOX_POOL"
 	sandboxHosts       = "AVIARY_SANDBOX_HOSTS"
+	sandboxAnyHTTPPort = "AVIARY_SANDBOX_ANY_HTTP_PORT"
 	sandboxLocalhost   = "AVIARY_SANDBOX_LOCALHOST"
 	sandboxIdle        = "AVIARY_SANDBOX_IDLE_SECONDS"
 	sandboxRetention   = "AVIARY_SANDBOX_RETENTION_SECONDS"
@@ -794,6 +795,13 @@ func driverConfig() (driver.Config, error) {
 	}
 	if config.Hosts, err = sandboxHostsOf(); err != nil {
 		return config, err
+	}
+	switch value := os.Getenv(sandboxAnyHTTPPort); value {
+	case "", "false":
+	case "true":
+		config.Hosts = append(config.Hosts, sandbox.AnyHTTP)
+	default:
+		return config, fmt.Errorf("%s must be true or false, not %q", sandboxAnyHTTPPort, value)
 	}
 	if config.Localhost, err = localhostOf(); err != nil {
 		return config, err

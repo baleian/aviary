@@ -25,24 +25,25 @@ func encode(t *testing.T, value any) string {
 
 // settings are the settings in the environment that the driver needs.
 var settings = map[string]string{
-	harnesses:        `{"opencode": {"image": "registry.example.com/opencode@sha256:0123", "resources": {"limits": {"cpu": "2"}}}}`,
-	sandboxHosts:     `["https://*", "http://pypi.example.com:8080"]`,
-	sandboxLocalhost: "host.example.com",
-	sandboxIdle:      "60",
-	sandboxRetention: "0",
-	maxQueueWait:     "120",
-	maxStartup:       "300",
-	maxTurn:          "1800",
-	maxQueuedTurns:   "500",
-	storageActions:   "1024",
-	storageBytes:     "1073741824",
-	maxSenderRecords: "1073741824",
-	maxSenderFiles:   "4294967296",
-	maxMessageBytes:  "1048576",
-	maxFileBytes:     "536870912",
-	unnamedFile:      "86400",
-	maxAgentDepth:    "3",
-	sandboxAPI:       "http://aviary-supervisor.aviary.svc.cluster.local/",
+	harnesses:          `{"opencode": {"image": "registry.example.com/opencode@sha256:0123", "resources": {"limits": {"cpu": "2"}}}}`,
+	sandboxHosts:       `["https://*", "http://pypi.example.com:8080"]`,
+	sandboxAnyHTTPPort: "",
+	sandboxLocalhost:   "host.example.com",
+	sandboxIdle:        "60",
+	sandboxRetention:   "0",
+	maxQueueWait:       "120",
+	maxStartup:         "300",
+	maxTurn:            "1800",
+	maxQueuedTurns:     "500",
+	storageActions:     "1024",
+	storageBytes:       "1073741824",
+	maxSenderRecords:   "1073741824",
+	maxSenderFiles:     "4294967296",
+	maxMessageBytes:    "1048576",
+	maxFileBytes:       "536870912",
+	unnamedFile:        "86400",
+	maxAgentDepth:      "3",
+	sandboxAPI:         "http://aviary-supervisor.aviary.svc.cluster.local/",
 }
 
 func setting(t *testing.T, changes map[string]string) {
@@ -103,25 +104,30 @@ func TestTheDriverIsConfiguredFromTheEnvironment(t *testing.T) {
 	}
 
 	for name, value := range map[string]string{
-		harnesses:        `{"opencode": {}}`,
-		sandboxHosts:     `["ftp://example.com"]`,
-		sandboxLocalhost: "localhost",
-		sandboxIdle:      "-1",
-		maxTurn:          "0",
-		maxMessageBytes:  "a lot",
-		maxFileBytes:     "0",
-		storageActions:   "-1",
-		storageBytes:     "-1",
-		maxSenderRecords: "-1",
-		maxSenderFiles:   "-1",
-		unnamedFile:      "0",
-		maxAgentDepth:    "-1",
-		sandboxAPI:       "http://aviary-supervisor.aviary.svc.cluster.local/a2a",
+		harnesses:          `{"opencode": {}}`,
+		sandboxHosts:       `["ftp://example.com"]`,
+		sandboxAnyHTTPPort: "8188",
+		sandboxLocalhost:   "localhost",
+		sandboxIdle:        "-1",
+		maxTurn:            "0",
+		maxMessageBytes:    "a lot",
+		maxFileBytes:       "0",
+		storageActions:     "-1",
+		storageBytes:       "-1",
+		maxSenderRecords:   "-1",
+		maxSenderFiles:     "-1",
+		unnamedFile:        "0",
+		maxAgentDepth:      "-1",
+		sandboxAPI:         "http://aviary-supervisor.aviary.svc.cluster.local/a2a",
 	} {
 		setting(t, map[string]string{name: value})
 		if _, err := driverConfig(); err == nil || !strings.Contains(err.Error(), name) {
 			t.Errorf("%s=%s: %v", name, value, err)
 		}
+	}
+	setting(t, map[string]string{sandboxAnyHTTPPort: "true"})
+	if config, err := driverConfig(); err != nil || len(config.Hosts) != 3 || config.Hosts[2] != sandbox.AnyHTTP {
+		t.Errorf("with %s: %+v, %v", sandboxAnyHTTPPort, config.Hosts, err)
 	}
 	setting(t, map[string]string{maxTurn: ""})
 	if _, err := driverConfig(); err == nil || !strings.Contains(err.Error(), maxTurn+" is not set") {

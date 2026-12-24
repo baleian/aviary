@@ -154,6 +154,10 @@ egress:
   # a port means its scheme's default port. The gateway passes HTTPS to these
   # hosts through unread.
   allowedHosts: ["https://*", "http://*"]
+  # Lets every sandbox reach any host over plain HTTP at any port, besides
+  # allowedHosts, which still decides HTTPS. Agents then reach the HTTP
+  # services of the cluster and the networks around it.
+  allowAnyHttpPort: false
   # A host name, not an IP address, that sandboxes reach in place of
   # localhost or a loopback address in the URL of a model provider or an MCP
   # server, such as http://localhost:11434/v1. On a single-machine

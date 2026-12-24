@@ -23,6 +23,13 @@ The default, `https://*` and `http://*`, allows any host. If agents install
 packages, as MCP servers started with `npx` or `uvx` do, allow the package
 registries.
 
+To let agents call services at any port, such as those on your own machine
+in a local installation, set `egress.allowAnyHttpPort` to `true`. Sandboxes
+then reach every host over plain HTTP, whatever `egress.allowedHosts` says.
+This includes the HTTP services of the cluster and the networks around it.
+HTTPS still needs an entry for each port other than 443, such as
+`https://*:8443`.
+
 Sandboxes resolve only the names that their policy allows, and reach hosts
 by name only:
 

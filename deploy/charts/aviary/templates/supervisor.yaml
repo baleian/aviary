@@ -140,6 +140,8 @@ spec:
               value: {{ .Values.sandbox.retentionSeconds | int64 | quote }}
             - name: AVIARY_SANDBOX_HOSTS
               value: {{ .Values.egress.allowedHosts | toJson | quote }}
+            - name: AVIARY_SANDBOX_ANY_HTTP_PORT
+              value: {{ .Values.egress.allowAnyHttpPort | quote }}
             - name: AVIARY_SANDBOX_LOCALHOST
               value: {{ .Values.egress.localhost | quote }}
             - name: AVIARY_MAX_QUEUED_TURNS

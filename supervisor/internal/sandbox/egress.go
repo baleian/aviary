@@ -34,14 +34,19 @@ type Host struct {
 	// TLS is set for HTTPS.
 	TLS  bool
 	Name string
+	// Port is 0 in a pattern for every port. A policy takes only one rule for
+	// every port of a name, over TLS or not.
 	Port int
 }
+
+// AnyHTTP is every host at every port, without TLS.
+var AnyHTTP = Host{Name: "*"}
 
 // Matches reports whether the host is h, or one that h matches if it is a
 // pattern: "*" matches any host name, and "*.example.com" a host name of one
 // more label than example.com.
 func (h Host) Matches(host Host) bool {
-	if h.TLS != host.TLS || h.Port != host.Port {
+	if h.TLS != host.TLS || h.Port != 0 && h.Port != host.Port {
 		return false
 	}
 	switch {
@@ -200,6 +205,9 @@ func (e Egress) rules() ([]*ateapi.EgressRule, error) {
 	rules := make([]*ateapi.EgressRule, 0, len(keys))
 	for _, at := range keys {
 		ports := &ateapi.Ports{Numbers: []int32{int32(at.port)}}
+		if at.port == 0 {
+			ports = &ateapi.Ports{All: &ateapi.AllPorts{}}
+		}
 		var effects *ateapi.HttpRuleEffects
 		if given := secrets[at]; len(given) > 0 {
 			slices.SortFunc(given, func(a, b *ateapi.CredentialHeader) int { return cmp.Compare(a.Header, b.Header) })
