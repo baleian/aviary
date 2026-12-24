@@ -218,7 +218,11 @@ type Agent struct {
 	McpServerNames []string
 	// A2UI reports whether the agent draws A2UI surfaces for the clients
 	// that show them.
-	A2UI      bool
+	A2UI bool
+	// Look is how clients draw the agent. The store gives it no meaning.
+	Look string
+	// Examples are messages with which a person may begin.
+	Examples  []string
 	CreatedAt time.Time
 	// UpdatedAt is when the agent was last replaced.
 	UpdatedAt time.Time

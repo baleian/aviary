@@ -878,7 +878,7 @@ func TestRefusedMessages(t *testing.T) {
 func TestTheCardOfAnAgent(t *testing.T) {
 	t.Parallel()
 	s := install(t).supervisor()
-	agent := s.agent(`"name": "Reviewer", "description": "Reviews changes"`)
+	agent := s.agent(`"name": "Reviewer", "description": "Reviews changes", "examples": ["Review this"]`)
 	path := "/a2a/agents/" + agent + "/.well-known/agent-card.json"
 	var card a2a.AgentCard
 	if status := s.request("GET", path, "", &card); status != http.StatusOK {
@@ -886,6 +886,7 @@ func TestTheCardOfAnAgent(t *testing.T) {
 	}
 	address := s.api + "/a2a/agents/" + agent
 	if card.Name != "Reviewer" || card.Description != "Reviews changes" || len(card.Skills) != 1 || card.Skills[0].ID != agent ||
+		!slices.Equal(card.Skills[0].Examples, []string{"Review this"}) ||
 		len(card.SupportedInterfaces) != 2 || card.SupportedInterfaces[0].URL != address || !card.Capabilities.Streaming {
 		encoded, _ := json.Marshal(card)
 		t.Errorf("card = %s", encoded)

@@ -280,6 +280,12 @@ type Agent struct {
 	// tables and forms, in the turns whose messages come from a client that
 	// shows them.
 	A2UI bool `json:"a2ui,omitempty"`
+	// Examples are messages with which a person may begin, for clients to
+	// offer. The agent's card has them too.
+	Examples []string `json:"examples,omitempty"`
+	// Look is how clients draw the agent, such as the name of a picture.
+	// The API keeps it as given.
+	Look string `json:"look,omitempty"`
 	// OpenSessions is how many of the agent's sessions have not ended. Only
 	// the list of agents and GET /v1/agents/{agent} tell it.
 	OpenSessions int `json:"open_sessions,omitempty"`

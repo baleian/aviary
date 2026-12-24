@@ -665,9 +665,10 @@ func (q *Queries) CountSandboxesOfSpace(ctx context.Context, spaceID uuid.UUID) 
 }
 
 const createAgent = `-- name: CreateAgent :one
-insert into agents (id, space_id, name, description, harness, instructions, provider_id, model, a2ui)
-values ($1, $2, $3, $4, $5, $6, $7::uuid, $8, $9)
-returning id, space_id, name, description, harness, instructions, provider_id, model, a2ui, created_at, updated_at, deleted_at
+insert into agents (id, space_id, name, description, harness, instructions, provider_id, model, a2ui, look, examples)
+values ($1, $2, $3, $4, $5, $6, $7::uuid, $8, $9, $10,
+        coalesce($11::text[], '{}'))
+returning id, space_id, name, description, harness, instructions, provider_id, model, a2ui, created_at, updated_at, deleted_at, look, examples
 `
 
 type CreateAgentParams struct {
@@ -680,6 +681,8 @@ type CreateAgentParams struct {
 	ProviderID   uuid.UUID
 	Model        string
 	A2UI         bool
+	Look         string
+	Examples     []string
 }
 
 func (q *Queries) CreateAgent(ctx context.Context, arg CreateAgentParams) (Agent, error) {
@@ -693,6 +696,8 @@ func (q *Queries) CreateAgent(ctx context.Context, arg CreateAgentParams) (Agent
 		arg.ProviderID,
 		arg.Model,
 		arg.A2UI,
+		arg.Look,
+		arg.Examples,
 	)
 	var i Agent
 	err := row.Scan(
@@ -708,6 +713,8 @@ func (q *Queries) CreateAgent(ctx context.Context, arg CreateAgentParams) (Agent
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.DeletedAt,
+		&i.Look,
+		&i.Examples,
 	)
 	return i, err
 }
@@ -1119,7 +1126,7 @@ func (q *Queries) CreateTurnRequest(ctx context.Context, arg CreateTurnRequestPa
 }
 
 const deleteAgent = `-- name: DeleteAgent :one
-update agents set deleted_at = now(), provider_id = null where id = $1 returning id, space_id, name, description, harness, instructions, provider_id, model, a2ui, created_at, updated_at, deleted_at
+update agents set deleted_at = now(), provider_id = null where id = $1 returning id, space_id, name, description, harness, instructions, provider_id, model, a2ui, created_at, updated_at, deleted_at, look, examples
 `
 
 func (q *Queries) DeleteAgent(ctx context.Context, id uuid.UUID) (Agent, error) {
@@ -1138,6 +1145,8 @@ func (q *Queries) DeleteAgent(ctx context.Context, id uuid.UUID) (Agent, error) 
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.DeletedAt,
+		&i.Look,
+		&i.Examples,
 	)
 	return i, err
 }
@@ -2070,7 +2079,7 @@ func (q *Queries) ForgetTurns(ctx context.Context, arg ForgetTurnsParams) error 
 }
 
 const getAgent = `-- name: GetAgent :one
-select id, space_id, name, description, harness, instructions, provider_id, model, a2ui, created_at, updated_at, deleted_at from agents where id = $1
+select id, space_id, name, description, harness, instructions, provider_id, model, a2ui, created_at, updated_at, deleted_at, look, examples from agents where id = $1
 `
 
 func (q *Queries) GetAgent(ctx context.Context, id uuid.UUID) (Agent, error) {
@@ -2089,6 +2098,8 @@ func (q *Queries) GetAgent(ctx context.Context, id uuid.UUID) (Agent, error) {
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.DeletedAt,
+		&i.Look,
+		&i.Examples,
 	)
 	return i, err
 }
@@ -2856,7 +2867,7 @@ func (q *Queries) ListAgentMcpServers(ctx context.Context, agentIds []uuid.UUID)
 }
 
 const listAgents = `-- name: ListAgents :many
-select id, space_id, name, description, harness, instructions, provider_id, model, a2ui, created_at, updated_at, deleted_at from agents
+select id, space_id, name, description, harness, instructions, provider_id, model, a2ui, created_at, updated_at, deleted_at, look, examples from agents
 where deleted_at is null and ($1::uuid is null or space_id = $1)
 order by created_at, id
 `
@@ -2884,6 +2895,8 @@ func (q *Queries) ListAgents(ctx context.Context, spaceID *uuid.UUID) ([]Agent, 
 			&i.CreatedAt,
 			&i.UpdatedAt,
 			&i.DeletedAt,
+			&i.Look,
+			&i.Examples,
 		); err != nil {
 			return nil, err
 		}
@@ -4448,7 +4461,7 @@ func (q *Queries) ListWaitingSessions(ctx context.Context, arg ListWaitingSessio
 }
 
 const lockAgent = `-- name: LockAgent :one
-select id, space_id, name, description, harness, instructions, provider_id, model, a2ui, created_at, updated_at, deleted_at from agents where id = $1 for update
+select id, space_id, name, description, harness, instructions, provider_id, model, a2ui, created_at, updated_at, deleted_at, look, examples from agents where id = $1 for update
 `
 
 // Locks the agent until the transaction ends, so that it gets no session
@@ -4469,6 +4482,8 @@ func (q *Queries) LockAgent(ctx context.Context, id uuid.UUID) (Agent, error) {
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.DeletedAt,
+		&i.Look,
+		&i.Examples,
 	)
 	return i, err
 }
@@ -4936,10 +4951,11 @@ func (q *Queries) RenewWorkerPlace(ctx context.Context, arg RenewWorkerPlacePara
 
 const replaceAgent = `-- name: ReplaceAgent :one
 update agents set name = $1, description = $2, instructions = $3,
-       provider_id = $4::uuid, model = $5, a2ui = $6, updated_at = now()
-where id = $7 and deleted_at is null
-  and ($8::timestamptz is null or updated_at = $8)
-returning id, space_id, name, description, harness, instructions, provider_id, model, a2ui, created_at, updated_at, deleted_at
+       provider_id = $4::uuid, model = $5, a2ui = $6, look = $7,
+       examples = coalesce($8::text[], '{}'), updated_at = now()
+where id = $9 and deleted_at is null
+  and ($10::timestamptz is null or updated_at = $10)
+returning id, space_id, name, description, harness, instructions, provider_id, model, a2ui, created_at, updated_at, deleted_at, look, examples
 `
 
 type ReplaceAgentParams struct {
@@ -4949,6 +4965,8 @@ type ReplaceAgentParams struct {
 	ProviderID   uuid.UUID
 	Model        string
 	A2UI         bool
+	Look         string
+	Examples     []string
 	ID           uuid.UUID
 	IfUpdatedAt  *time.Time
 }
@@ -4963,6 +4981,8 @@ func (q *Queries) ReplaceAgent(ctx context.Context, arg ReplaceAgentParams) (Age
 		arg.ProviderID,
 		arg.Model,
 		arg.A2UI,
+		arg.Look,
+		arg.Examples,
 		arg.ID,
 		arg.IfUpdatedAt,
 	)
@@ -4980,6 +5000,8 @@ func (q *Queries) ReplaceAgent(ctx context.Context, arg ReplaceAgentParams) (Age
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.DeletedAt,
+		&i.Look,
+		&i.Examples,
 	)
 	return i, err
 }

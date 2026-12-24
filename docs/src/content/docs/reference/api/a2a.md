@@ -26,9 +26,10 @@ GET /a2a/agents/{agent}/.well-known/agent-card.json
 Returns the agent's card. It names the agent by its name and description,
 and lists the address with its bindings: at the installation's
 `supervisor.url`, or else at the address of the request. The agent has one
-skill, itself, whose ID is the agent's. Its capabilities say that it
-streams, that it asks for approvals with the Structured Input extension,
-and that it tells what it does with the
+skill, itself, whose ID is the agent's, with the agent's
+[examples](./registry.md#agents). Its capabilities say that it streams, that
+it asks for approvals with the Structured Input extension, and that it tells
+what it does with the
 [activity extension](../extensions/activity/v1.md). The card of an agent
 that draws [surfaces](#surfaces) declares the A2A extension of A2UI too. A
 deleted agent has no card.

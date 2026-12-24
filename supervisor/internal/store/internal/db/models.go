@@ -23,6 +23,8 @@ type Agent struct {
 	CreatedAt    time.Time
 	UpdatedAt    time.Time
 	DeletedAt    *time.Time
+	Look         string
+	Examples     []string
 }
 
 type File struct {

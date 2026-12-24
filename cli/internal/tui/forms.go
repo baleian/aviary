@@ -794,11 +794,14 @@ func agentForm(e *env, space v1.Space, h held, harnesses []string, had, from *v1
 			if chosen == typed {
 				chosen = strings.TrimSpace(a.model)
 			}
-			agent := v1.Agent{
-				Space: space.Name, Name: strings.TrimSpace(a.name), Description: strings.TrimSpace(a.description),
-				Harness: a.harness, Provider: a.provider, Model: chosen,
-				Instructions: a.instructions, McpServers: a.servers, A2UI: a.a2ui,
+			// What the form does not ask stays as it was.
+			var agent v1.Agent
+			if source != nil {
+				agent = *source
 			}
+			agent.Space, agent.Name, agent.Description = space.Name, strings.TrimSpace(a.name), strings.TrimSpace(a.description)
+			agent.Harness, agent.Provider, agent.Model = a.harness, a.provider, chosen
+			agent.Instructions, agent.McpServers, agent.A2UI = a.instructions, a.servers, a.a2ui
 			if had == nil {
 				saved, err := e.api.CreateAgent(e.ctx, agent)
 				*made = saved.ID
