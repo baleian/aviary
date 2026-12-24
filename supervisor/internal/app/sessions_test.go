@@ -316,6 +316,7 @@ func TestSessions(t *testing.T) {
 	}
 	for _, query := range []string{
 		"?limit=0", "?limit=101", "?before=a", "?order=newest", "?order=active&before=" + contexts[0],
+		"?order=tokens&before=" + contexts[0], "?order=tokens&before=many," + contexts[0], "?order=tokens&before=5",
 		"?status=", "?status=idle&status=unknown", "?needs_response=yes", "?called=yes", "?q=%00", "?q=%ff",
 	} {
 		s.refused(http.StatusBadRequest, "GET", "/v1/agents/"+agent+"/sessions"+query, "")
@@ -379,7 +380,9 @@ func TestSessions(t *testing.T) {
 
 	// The sessions that have ended and those that have not are listed apart, and
 	// so are those that agents opened.
-	storetest.Exec(t, s.database, "update sessions set depth = 1 where id = $1", contexts[1])
+	storetest.Exec(t, s.database, "update sessions set depth = 1, total_tokens = 90, cached_read_tokens = 60 where id = $1", contexts[1])
+	storetest.Exec(t, s.database, "update sessions set total_tokens = 40 where id = $1", contexts[2])
+	storetest.Exec(t, s.database, "update sessions set total_tokens = 35 where id = $1", contexts[0])
 	for query, want := range map[string][]string{
 		"?ended=true":                                             {contexts[0]},
 		"?ended=false":                                            {contexts[2], contexts[1]},
@@ -397,6 +400,11 @@ func TestSessions(t *testing.T) {
 		"?q=again":                  {},
 		"?called=false&ended=false": {contexts[2]},
 		"?called=true":              {contexts[1]},
+		// The most tokens first, without those read again from a cache.
+		"?order=tokens":                               {contexts[2], contexts[0], contexts[1]},
+		"?order=tokens&before=40," + contexts[2]:      {contexts[0], contexts[1]},
+		"?order=tokens&ended=false&status=idle&q=hel": {contexts[1]},
+		"?status=background":                          {},
 	} {
 		for _, path := range []string{"/v1/agents/" + agent + "/sessions", "/v1/spaces/default/sessions"} {
 			s.request("GET", path+query, "", &page)

@@ -715,7 +715,8 @@ type AgentSessionCounts struct {
 }
 
 // SessionCounts partitions open sessions by status. NeedsResponse counts
-// the subset of Waiting that the caller may answer.
+// the subset of Waiting that the caller may answer, and Background that of
+// Idle whose background work goes on.
 type SessionCounts struct {
 	Open          int64          `json:"open"`
 	Waiting       int64          `json:"waiting"`
@@ -724,6 +725,7 @@ type SessionCounts struct {
 	Queued        int64          `json:"queued"`
 	Failed        int64          `json:"failed"`
 	Idle          int64          `json:"idle"`
+	Background    int64          `json:"background"`
 	LastActiveAt  *time.Time     `json:"last_active_at,omitempty"`
 	Period        *SessionPeriod `json:"period,omitempty"`
 }

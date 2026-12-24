@@ -231,7 +231,8 @@ func TestFindSessions(t *testing.T) {
 		{store.Listing{Search: "ada", Statuses: []string{"running", "failed"}, Limit: 1}, []uuid.UUID{dispatching}},
 		{store.Listing{Search: "ada", Statuses: []string{"running", "failed"}, Limit: 1, Before: dispatching, BeforeAt: at}, []uuid.UUID{failed}},
 	} {
-		for _, order := range []store.Order{store.NewestFirst, store.LatestActiveFirst} {
+		// None has used tokens: their order is that of the IDs as well.
+		for _, order := range []store.Order{store.NewestFirst, store.LatestActiveFirst, store.MostTokensFirst} {
 			listing := test.listing
 			listing.Order = order
 			if listing.Limit == 0 {
@@ -305,7 +306,7 @@ func TestCalledSessions(t *testing.T) {
 		{store.Listing{Statuses: []string{"waiting"}, Search: "look"}, open},
 	} {
 		for i, only := range []*bool{&no, &yes} {
-			for _, order := range []store.Order{store.NewestFirst, store.LatestActiveFirst} {
+			for _, order := range []store.Order{store.NewestFirst, store.LatestActiveFirst, store.MostTokensFirst} {
 				listing := test.listing
 				listing.Called, listing.Order, listing.Limit = only, order, 10
 				listed, err := st.Sessions(ctx, []uuid.UUID{agent.ID}, listing)
@@ -322,6 +323,96 @@ func TestCalledSessions(t *testing.T) {
 	waiting, err := st.Sessions(ctx, []uuid.UUID{agent.ID}, store.Listing{Order: store.LongestWaitingFirst, Called: &no, Limit: 10})
 	if err != nil || len(waiting) != 1 || waiting[0].ID != first.ID {
 		t.Errorf("the sessions that wait and no agent opened = %+v, %v, want the first", waiting, err)
+	}
+}
+
+// The session that took the most tokens comes first, but for those that its
+// model read again from its cache. The ID breaks a tie, also between pages.
+func TestHeaviestSessions(t *testing.T) {
+	t.Parallel()
+	st := open(t)
+	agent := st.agentOf("opencode")
+	var ids []uuid.UUID
+	for _, used := range []struct {
+		total  int64
+		cached *int64
+	}{{100, nil}, {9000, new(int64(8950))}, {0, nil}, {100, new(int64(0))}, {700, new(int64(200))}} {
+		id := st.sessionOf(agent.ID)
+		storetest.Exec(t, st.database, "update sessions set total_tokens = $2, cached_read_tokens = $3 where id = $1", id, used.total, used.cached)
+		ids = append(ids, id)
+	}
+	want := []uuid.UUID{ids[4], ids[3], ids[0], ids[1], ids[2]}
+	for _, limit := range []int{1, 2, 10} {
+		listing := store.Listing{Order: store.MostTokensFirst, Limit: limit}
+		var got []uuid.UUID
+		for range want {
+			page, err := st.Sessions(ctx, []uuid.UUID{agent.ID}, listing)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(page) == 0 {
+				break
+			}
+			for _, session := range page {
+				got = append(got, session.ID)
+			}
+			last := page[len(page)-1]
+			listing.Before, listing.BeforeTokens = last.ID, last.Usage.TotalTokens
+			if cached := last.Usage.CachedReadTokens; cached != nil {
+				listing.BeforeTokens -= *cached
+			}
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("Sessions by tokens, %d at a time = %v, want %v", limit, got, want)
+		}
+	}
+}
+
+// Of the idle sessions, those in the background have work that goes on there,
+// and the statistics count as many. One whose newest turn runs or failed has
+// that status, whatever goes on beside it.
+func TestIdleSessionsInTheBackground(t *testing.T) {
+	t.Parallel()
+	st := open(t)
+	agent := st.agentOf("opencode")
+	work := func(session uuid.UUID, kind, name string, ended bool) {
+		t.Helper()
+		storetest.Exec(t, st.database, `insert into session_work (session_id, stream_id, start_seq, id, charged_to, `+kind+`, cancellable, state, ended_at)
+			values ($1, gen_random_uuid(), 1, gen_random_uuid(), $1, $2, false, 'running', case when $3 then now() end)`, session, name, ended)
+	}
+	quiet, over, works, responds, failed := st.sessionOf(agent.ID), st.sessionOf(agent.ID), st.sessionOf(agent.ID), st.sessionOf(agent.ID), st.sessionOf(agent.ID)
+	running := st.sessionOf(agent.ID)
+	st.queue(running)
+	storetest.Exec(t, st.database, "update session_status set state = 'failed' where session_id = $1", failed)
+	work(over, "child", "a", true)
+	work(works, "child", "a", false)
+	work(works, "child", "b", false)
+	work(responds, "parent", "a", false)
+	work(failed, "child", "a", false)
+	work(running, "child", "a", false)
+	for _, test := range []struct {
+		statuses []string
+		want     []uuid.UUID
+	}{
+		{[]string{"background"}, []uuid.UUID{responds, works}},
+		{[]string{"idle"}, []uuid.UUID{responds, works, over, quiet}},
+		{[]string{"idle", "background"}, []uuid.UUID{responds, works, over, quiet}},
+		{[]string{"background", "failed"}, []uuid.UUID{failed, responds, works}},
+	} {
+		for _, order := range []store.Order{store.NewestFirst, store.MostTokensFirst} {
+			listed, err := st.Sessions(ctx, []uuid.UUID{agent.ID}, store.Listing{Statuses: test.statuses, Order: order, Limit: 10})
+			var got []uuid.UUID
+			for _, session := range listed {
+				got = append(got, session.ID)
+			}
+			if err != nil || !slices.Equal(got, test.want) {
+				t.Errorf("Sessions %v, in order %d = %v, %v, want %v", test.statuses, order, got, err, test.want)
+			}
+		}
+	}
+	stats, err := st.SessionStats(ctx, []uuid.UUID{agent.ID}, store.StatsScope{})
+	if err != nil || len(stats) != 1 || stats[0].Opened != 6 || stats[0].Idle != 4 || stats[0].Background != 2 {
+		t.Errorf("SessionStats = %+v, %v, want 4 idle of the 6, 2 of them in the background", stats, err)
 	}
 }
 
@@ -474,8 +565,9 @@ func TestSessionsEndedOrNot(t *testing.T) {
 		{"Ada's that have ended", store.Listing{Ended: &yes, Owner: ada}, []uuid.UUID{ids[1]}},
 		{"not ended before the newest", store.Listing{Ended: &no, Before: ids[3]}, []uuid.UUID{ids[2]}},
 		{"ended before the newest of them", store.Listing{Ended: &yes, Before: ids[1]}, []uuid.UUID{ids[0]}},
+		{"ended and idle", store.Listing{Ended: &yes, Statuses: []string{"idle"}}, nil},
 	} {
-		for _, order := range []store.Order{store.NewestFirst, store.LatestActiveFirst} {
+		for _, order := range []store.Order{store.NewestFirst, store.LatestActiveFirst, store.MostTokensFirst} {
 			listing := test.listing
 			listing.Limit, listing.Order = 10, order
 			if order == store.LatestActiveFirst && listing.Before != uuid.Nil {

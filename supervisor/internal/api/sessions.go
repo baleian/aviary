@@ -10,6 +10,7 @@ import (
 	"math"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -281,11 +282,13 @@ func (a *api) sessionAgents(r *http.Request) ([]uuid.UUID, error) {
 // order=active, the sessions are in the order of when they were active last,
 // and before names a session by its active_at and its ID, joined by a comma.
 // With order=waiting, those that have waited longest for an answer are first,
-// and before names a session by its waiting_since in the same way. Where
-// callers sign in, mine=true lists only the caller's own. ended=true lists
-// only the sessions that have ended, and ended=false only those that have
-// not. called does the same for the sessions that agents opened. Search and
-// status filters apply before pagination.
+// and before names a session by its waiting_since in the same way. With
+// order=tokens, those with the most tokens are first, but for the tokens that
+// the model read again from its cache, and before begins with that number.
+// Where callers sign in, mine=true lists only the caller's own. ended=true
+// lists only the sessions that have ended, and ended=false only those that
+// have not. called does the same for the sessions that agents opened. Search
+// and status filters apply before pagination.
 func (a *api) respondSessions(w http.ResponseWriter, r *http.Request, agents []uuid.UUID) error {
 	limit, err := queryNumber(r, "limit", defaultListed, maxListed)
 	if err != nil {
@@ -315,36 +318,34 @@ func (a *api) respondSessions(w http.ResponseWriter, r *http.Request, agents []u
 	listing := store.Listing{Limit: limit, Ended: ended, Called: called, Search: search}
 	for _, status := range query["status"] {
 		switch status {
-		case "waiting", "running", "queued", "failed", "idle":
+		case "waiting", "running", "queued", "failed", "idle", store.StatusBackground:
 			if !slices.Contains(listing.Statuses, status) {
 				listing.Statuses = append(listing.Statuses, status)
 			}
 		default:
-			return invalid("status must be waiting, running, queued, failed or idle")
+			return invalid("status must be waiting, running, queued, failed, idle or background")
 		}
 	}
-	var sortedBy string
+	before := query.Get("before")
 	switch order := query.Get("order"); order {
 	case "", "created":
-		if listing.Before, err = queryID(r, "before", uuid.Max); err != nil {
-			return err
-		}
+		listing.Before, err = queryID(r, "before", uuid.Max)
 	case "active":
-		listing.Order, sortedBy = store.LatestActiveFirst, "active_at"
+		listing.Order = store.LatestActiveFirst
+		listing.BeforeAt, listing.Before, err = sortedBefore(before, "active_at", rfc3339)
 	case "waiting":
-		listing.Order, sortedBy = store.LongestWaitingFirst, "waiting_since"
+		listing.Order = store.LongestWaitingFirst
+		listing.BeforeAt, listing.Before, err = sortedBefore(before, "waiting_since", rfc3339)
+	case "tokens":
+		listing.Order = store.MostTokensFirst
+		listing.BeforeTokens, listing.Before, err = sortedBefore(before, "tokens", func(text string) (int64, error) {
+			return strconv.ParseInt(text, 10, 64)
+		})
 	default:
-		return invalid("order must be created, active or waiting")
+		err = invalid("order must be created, active, waiting or tokens")
 	}
-	if before := query.Get("before"); sortedBy != "" && before != "" {
-		at, id, _ := strings.Cut(before, ",")
-		listing.BeforeAt, err = time.Parse(time.RFC3339Nano, at)
-		if err == nil {
-			listing.Before, err = uuid.Parse(id)
-		}
-		if err != nil {
-			return invalid("before must be the " + sortedBy + " and the id of a session, joined by a comma")
-		}
+	if err != nil {
+		return err
 	}
 	if (mine || needsResponse) && a.signingIn() {
 		listing.Owner = personOf(r.Context())
@@ -368,6 +369,27 @@ func (a *api) respondSessions(w http.ResponseWriter, r *http.Request, agents []u
 		return err
 	}
 	return a.respondSessionList(w, r, sessions)
+}
+
+// sortedBefore returns what before names a session by in a list that is not
+// in the order of IDs: what the list goes by, which parse reads, and the ID.
+// Without before, both are zero.
+func sortedBefore[T any](before, by string, parse func(string) (T, error)) (value T, id uuid.UUID, err error) {
+	if before == "" {
+		return value, id, nil
+	}
+	first, last, _ := strings.Cut(before, ",")
+	if value, err = parse(first); err == nil {
+		id, err = uuid.Parse(last)
+	}
+	if err != nil {
+		err = invalid("before must be the " + by + " and the id of a session, joined by a comma")
+	}
+	return value, id, err
+}
+
+func rfc3339(text string) (time.Time, error) {
+	return time.Parse(time.RFC3339Nano, text)
 }
 
 func (a *api) respondSessionList(w http.ResponseWriter, r *http.Request, sessions []store.Session) error {

@@ -69,7 +69,7 @@ A session is `waiting` while a turn or its background work waits for an
 answer, even if another message has since joined the queue. Otherwise the
 newest turn gives the session its status of `running`, `queued` or
 `failed`. All other open sessions are `idle`, including those with
-background work.
+background work, which `status=background` lists alone.
 
 For example, `?status=running&status=queued&q=release` finds running or
 queued sessions matching “release”. Use `?needs_response=true&order=waiting`
@@ -87,6 +87,11 @@ With `order=waiting`, the sessions that have waited longest for an answer
 come first, by their `waiting_since`, which `before` takes in the same way.
 This order needs `needs_response=true`, or `status=waiting` as the only
 status.
+
+With `order=tokens`, the sessions that took the most tokens come first, by
+the `total_tokens` of their `usage` less its `cached_read_tokens`, which is
+0 for a session without `usage`. `before` takes that number and the `id` of
+the last session of a page, joined by a comma.
 
 To read sessions whose IDs you know, pass each as `id` to the list of a
 space's sessions: up to 100 of them, and no other parameter. The response has
@@ -157,14 +162,14 @@ page limit.
   "observed_at": "2026-12-01T12:00:00Z",
   "total": {
     "open": 8, "waiting": 3, "needs_response": 2,
-    "running": 1, "queued": 1, "failed": 1, "idle": 2,
+    "running": 1, "queued": 1, "failed": 1, "idle": 2, "background": 1,
     "last_active_at": "2026-12-01T11:58:00Z"
   },
   "agents": [
     {
       "agent_id": "0193a8b0-3e4f-7051-8c6d-7e8f9a0b1c2d",
       "open": 8, "waiting": 3, "needs_response": 2,
-      "running": 1, "queued": 1, "failed": 1, "idle": 2,
+      "running": 1, "queued": 1, "failed": 1, "idle": 2, "background": 1,
       "last_active_at": "2026-12-01T11:58:00Z"
     }
   ]
@@ -174,6 +179,8 @@ page limit.
 Each open session counts toward one status. Of those in `waiting`,
 `needs_response` counts the ones the caller can answer. A client can use
 this number with the `needs_response=true` list without reading every page.
+Of those in `idle`, `background` counts the ones with
+[background work](#background-work), as `status=background` lists them.
 `last_active_at` is the latest activity across open and archived sessions
 and is absent for an empty selection.
 

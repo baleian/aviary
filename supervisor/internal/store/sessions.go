@@ -4,6 +4,8 @@ import (
 	"context"
 	_ "embed"
 	"errors"
+	"math"
+	"slices"
 	"strings"
 	"time"
 
@@ -40,18 +42,38 @@ type Listing struct {
 	Called *bool
 	// Search matches the title, the agent's or owner's name or an ID suffix.
 	Search string
-	// Statuses, if given, lists open sessions in any of these states.
+	// Statuses, if given, lists open sessions in any of these states, of
+	// which StatusBackground is a part of the idle ones.
 	Statuses []string
 	// Ownerless restricts a status listing to sessions opened without sign-in.
 	Ownerless bool
 	// Order is NewestFirst unless set.
 	Order Order
 	// Before is the ID of the last session of the page before, and BeforeAt
-	// the time by which Order placed it, if any: the page lists the sessions
-	// after it. Zero values list the first page.
-	Before   uuid.UUID
-	BeforeAt time.Time
-	Limit    int
+	// the time or BeforeTokens the tokens by which Order placed it, if either:
+	// the page lists the sessions after it. Zero values list the first page.
+	Before       uuid.UUID
+	BeforeAt     time.Time
+	BeforeTokens int64
+	Limit        int
+}
+
+// StatusBackground is the state of an idle session while background work of
+// it goes on.
+const StatusBackground = "background"
+
+// statuses returns the states that the listing asks for as the database has
+// them, and whether it takes only the idle sessions with background work.
+func (l Listing) statuses() (states []string, working bool) {
+	at := slices.Index(l.Statuses, StatusBackground)
+	if at < 0 {
+		return l.Statuses, false
+	}
+	states = slices.Delete(slices.Clone(l.Statuses), at, at+1)
+	if slices.Contains(states, "idle") {
+		return states, false
+	}
+	return append(states, "idle"), true
 }
 
 // Order is the order of a list of sessions.
@@ -65,6 +87,9 @@ const (
 	// LongestWaitingFirst goes by WaitingSince, and lists only the sessions
 	// that wait for an answer.
 	LongestWaitingFirst
+	// MostTokensFirst goes by the total tokens of Usage less those that the
+	// model read again from its cache.
+	MostTokensFirst
 )
 
 // endOfTime comes after every time that a session was active.
@@ -76,8 +101,11 @@ func (s *Store) Sessions(ctx context.Context, agents []uuid.UUID, listing Listin
 	if (longest || len(listing.Statuses) > 0) && listing.Ended != nil && *listing.Ended {
 		return []Session{}, nil
 	}
-	if longest {
+	switch listing.Order {
+	case LongestWaitingFirst:
 		return s.waitingSessions(ctx, agents, listing)
+	case MostTokensFirst:
+		return s.heaviestSessions(ctx, agents, listing)
 	}
 	active := listing.Order == LatestActiveFirst
 	before := listing.Before
@@ -106,9 +134,10 @@ func (s *Store) Sessions(ctx context.Context, agents []uuid.UUID, listing Listin
 			Active: active, ActiveBefore: activeBefore, Before: before, Count: count,
 		})
 	case len(listing.Statuses) > 0:
+		states, working := listing.statuses()
 		rows, err = s.queries.ListSessionsByStatus(ctx, db.ListSessionsByStatusParams{
 			AgentIds: agents, OwnerSubject: subject, OwnerIssuer: issuer, Called: listing.Called,
-			Statuses: listing.Statuses, Ownerless: listing.Ownerless, Search: listing.Search,
+			Statuses: states, Working: working, Ownerless: listing.Ownerless, Search: listing.Search,
 			Active: active, ActiveBefore: activeBefore, Before: before, Count: count,
 		})
 	case listing.Ended != nil && !*listing.Ended && active:
@@ -172,6 +201,25 @@ func (s *Store) waitingSessions(ctx context.Context, agents []uuid.UUID, listing
 		sessions[i].WaitingSince = row.WaitingSince
 	}
 	return sessions, nil
+}
+
+func (s *Store) heaviestSessions(ctx context.Context, agents []uuid.UUID, listing Listing) ([]Session, error) {
+	issuer, subject := listing.Owner.nullable()
+	states, working := listing.statuses()
+	tokens, before := listing.BeforeTokens, listing.Before
+	if before == uuid.Nil {
+		tokens, before = math.MaxInt64, uuid.Max
+	}
+	rows, err := s.queries.ListHeaviestSessions(ctx, db.ListHeaviestSessionsParams{
+		AgentIds: agents, OwnerSubject: subject, OwnerIssuer: issuer, Called: listing.Called,
+		Open: listing.Ended == nil || !*listing.Ended, Ended: len(states) == 0 && (listing.Ended == nil || *listing.Ended),
+		Statuses: states, Working: working, Ownerless: listing.Ownerless, Search: listing.Search,
+		TokensBefore: tokens, Before: before, Count: int32(listing.Limit),
+	})
+	if err != nil {
+		return nil, err
+	}
+	return sessionsFrom(rows), nil
 }
 
 // SpaceSessions returns those of the sessions that are of agents of the

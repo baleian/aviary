@@ -124,6 +124,7 @@ func addSessionCounts(counts *v1.SessionCounts, row store.AgentStats) {
 	counts.Queued += row.Queued
 	counts.Failed += row.Failed
 	counts.Idle += row.Idle
+	counts.Background += row.Background
 	if !row.LastActiveAt.IsZero() && (counts.LastActiveAt == nil || row.LastActiveAt.After(*counts.LastActiveAt)) {
 		counts.LastActiveAt = &row.LastActiveAt
 	}

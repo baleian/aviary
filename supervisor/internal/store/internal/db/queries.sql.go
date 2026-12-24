@@ -3181,6 +3181,118 @@ func (q *Queries) ListEndedSessions(ctx context.Context, arg ListEndedSessionsPa
 	return items, nil
 }
 
+const listHeaviestSessions = `-- name: ListHeaviestSessions :many
+select s.id, s.agent_id, s.owner_issuer, s.owner_subject, s.title, s.created_at, s.active_at, s.ended_at, s.end_reason, s.parent_id, s.root_id, s.depth, s.sandbox, s.sandbox_uid, s.sandbox_state, s.sandbox_version, s.sandbox_used_until, s.sandbox_sleep_lease_until, s.total_tokens, s.input_tokens, s.output_tokens, s.thought_tokens, s.cached_read_tokens, s.cached_write_tokens from (
+    select scoped.id, scoped.tokens from (
+        select o.id, o.agent_id, o.title, o.owner_issuer, o.owner_subject, o.depth,
+               o.total_tokens - coalesce(o.cached_read_tokens, 0) as tokens
+        from sessions o where $1::boolean and o.agent_id = any($2::uuid[]) and o.ended_at is null
+        union all
+        select e.id, e.agent_id, e.title, e.owner_issuer, e.owner_subject, e.depth,
+               e.total_tokens - coalesce(e.cached_read_tokens, 0)
+        from sessions e where $3::boolean and e.agent_id = any($2::uuid[]) and e.ended_at is not null
+    ) scoped
+    where (scoped.tokens, scoped.id) < ($4::bigint, $5::uuid)
+      and ($6::boolean is null or (scoped.depth > 0) = $6)
+      and (not $7::boolean or scoped.owner_subject is null)
+      and ($8::text is null
+           or (scoped.owner_subject = $8::text and scoped.owner_issuer = $9::text))
+      and (coalesce(cardinality($10::text[]), 0) = 0 or scoped.id in (
+          select st.session_id from session_status st where st.status = any($10)
+            and (not $11::boolean or st.status <> 'idle'
+                 or st.session_id in (select w.session_id from session_work w where w.ended_at is null))))
+      and ($12::text = ''
+           or strpos(lower(scoped.title), lower($12)) > 0
+           or right(scoped.id::text, length($12)) = lower($12)
+           or scoped.agent_id in (select id from agents where strpos(lower(name), lower($12)) > 0)
+           or (scoped.owner_issuer, scoped.owner_subject) in
+              (select issuer, subject from people where strpos(lower(name), lower($12)) > 0))
+    order by scoped.tokens desc, scoped.id desc limit $13
+) page join sessions s on s.id = page.id
+order by page.tokens desc, page.id desc
+`
+
+type ListHeaviestSessionsParams struct {
+	Open         bool
+	AgentIds     []uuid.UUID
+	Ended        bool
+	TokensBefore int64
+	Before       uuid.UUID
+	Called       *bool
+	Ownerless    bool
+	OwnerSubject *string
+	OwnerIssuer  *string
+	Statuses     []string
+	Working      bool
+	Search       string
+	Count        int32
+}
+
+// Lists the sessions of the agents that come after (@tokens_before, @before)
+// in the order of (tokens, id), those with the most tokens first: all that
+// the session took but those that the model read again from its cache. No
+// index has this order, which would be written as each turn ends. A page
+// reads the open sessions of the agents, those that have ended, or both, each
+// from an index of its own. Filters as ListSessionsByStatus does.
+func (q *Queries) ListHeaviestSessions(ctx context.Context, arg ListHeaviestSessionsParams) ([]Session, error) {
+	rows, err := q.db.Query(ctx, listHeaviestSessions,
+		arg.Open,
+		arg.AgentIds,
+		arg.Ended,
+		arg.TokensBefore,
+		arg.Before,
+		arg.Called,
+		arg.Ownerless,
+		arg.OwnerSubject,
+		arg.OwnerIssuer,
+		arg.Statuses,
+		arg.Working,
+		arg.Search,
+		arg.Count,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []Session
+	for rows.Next() {
+		var i Session
+		if err := rows.Scan(
+			&i.ID,
+			&i.AgentID,
+			&i.OwnerIssuer,
+			&i.OwnerSubject,
+			&i.Title,
+			&i.CreatedAt,
+			&i.ActiveAt,
+			&i.EndedAt,
+			&i.EndReason,
+			&i.ParentID,
+			&i.RootID,
+			&i.Depth,
+			&i.Sandbox,
+			&i.SandboxUid,
+			&i.SandboxState,
+			&i.SandboxVersion,
+			&i.SandboxUsedUntil,
+			&i.SandboxSleepLeaseUntil,
+			&i.TotalTokens,
+			&i.InputTokens,
+			&i.OutputTokens,
+			&i.ThoughtTokens,
+			&i.CachedReadTokens,
+			&i.CachedWriteTokens,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listHistoryRequests = `-- name: ListHistoryRequests :many
 select turn_id, request_id, request_seq, item_seq, surface_id, request, answered_at, answered_by, answer_message_id, answer_hash, message, option_id, reply, resolved_seq, cancelled, tool_kind, title, description from turn_requests
 where turn_id = any($1::uuid[])
@@ -3918,32 +4030,35 @@ select s.id, s.agent_id, s.owner_issuer, s.owner_subject, s.title, s.created_at,
     cross join lateral (
         select st.session_id, st.active_at from session_status st
         where st.agent_id = agent.id and st.status = wanted.status
-          and (not $3::boolean or st.owner_subject is null)
-          and ($4::text is null
-               or (st.owner_subject = $4 and st.owner_issuer = $5))
-          and ($6::boolean is null
-               or (select s.depth > 0 from sessions s where s.id = st.session_id) = $6)
+          and (not $3::boolean or st.status <> 'idle'
+               or st.session_id in (select w.session_id from session_work w where w.ended_at is null))
+          and (not $4::boolean or st.owner_subject is null)
+          and ($5::text is null
+               or (st.owner_subject = $5 and st.owner_issuer = $6))
+          and ($7::boolean is null
+               or (select s.depth > 0 from sessions s where s.id = st.session_id) = $7)
           -- With a status selected, search just that part of the open list.
-          and ($7::text = '' or st.session_id in (
+          and ($8::text = '' or st.session_id in (
               select s.id from sessions s
               where s.id = st.session_id and (
-                  strpos(lower(s.title), lower($7)) > 0
-                  or right(s.id::text, length($7)) = lower($7)
-                  or s.agent_id in (select id from agents where strpos(lower(name), lower($7)) > 0)
+                  strpos(lower(s.title), lower($8)) > 0
+                  or right(s.id::text, length($8)) = lower($8)
+                  or s.agent_id in (select id from agents where strpos(lower(name), lower($8)) > 0)
                   or (s.owner_issuer, s.owner_subject) in
-                     (select issuer, subject from people where strpos(lower(name), lower($7)) > 0))))
-          and (case when $8::boolean then (st.active_at, st.session_id) < ($9::timestamptz, $10::uuid)
-                    else st.session_id < $10 end)
-        order by case when $8::boolean then st.active_at end desc, st.session_id desc limit $11
+                     (select issuer, subject from people where strpos(lower(name), lower($8)) > 0))))
+          and (case when $9::boolean then (st.active_at, st.session_id) < ($10::timestamptz, $11::uuid)
+                    else st.session_id < $11 end)
+        order by case when $9::boolean then st.active_at end desc, st.session_id desc limit $12
     ) part
-    order by case when $8::boolean then part.active_at end desc, part.session_id desc limit $11
+    order by case when $9::boolean then part.active_at end desc, part.session_id desc limit $12
 ) page join sessions s on s.id = page.session_id
-order by case when $8::boolean then page.active_at end desc, page.session_id desc
+order by case when $9::boolean then page.active_at end desc, page.session_id desc
 `
 
 type ListSessionsByStatusParams struct {
 	AgentIds     []uuid.UUID
 	Statuses     []string
+	Working      bool
 	Ownerless    bool
 	OwnerSubject *string
 	OwnerIssuer  *string
@@ -3956,11 +4071,13 @@ type ListSessionsByStatusParams struct {
 }
 
 // Take at most one page per agent and status using the activity index.
-// Only the final page needs full session records.
+// Only the final page needs full session records. With @working, an idle
+// session is listed only while background work of it goes on.
 func (q *Queries) ListSessionsByStatus(ctx context.Context, arg ListSessionsByStatusParams) ([]Session, error) {
 	rows, err := q.db.Query(ctx, listSessionsByStatus,
 		arg.AgentIds,
 		arg.Statuses,
+		arg.Working,
 		arg.Ownerless,
 		arg.OwnerSubject,
 		arg.OwnerIssuer,
@@ -5796,7 +5913,16 @@ func (q *Queries) SessionMcpServerBound(ctx context.Context, arg SessionMcpServe
 }
 
 const sessionStats = `-- name: SessionStats :many
-with live as (
+with working as (
+    -- Look up each of the few sessions with work that goes on, where a join
+    -- could read all that are open.
+    select st.agent_id, count(*) as background
+    from (select distinct w.session_id from session_work w where w.ended_at is null) going
+    cross join lateral (select session_id, agent_id, owner_issuer, owner_subject, active_at, seq, state, waiting_seq, asking, status, waiting_since from session_status where session_status.session_id = going.session_id limit 1) st
+    where st.status = 'idle' and st.agent_id = any($4::uuid[])
+      and (not $1::boolean or (st.owner_issuer = $2::text and st.owner_subject = $3::text))
+    group by st.agent_id
+), live as (
     select st.agent_id, count(*) as opened,
            count(*) filter (where st.status = 'waiting') as waiting,
            count(*) filter (where st.status = 'waiting' and coalesce(st.owner_subject, '') = $3::text
@@ -5837,7 +5963,8 @@ select agent.id::uuid as agent_id, statement_timestamp()::timestamptz as observe
        coalesce(live.opened, 0)::bigint as opened, coalesce(live.waiting, 0)::bigint as waiting,
        coalesce(live.needs_response, 0)::bigint as needs_response, coalesce(live.running, 0)::bigint as running,
        coalesce(live.queued, 0)::bigint as queued, coalesce(live.failed, 0)::bigint as failed,
-       coalesce(live.idle, 0)::bigint as idle, coalesce(ended.ended_sessions, 0)::bigint as ended_sessions,
+       coalesce(live.idle, 0)::bigint as idle, coalesce(working.background, 0)::bigint as background,
+       coalesce(ended.ended_sessions, 0)::bigint as ended_sessions,
        coalesce(received.requests, 0)::bigint as requests, coalesce(received.distinct_sessions, 0)::bigint as distinct_sessions,
        coalesce(received.failed_requests, 0)::bigint as failed_requests,
        coalesce(received.waiting_requests, 0)::bigint as waiting_requests,
@@ -5845,6 +5972,7 @@ select agent.id::uuid as agent_id, statement_timestamp()::timestamptz as observe
        coalesce(received.inputs, 0)::bigint as inputs, coalesce(received.outputs, 0)::bigint as outputs
 from unnest($4::uuid[]) as agent(id)
 left join live on live.agent_id = agent.id
+left join working on working.agent_id = agent.id
 left join ended on ended.agent_id = agent.id
 left join received on received.agent_id = agent.id
 order by agent.id
@@ -5870,6 +5998,7 @@ type SessionStatsRow struct {
 	Queued           int64
 	Failed           int64
 	Idle             int64
+	Background       int64
 	EndedSessions    int64
 	Requests         int64
 	DistinctSessions int64
@@ -5910,6 +6039,7 @@ func (q *Queries) SessionStats(ctx context.Context, arg SessionStatsParams) ([]S
 			&i.Queued,
 			&i.Failed,
 			&i.Idle,
+			&i.Background,
 			&i.EndedSessions,
 			&i.Requests,
 			&i.DistinctSessions,

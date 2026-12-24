@@ -345,13 +345,16 @@ order by listed.active_at desc, listed.id desc limit @count;
 
 -- name: ListSessionsByStatus :many
 -- Take at most one page per agent and status using the activity index.
--- Only the final page needs full session records.
+-- Only the final page needs full session records. With @working, an idle
+-- session is listed only while background work of it goes on.
 select s.* from (
     select part.* from unnest(@agent_ids::uuid[]) as agent(id)
     cross join (select distinct unnest(@statuses::text[]) as status) as wanted
     cross join lateral (
         select st.session_id, st.active_at from session_status st
         where st.agent_id = agent.id and st.status = wanted.status
+          and (not @working::boolean or st.status <> 'idle'
+               or st.session_id in (select w.session_id from session_work w where w.ended_at is null))
           and (not @ownerless::boolean or st.owner_subject is null)
           and (sqlc.narg(owner_subject)::text is null
                or (st.owner_subject = sqlc.narg(owner_subject) and st.owner_issuer = sqlc.narg(owner_issuer)))
@@ -402,6 +405,42 @@ select sqlc.embed(sessions), page.waiting_since from (
     order by part.waiting_since, part.session_id limit @count
 ) page join sessions on sessions.id = page.session_id
 order by page.waiting_since, page.session_id;
+
+-- name: ListHeaviestSessions :many
+-- Lists the sessions of the agents that come after (@tokens_before, @before)
+-- in the order of (tokens, id), those with the most tokens first: all that
+-- the session took but those that the model read again from its cache. No
+-- index has this order, which would be written as each turn ends. A page
+-- reads the open sessions of the agents, those that have ended, or both, each
+-- from an index of its own. Filters as ListSessionsByStatus does.
+select s.* from (
+    select scoped.id, scoped.tokens from (
+        select o.id, o.agent_id, o.title, o.owner_issuer, o.owner_subject, o.depth,
+               o.total_tokens - coalesce(o.cached_read_tokens, 0) as tokens
+        from sessions o where @open::boolean and o.agent_id = any(@agent_ids::uuid[]) and o.ended_at is null
+        union all
+        select e.id, e.agent_id, e.title, e.owner_issuer, e.owner_subject, e.depth,
+               e.total_tokens - coalesce(e.cached_read_tokens, 0)
+        from sessions e where @ended::boolean and e.agent_id = any(@agent_ids::uuid[]) and e.ended_at is not null
+    ) scoped
+    where (scoped.tokens, scoped.id) < (@tokens_before::bigint, @before::uuid)
+      and (sqlc.narg(called)::boolean is null or (scoped.depth > 0) = sqlc.narg(called))
+      and (not @ownerless::boolean or scoped.owner_subject is null)
+      and (sqlc.narg(owner_subject)::text is null
+           or (scoped.owner_subject = sqlc.narg(owner_subject)::text and scoped.owner_issuer = sqlc.narg(owner_issuer)::text))
+      and (coalesce(cardinality(@statuses::text[]), 0) = 0 or scoped.id in (
+          select st.session_id from session_status st where st.status = any(@statuses)
+            and (not @working::boolean or st.status <> 'idle'
+                 or st.session_id in (select w.session_id from session_work w where w.ended_at is null))))
+      and (@search::text = ''
+           or strpos(lower(scoped.title), lower(@search)) > 0
+           or right(scoped.id::text, length(@search)) = lower(@search)
+           or scoped.agent_id in (select id from agents where strpos(lower(name), lower(@search)) > 0)
+           or (scoped.owner_issuer, scoped.owner_subject) in
+              (select issuer, subject from people where strpos(lower(name), lower(@search)) > 0))
+    order by scoped.tokens desc, scoped.id desc limit @count
+) page join sessions s on s.id = page.id
+order by page.tokens desc, page.id desc;
 
 -- name: FindSessions :many
 -- Give each kind of match its own index path. UNION counts a session
@@ -464,7 +503,16 @@ order by recent.agent_id, recent.active_at desc, recent.id desc;
 -- name: SessionStats :many
 -- One snapshot for the entire scope, including agents with no sessions.
 -- Omit the period to read just the current counts and latest activity.
-with live as (
+with working as (
+    -- Look up each of the few sessions with work that goes on, where a join
+    -- could read all that are open.
+    select st.agent_id, count(*) as background
+    from (select distinct w.session_id from session_work w where w.ended_at is null) going
+    cross join lateral (select * from session_status where session_status.session_id = going.session_id limit 1) st
+    where st.status = 'idle' and st.agent_id = any(@agent_ids::uuid[])
+      and (not @mine::boolean or (st.owner_issuer = @issuer::text and st.owner_subject = @subject::text))
+    group by st.agent_id
+), live as (
     select st.agent_id, count(*) as opened,
            count(*) filter (where st.status = 'waiting') as waiting,
            count(*) filter (where st.status = 'waiting' and coalesce(st.owner_subject, '') = @subject::text
@@ -505,7 +553,8 @@ select agent.id::uuid as agent_id, statement_timestamp()::timestamptz as observe
        coalesce(live.opened, 0)::bigint as opened, coalesce(live.waiting, 0)::bigint as waiting,
        coalesce(live.needs_response, 0)::bigint as needs_response, coalesce(live.running, 0)::bigint as running,
        coalesce(live.queued, 0)::bigint as queued, coalesce(live.failed, 0)::bigint as failed,
-       coalesce(live.idle, 0)::bigint as idle, coalesce(ended.ended_sessions, 0)::bigint as ended_sessions,
+       coalesce(live.idle, 0)::bigint as idle, coalesce(working.background, 0)::bigint as background,
+       coalesce(ended.ended_sessions, 0)::bigint as ended_sessions,
        coalesce(received.requests, 0)::bigint as requests, coalesce(received.distinct_sessions, 0)::bigint as distinct_sessions,
        coalesce(received.failed_requests, 0)::bigint as failed_requests,
        coalesce(received.waiting_requests, 0)::bigint as waiting_requests,
@@ -513,6 +562,7 @@ select agent.id::uuid as agent_id, statement_timestamp()::timestamptz as observe
        coalesce(received.inputs, 0)::bigint as inputs, coalesce(received.outputs, 0)::bigint as outputs
 from unnest(@agent_ids::uuid[]) as agent(id)
 left join live on live.agent_id = agent.id
+left join working on working.agent_id = agent.id
 left join ended on ended.agent_id = agent.id
 left join received on received.agent_id = agent.id
 order by agent.id;

@@ -249,10 +249,25 @@ func TestBackgroundWork(t *testing.T) {
 		t.Errorf("the stream begins with %+v", shown)
 	}
 
+	// The space tells of an idle session that work goes on in it, and lists it.
+	inBackground := func(want int64, when string) {
+		t.Helper()
+		const space = "/v1/spaces/default/sessions"
+		var stats v1.SessionStats
+		s.requestAs(alice, http.MethodGet, space+"/stats", "", &stats)
+		var found v1.Sessions
+		s.requestAs(alice, http.MethodGet, space+"?status=background&order=active", "", &found)
+		if stats.Total.Background != want || len(found.Sessions) != int(want) || want > 0 && found.Sessions[0].ID != first.ContextID {
+			t.Errorf("%s: %d in the background, listed %+v, want %d", when, stats.Total.Background, found.Sessions, want)
+		}
+	}
+	inBackground(1, "once the turn is over")
+
 	second, err := s.sendAs(alice, agent, saying(first.ContextID, "meanwhile"))
 	if err != nil {
 		t.Fatal(err)
 	}
+	inBackground(0, "with a turn")
 	runner = i.service.TurnWith(t, string(second.ID))
 	runner.Tell("started", b.started())
 	var asked v1.Work
