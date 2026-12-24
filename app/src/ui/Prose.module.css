@@ -120,6 +120,12 @@
     font-variant-numeric: tabular-nums;
     /* A column is as wide as its longest word, such as the name of a file. */
     overflow-wrap: break-word;
+
+    /* Korean breaks after any letter, and a column could be as narrow as one:
+       it breaks between words here. */
+    & :lang(ko) {
+      word-break: keep-all;
+    }
   }
 
   & th {
