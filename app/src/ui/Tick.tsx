@@ -36,8 +36,8 @@ export function Tick({
       role="img"
       aria-label={label ?? names[state]}
     >
-      {state === "done" && <Icon glyph={Check} size={10} />}
-      {state === "failed" && <Icon glyph={X} size={10} />}
+      {state === "done" && <Icon glyph={Check} size={10} bold />}
+      {state === "failed" && <Icon glyph={X} size={10} bold />}
     </i>
   );
 }

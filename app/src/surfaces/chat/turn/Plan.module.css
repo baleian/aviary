@@ -2,13 +2,18 @@
   /* A plan that is over is a line as the work that it was for. */
   &:not([open]) > summary {
     width: fit-content;
-    max-width: calc(100% + 12px);
-    gap: 8px;
+    max-width: calc(100% + 20px);
+    margin: 0 -10px;
+    padding: 0 8px 0 10px;
     color: var(--ink-3);
     font-weight: 400;
 
     & small {
       margin-left: 2px;
+    }
+
+    & > svg {
+      margin-left: 0;
     }
 
     &:hover {
@@ -18,9 +23,9 @@
   }
 
   &[open] {
-    padding: 6px 14px 10px;
-    border: 1px solid var(--line);
+    padding: 9px 16px 13px;
     border-radius: var(--r-card);
+    background: var(--desk);
 
     & .current {
       display: none;
@@ -30,12 +35,9 @@
   & > summary {
     display: flex;
     align-items: center;
-    gap: 10px;
-    width: calc(100% + 12px);
-    height: 28px;
-    margin-left: -6px;
-    padding: 0 6px;
-    border-radius: var(--r-chip);
+    gap: 12px;
+    height: 32px;
+    border-radius: 9px;
     font: var(--text-row);
     font-weight: 600;
     font-variant-numeric: tabular-nums;
@@ -43,36 +45,37 @@
     list-style: none;
     cursor: pointer;
     user-select: none;
+    transition: background var(--fast) var(--ease);
 
     &::-webkit-details-marker {
       display: none;
     }
 
     & small {
-      margin-left: 4px;
+      margin-left: 5px;
       color: var(--ink-3);
       font: inherit;
       font-weight: 400;
     }
 
-    & svg {
+    & > svg {
       flex: none;
       margin-left: auto;
       color: var(--ink-4);
-      transition: rotate var(--fast) var(--ease);
+      transition: rotate var(--medium) var(--ease);
     }
 
-    &:hover svg {
+    &:hover > svg {
       color: var(--ink-1);
     }
   }
 
-  &[open] > summary svg {
+  &[open] > summary > svg {
     rotate: 90deg;
   }
 
   & ol {
-    margin: 2px 0 0;
+    margin: 3px 0 0;
     padding: 0;
     list-style: none;
   }
@@ -80,8 +83,8 @@
   & li {
     display: flex;
     align-items: flex-start;
-    gap: 10px;
-    padding: 4px 0;
+    gap: 11px;
+    padding: 5px 0;
     color: var(--ink-2);
     overflow-wrap: anywhere;
 
@@ -92,22 +95,64 @@
 
   &:not([data-over]) li[data-status="in_progress"] {
     color: var(--ink-1);
-    font-weight: 500;
+    font-weight: 600;
+  }
+}
+
+/* How far it is: a piece for each step, or a line of many. */
+.bar {
+  display: flex;
+  flex: 0 1 168px;
+  gap: 3px;
+  min-width: 32px;
+  height: 4px;
+  overflow: hidden;
+  border-radius: 2px;
+
+  & > i {
+    flex: 1;
+    border-radius: 2px;
+    background: var(--fill-3);
+    transition: background var(--slow) var(--ease);
+
+    &[data-status="completed"],
+    &[style] {
+      flex: 1;
+      background: var(--ink-1);
+    }
+
+    &[data-status="in_progress"] {
+      background: var(--ink-3);
+    }
+
+    &[style] {
+      flex: none;
+    }
   }
 
-  &[data-waiting] li[data-status="in_progress"] .mark svg {
-    color: var(--canary-ink);
+  &:has(> i[style]) {
+    background: var(--fill-3);
+  }
+
+  .plan[data-waiting] & > i[data-status="in_progress"] {
+    background: var(--canary);
+  }
+
+  .plan:not([open]) & {
+    flex-basis: 64px;
+    opacity: 0.6;
   }
 }
 
 /* Under the texts, past the marks. */
 .whole {
-  margin: 4px 0 2px 24px;
+  margin: 5px 0 2px 27px;
   padding: 0;
   border: 0;
   background: none;
   color: var(--ink-3);
   font: var(--text-small);
+  font-weight: 500;
   letter-spacing: inherit;
 
   &:hover {
@@ -120,9 +165,9 @@
   display: grid;
   flex: none;
   place-items: center;
-  width: 14px;
-  height: 14px;
-  margin-top: 3px;
+  width: 16px;
+  height: 16px;
+  margin-top: 2px;
 }
 
 .current {

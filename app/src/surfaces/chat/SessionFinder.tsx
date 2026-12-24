@@ -15,17 +15,17 @@ import {
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import type { Session, SessionFilters } from "../../client/api.ts";
-import nav from "../../shell/Nav.module.css";
 import { useApi, useMe } from "../../shell/queries.ts";
 import { actsIn } from "../../shell/roles.ts";
 import { useSettings } from "../../shell/settings.ts";
 import { Icon } from "../../ui/Icon.tsx";
+import { IconButton } from "../../ui/IconButton.tsx";
 import menu from "../../ui/menu.module.css";
 import { Mark } from "../../ui/Mark.tsx";
 import { Segmented } from "../../ui/Segmented.tsx";
 import { dayAndTime } from "../../ui/when.ts";
 import { agentsQuery } from "../agents/queries.ts";
-import { sessionTitle, stateOf } from "../overview/counts.ts";
+import { sessionTitle, since, stateOf } from "../overview/counts.ts";
 import { listedSessions, sessionsQuery, useResponseCount } from "./queries.ts";
 import { StatusLabel } from "./SessionState.tsx";
 import styles from "./SessionFinder.module.css";
@@ -36,7 +36,7 @@ const filters = [
   { value: "needs", name: "Needs you" },
   { value: "active", name: "Active" },
   { value: "failed", name: "Failed" },
-  { value: "ended", name: "Archived" },
+  { value: "ended", name: "Ended" },
 ] as const;
 const more = [
   { value: "open", name: "Open" },
@@ -56,7 +56,7 @@ function criteria(filter: Filter): SessionFilters {
     case "ended":
       return {};
     case "needs":
-      return { needsResponse: true };
+      return { needsResponse: "longest" };
     case "active":
       return { status: ["running", "queued"] };
     default:
@@ -64,16 +64,17 @@ function criteria(filter: Filter): SessionFilters {
   }
 }
 
-// A temporary view of this space. Searching other agents or owners here
-// leaves the person's sidebar filters and scroll position intact.
+// A temporary view of this space, which a button or the keys open. Searching
+// other agents or owners here leaves the filters of the person's list and
+// where it is scrolled to intact. side is where the button is named.
 export function SessionFinder({
   space,
-  collapsed,
   handle,
+  side,
 }: {
   handle: Dialog.Handle<SessionSearch>;
   space: string;
-  collapsed: boolean;
+  side: "bottom" | "right";
 }) {
   const field = useRef<HTMLInputElement>(null);
   const previous = useRef<HTMLElement | null>(null);
@@ -118,18 +119,16 @@ export function SessionFinder({
       {({ payload }) => (
         <>
           <Dialog.Trigger
-            className={nav.line}
-            aria-label="Find a session"
-            aria-keyshortcuts="Control+K Meta+K"
-            title={collapsed ? `Find a session (${shortcut})` : undefined}
-          >
-            <Icon glyph={Search} />
-            {!collapsed && (
-              <>
-                Search <kbd>{shortcut}</kbd>
-              </>
-            )}
-          </Dialog.Trigger>
+            render={
+              <IconButton
+                label="Find a session"
+                glyph={Search}
+                keys={shortcut}
+                side={side}
+                aria-keyshortcuts="Control+K Meta+K"
+              />
+            }
+          />
           <Dialog.Portal>
             <Dialog.Backdrop className={styles.shade} />
             <Dialog.Popup
@@ -340,7 +339,7 @@ function Results({
         )}
         <span role="status">
           {loading
-            ? "Searching…"
+            ? "Searching"
             : sessions.isError && !matches.length
               ? "Search unavailable"
               : countRequests && total === undefined
@@ -363,7 +362,7 @@ function Results({
               className={styles.result}
               onClick={() => visit(session)}
             >
-              <Mark small name={agent} />
+              <Mark size={18} name={agent} />
               <span className={styles.details}>
                 <span className={styles.name}>{sessionTitle(session)}</span>
                 <span className={styles.meta}>
@@ -379,8 +378,8 @@ function Results({
                 {current === session.id ? (
                   <span className={styles.current}>Current</span>
                 ) : (
-                  <time dateTime={session.active_at}>
-                    {dayAndTime(session.active_at)}
+                  <time dateTime={since(session)}>
+                    {dayAndTime(since(session))}
                   </time>
                 )}
               </span>

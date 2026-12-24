@@ -544,5 +544,7 @@ declare module "@tanstack/react-router" {
     // The agent with which a new chat begins, by its ID, if the person
     // came from the agent.
     agent?: string;
+    // Whether a narrow window shows the sessions over the conversation.
+    list?: boolean;
   }
 }

@@ -8,28 +8,36 @@ import { accessToken } from "../../example/provider.ts";
 import type { Fetch } from "../../platform/platform.ts";
 import { cells, open, rows, sidebar } from "../../testing.tsx";
 
-test("opens the settings of a space from the console: what it is, and what its secret store lacks", async () => {
+// The link to one of the pages of what the agents of a space connect to.
+const tab = (name: string) =>
+  within(screen.getByRole("navigation", { name: "Connections" })).queryByRole(
+    "link",
+    { name },
+  );
+
+test("opens the settings of a space beside its name: what it is, and what it has", async () => {
   const user = userEvent.setup();
   const { history } = open("/s/platform/agents");
+  await user.click(await screen.findByRole("combobox", { name: /platform/ }));
   await user.click(await screen.findByRole("link", { name: "Space settings" }));
   const page = await screen.findByRole("region", { name: "Space settings" });
   expect(history.location.pathname).toBe("/s/platform/manage");
-  expect(
-    sidebar()
-      .getByRole("link", { name: "Space settings" })
-      .getAttribute("aria-current"),
-  ).toBe("page");
-  const row = (name: string) => within(page).getByText(name).parentElement!;
-  expect(row("Your role").textContent).toBe("Your roleEditor");
-  expect(row("Created").textContent).toBe("CreatedDec 1, 2026");
+  const row = (name: string) =>
+    within(page).getByText(name).parentElement!.textContent;
+  expect(row("Your role")).toMatch(/^Your roleYou can .*Editor$/);
+  expect(row("Created")).toBe("CreatedDec 1, 2026");
+  expect(row("Agents")).toBe("Agents28");
+  await waitFor(() => expect(row("Model providers")).toBe("Model providers4"));
+  await waitFor(() => expect(row("MCP servers")).toBe("MCP servers24"));
 
   // The secret store that it declares has a page of its own.
   await user.click(within(page).getByRole("link", { name: "platform/aviary" }));
   await screen.findByRole("region", { name: "Secret store" });
   expect(history.location.pathname).toBe("/s/platform/manage/secret-store");
+  expect(tab("Secret store")!.getAttribute("aria-current")).toBe("page");
   expect(
     sidebar()
-      .getByRole("link", { name: "Secret store" })
+      .getByRole("link", { name: "Connections" })
       .getAttribute("aria-current"),
   ).toBe("page");
 });
@@ -83,6 +91,7 @@ test("does not tell a key as missing while the secret store is not reached", asy
 });
 
 test("shows a member what a space is, without what only its editors check", async () => {
+  const user = userEvent.setup();
   const requests: string[] = [];
   const send: Fetch = (input, init) => {
     requests.push(new URL(String(input)).pathname);
@@ -90,10 +99,15 @@ test("shows a member what a space is, without what only its editors check", asyn
   };
   const first = open("/s/default/manage", { send });
   const page = await screen.findByRole("region", { name: "Space settings" });
-  expect(within(page).getByText("default")).toBeTruthy();
+  expect(within(page).getByText("Name").parentElement!.textContent).toBe(
+    "Namedefault",
+  );
   expect(within(page).getByText("Member")).toBeTruthy();
   expect(within(page).getByText("None")).toBeTruthy();
-  expect(sidebar().queryByRole("link", { name: "Secret store" })).toBeNull();
+  await user.click(sidebar().getByRole("link", { name: "Connections" }));
+  await screen.findByRole("region", { name: "Model providers" });
+  expect(tab("MCP servers")).toBeTruthy();
+  expect(tab("Secret store")).toBeNull();
 
   // Where the space declares a store, a member sees where it is and what
   // names its keys, and does not check it.
@@ -111,17 +125,17 @@ test("lists the model providers of a space to its editors, with whether each ans
   const user = userEvent.setup();
   const { history } = open("/s/platform/manage");
   await screen.findByRole("region", { name: "Space settings" });
-  await user.click(sidebar().getByRole("link", { name: "Model providers" }));
+  await user.click(sidebar().getByRole("link", { name: "Connections" }));
   const list = await screen.findByRole("region", { name: "Model providers" });
   expect(history.location.pathname).toBe("/s/platform/manage/providers");
   // In the order of their names: where each is, how its key is kept, how
   // many agents use it, and what a check of it finds.
   await waitFor(() =>
     expect(rows(list).map((row) => row.textContent)).toEqual([
-      "anthropichttps://api.anthropic.com/v1 · Stored secret9 agents3 models",
-      "gatewayhttps://llm-gateway.example.com/platform/v1 · Sender's tokenNo agents3 models",
-      "localhttp://localhost:8000/v1 · No key7 agents2 models",
-      "openaihttps://api.openai.com/v1 · Store key openai12 agents3 models",
+      "anthropichttps://api.anthropic.com/v1Stored secret9 agents3 models",
+      "gatewayhttps://llm-gateway.example.com/platform/v1Sender's tokenNo agents3 models",
+      "localhttp://localhost:8000/v1No key7 agents2 models",
+      "openaihttps://api.openai.com/v1Secret store · openai12 agents3 models",
     ]),
   );
 
@@ -134,7 +148,7 @@ test("lists the model providers of a space to its editors, with whether each ans
   expect(
     within(form).getByRole("combobox", { name: "How the key is kept" })
       .textContent,
-  ).toBe("Token of each turn's sender");
+  ).toBe("The sender's own token");
   expect(
     within(form)
       .getAllByRole<HTMLInputElement>("textbox", { name: "Header name" })
@@ -155,17 +169,17 @@ test("lists the MCP servers of a space, with how many tools each lists or that i
   expect(listed()).toHaveLength(24);
   await waitFor(() => {
     expect(listed()).toContain(
-      "githubhttps://mcp.example.com/github · 1 header18 agents6 tools",
+      "githubhttps://mcp.example.com/github1 header18 agents6 tools",
     );
     // A command is not checked.
     expect(listed()).toContain(
-      "browsernpx @example/browser2 agentsRuns in the sandbox",
+      "browsernpx @example/browser—2 agentsRuns in the sandbox",
     );
     expect(listed()).toContain(
-      "status-pagehttps://mcp.example.com/status-page · 1 headerNo agentsNot reached",
+      "status-pagehttps://mcp.example.com/status-page1 headerNo agentsNot reached",
     );
     expect(listed()).toContain(
-      "wikihttps://mcp.example.com/wiki · 1 headerNo agentsNo tools",
+      "wikihttps://mcp.example.com/wiki1 headerNo agentsNo tools",
     );
   });
   // A space with many has what finds one.
@@ -173,10 +187,9 @@ test("lists the MCP servers of a space, with how many tools each lists or that i
     within(list).getByRole("textbox", { name: "Find a server" }),
     "SEARCH",
   );
-  expect(rows(list).map((row) => cells(row)[0])).toEqual([
-    "docs-search",
-    "search",
-  ]);
+  expect(
+    rows(list).map((row) => within(row).getByRole("link").textContent),
+  ).toEqual(["docs-search", "search"]);
 });
 
 test("shows the model providers of a space to its members, to read and not to change or check", async () => {
@@ -188,12 +201,12 @@ test("shows the model providers of a space to its members, to read and not to ch
   };
   const { history } = open("/s/default/manage", { send });
   await screen.findByRole("region", { name: "Space settings" });
-  await user.click(sidebar().getByRole("link", { name: "Model providers" }));
+  await user.click(sidebar().getByRole("link", { name: "Connections" }));
   const list = await screen.findByRole("region", { name: "Model providers" });
   expect(rows(list).map((row) => row.textContent)).toEqual([
-    "anthropichttps://api.anthropic.com/v1 · Stored secret1 agent—",
-    "localhttp://localhost:8000/v1 · No key1 agent—",
-    "openaihttps://api.openai.com/v1 · Stored secret1 agent—",
+    "anthropichttps://api.anthropic.com/v1Stored secret1 agent—",
+    "localhttp://localhost:8000/v1No key1 agent—",
+    "openaihttps://api.openai.com/v1Stored secret1 agent—",
   ]);
   expect(within(list).queryByRole("link", { name: "New provider" })).toBeNull();
 
@@ -239,10 +252,10 @@ test("shows the MCP servers of a space to its members: where each is with what i
   const { history } = open("/s/support/manage/mcp-servers", { send });
   const list = await screen.findByRole("region", { name: "MCP servers" });
   expect(rows(list).map((row) => row.textContent)).toEqual([
-    "browsernpx @example/browser1 agentRuns in the sandbox",
-    "githubhttps://mcp.example.com/github · 1 header1 agent—",
-    "searchhttps://mcp.example.com/search · 1 header2 agents—",
-    "zendeskhttps://mcp.example.com/zendesk · 1 header2 agents—",
+    "browsernpx @example/browser—1 agentRuns in the sandbox",
+    "githubhttps://mcp.example.com/github1 header1 agent—",
+    "searchhttps://mcp.example.com/search1 header2 agents—",
+    "zendeskhttps://mcp.example.com/zendesk1 header2 agents—",
   ]);
   expect(within(list).queryByRole("link", { name: "New server" })).toBeNull();
 
@@ -254,7 +267,7 @@ test("shows the MCP servers of a space to its members: where each is with what i
   expect(has(at, "URL")).toBe("https://mcp.example.com/github");
   // What authorizes its requests is told only where it is not its headers.
   expect(within(at).queryByText("Authorization")).toBeNull();
-  expect(has(at, "Headers")).toBe("authorizationStore key github");
+  expect(has(at, "Headers")).toBe("authorizationSecret store · github");
   expect(has(at, "Used by")).toBe("bug-reproducer");
   expect(within(at).queryByRole("textbox")).toBeNull();
 
@@ -428,7 +441,7 @@ test("registers an MCP server at a URL or as a command, and deletes one, which i
     }),
   );
   await user.click(
-    await screen.findByRole("option", { name: "Token of each turn's sender" }),
+    await screen.findByRole("option", { name: "The sender's own token" }),
   );
   await user.click(within(form).getByRole("button", { name: "Register" }));
   expect(
@@ -445,7 +458,7 @@ test("registers an MCP server at a URL or as a command, and deletes one, which i
   expect(history.location.pathname).toMatch(/mcp-servers\/0193a8b0-0003/);
   await waitFor(() =>
     expect(row(/notes/).textContent).toBe(
-      "noteshttps://mcp.example.com/notes · Sender's tokenNo agents5 tools",
+      "noteshttps://mcp.example.com/notesSender's tokenNo agents5 tools",
     ),
   );
   await user.click(within(saved).getByRole("button", { name: "Delete" }));
@@ -485,7 +498,7 @@ test("registers an MCP server at a URL or as a command, and deletes one, which i
   const kept = await screen.findByRole("region", { name: "shell-tools" });
   await within(list).findByRole("link", { name: /shell-tools/ });
   expect(row(/shell-tools/).textContent).toBe(
-    "shell-toolsuvx mcp-shell --safeNo agentsRuns in the sandbox",
+    "shell-toolsuvx mcp-shell --safe—No agentsRuns in the sandbox",
   );
   expect(
     within(kept).getByRole<HTMLTextAreaElement>("textbox", {

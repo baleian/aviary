@@ -30,8 +30,9 @@ interface Page {
 export type Which = "open" | "ended" | "both";
 
 // The sessions of a space, a page at a time, those that got a message last
-// first: with agents, the sessions of those agents alone. A list has the
-// sessions that have not ended unless which says otherwise.
+// first unless filters ask for the longest waiting: with agents, the sessions
+// of those agents alone. A list has the sessions that have not ended unless
+// which says otherwise.
 export const sessionsQuery = (
   api: Api,
   space: string,
@@ -46,7 +47,7 @@ export const sessionsQuery = (
     ...(filters.status?.length && {
       status: [...new Set(filters.status)].sort(),
     }),
-    ...(filters.needsResponse && { needsResponse: true }),
+    ...(filters.needsResponse && { needsResponse: filters.needsResponse }),
   };
   return infiniteQueryOptions({
     // The agents of a list are in the order of their IDs, in whatever

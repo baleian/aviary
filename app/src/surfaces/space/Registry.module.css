@@ -4,33 +4,46 @@
 }
 
 .table {
-  --columns: minmax(130px, 1fr) minmax(180px, 2.4fr) minmax(76px, 0.6fr)
+  --columns: minmax(200px, 2.6fr) minmax(120px, 1fr) minmax(144px, 0.8fr)
     minmax(132px, 0.8fr);
-}
 
-/* Where it is, and what goes with a request to it, which gives way first. */
-.what {
-  display: flex;
-  align-items: baseline;
-  gap: 8px;
+  & > [role="row"]:not(:first-child) {
+    min-height: 60px;
+  }
 
+  /* Where it is, under its name. */
   & code {
     overflow: hidden;
+    color: var(--ink-3);
     font: var(--text-code);
+    font-size: 12px;
     letter-spacing: 0;
     text-overflow: ellipsis;
-  }
-
-  & small {
-    flex: none;
-    color: var(--ink-3);
-    font: var(--text-small);
+    white-space: nowrap;
   }
 }
 
-@container registry (width < 900px) {
-  .what small {
-    display: none;
+/* What kind of thing it is. */
+.tile {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  background: var(--desk);
+  color: var(--ink-2);
+}
+
+/* The marks of a few of the agents that use one, before how many do. */
+.used {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+
+  & > span {
+    display: flex;
+    gap: 3px;
   }
 }
 
@@ -52,12 +65,26 @@
   }
 }
 
-@container registry (width < 720px) {
+@container registry (width < 820px) {
   .table {
     --gap: 14px;
-    --columns: minmax(100px, 1fr) max-content max-content;
+    --columns: minmax(0, 1fr) max-content max-content;
 
     & > [role="row"] > :nth-child(2) {
+      display: none;
+    }
+  }
+
+  .used > span {
+    display: none;
+  }
+}
+
+@container registry (width < 460px) {
+  .table {
+    --columns: minmax(0, 1fr) max-content;
+
+    & > [role="row"] > :nth-child(3) {
       display: none;
     }
   }
@@ -81,17 +108,16 @@
   flex: none;
   align-items: center;
   gap: 8px;
-  min-height: 52px;
-  padding: 8px 14px 8px 24px;
+  min-height: 60px;
+  padding: 8px 16px 8px 24px;
   border-bottom: 1px solid var(--line);
-  background: var(--head);
 
   & h2 {
     min-width: 0;
     margin: 0;
     overflow: hidden;
     font: var(--heading);
-    letter-spacing: -0.012em;
+    letter-spacing: -0.02em;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
@@ -114,26 +140,52 @@
 }
 
 .fields {
-  display: grid;
   flex: 1;
-  grid-template-columns: minmax(0, 1fr);
-  gap: 18px;
-  align-content: start;
   min-height: 0;
-  padding: 20px 24px 32px;
+  padding: 22px 24px 36px;
   overflow-y: auto;
+
+  & > div {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 22px;
+    align-content: start;
+  }
 }
 
-/* The form on a page of its own is a column of it. */
+/* The form on a page of its own: its fields are a column of it, from where
+   the title begins, and beside them stays what shows what they make. */
 .whole {
-  & .fields,
-  & .foot {
-    padding-inline: max(var(--gutter), (100% - 720px) / 2);
+  & .fields {
+    display: grid;
+    grid-template-columns: minmax(0, 640px) minmax(260px, 300px);
+    gap: 64px;
+    align-content: start;
+    padding: 8px var(--gutter) 56px;
   }
 
-  & .fields {
-    gap: 20px;
-    padding-top: 28px;
+  & .fields > aside {
+    position: sticky;
+    top: 4px;
+    align-self: start;
+  }
+
+  & .foot {
+    padding-inline: var(--gutter);
+
+    & > * {
+      max-width: 640px;
+    }
+  }
+
+  @container page (width < 1000px) {
+    & .fields {
+      grid-template-columns: minmax(0, 680px);
+    }
+
+    & .fields > aside {
+      display: none;
+    }
   }
 }
 
@@ -164,7 +216,7 @@
 }
 
 .facts {
-  padding-top: 18px;
+  padding-top: 20px;
   border-top: 1px solid var(--line);
 }
 
@@ -202,7 +254,7 @@
   flex: none;
   gap: 10px;
   max-height: 45%;
-  padding: 12px 24px;
+  padding: 13px 24px;
   overflow-y: auto;
   overflow-wrap: anywhere;
   border-top: 1px solid var(--line);
@@ -236,7 +288,7 @@
 .blocked {
   margin: 0;
   color: var(--ink-3);
-  font: var(--text-small);
+  font: var(--text-row);
 }
 
 .acts {
@@ -244,9 +296,14 @@
   align-items: center;
   gap: 8px;
 
-  & > button {
-    margin-left: -12px;
+  & > button[data-tone] {
+    margin-left: -14px;
     color: var(--red-ink);
+
+    &:hover:enabled {
+      background: var(--red-wash);
+      color: var(--red-ink);
+    }
   }
 }
 
@@ -257,12 +314,12 @@
   gap: 2px 12px;
 
   & a {
-    color: var(--sky-ink);
-    text-decoration: none;
+    color: inherit;
+    text-decoration-color: var(--ink-4);
+    text-underline-offset: 3px;
 
     &:hover {
-      text-decoration: underline;
-      text-underline-offset: 3px;
+      text-decoration-color: currentcolor;
     }
   }
 }
@@ -270,9 +327,9 @@
 /* How the connection that is kept answers, over the fields that change
    it. */
 .inventory {
-  padding: 10px 12px;
-  border-radius: var(--r-control);
-  background: var(--fill);
+  padding: 11px 14px;
+  border-radius: 12px;
+  background: var(--desk);
   font: var(--text-row);
   overflow-wrap: anywhere;
 

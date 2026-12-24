@@ -30,10 +30,11 @@
   position: sticky;
   z-index: 2;
   top: 0;
-  height: 34px;
+  height: 36px;
   background: var(--sheet);
   color: var(--ink-3);
   font: var(--text-small);
+  font-weight: 500;
   white-space: nowrap;
 
   & button {
@@ -62,7 +63,6 @@
 
   & [aria-sort] button {
     color: var(--ink-1);
-    font-weight: 500;
 
     & svg {
       display: block;
@@ -72,7 +72,7 @@
 
 .row {
   position: relative;
-  min-height: 44px;
+  min-height: 46px;
   transition: background var(--fast) var(--ease);
 
   &:hover,
@@ -110,7 +110,7 @@
     outline: 0;
 
     &::after {
-      outline: 2px solid var(--ring);
+      outline: 2px solid var(--focus);
       outline-offset: -2px;
     }
   }
@@ -125,7 +125,7 @@
 .name {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 11px;
 }
 
 /* A name over a line on it. */

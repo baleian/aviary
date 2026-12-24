@@ -10,7 +10,7 @@ export const views = [
   { value: "waiting", name: "Waiting" },
   { value: "failed", name: "Failed" },
   { value: "idle", name: "Idle" },
-  { value: "ended", name: "Archived" },
+  { value: "ended", name: "Ended" },
 ] as const;
 export type View = (typeof views)[number]["value"];
 
@@ -49,6 +49,7 @@ export function criteria(view: View): {
   if (view === "open") return { which: "open", filters: {} };
   return {
     which: "open",
-    filters: view === "needs" ? { needsResponse: true } : { status: [view] },
+    filters:
+      view === "needs" ? { needsResponse: "longest" } : { status: [view] },
   };
 }

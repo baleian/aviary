@@ -2,17 +2,17 @@
 .work {
   & > summary {
     display: flex;
-    max-width: calc(100% + 12px);
-    width: fit-content;
-    white-space: nowrap;
     align-items: center;
     gap: 8px;
-    height: 28px;
-    margin-left: -6px;
-    padding: 0 6px;
-    border-radius: var(--r-chip);
+    width: fit-content;
+    max-width: calc(100% + 20px);
+    height: 32px;
+    margin: 0 -10px;
+    padding: 0 8px 0 10px;
+    border-radius: 9px;
     color: var(--ink-3);
     font: var(--text-row);
+    white-space: nowrap;
     list-style: none;
     cursor: pointer;
     user-select: none;
@@ -33,14 +33,14 @@
       color: var(--ink-1);
     }
 
-    & svg {
+    & > svg {
       flex: none;
       color: var(--ink-4);
-      transition: rotate var(--fast) var(--ease);
+      transition: rotate var(--medium) var(--ease);
     }
   }
 
-  &[open]:not([data-rolling]) > summary svg {
+  &[open]:not([data-rolling]) > summary > svg {
     rotate: 90deg;
   }
 }
@@ -52,45 +52,90 @@
   /* After how many there are. */
   :not(:first-child)& {
     &::before {
+      margin-right: 5px;
       content: "·";
-      margin-right: 4px;
     }
   }
 }
 
-.paused {
-  display: grid;
-  place-items: center;
-  flex: none;
-  width: 14px;
-}
 /* How many wait or failed, after what they are among. */
 .work > summary > :is(.waiting, .result)::before {
-  content: "·";
-  margin-right: 4px;
+  margin-right: 5px;
   color: var(--ink-3);
+  content: "·";
 }
+
 /* The dots of the line are as close as those in what it tells. */
 .work > summary > :is(.detail, .waiting, .result):not(:first-child) {
-  margin-left: -4px;
+  margin-left: -3px;
 }
+
 .waiting {
   flex: none;
   color: var(--canary-ink);
+  font-weight: 500;
 }
 
 /* A long run can be folded from any step as it scrolls past. */
 .work[open]:not([data-rolling]):has(.step) > summary {
   position: sticky;
+  z-index: 2;
   top: 0;
-  z-index: 1;
-  width: calc(100% + 12px);
+  width: calc(100% + 20px);
   background: var(--sheet);
-  & svg {
+
+  & > svg {
     margin-left: auto;
   }
+
   &:hover {
     background: var(--desk);
+  }
+}
+
+/* What each step hangs from: a wire that goes from the mark of one to that
+   of the next, past what is open between them. */
+.wire > div {
+  position: relative;
+
+  &:not(:last-child)::before {
+    position: absolute;
+    z-index: 1;
+    top: 26px;
+    bottom: -6px;
+    left: 9.5px;
+    width: 1px;
+    background: var(--line-2);
+    content: "";
+  }
+}
+
+/* A step that comes while the person looks on. */
+.work[data-rolling] .wire > div {
+  animation: come var(--slow) var(--ease);
+}
+
+@keyframes come {
+  from {
+    opacity: 0;
+    translate: 0 5px;
+  }
+}
+
+.mark {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  color: var(--ink-3);
+
+  &[data-state="failed"] {
+    color: var(--red-ink);
+  }
+
+  &[data-state="left"] {
+    color: var(--ink-4);
   }
 }
 
@@ -98,12 +143,14 @@
 .step {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 11px;
   min-width: 0;
-  height: 30px;
-  margin: 0 -8px;
-  padding: 0 8px;
-  border-radius: var(--r-control);
+  height: 32px;
+  margin: 0 -10px;
+  padding: 0 10px;
+  border-radius: 9px;
+  color: var(--ink-2);
+  font: var(--text-row);
   list-style: none;
   transition: background var(--fast) var(--ease);
 
@@ -113,7 +160,8 @@
 
   & b {
     flex: none;
-    font: var(--text-row);
+    margin-right: -3px;
+    color: var(--ink-1);
     font-weight: 500;
   }
 
@@ -121,7 +169,22 @@
     flex: none;
     margin-left: auto;
     color: var(--ink-4);
-    transition: rotate var(--fast) var(--ease);
+    opacity: 0;
+    transition:
+      rotate var(--medium) var(--ease),
+      opacity var(--fast) var(--ease);
+  }
+
+  &:hover > svg,
+  &:focus-visible > svg,
+  [open] > & > svg {
+    opacity: 1;
+  }
+
+  @media (hover: none) {
+    & > svg {
+      opacity: 1;
+    }
   }
 }
 
@@ -129,11 +192,17 @@
 div.step,
 .more[open] > .step {
   height: auto;
-  min-height: 30px;
-  padding-block: 5px;
+  min-height: 32px;
+  padding-block: 6px;
+
+  & > .mark,
+  & > b {
+    align-self: start;
+  }
+
   & .what {
-    white-space: pre-wrap;
     overflow-wrap: anywhere;
+    white-space: pre-wrap;
   }
 }
 
@@ -162,22 +231,32 @@ summary.step {
   white-space: nowrap;
 }
 
-/* How a thought begins, on its line. */
+/* That it is a thought, and how it begins, on its line. */
+.thinking {
+  flex: none;
+  color: var(--ink-3);
+}
+
 .said {
   min-width: 0;
   overflow: hidden;
   color: var(--ink-3);
   text-overflow: ellipsis;
   white-space: nowrap;
+
+  .step > & {
+    color: var(--ink-2);
+  }
 }
 
 .result {
   flex: none;
   color: var(--red-ink);
-  font: var(--text-row);
+  font-weight: 500;
 
   &[data-past] {
     color: inherit;
+    font-weight: inherit;
   }
 }
 
@@ -189,40 +268,40 @@ summary.step {
   font: var(--text-small);
 }
 
-/* The mark of a thought, in a box of the size of how a call went. */
+/* The mark of a thought, in a box of the size of the others. */
 .thinks {
   display: grid;
   flex: none;
   place-items: center;
-  width: 14px;
-  height: 14px;
+  width: 20px;
+  height: 20px;
 
   &::before {
-    width: 5px;
-    height: 5px;
+    width: 6px;
+    height: 6px;
     border-radius: 50%;
     background: var(--ink-4);
     content: "";
   }
 }
 
-/* A thought, open under its line: a rule comes down from its mark, and its
-   text begins where the lines' words do. */
+/* A thought, open under its line: its text begins where the lines' words
+   do. */
 .thought,
 .tail {
-  margin: 2px 0 8px 6px;
-  padding: 0 0 0 17px;
-  border-left: 1px solid var(--line-2);
+  margin: 2px 0 10px;
+  padding: 0 0 0 31px;
   color: var(--ink-2);
   font: var(--text);
-  line-height: 22px;
+  line-height: 23px;
   overflow-wrap: anywhere;
   white-space: pre-wrap;
 
   /* Under the line of a thought that is alone, which has no mark. */
   &[data-alone] {
-    margin: 6px 0 2px 5px;
-    padding-left: 14px;
+    margin: 4px 0 4px 2px;
+    padding-left: 16px;
+    border-left: 2px solid var(--line-2);
   }
 }
 
@@ -232,14 +311,20 @@ summary.step {
   display: flex;
   flex-direction: column;
   justify-content: flex-end;
-  max-height: 66px;
+  max-height: 69px;
   overflow: hidden;
+  color: var(--ink-3);
+  mask-image: linear-gradient(transparent, #000 26px);
+
+  &:not(:has(> :nth-child(3))) {
+    mask-image: none;
+  }
 }
 
 /* The pictures of a call, under its line, whether the line is open or
    not. */
 .work .drawn {
-  margin: 4px 0 10px;
+  margin: 4px 0 12px 31px;
 }
 
 /* What the call shows, under its line. */
@@ -247,12 +332,12 @@ summary.step {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: 8px;
-  margin: 4px 0 10px 24px;
+  margin: 3px 0 12px 31px;
 }
 
 /* The file of a change, where a call changed several. */
 .path {
-  margin: 0 0 4px;
+  margin: 0 0 5px;
   color: var(--ink-2);
   font: var(--text-code);
   letter-spacing: 0;
@@ -260,12 +345,12 @@ summary.step {
 
 /* All of a command of many lines, over what it printed. */
 .command {
-  max-height: 240px;
-  margin: 0 0 6px;
-  padding: 8px 12px;
+  max-height: 260px;
+  margin: 0;
+  padding: 10px 14px;
   overflow: auto;
   border-radius: var(--r-control);
-  box-shadow: inset 0 0 0 1px var(--line);
+  box-shadow: inset 0 0 0 1px var(--line-2);
   color: var(--ink-1);
   font: var(--text-code);
   letter-spacing: 0;
@@ -276,10 +361,10 @@ summary.step {
 .shown {
   max-height: 320px;
   margin: 0;
-  padding: 8px 12px;
+  padding: 10px 14px;
   overflow: auto;
   border-radius: var(--r-control);
-  background: var(--fill);
+  background: var(--desk);
   color: var(--ink-2);
   font: var(--text-code);
   letter-spacing: 0;
@@ -289,12 +374,12 @@ summary.step {
   &[data-preview] {
     max-height: 240px;
     padding-bottom: 52px;
-    white-space: pre-wrap;
-    overflow-wrap: anywhere;
     overflow: hidden;
+    overflow-wrap: anywhere;
     mask-image: linear-gradient(
       black calc(100% - 90px),
       transparent calc(100% - 12px)
     );
+    white-space: pre-wrap;
   }
 }

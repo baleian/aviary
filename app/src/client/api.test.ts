@@ -96,7 +96,7 @@ test("passes literal search text, repeated statuses and the response filter befo
     ended: false,
     q: "한글 %_&+",
     status: ["queued", "running"],
-    needsResponse: true,
+    needsResponse: "latest",
   });
   const url = new URL(requests[0]!.url);
   expect(url.pathname).toBe("/v1/spaces/team%20a/sessions");
@@ -104,7 +104,19 @@ test("passes literal search text, repeated statuses and the response filter befo
   expect(url.searchParams.getAll("agent")).toEqual(["review", "docs"]);
   expect(url.searchParams.get("q")).toBe("한글 %_&+");
   expect(url.searchParams.get("needs_response")).toBe("true");
+  expect(url.searchParams.get("order")).toBe("active");
   expect(url.searchParams.get("before")).toBe(before.active_at + ",last");
+
+  // The longest waiting go on from since when the last of them waits.
+  const waiting_since = "2026-12-14T08:00:00.123456Z";
+  await api.sessions("team a", {
+    before: { ...before, waiting_since },
+    needsResponse: "longest",
+  });
+  const longest = new URL(requests[1]!.url).searchParams;
+  expect(longest.get("needs_response")).toBe("true");
+  expect(longest.get("order")).toBe("waiting");
+  expect(longest.get("before")).toBe(waiting_since + ",last");
 });
 
 test("counts actionable sessions in the same space, ownership and agent scope", async () => {

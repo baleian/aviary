@@ -4,34 +4,37 @@ import {
   useSuspenseQuery,
 } from "@tanstack/react-query";
 import { Link, useParams } from "@tanstack/react-router";
-import { MessageSquarePlus, Pencil } from "lucide-react";
-import { useState } from "react";
+import { Pencil, SquarePen } from "lucide-react";
+import { type CSSProperties, useState } from "react";
 import { Heading } from "../../shell/Heading.tsx";
 import page from "../../shell/Page.module.css";
 import { useApi, useMe, useSpace } from "../../shell/queries.ts";
 import { editsIn } from "../../shell/roles.ts";
+import { Bird } from "../../ui/Bird.tsx";
 import { Button } from "../../ui/Button.tsx";
 import { CopyButton } from "../../ui/CopyButton.tsx";
 import { Icon } from "../../ui/Icon.tsx";
 import { looks } from "../../ui/looks.ts";
-import { Mark } from "../../ui/Mark.tsx";
+import { groundOf, usePlumage } from "../../ui/plumage.ts";
 import { Segmented } from "../../ui/Segmented.tsx";
 import table from "../../ui/Table.module.css";
 import { amount, dayAndTime } from "../../ui/when.ts";
 import { listedSessions, sessionsQuery, type Which } from "../chat/queries.ts";
 import { useEnding } from "../chat/useEnding.tsx";
-import { Figures } from "../overview/Figures.tsx";
+import { Now, Usage } from "../overview/Figures.tsx";
 import { SessionTable } from "../sessions/SessionTable.tsx";
 import { providersQuery } from "../space/queries.ts";
 import styles from "./AgentView.module.css";
+import { moodOf } from "./mood.ts";
+import { WorkloadError } from "./Period.tsx";
 import { agentQuery } from "./queries.ts";
 import { useWorkload } from "./workload.ts";
-import { WorkloadError } from "./WorkloadSummary.tsx";
 
-// An agent of a space: how much it is used and by which sessions, what it
-// is and runs on, and how to call it over A2A from outside the app. Its
-// provider and its MCP servers lead to what the space has registered of
-// them. From here a chat with it begins, and the space's editors change it.
+// An agent of a space, with its bird before the ground of its plumage: how
+// its sessions are, what was asked of it, what it is and runs on, and how to
+// call it over A2A from outside the app. Its provider and its MCP servers
+// lead to what the space has registered of them. From here a chat with it
+// begins, and the space's editors change it.
 export function AgentView() {
   const { space, agent: id } = useParams({
     from: "/window/s/$space/agents/$agent",
@@ -46,53 +49,64 @@ export function AgentView() {
   );
   const workload = useWorkload(space);
   const stats = workload.byAgent.get(id);
+  const ground = groundOf(usePlumage(agent.name));
   return (
     <section className={page.page} aria-label={agent.name}>
-      <Heading
-        under={[
-          <Link key="agents" to="/s/$space/agents" params={{ space }}>
-            Agents
-          </Link>,
-        ]}
-        mark={<Mark small name={agent.name} />}
-        title={agent.name}
-        tools={
-          <>
-            {found && editsIn(me, found) && (
-              <Link
-                to="/s/$space/agents/$agent/edit"
-                params={{ space, agent: agent.id }}
-                {...looks()}
-              >
-                <Icon glyph={Pencil} size={14} />
-                Edit
-              </Link>
-            )}
-            <Link
-              to="/s/$space/chat/new"
-              params={{ space }}
-              state={{ agent: agent.id }}
-              {...looks("primary")}
-            >
-              <Icon glyph={MessageSquarePlus} />
-              New chat
-            </Link>
-          </>
-        }
-      />
-      <div key={agent.id} className={page.scroll}>
-        {workload.query.isError && (
-          <div className={styles.error}>
-            <WorkloadError workload={workload} />
+      <div key={agent.id} className={`${page.scroll} ${styles.whole}`}>
+        <div
+          className={styles.hero}
+          style={{ "--ground": ground } as CSSProperties}
+        >
+          <Heading
+            under={[
+              <Link key="agents" to="/s/$space/agents" params={{ space }}>
+                Agents
+              </Link>,
+            ]}
+            title={agent.name}
+            tools={
+              <>
+                {found && editsIn(me, found) && (
+                  <Link
+                    to="/s/$space/agents/$agent/edit"
+                    params={{ space, agent: agent.id }}
+                    {...looks()}
+                  >
+                    <Icon glyph={Pencil} size={14} />
+                    Edit
+                  </Link>
+                )}
+                <Link
+                  to="/s/$space/chat/new"
+                  params={{ space }}
+                  state={{ agent: agent.id }}
+                  {...looks("primary")}
+                >
+                  <Icon glyph={SquarePen} />
+                  New chat
+                </Link>
+              </>
+            }
+          />
+          <div className={styles.stage}>
+            <div>
+              {agent.description && <p>{agent.description}</p>}
+              <Now space={space} agent={id} counts={stats} />
+            </div>
+            <Bird
+              name={agent.name}
+              size={136}
+              state={moodOf(stats, workload.now)}
+            />
           </div>
-        )}
-        <Figures space={space} agent={id} counts={stats} workload={workload} />
+        </div>
         <div className={styles.both}>
           <AgentSessions agent={id} space={space} />
           <div className={styles.about}>
+            <Usage period={stats?.period} workload={workload} />
+            <WorkloadError workload={workload} />
             <section aria-label="About">
               <h2>About</h2>
-              {agent.description && <p>{agent.description}</p>}
               <dl>
                 <dt>Harness</dt>
                 <dd>{agent.harness}</dd>
@@ -131,8 +145,8 @@ export function AgentView() {
                 <dd>{agent.a2ui ? "On" : "Off"}</dd>
                 {agent.usage?.total_tokens !== undefined && (
                   <>
-                    <dt>Tokens</dt>
-                    <dd>{amount(agent.usage.total_tokens)} in all sessions</dd>
+                    <dt>All tokens</dt>
+                    <dd>{amount(agent.usage.total_tokens)}</dd>
                   </>
                 )}
                 {stats?.last_active_at && (
@@ -189,6 +203,7 @@ function Connect({
   return (
     <section aria-label="Connect over A2A">
       <h2>Connect over A2A</h2>
+      <p>Any A2A client can talk to this agent at its address.</p>
       <div className={styles.address}>
         <code title={address}>{address}</code>
         <CopyButton text={address} what="address" />

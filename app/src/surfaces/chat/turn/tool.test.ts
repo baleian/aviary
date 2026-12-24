@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { type Call, about, inShort } from "./tool.ts";
+import { type Call, about, inShort, summed, tenseOf } from "./tool.ts";
 
 const edit = (path: string): Call => ({
   id: "1",
@@ -20,4 +20,44 @@ test("tells a file of the workspace by its path there, and any other as it is", 
   expect(
     inShort({ id: "1", kind: "execute", input: { command: "./build.sh" } }),
   ).toBe("Run ./build.sh");
+});
+
+test("sums up calls in a sentence, in the order that they began in", () => {
+  const did = (kind: string | undefined, ...on: string[]) =>
+    on.map((path, nth) => ({
+      type: "tool_call" as const,
+      id: `${kind} ${path} ${nth}`,
+      kind,
+      locations: [{ path }],
+    }));
+  expect(summed(did("execute", "a"))).toBe("Ran a command");
+  expect(
+    summed([
+      ...did("read", "a.go", "b.go", "a.go"),
+      ...did("edit", "a.go", "a.go"),
+      ...did("execute", "a", "a"),
+    ]),
+    // A file that was read twice is one file. A command that ran twice ran
+    // twice.
+  ).toBe("Read 2 files, edited a file, ran 2 commands");
+  expect(summed([...did("search", "a"), ...did("fetch", "a", "b")])).toBe(
+    "Searched, fetched 2 pages",
+  );
+  // Tools of no known kind are told together.
+  expect(summed([...did(undefined, "a"), ...did("other", "b")])).toBe(
+    "Used tools 2 times",
+  );
+  expect(summed([])).toBe("");
+});
+
+test("tells a call as asked for, going on or done", () => {
+  const call = { ...edit("a.go"), id: "1" };
+  const told = (status: string, over = false) =>
+    inShort(call, tenseOf({ ...call, status }, over));
+  expect(told("pending")).toBe("Edit a.go");
+  expect(told("in_progress")).toBe("Editing a.go");
+  expect(told("completed")).toBe("Edited a.go");
+  expect(told("failed")).toBe("Edited a.go");
+  // Nothing goes on in a turn that is over.
+  expect(told("in_progress", true)).toBe("Edit a.go");
 });

@@ -133,7 +133,7 @@ function Asked({ call }: { call: Call }) {
       params={{ space: agent?.space ?? space, session: session.id }}
       title={`Go to the session with ${name}`}
     >
-      <Mark small name={name} />
+      <Mark name={name} />
       <b>{name}</b>
       <span className={styles.what}>{asked || session.title}</span>
       {state === "needs" ? (

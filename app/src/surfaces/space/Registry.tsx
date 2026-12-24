@@ -1,10 +1,12 @@
 import { useQueries } from "@tanstack/react-query";
 import { Link, type LinkOptions } from "@tanstack/react-router";
 import { RefreshCw } from "lucide-react";
-import { type ReactNode, useState } from "react";
+import type { LucideIcon } from "lucide-react";
+import { useState } from "react";
 import type { Agent } from "../../client/api.ts";
 import page from "../../shell/Page.module.css";
 import { Find } from "../../ui/Find.tsx";
+import { Icon } from "../../ui/Icon.tsx";
 import { IconButton } from "../../ui/IconButton.tsx";
 import { byName, finds } from "../../ui/lists.ts";
 import { Segmented } from "../../ui/Segmented.tsx";
@@ -12,14 +14,17 @@ import { Table } from "../../ui/Table.tsx";
 import table from "../../ui/Table.module.css";
 import { outcome, type providerCheckQuery } from "./checks.ts";
 import { Answers, Used } from "./Form.tsx";
+import { ConnectionTabs } from "./ConnectionTabs.tsx";
 import { Directory } from "./Directory.tsx";
 import styles from "./Registry.module.css";
 
-// What a space has registered of a kind, in a table: where each is, how many
-// agents use it, and for the space's editors, who check it, how it answers.
+// What a space has registered of a kind, in a table: where each is, what
+// goes with the requests to it, how many agents use it, and for the space's
+// editors, who check it, how it answers.
 export function Registry<Item extends { id: string; name: string }>({
   title,
   none,
+  about,
   finding,
   items,
   known,
@@ -30,6 +35,7 @@ export function Registry<Item extends { id: string; name: string }>({
 }: {
   title: string;
   none: string;
+  about: string;
   finding: string;
   items: Item[];
   known: (item: Item) => (string | undefined)[];
@@ -38,7 +44,9 @@ export function Registry<Item extends { id: string; name: string }>({
   listed: "models" | "tools";
   line: (item: Item) => {
     to: LinkOptions;
-    what: ReactNode;
+    glyph: LucideIcon;
+    where: string;
+    carries: string;
     users: Agent[];
     local?: boolean;
     check?: ReturnType<typeof providerCheckQuery>;
@@ -70,9 +78,12 @@ export function Registry<Item extends { id: string; name: string }>({
   return (
     <Directory
       title={title}
+      heading="Connections"
+      tabs={<ConnectionTabs />}
       count={items.length}
       shown={shown.length}
       none={none}
+      about={about}
       kind={providers ? "provider" : "server"}
       adds={adds}
       reset={() => {
@@ -124,27 +135,33 @@ export function Registry<Item extends { id: string; name: string }>({
           label={title}
           columns={[
             { name: "Name" },
-            { name: providers ? "Endpoint" : "Endpoint or command" },
+            { name: providers ? "Key" : "Headers" },
             { name: "Used by" },
             { name: "Connection" },
           ]}
           className={styles.table}
         >
-          {shown.map(({ item, local, to, what, users }) => {
+          {shown.map(({ item, local, to, glyph, where, carries, users }) => {
             const check = status.get(item.id);
             return (
               <div role="row" key={item.id} className={table.row}>
                 <span role="cell" className={table.name}>
-                  <Link
-                    {...to}
-                    className={table.link}
-                    aria-current={item.id === chosen ? "true" : undefined}
-                  >
-                    {item.name}
-                  </Link>
+                  <span className={styles.tile}>
+                    <Icon glyph={glyph} />
+                  </span>
+                  <span className={table.lines}>
+                    <Link
+                      {...to}
+                      className={table.link}
+                      aria-current={item.id === chosen ? "true" : undefined}
+                    >
+                      {item.name}
+                    </Link>
+                    <code title={where}>{where}</code>
+                  </span>
                 </span>
-                <span role="cell" className={`${table.cell} ${styles.what}`}>
-                  {what}
+                <span role="cell" className={table.cell} title={carries}>
+                  {carries}
                 </span>
                 <span
                   role="cell"

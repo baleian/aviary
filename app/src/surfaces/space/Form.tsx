@@ -10,6 +10,7 @@ import { Confirm } from "../../ui/Confirm.tsx";
 import { Dot } from "../../ui/Dot.tsx";
 import { Icon } from "../../ui/Icon.tsx";
 import { IconButton } from "../../ui/IconButton.tsx";
+import { Mark } from "../../ui/Mark.tsx";
 import { outcome, type providerCheckQuery } from "./checks.ts";
 import styles from "./Registry.module.css";
 
@@ -65,8 +66,9 @@ export function Form({
   toOne: (id: string) => Promise<void>;
   close?: () => Promise<void>;
   // The links back from a form that is a page of its own, with what the
-  // page is called there. Else the form is beside the list.
-  under?: { links: ReactNode[]; title: string };
+  // page is called there and what stands beside the fields. Else the form
+  // is beside the list.
+  under?: { links: ReactNode[]; title: string; aside?: ReactNode };
   // The agents that use what the form changes, whether that keeps it from
   // being deleted, and what deleting it does.
   users: Agent[];
@@ -178,8 +180,11 @@ export function Form({
         }}
       >
         <div className={styles.fields}>
-          {listed && stored && <Inventory listed={listed} stored={stored} />}
-          {children(tried)}
+          <div>
+            {listed && stored && <Inventory listed={listed} stored={stored} />}
+            {children(tried)}
+          </div>
+          {under?.aside && <aside>{under.aside}</aside>}
         </div>
         <footer className={styles.foot}>
           {found && (
@@ -205,7 +210,7 @@ export function Form({
           )}
           {blocked && (
             <p className={styles.blocked}>
-              Reassign the agents listed above before deleting this {kind}.
+              Agents use this {kind}. Give them another before you delete it.
             </p>
           )}
           <div className={styles.acts}>
@@ -236,6 +241,7 @@ export function Form({
                   disabled={doing !== undefined}
                   onClick={() => void run(false, false)}
                 >
+                  {doing === "checking" && <Dot state="running" silent />}
                   {doing === "checking" ? "Checking" : "Check"}
                 </Button>
               )}
@@ -286,10 +292,18 @@ export function Form({
   );
 }
 
-// How many agents use something, for a line of a list.
+// How many agents use something, for a line of a list, after the marks of a
+// few of them.
 export function Used({ agents }: { agents: Agent[] }) {
   return (
-    <span>
+    <span className={styles.used}>
+      {agents.length > 0 && (
+        <span>
+          {agents.slice(0, 4).map(({ id, name }) => (
+            <Mark key={id} name={name} size={14} />
+          ))}
+        </span>
+      )}
       {agents.length === 0
         ? "No agents"
         : agents.length === 1

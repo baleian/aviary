@@ -1,32 +1,27 @@
 import { Combobox } from "@base-ui/react/combobox";
-import { useRouter } from "@tanstack/react-router";
-import { Check, ChevronsUpDown, Layers3, Search } from "lucide-react";
+import { Link, useRouter } from "@tanstack/react-router";
+import { Check, ChevronDown, Search, SlidersHorizontal } from "lucide-react";
+import { useState } from "react";
 import type { Space } from "../client/api.ts";
 import { Icon } from "../ui/Icon.tsx";
 import menu from "../ui/menu.module.css";
-import { Tooltip } from "../ui/Tooltip.tsx";
 import { sectionOf } from "./places.ts";
 import { useSpace, useSpaces } from "./queries.ts";
 import { roleName } from "./roles.ts";
 import styles from "./SpaceSwitcher.module.css";
 
 // Names the space that the window shows, and goes to another: to its chat,
-// or from the console to the same page of the other's. Without a space to
-// go to, it names the app. Collapsed, it shows its icon alone.
-export function SpaceSwitcher({ collapsed = false }: { collapsed?: boolean }) {
+// or from a page of the space to the same page of the other's. It leads to
+// what the space is, too. Without a space it names the app. A large one is
+// the title of what is under it.
+export function SpaceSwitcher({ large = false }: { large?: boolean }) {
   const spaces = useSpaces();
   const space = useSpace();
   const router = useRouter();
+  const [open, setOpen] = useState(false);
   const name = space?.name ?? "Aviary";
-  const brand = collapsed ? styles.collapsed : styles.brand;
-  if (spaces.length === 0) {
-    return (
-      <div className={brand}>
-        <Icon glyph={Layers3} size={16} />
-        {!collapsed && <span className={styles.name}>{name}</span>}
-      </div>
-    );
-  }
+  const looks = `${styles.space} ${large ? styles.large : ""}`;
+  if (spaces.length === 0) return <span className={looks}>{name}</span>;
   const go = (to: Space | null) => {
     if (!to) return;
     const section = sectionOf(router.state.location.pathname);
@@ -37,6 +32,8 @@ export function SpaceSwitcher({ collapsed = false }: { collapsed?: boolean }) {
   return (
     <Combobox.Root
       autoHighlight
+      open={open}
+      onOpenChange={setOpen}
       items={spaces}
       value={space ?? null}
       onValueChange={go}
@@ -45,30 +42,15 @@ export function SpaceSwitcher({ collapsed = false }: { collapsed?: boolean }) {
         item.name === value.name
       }
     >
-      {collapsed ? (
-        <Tooltip label={name} side="right">
-          <Combobox.Trigger className={`${brand} ${styles.trigger}`}>
-            <Icon glyph={Layers3} size={16} />
-          </Combobox.Trigger>
-        </Tooltip>
-      ) : (
-        <Combobox.Trigger
-          className={`${brand} ${styles.trigger}`}
-          aria-label={`Space ${name}`}
-        >
-          <Icon glyph={Layers3} size={16} />
-          <span className={styles.name}>{name}</span>
-          <span className={styles.caret}>
-            <Icon glyph={ChevronsUpDown} size={14} />
-          </span>
-        </Combobox.Trigger>
-      )}
+      <Combobox.Trigger
+        className={`${looks} ${styles.trigger}`}
+        aria-label={`Space ${name}`}
+      >
+        <span className={styles.name}>{name}</span>
+        <Icon glyph={ChevronDown} size={large ? 15 : 13} bold />
+      </Combobox.Trigger>
       <Combobox.Portal>
-        <Combobox.Positioner
-          side={collapsed ? "right" : "bottom"}
-          sideOffset={6}
-          align="start"
-        >
+        <Combobox.Positioner sideOffset={6} align="start">
           <Combobox.Popup className={`${menu.popup} ${menu.finding}`}>
             <div className={menu.find}>
               <Icon glyph={Search} />
@@ -84,7 +66,7 @@ export function SpaceSwitcher({ collapsed = false }: { collapsed?: boolean }) {
                 >
                   <span className={styles.name}>{item.name}</span>
                   <Combobox.ItemIndicator className={styles.here}>
-                    <Icon glyph={Check} size={14} />
+                    <Icon glyph={Check} size={14} bold />
                   </Combobox.ItemIndicator>
                   {item.role && (
                     <span className={menu.aside}>{roleName(item.role)}</span>
@@ -92,6 +74,19 @@ export function SpaceSwitcher({ collapsed = false }: { collapsed?: boolean }) {
                 </Combobox.Item>
               )}
             </Combobox.List>
+            {space && (
+              <div className={menu.foot}>
+                <Link
+                  to="/s/$space/manage"
+                  params={{ space: space.name }}
+                  className={`${menu.item} ${styles.about}`}
+                  onClick={() => setOpen(false)}
+                >
+                  <Icon glyph={SlidersHorizontal} />
+                  Space settings
+                </Link>
+              </div>
+            )}
           </Combobox.Popup>
         </Combobox.Positioner>
       </Combobox.Portal>

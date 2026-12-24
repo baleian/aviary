@@ -1,17 +1,104 @@
 import { screen, waitFor, within } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
+import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { expect, test } from "vitest";
 import { exampleFetch } from "../../example/fetch.ts";
+import { sessions } from "../../example/sessions.ts";
 import type { Fetch } from "../../platform/platform.ts";
-import { cells, hold, open, rows, sidebar } from "../../testing.tsx";
+import { cells, device, hold, open, rows, sidebar } from "../../testing.tsx";
 
-// The names of the agents that the page lists, in order.
+// The names of the agents in the table of the page, in order.
 const named = (page: HTMLElement) =>
   rows(page).map((row) => within(row).getAllByRole("link")[0]!.textContent);
 
-test("lists the agents of the space by their names", async () => {
-  open("/s/payments/agents");
+// A device on which the person has the agents in a table.
+function tabled() {
+  const on = device();
+  on.settings.write("aviary.settings", '{"agentsAs":"table"}');
+  return on;
+}
+
+async function orderBy(user: UserEvent, page: HTMLElement, order: string) {
+  await user.click(within(page).getByRole("combobox", { name: "Order" }));
+  await user.click(await screen.findByRole("option", { name: order }));
+}
+
+test("shows the agents of the space as cards, those that need the person first", async () => {
+  const user = userEvent.setup();
+  const on = device();
+  const { close, history } = open("/s/platform/agents", { on });
   const page = await screen.findByRole("region", { name: "Agents" });
+  const cards = () => within(page).getAllByRole("listitem");
+  const names = () =>
+    cards().map((card) => within(card).getByRole("heading").textContent);
+  expect(cards()).toHaveLength(28);
+  await waitFor(() =>
+    expect(names().slice(0, 2)).toEqual(["backend-engineer", "reviewer"]),
+  );
+  // What each is, what goes on with it, and how many sessions it has.
+  const engineer = within(cards()[0]!);
+  expect(
+    engineer.getByText("결제와 정산 서비스의 백엔드 작업을 맡는다"),
+  ).toBeTruthy();
+  expect(engineer.getByText("gpt-5.2")).toBeTruthy();
+  expect(engineer.getByText("Needs you")).toBeTruthy();
+  expect(engineer.getByText("8 open")).toBeTruthy();
+
+  // In another order they tell what they are in the order of.
+  await orderBy(user, page, "Requests");
+  expect(names()[0]).toBe("incident-scribe");
+  expect(within(cards()[0]!).getByText(/^\d+ requests$/)).toBeTruthy();
+  await orderBy(user, page, "Name");
+  expect(names()[0]).toBe("api-designer");
+
+  // The table is a press away, and the device keeps the choice.
+  await user.click(within(page).getByRole("radio", { name: "Table" }));
+  expect(named(page)[0]).toBe("api-designer");
+  close();
+  open("/s/platform/agents", { on });
+  const again = await screen.findByRole("region", { name: "Agents" });
+  expect(rows(again)).toHaveLength(28);
+  await user.click(within(again).getByRole("radio", { name: "Cards" }));
+  await user.click(
+    within(again).getByRole("link", { name: "Chat with translator" }),
+  );
+  expect(
+    await screen.findByRole("textbox", { name: "Message translator" }),
+  ).toBeTruthy();
+  expect(history.location.pathname).toBe("/s/platform/agents");
+});
+
+test("says how many sessions of an agent need the person, on its card and in the table", async () => {
+  const user = userEvent.setup();
+  const { length } = sessions;
+  const waiting = sessions.find(
+    (session) => session.title === "Rotate the staging DB credentials",
+  )!;
+  sessions.push({ ...waiting, id: "one" }, { ...waiting, id: "two" });
+  const { close } = open("/s/platform/agents");
+  try {
+    const page = await screen.findByRole("region", { name: "Agents" });
+    expect(await within(page).findByText("3 need you")).toBeTruthy();
+    const [card, next] = within(page).getAllByRole("listitem");
+    expect(within(card!).getByRole("heading").textContent).toBe("reviewer");
+    expect(within(card!).getByText("3 need you")).toBeTruthy();
+    expect(within(next!).getByText("Needs you")).toBeTruthy();
+
+    await user.click(within(page).getByRole("radio", { name: "Table" }));
+    const [first, second, third] = rows(page);
+    expect(cells(first!)[0]).toMatch(/^reviewer.*3 need you$/);
+    expect(cells(second!)[0]).toMatch(/^backend-engineer.*Needs you$/);
+    expect(cells(third!)[0]).not.toMatch(/need/i);
+  } finally {
+    close();
+    sessions.splice(length);
+  }
+});
+
+test("lists the agents of the space in a table by their names", async () => {
+  const user = userEvent.setup();
+  open("/s/payments/agents", { on: tabled() });
+  const page = await screen.findByRole("region", { name: "Agents" });
+  await orderBy(user, page, "Name");
   const agents = rows(page);
   expect(named(page)).toEqual([
     "chargeback-writer",
@@ -30,16 +117,17 @@ test("lists the agents of the space by their names", async () => {
     expect(auditor.getByLabelText("1 open sessions").textContent).toBe("1"),
   );
   expect(within(agents[0]!).getByLabelText("0 open sessions")).toBeTruthy();
-  const link = screen.getByRole("link", { name: "Agents" });
+  const link = sidebar().getByRole("link", { name: "Agents" });
   expect(link.getAttribute("aria-current")).toBe("page");
 });
 
 test("finds an agent of a space with many by its name, by what it does, or by what runs it", async () => {
   const user = userEvent.setup();
-  open("/s/platform/agents");
+  open("/s/platform/agents", { on: tabled() });
   const list = await screen.findByRole("region", { name: "Agents" });
   const names = () => named(list);
   expect(names()).toHaveLength(28);
+  await orderBy(user, list, "Name");
   const find = within(list).getByRole("textbox", { name: "Find an agent" });
   await user.type(find, "TRANSLAT");
   expect(names()).toEqual(["translator"]);
@@ -60,7 +148,7 @@ test("finds an agent of a space with many by its name, by what it does, or by wh
 
 test("says that the space has no agents", async () => {
   open("/s/growth/agents");
-  expect(await screen.findByText("No agents")).toBeTruthy();
+  expect(await screen.findByText("No agents yet")).toBeTruthy();
 });
 
 test("says that the agents were not read, and tries again", async () => {
@@ -76,7 +164,7 @@ test("says that the agents were not read, and tries again", async () => {
   open("/s/default/agents", { send });
   expect(await screen.findByText("Could not load the agents")).toBeTruthy();
   expect(screen.getByText("the store is not reached")).toBeTruthy();
-  expect(sidebar().getByText("Ada Kim")).toBeTruthy();
+  expect(sidebar().getByRole("button", { name: "Ada Kim" })).toBeTruthy();
   down = false;
   await user.click(screen.getByRole("button", { name: "Try again" }));
   expect(await screen.findByText("researcher")).toBeTruthy();
@@ -262,9 +350,9 @@ test("registers an agent with a model of a provider of its space, changes it and
   expect(history.location.pathname).toBe("/s/payments/agents");
 });
 
-test("orders and narrows agents, and starts a chat from the list", async () => {
+test("orders and narrows agents, and starts a chat from the table", async () => {
   const user = userEvent.setup();
-  open("/s/platform/agents");
+  open("/s/platform/agents", { on: tabled() });
   const page = await screen.findByRole("region", { name: "Agents" });
   const list = within(page);
   // The name of a column orders by it, and pressed again takes that back.
@@ -274,7 +362,7 @@ test("orders and narrows agents, and starts a chat from the list", async () => {
   expect(named(page)[0]).toBe("qa-runner");
   await user.click(within(column).getByRole("button"));
   expect(column.getAttribute("aria-sort")).toBeNull();
-  expect(named(page)[0]).toBe("api-designer");
+  expect(named(page)[0]).toBe("backend-engineer");
   await user.click(list.getByRole("combobox", { name: "Filter by harness" }));
   await user.click(await screen.findByRole("option", { name: "codex" }));
   await user.type(
@@ -384,6 +472,7 @@ test("shares one period and one workload snapshot between the directory, detail 
   const user = userEvent.setup();
   const since: string[] = [];
   open("/s/platform/agents", {
+    on: tabled(),
     send: (input, init) => {
       const url = new URL(String(input));
       if (

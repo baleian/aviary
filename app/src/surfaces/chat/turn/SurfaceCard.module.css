@@ -2,15 +2,17 @@
 .card {
   display: flex;
   flex-direction: column;
-  gap: 14px;
-  padding: 16px;
-  border-radius: var(--r-card);
+  gap: 16px;
+  padding: 20px;
+  border-radius: 16px;
   background: var(--raised);
-  box-shadow: 0 0 0 1px var(--line);
+  box-shadow: 0 0 0 1px var(--line-2);
 
   /* A surface that waits for a person has the edge of what asks one. */
   &[data-waiting] {
-    box-shadow: 0 0 0 1px color-mix(in srgb, var(--canary) 62%, var(--line-2));
+    box-shadow:
+      0 0 0 1.5px var(--canary-line),
+      0 12px 32px -14px var(--canary-glow);
   }
 }
 
@@ -32,9 +34,9 @@
   display: flex;
   align-items: center;
   gap: 10px;
-  margin: 2px -16px -16px;
-  padding: 8px 8px 8px 16px;
-  border-radius: 0 0 var(--r-card) var(--r-card);
+  margin: 2px -20px -20px;
+  padding: 9px 11px 9px 20px;
+  border-radius: 0 0 16px 16px;
   box-shadow: inset 0 1px 0 var(--line);
 
   & input {
@@ -57,12 +59,12 @@
     display: grid;
     flex: none;
     place-items: center;
-    width: 28px;
-    height: 28px;
+    width: 30px;
+    height: 30px;
     border: 0;
     border-radius: 50%;
-    background: var(--ink-1);
-    color: var(--sheet);
+    background: var(--strong);
+    color: var(--on-strong);
     transition: opacity var(--fast) var(--ease);
 
     &:disabled {
@@ -79,7 +81,7 @@
 .refused {
   position: absolute;
   top: 100%;
-  left: 16px;
+  left: 20px;
   margin-top: 6px;
   color: var(--red-ink);
   font: var(--text-small);
@@ -87,18 +89,19 @@
 
 /* What came of the answers on a surface, folded at its foot. */
 .trail {
-  margin: 0 -16px -16px;
-  border-radius: 0 0 var(--r-card) var(--r-card);
+  margin: 0 -20px -20px;
+  border-radius: 0 0 16px 16px;
   box-shadow: inset 0 1px 0 var(--line);
 
   & summary {
     display: flex;
     align-items: center;
     gap: 6px;
-    height: 36px;
-    padding: 0 16px;
+    height: 40px;
+    padding: 0 20px;
     color: var(--ink-2);
     font: var(--text-small);
+    font-weight: 500;
     cursor: pointer;
     list-style: none;
 
@@ -124,5 +127,5 @@
   display: flex;
   flex-direction: column;
   gap: 10px;
-  padding: 4px 16px 16px;
+  padding: 4px 20px 20px;
 }

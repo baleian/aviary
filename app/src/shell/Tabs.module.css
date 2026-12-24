@@ -1,0 +1,67 @@
+/* On the line under the head of the page. */
+.tabs {
+  display: flex;
+  gap: 22px;
+  margin: 12px calc(-1 * var(--gutter)) -16px;
+  padding: 0 var(--gutter);
+  overflow-x: auto;
+  border-bottom: 1px solid var(--line);
+  scrollbar-width: none;
+
+  & a {
+    position: relative;
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: 7px;
+    height: 40px;
+    color: var(--ink-3);
+    font: var(--text);
+    font-weight: 500;
+    text-decoration: none;
+    transition: color var(--fast) var(--ease);
+
+    & > span {
+      color: var(--ink-4);
+      font: var(--text-row);
+      font-variant-numeric: tabular-nums;
+    }
+
+    &::after {
+      position: absolute;
+      right: 0;
+      bottom: 0;
+      left: 0;
+      height: 2px;
+      border-radius: 2px 2px 0 0;
+      background: var(--ink-1);
+      content: "";
+      opacity: 0;
+      scale: 0.4 1;
+      transition:
+        opacity var(--fast) var(--ease),
+        scale var(--medium) var(--ease);
+    }
+
+    &:hover {
+      color: var(--ink-1);
+    }
+
+    &:focus-visible {
+      outline-offset: -4px;
+    }
+
+    &[aria-current="page"] {
+      color: var(--ink-1);
+
+      & > span {
+        color: var(--ink-3);
+      }
+
+      &::after {
+        opacity: 1;
+        scale: 1;
+      }
+    }
+  }
+}

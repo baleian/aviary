@@ -76,7 +76,7 @@ test("says what a value or the name of a header lacks", () => {
 test("says in a few words how a key is kept", () => {
   expect(brief(undefined)).toBe("No key");
   expect(brief(undefined, "user_token")).toBe("Sender's token");
-  expect(brief({ secret: { key: "openai" } })).toBe("Store key openai");
+  expect(brief({ secret: { key: "openai" } })).toBe("Secret store · openai");
   expect(brief({ secret: { stored: true } })).toBe("Stored secret");
   expect(brief({ value: "sk-plain" })).toBe("Plain text");
 });

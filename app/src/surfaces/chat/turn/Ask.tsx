@@ -47,20 +47,21 @@ export function Ask({
   card?: boolean;
   onAnswer?: (option: string) => Promise<void>;
 }) {
-  const [answering, setAnswering] = useState(false);
+  // The answer that is on its way.
+  const [answering, setAnswering] = useState<string>();
   const [refused, setRefused] = useState<string>();
   const call = request.tool_call ?? { id: "" };
   const changes = shownBy(call);
   const what = about(call);
   const rest = besides(call.input, what);
   const answer = async (option: string) => {
-    setAnswering(true);
+    setAnswering(option);
     setRefused(undefined);
     try {
       await onAnswer!(option);
     } catch (error) {
       setRefused(error instanceof Error ? error.message : String(error));
-      setAnswering(false);
+      setAnswering(undefined);
     }
   };
   // The first answer that allows is the one that a person most likely means.
@@ -81,7 +82,9 @@ export function Ask({
         {from && <span className={styles.from}>{from}</span>}
       </p>
       <div className={styles.whole}>
-        <pre className={styles.about}>{what}</pre>
+        <pre className={styles.about} data-kind={call.kind}>
+          {what}
+        </pre>
         {request.tool_call_json ? (
           <pre>{request.tool_call_json}</pre>
         ) : (
@@ -116,11 +119,12 @@ export function Ask({
                     : undefined
               }
               disabled={
-                answering ||
+                !!answering ||
                 (sent !== undefined && !(unconfirmed && sent === option.id))
               }
               onClick={() => void answer(option.id)}
             >
+              {answering === option.id && <Dot state="running" silent />}
               {option.name ?? option.id}
             </Button>
           ))}

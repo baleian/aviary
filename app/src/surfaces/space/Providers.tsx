@@ -5,6 +5,7 @@ import {
   useNavigate,
   useParams,
 } from "@tanstack/react-router";
+import { Cpu } from "lucide-react";
 import { useState } from "react";
 import type {
   Agent,
@@ -48,7 +49,8 @@ export function Providers() {
     <Registry
       title="Model providers"
       listed="models"
-      none="No model providers"
+      none="No model providers yet"
+      about="Agents think with the models of a provider: OpenAI's API, a gateway, or a model server of your own."
       finding="Find a provider"
       items={providers}
       known={(provider) => [provider.name, provider.url]}
@@ -66,12 +68,9 @@ export function Providers() {
           to: "/s/$space/manage/providers/$provider",
           params: { space, provider: provider.id },
         }),
-        what: (
-          <>
-            <code>{provider.url}</code>{" "}
-            <small>· {brief(provider.api_key, provider.auth)}</small>
-          </>
-        ),
+        glyph: Cpu,
+        where: provider.url,
+        carries: brief(provider.api_key, provider.auth),
         users: usersOf(provider, agents),
         check: edits ? providerCheckQuery(api, provider) : undefined,
       })}
@@ -235,11 +234,16 @@ function ProviderForm({ read }: { read?: Versioned<Provider> }) {
           <Field name="Name" wrong={tried ? wrong.name : undefined}>
             <TextInput
               aria-invalid={(tried && !!wrong.name) || undefined}
+              placeholder="e.g. openai"
               value={name}
               onChange={({ currentTarget }) => setName(currentTarget.value)}
             />
           </Field>
-          <Field name="URL" wrong={tried ? wrong.url : undefined}>
+          <Field
+            name="URL"
+            wrong={tried ? wrong.url : undefined}
+            note="The base URL. Harnesses add the path of their API, such as /chat/completions."
+          >
             <TextInput
               aria-invalid={(tried && !!wrong.url) || undefined}
               placeholder="https://api.openai.com/v1"
@@ -251,6 +255,7 @@ function ProviderForm({ read }: { read?: Versioned<Provider> }) {
             value={key}
             onChange={setKey}
             was={was && filledOf(was.api_key, was.auth).kind}
+            moved={!!was && url.trim() !== was.url}
             store={store}
             tried={tried}
           />

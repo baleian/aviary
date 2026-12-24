@@ -8,13 +8,12 @@
 
 .wait {
   display: flex;
+  flex: 1;
   flex-wrap: wrap;
-  gap: 8px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
   margin: 0;
-  color: var(--ink-3);
+  color: var(--ink-2);
   font: var(--text-row);
-
-  & a {
-    color: var(--sky-ink);
-  }
 }

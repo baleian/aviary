@@ -1,81 +1,94 @@
-/* The design tokens. Everything on a screen is drawn with these: text in the
-   four inks, which are grays of the ink that the name is drawn in, lines and
-   fills in the ink's own transparency, and color only where it means
-   something. Each color is its light value and its dark one.
+/* The design tokens. The window has no color of its own: it is ink on paper,
+   with lines and fills in the ink's own transparency. Color belongs to the
+   agents, each of which has the plumage of a bird, and to what needs the
+   person, which is canary. Green and red say that something is well or
+   failed. Each color is its light value and its dark one.
    What has a theme of its own, as what shows a file over the window, has
    the tokens of that theme. */
 :root,
 [data-theme] {
   color-scheme: light dark;
 
+  /* The ink that the name is drawn in, and the ground of its icon. */
   --brand: light-dark(#0d1b2e, #f4f7fb);
-  --ink-1: light-dark(#141c29, #e9edf4);
-  --ink-2: light-dark(#465165, #b2bac8);
-  --ink-3: light-dark(#657085, #8792a4);
-  --ink-4: light-dark(#a0a9b9, #5a6577);
-  --line: light-dark(#e7eaf0, #242d3b);
-  --line-2: light-dark(#d5dbe5, #343e4f);
-  --fill: light-dark(rgb(18 38 74 / 4.5%), rgb(200 218 255 / 6%));
-  --fill-2: light-dark(rgb(18 38 74 / 8%), rgb(200 218 255 / 10.5%));
-  --fill-3: light-dark(rgb(18 38 74 / 15%), rgb(200 218 255 / 19%));
+  --navy: #0d1b2e;
 
-  /* The window is air, and what it shows are sheets in it, each with a head
-     of its own tone. The desk is the tone of a part set back in a sheet. */
-  --air: linear-gradient(
-    172deg,
-    light-dark(#d3e4f8, #0a1b33) 0%,
-    light-dark(#e4ecf7, #071120) 42%,
-    light-dark(#f1f0ee, #070b13) 76%,
-    light-dark(#fbedcf, #1d170d) 100%
-  );
-  --head: light-dark(#f5f7fb, #1a2130);
-  --desk: light-dark(#f3f5f9, #181f2b);
-  --sheet: light-dark(#fff, #121822);
-  --raised: light-dark(#fff, #1d2532);
-  --term: light-dark(#f9fafc, #0c1118);
+  --ink-1: light-dark(#14181f, #ededea);
+  --ink-2: light-dark(#4a5058, #b7b9b8);
+  --ink-3: light-dark(#666c74, #909397);
+  --ink-4: light-dark(#a0a4aa, #686b70);
+  --line: light-dark(#ebebe7, #25272b);
+  --line-2: light-dark(#deded9, #35383d);
+  --fill: light-dark(rgb(20 24 31 / 4%), rgb(255 255 255 / 5%));
+  --fill-2: light-dark(rgb(20 24 31 / 7%), rgb(255 255 255 / 9%));
+  --fill-3: light-dark(rgb(20 24 31 / 13%), rgb(255 255 255 / 16%));
 
-  /* What a person is most likely to press, in the ink itself. */
-  --strong: light-dark(#14213a, #e9edf4);
-  --on-strong: light-dark(#fff, #121822);
+  /* What the window shows are sheets on the air around them. The desk is a
+     part set back in a sheet, and what is raised lies over one. */
+  --air: light-dark(#eeeeea, #0d0e10);
+  --desk: light-dark(#f5f5f2, #1e2023);
+  --sheet: light-dark(#fff, #17181b);
+  --raised: light-dark(#fff, #212327);
+  --term: light-dark(#fafaf8, #111214);
+  --shade: light-dark(rgb(20 24 31 / 30%), rgb(0 0 0 / 56%));
 
-  /* Sky, the blue of the winged A: links, what is chosen, and focus. */
-  --sky: light-dark(#2e84ec, #4aa0ff);
-  --sky-ink: light-dark(#0b60c9, #7db8ff);
-  --sky-wash: light-dark(#ebf3fe, #17273b);
-  --ring: light-dark(rgb(46 132 236 / 45%), rgb(74 160 255 / 55%));
-  /* Canary: a person is waited for. */
+  /* What a person is most likely to press. */
+  --strong: light-dark(#14181f, #ededea);
+  --on-strong: light-dark(#fff, #17181b);
+
+  /* What has the focus, and what is around it. */
+  --focus: light-dark(#14181f, #ededea);
+  --halo: light-dark(rgb(20 24 31 / 9%), rgb(255 255 255 / 12%));
+
+  /* Canary: the person is waited for. */
   --canary: #ffc53d;
+  --on-canary: #3b2600;
   --canary-edge: light-dark(rgb(122 82 0 / 45%), rgb(0 0 0 / 30%));
-  --canary-wash: light-dark(#fff6dd, rgb(255 197 61 / 13%));
-  --canary-ink: light-dark(#835304, #ffd877);
-  /* Green: running, and well. */
-  --green: light-dark(#1a9e6f, #35bd8b);
-  --green-ink: light-dark(#0b7350, #5dd2a6);
-  --green-wash: light-dark(#e7f6ef, rgb(47 191 138 / 13%));
+  --canary-line: light-dark(#f2b72f, rgb(255 197 61 / 62%));
+  --canary-wash: light-dark(#fff6dc, rgb(255 197 61 / 12%));
+  --canary-glow: light-dark(rgb(214 150 10 / 26%), rgb(255 197 61 / 12%));
+  --canary-ink: light-dark(#7d5400, #ffd36b);
+  /* Green: well. */
+  --green: light-dark(#1f9d6c, #3bbd89);
+  --green-ink: light-dark(#0f7a55, #4cc79a);
+  --green-wash: light-dark(#e8f5ee, rgb(59 189 137 / 13%));
   /* Red: failed. */
-  --red: light-dark(#db3f39, #ee625c);
-  --red-ink: light-dark(#b32a24, #ff8d87);
-  --red-wash: light-dark(#fdeeec, rgb(240 98 92 / 13%));
+  --red: light-dark(#d8473f, #ec6a62);
+  --red-ink: light-dark(#b93630, #f28b84);
+  --red-wash: light-dark(#fdeeec, rgb(236 106 98 / 13%));
+
+  /* The parts of code that are told apart: what the language gives, what is
+     written out as text, and other values. And what is marked in a text. */
+  --code-key: light-dark(#6b4bb4, #b7a3f5);
+  --code-text: light-dark(#1d7a5a, #7fcfae);
+  --code-value: light-dark(#a24a12, #f0ab7c);
+  --marked: color-mix(in srgb, var(--canary) 36%, transparent);
 
   /* A shadow for each layer: a hairline, a little depth, and what the layer
      casts below itself. */
   --shadow-sheet:
-    0 0 0 1px light-dark(rgb(18 38 74 / 8%), rgb(200 218 255 / 9%)),
-    0 1px 3px light-dark(rgb(18 38 74 / 6%), transparent);
+    0 0 0 1px light-dark(rgb(20 24 31 / 6%), rgb(255 255 255 / 6%)),
+    0 1px 3px light-dark(rgb(20 24 31 / 5%), transparent);
   --shadow-control:
     0 0 0 1px var(--line-2),
-    0 1px 2px light-dark(rgb(18 30 56 / 5%), transparent);
+    0 1px 2px light-dark(rgb(20 24 31 / 5%), transparent);
+  --shadow-card:
+    0 0 0 1px light-dark(rgb(20 24 31 / 6%), rgb(255 255 255 / 7%)),
+    0 1px 3px light-dark(rgb(20 24 31 / 8%), rgb(0 0 0 / 30%));
+  --shadow-lifted:
+    0 0 0 1px var(--line-2),
+    0 14px 34px -20px light-dark(rgb(20 24 31 / 34%), rgb(0 0 0 / 70%));
   --shadow-popover:
-    0 0 0 1px light-dark(rgb(18 30 56 / 9%), rgb(255 255 255 / 11%)),
-    0 2px 6px light-dark(rgb(18 30 56 / 6%), transparent),
-    0 16px 40px -10px light-dark(rgb(18 30 56 / 22%), rgb(0 0 0 / 80%));
+    0 0 0 1px light-dark(rgb(20 24 31 / 9%), rgb(255 255 255 / 11%)),
+    0 2px 6px light-dark(rgb(20 24 31 / 6%), transparent),
+    0 20px 44px -12px light-dark(rgb(20 24 31 / 24%), rgb(0 0 0 / 80%));
 }
 
 :root {
-  --r-sheet: 12px;
-  --r-card: 10px;
-  --r-control: 7px;
-  --r-chip: 5px;
+  --r-sheet: 16px;
+  --r-card: 14px;
+  --r-control: 10px;
+  --r-chip: 7px;
 
   --sans:
     "Pretendard Variable", system-ui, -apple-system, "Segoe UI", sans-serif;
@@ -86,21 +99,38 @@
   /* Text has a size to read, one for rows of many, and one for notes. What
      is said in a conversation has a size of its own. */
   --text: 400 14px/20px var(--sans);
-  --text-row: 400 13px/18px var(--sans);
+  --text-row: 400 13.5px/19px var(--sans);
   --text-small: 400 12px/16px var(--sans);
-  --text-number: 500 22px/28px var(--sans);
-  --text-prose: 400 15px/24px var(--sans);
-  --text-code: 400 12px/18px var(--mono);
-  --subheading: 600 14px/20px var(--sans);
-  --heading: 600 15px/22px var(--sans);
+  --text-prose: 400 15px/25px var(--sans);
+  --text-code: 400 12.5px/19px var(--mono);
+  --subheading: 600 15px/22px var(--sans);
+  --heading: 700 17px/24px var(--sans);
+  --title: 700 28px/36px var(--sans);
+  --display: 700 32px/42px var(--sans);
+  --text-number: 600 24px/32px var(--sans);
 
   /* The space at the sides of a page. */
-  --gutter: clamp(20px, 2.4vw, 40px);
+  --gutter: clamp(20px, 2.3vw, 40px);
 
-  --ease: cubic-bezier(0.3, 0.7, 0.2, 1);
+  /* What comes settles, and what a bird does springs. */
+  --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --spring: linear(
+    0,
+    0.035 2.1%,
+    0.281 6.7%,
+    0.723 12.9%,
+    1.017 18.5%,
+    1.121 22.4%,
+    1.163 26%,
+    1.129 32.8%,
+    1.017 43.1%,
+    0.974 53.8%,
+    1.003 76.9%,
+    1
+  );
   --fast: 120ms;
-  --medium: 180ms;
-  --slow: 240ms;
+  --medium: 200ms;
+  --slow: 320ms;
 }
 
 /* What the person chose in the settings: a theme over the device's, and the
@@ -120,32 +150,35 @@
 /* The size of the text, which what is around it makes room for. */
 :root[data-size="small"] {
   --text: 400 13px/19px var(--sans);
-  --text-row: 400 12px/17px var(--sans);
+  --text-row: 400 12.5px/17px var(--sans);
   --text-small: 400 11px/15px var(--sans);
-  --text-prose: 400 14px/22px var(--sans);
-  --text-code: 400 11px/17px var(--mono);
-  --subheading: 600 13px/19px var(--sans);
-  --heading: 600 14px/20px var(--sans);
+  --text-prose: 400 14px/23px var(--sans);
+  --text-code: 400 11.5px/18px var(--mono);
+  --subheading: 600 14px/20px var(--sans);
+  --heading: 700 16px/22px var(--sans);
 }
 
 :root[data-size="large"] {
   --text: 400 15px/21px var(--sans);
-  --text-row: 400 14px/19px var(--sans);
+  --text-row: 400 14.5px/20px var(--sans);
   --text-small: 400 13px/17px var(--sans);
   --text-prose: 400 17px/28px var(--sans);
-  --text-code: 400 13px/20px var(--mono);
-  --subheading: 600 15px/21px var(--sans);
-  --heading: 600 17px/24px var(--sans);
+  --text-code: 400 13.5px/21px var(--mono);
+  --subheading: 600 16px/23px var(--sans);
+  --heading: 700 18px/25px var(--sans);
 }
 
-/* The air that the person chose over dawn, which is a sky above a horizon:
-   a clear one, or the navy that the name is drawn in. */
-[data-air="clear"] {
-  --air: light-dark(#e8edf5, #06090e);
-}
-
-[data-air="night"] {
-  --air: linear-gradient(180deg, #0d1b2e, #15294a);
+/* The air that the person chose over paper: a sky from morning blue to the
+   light at its foot. At night the paper stays, and the rail is the navy of
+   the icon: see Rail.module.css. */
+[data-air="sky"] {
+  --air: linear-gradient(
+    168deg,
+    light-dark(#c3ddf4, #0b1a30) 0%,
+    light-dark(#dce9f3, #0c131f) 38%,
+    light-dark(#f3ede1, #0e0f12) 74%,
+    light-dark(#fae0ae, #1c160c) 100%
+  );
 }
 
 /* A narrow window is one sheet from edge to edge. */
@@ -154,5 +187,7 @@
     --gutter: 16px;
     --r-sheet: 0;
     --shadow-sheet: none;
+    --title: 700 24px/32px var(--sans);
+    --display: 700 26px/34px var(--sans);
   }
 }

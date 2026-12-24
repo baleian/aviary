@@ -5,7 +5,7 @@ import { Api } from "../../../client/api.ts";
 import { exampleFetch } from "../../../example/fetch.ts";
 import { accessToken } from "../../../example/provider.ts";
 import { sessions } from "../../../example/sessions.ts";
-import { device, open } from "../../../testing.tsx";
+import { device, listWhich, listWhose, open } from "../../../testing.tsx";
 
 // No editor draws in a test: a test writes in a field in its place. And
 // no PDF is read: one has its pages, with nothing drawn on them.
@@ -700,7 +700,8 @@ test("moves what a session's sandbox has to another directory, as its line is dr
 test("shows the files of a session to those who may not act in it, without what changes them", async () => {
   const user = userEvent.setup();
   open("/s/platform/chat/new");
-  await user.click(await screen.findByRole("radio", { name: "All" }));
+  await screen.findByRole("region", { name: "Needs you" });
+  await listWhose(user, "All");
   await user.click(
     await screen.findByRole("link", { name: /Review: rate limiter/ }),
   );
@@ -747,7 +748,8 @@ test("says why a session has no files to show", async () => {
   const user = userEvent.setup();
   open("/s/platform/chat/new");
   // A session that has ended has no sandbox.
-  await user.click(await screen.findByRole("button", { name: "Archived" }));
+  await screen.findByRole("region", { name: "Needs you" });
+  await listWhich(user, "Ended");
   await user.click(
     await screen.findByRole("link", { name: /Move the cron jobs/ }),
   );

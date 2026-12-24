@@ -1,8 +1,10 @@
 import { useQueryClient } from "@tanstack/react-query";
+import { CornerDownRight } from "lucide-react";
 import { memo, useMemo } from "react";
 import type { Work } from "../../../client/api.ts";
 import { useApi, useMe } from "../../../shell/queries.ts";
 import { isMe } from "../../../shell/roles.ts";
+import { Icon } from "../../../ui/Icon.tsx";
 import { dayAndTime, lasted, when } from "../../../ui/when.ts";
 import {
   type FollowUps as Kept,
@@ -73,7 +75,8 @@ const FollowUp = memo(function FollowUp({
   return (
     <article ref={seen} className={styles.followUp} aria-label="Follow-up">
       <p className={styles.head}>
-        Follow-up
+        <Icon glyph={CornerDownRight} size={14} />
+        <b>Follow-up</b>
         <time dateTime={work.started_at} title={dayAndTime(work.started_at)}>
           {when(work.started_at)}
         </time>

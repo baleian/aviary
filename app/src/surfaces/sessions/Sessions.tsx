@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import { Heading } from "../../shell/Heading.tsx";
 import page from "../../shell/Page.module.css";
 import { useApi, useMe } from "../../shell/queries.ts";
-import { Wire } from "../../ui/Birds.tsx";
+import { Wire } from "../../ui/Wire.tsx";
 import { Button } from "../../ui/Button.tsx";
 import { Find } from "../../ui/Find.tsx";
 import { useSeen } from "../../ui/seen.ts";
@@ -62,7 +62,6 @@ export function Sessions() {
         tools={
           <>
             <AgentFilter
-              named
               agents={agents.data ?? []}
               chosen={chosen}
               onChange={(agent) => narrow({ agent })}
@@ -122,7 +121,7 @@ export function Sessions() {
                       : sessions.fetchNextPage()
                   }
                 >
-                  {sessions.isError ? "Try again" : "Show older"}
+                  {sessions.isError ? "Try again" : "Show more"}
                 </Button>
               </p>
             )}

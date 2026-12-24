@@ -4,7 +4,8 @@ import type { ReactNode } from "react";
 import styles from "./Appearance.module.css";
 import { type Settings, useSettings } from "../../shell/settings.ts";
 import { Segmented } from "../../ui/Segmented.tsx";
-import { Group, Page, Row } from "../../shell/Page.tsx";
+import { Group, Row } from "../../shell/Page.tsx";
+import { SettingsPage } from "./SettingsPage.tsx";
 
 const themes = [
   { value: "system", name: "System" },
@@ -13,9 +14,9 @@ const themes = [
 ] as const;
 
 const airs = [
-  { value: "dawn", name: "Dawn" },
-  { value: "clear", name: "Clear" },
+  { value: "paper", name: "Paper" },
   { value: "night", name: "Night" },
+  { value: "sky", name: "Sky" },
 ] as const;
 
 const sizes = [
@@ -34,8 +35,8 @@ export function Appearance() {
   const [settings, change] = useSettings();
   const { theme, air } = settings;
   return (
-    <Page title="Appearance">
-      <Group title="Theme">
+    <SettingsPage name="Appearance">
+      <Group title="Theme" note="System follows this device.">
         <Looks
           label="Theme"
           value={theme}
@@ -49,9 +50,9 @@ export function Appearance() {
           )}
         />
       </Group>
-      <Group title="Sky">
+      <Group title="Backdrop" note="What the window is set in.">
         <Looks
-          label="Sky"
+          label="Backdrop"
           value={air}
           choices={airs}
           onChange={(air) => change({ air })}
@@ -75,7 +76,7 @@ export function Appearance() {
             onChange={(font) => change({ font })}
           />
         </Row>
-        <Row name="Width of messages">
+        <Row name="Messages" note="How wide a conversation reads">
           <Segmented
             label="Message width"
             value={settings.width}
@@ -87,7 +88,7 @@ export function Appearance() {
           />
         </Row>
       </Group>
-    </Page>
+    </SettingsPage>
   );
 }
 
@@ -124,13 +125,20 @@ function Looks<Value extends string>({
   );
 }
 
-// The window of the app, in small: its sidebar, and a conversation beside
-// it on a sheet.
+// The window of the app, in small: its rail, its sessions, and beside them a
+// conversation on a sheet.
 function Preview({ theme, air }: Pick<Settings, "theme" | "air">) {
   return (
     <span className={styles.mock} data-theme={theme} data-air={air}>
       <span data-theme={air === "night" ? "dark" : theme}>
         <b />
+        <i />
+        <i />
+        <i />
+      </span>
+      <span>
+        <b />
+        <i />
         <i />
         <i />
         <i />

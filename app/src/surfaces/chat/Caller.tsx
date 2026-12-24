@@ -22,7 +22,7 @@ export function CallerMark({ caller }: { caller: Calling }) {
         aria-label={`Back to ${agent.name}`}
         title={`Called by ${agent.name}\n${sessionTitle(session)}`}
       >
-        <Mark small name={agent.name} />
+        <Mark name={agent.name} />
       </Link>
       <Icon glyph={ChevronRight} size={13} />
     </span>
@@ -45,7 +45,7 @@ export function CalledBy({ parent }: { parent?: string }) {
     <Link className={styles.by} {...to(caller)}>
       <Icon glyph={CornerLeftUp} size={14} />
       <span>Called by</span>
-      <Mark small name={agent.name} />
+      <Mark name={agent.name} />
       <b>{agent.name}</b>
       <span className={styles.title}>{sessionTitle(session)}</span>
     </Link>

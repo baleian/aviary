@@ -2,6 +2,7 @@ import { Link } from "@tanstack/react-router";
 import { type ReactNode, useEffect, useState } from "react";
 import type { Session } from "../../client/api.ts";
 import { useTalk } from "../../shell/queries.ts";
+import { looks } from "../../ui/looks.ts";
 import { useWorkActions } from "../chat/background.ts";
 import { Ask } from "../chat/turn/Ask.tsx";
 import { Asking } from "../chat/turn/Asking.tsx";
@@ -24,12 +25,15 @@ export function Request({
   if (!request && !approval) {
     return (
       <p className={styles.wait}>
-        {isError && "Could not load the request."}
+        {isError
+          ? "Could not load the request."
+          : "It asks with a form in the conversation."}
         <Link
           to="/s/$space/chat/$session"
           params={{ space, session: session.id }}
+          {...looks(undefined, true)}
         >
-          Open session to respond
+          Answer there
         </Link>
       </p>
     );

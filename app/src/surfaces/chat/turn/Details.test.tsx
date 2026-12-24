@@ -329,7 +329,7 @@ test.each([false, true])(
       if (page) page.rerender(full);
       expect(send).toHaveBeenCalledTimes(64);
       expect(screen.getByText("Introduction")).toBeTruthy();
-      expect(screen.getByText("2047 tool calls")).toBeTruthy();
+      expect(screen.getByText("Used tools 2047 times")).toBeTruthy();
       expect(screen.getAllByText(/^Final reply/)).toHaveLength(1);
       expect(screen.queryByText("Next items")).toBeNull();
       if (long) {
@@ -565,7 +565,7 @@ test("shows the latest steps of what goes on, and folds them as the agent speaks
   // The line that tells all of it opens all of it, which then stays open.
   // happy-dom toggles on a mouse's click that a handler prevents.
   fireEvent(
-    screen.getByText("6 reads"),
+    screen.getByText("Read 6 files"),
     new Event("click", { bubbles: true, cancelable: true }),
   );
   expect(seen()).toEqual(files);
@@ -576,7 +576,7 @@ test("shows the latest steps of what goes on, and folds them as the agent speaks
 
   // Where they did not, it is one line from when the agent speaks.
   render(at("running", ...files.map(read), said));
-  expect(screen.getByText("6 reads").closest("details")!.open).toBe(false);
+  expect(screen.getByText("Read 6 files").closest("details")!.open).toBe(false);
 });
 
 test("a step that failed is what the work is about only if it is the last", () => {
@@ -591,11 +591,11 @@ test("a step that failed is what the work is about only if it is the last", () =
   const worked = (...items: Item[]) =>
     render(<TurnView {...props} turn={{ ...turn, items, excerpts: [] }} />);
   const passed = worked(run("1", "failed"), run("2", "completed"));
-  expect(screen.getByText("2 commands")).toBeTruthy();
+  expect(screen.getByText("Ran 2 commands")).toBeTruthy();
   expect(screen.getByText("1 failed").dataset.past).toBeDefined();
   passed.unmount();
   worked(run("1", "completed"), run("2", "failed"));
-  expect(screen.getByText("Run go test")).toBeTruthy();
+  expect(screen.getByText("Ran go test")).toBeTruthy();
   expect(screen.getByText("1 failed").dataset.past).toBeUndefined();
 });
 
@@ -616,7 +616,7 @@ test("a plan does not part the work that it is of", () => {
           { type: "thought", text: "First" },
           { type: "plan", entries: [{ content: "Read", status: "completed" }] },
           call,
-          { ...call, id: "2" },
+          { ...call, id: "2", title: "Read b.go" },
         ],
         excerpts: [],
       }}
@@ -624,7 +624,7 @@ test("a plan does not part the work that it is of", () => {
   );
   const [plan, work] = document.querySelectorAll("article details");
   expect(plan!.textContent).toContain("1 of 1");
-  expect(work!.querySelector("summary")!.textContent).toContain("2 reads");
+  expect(work!.querySelector("summary")!.textContent).toContain("Read 2 files");
   expect(work!.textContent).toContain("Thought");
 });
 
@@ -816,12 +816,12 @@ test("tells a command by what the agent says that it is for, and shows all of it
   expect(line()).toBe("Add two numbers");
   // A command that no one described goes by its first line.
   rerender(view(run({ command })));
-  expect(line()).toBe("Run cat > sum.py <<'EOF' …");
+  expect(line()).toBe("Ran cat > sum.py <<'EOF' …");
 
   await user.click(work!.querySelector("summary")!);
   const step = work!.querySelector("details")!;
   expect(step.querySelector("summary")!.textContent).toBe(
-    "Runcat > sum.py <<'EOF' …",
+    "Rancat > sum.py <<'EOF' …",
   );
   expect(step.querySelector("pre")!.textContent).toBe(command);
 });

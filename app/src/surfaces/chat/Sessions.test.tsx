@@ -7,7 +7,15 @@ import { agents, me } from "../../example/installation.ts";
 import { accessToken } from "../../example/provider.ts";
 import { sessions } from "../../example/sessions.ts";
 import type { Fetch } from "../../platform/platform.ts";
-import { device, open, openToAnyone, sidebar } from "../../testing.tsx";
+import {
+  device,
+  filters,
+  listWhich,
+  listWhose,
+  open,
+  openToAnyone,
+  sidebar,
+} from "../../testing.tsx";
 
 const jiwoo = {
   issuer: "https://idp.example.invalid",
@@ -62,7 +70,8 @@ test("lists the sessions of the space: those that wait first, then by day", asyn
     within(waiting).queryByRole("button", { name: /more|next/i }),
   ).toBeNull();
   // The newest message first.
-  const groups = screen
+  const list = sidebar().getByRole("region", { name: "Your sessions" });
+  const groups = within(list)
     .getAllByRole("region")
     .map((group) => group.getAttribute("aria-label"));
   expect(groups[0]).toBe("Needs you");
@@ -86,7 +95,7 @@ test("lists the person's own sessions, or everyone's, a page at a time", async (
   await screen.findByRole("region", { name: "Needs you" });
   expect(screen.queryByText(/rate limiter/)).toBeNull();
   expect(screen.queryByRole("button", { name: "Show older" })).toBeNull();
-  await user.click(screen.getByRole("radio", { name: "All" }));
+  await listWhose(user, "All");
   expect(await screen.findByText(/rate limiter/)).toBeTruthy();
   // What another client opened has no title.
   const before = screen.getAllByRole("link", {
@@ -121,13 +130,13 @@ test("keeps the sessions that the person pins at the top, whatever else the list
   await waitFor(() => expect(pinned()).toEqual([reports]));
   // It is there in place of its day.
   expect(sidebar().getAllByText(reports)).toHaveLength(1);
-  await user.click(screen.getByRole("radio", { name: "All" }));
+  await listWhose(user, "All");
   await screen.findByText(limiter);
   await fromLine(user, limiter, "Pin");
   await waitFor(() => expect(pinned()).toEqual([reports, limiter]));
 
   // One that the list does not have, being another's, stays.
-  await user.click(screen.getByRole("radio", { name: "Mine" }));
+  await listWhose(user, "Mine");
   await waitFor(() => expect(sidebar().queryByText(/pagination/)).toBeTruthy());
   expect(pinned()).toEqual([reports, limiter]);
 
@@ -165,66 +174,70 @@ test("lists the sessions of the agents that the person chooses, which the device
   const user = userEvent.setup();
   const on = device();
   const { close } = open("/s/platform/chat/new", { on });
-  // The titles of the sessions that the list has.
-  const titles = () =>
-    within(sidebar().getByText("Sessions").parentElement!)
-      .getAllByRole("link")
-      .filter((row) => row.getAttribute("aria-label") !== "Archived")
-      .map((row) => row.textContent);
+  // The sessions that the list has, each by its title and its agent.
+  const listed = () =>
+    sidebar()
+      .queryAllByRole("link")
+      .filter((row) => /\/chat\/[0-9a-f-]{36}$/.test(row.getAttribute("href")!))
+      .map((row) => {
+        const [title, about] = row.getAttribute("title")!.split("\n");
+        return { title, agent: about!.split(" · ")[0] };
+      });
   await screen.findByRole("region", { name: "Needs you" });
-  const all = titles().length;
+  const all = listed().length;
 
   // The agents of the space, found by their names: any number of them.
-  await user.click(
-    sidebar().getByRole("combobox", { name: "Filter by agent" }),
-  );
+  const byAgent = async () =>
+    (await filters(user)).getByRole("combobox", { name: "Filter by agent" });
+  await user.click(await byAgent());
   await user.type(await screen.findByPlaceholderText("Find an agent"), "docs");
   expect(
     screen.getAllByRole("option").map((agent) => agent.textContent),
-  ).toEqual(["dwdocs-writer"]);
+  ).toEqual(["docs-writer"]);
   await user.click(screen.getByRole("option", { name: /docs-writer/ }));
-  await waitFor(() => expect(titles()).toHaveLength(4));
-  expect(titles().every((title) => title?.startsWith("dw"))).toBe(true);
-  // How many are chosen shows where they are chosen.
-  expect(
-    sidebar().getByRole("combobox", { name: "Filter by agent" }).textContent,
-  ).toBe("1");
+  await waitFor(() => expect(listed()).toHaveLength(4));
+  expect(new Set(listed().map(({ agent }) => agent))).toEqual(
+    new Set(["docs-writer"]),
+  );
   await user.clear(screen.getByPlaceholderText("Find an agent"));
   await user.click(screen.getByRole("option", { name: /translator/ }));
-  await waitFor(() => expect(titles()).toHaveLength(5));
-  expect(titles().at(-1)).toMatch(/^tr릴리스 노트 한국어 번역/);
-  await user.keyboard("{Escape}");
+  await waitFor(() => expect(listed()).toHaveLength(5));
+  expect(listed().at(-1)).toEqual({
+    title: "릴리스 노트 한국어 번역",
+    agent: "translator",
+  });
+  await user.keyboard("{Escape}{Escape}");
 
-  // The device keeps them, for the space.
+  // The device keeps them, for the space, and the list says that it lacks
+  // the others.
   close();
   open("/s/platform/chat/new", { on });
-  await waitFor(() => expect(titles()).toHaveLength(5));
-  expect(
-    sidebar().getByRole("combobox", { name: "Filter by agent" }).textContent,
-  ).toBe("2");
+  await waitFor(() => expect(listed()).toHaveLength(5));
+  expect(sidebar().getByText("2 agents")).toBeTruthy();
   // What is chosen is cleared at once where it is chosen: the sessions of
   // all the agents again.
-  await user.click(
-    sidebar().getByRole("combobox", { name: "Filter by agent" }),
-  );
+  await user.click(await byAgent());
   await user.click(await screen.findByRole("button", { name: "Clear" }));
-  await waitFor(() => expect(titles()).toHaveLength(all));
+  await waitFor(() => expect(listed()).toHaveLength(all));
   expect(screen.queryAllByRole("option", { selected: true })).toEqual([]);
-  // And beside how many are chosen, without opening anything.
+  // And where the list names what it is of, without opening anything.
   await user.click(screen.getByRole("option", { name: /translator/ }));
-  await user.keyboard("{Escape}");
-  await waitFor(() => expect(titles()).toHaveLength(1));
-  await user.click(sidebar().getByRole("button", { name: "Clear the filter" }));
-  await waitFor(() => expect(titles()).toHaveLength(all));
-  expect(
-    sidebar().queryByRole("button", { name: "Clear the filter" }),
-  ).toBeNull();
+  await user.keyboard("{Escape}{Escape}");
+  await waitFor(() => expect(listed()).toHaveLength(1));
+  expect(sidebar().getByText("translator")).toBeTruthy();
+  const clear = { name: "Clear the filters" };
+  await user.click(sidebar().getByRole("button", clear));
+  await waitFor(() => expect(listed()).toHaveLength(all));
+  expect(sidebar().queryByRole("button", clear)).toBeNull();
 });
 
 test("lists everyone's sessions where callers do not sign in", async () => {
+  const user = userEvent.setup();
   open("/s/platform/chat/new", { send: openToAnyone });
   expect(await screen.findByText(/rate limiter/)).toBeTruthy();
-  expect(screen.queryByRole("radio", { name: "All" })).toBeNull();
+  const open_ = await filters(user);
+  expect(open_.getByRole("radio", { name: "Open" })).toBeTruthy();
+  expect(open_.queryByRole("radio", { name: "Mine" })).toBeNull();
 });
 
 test("goes to the newest session of the person's own", async () => {
@@ -237,6 +250,41 @@ test("goes to the newest session of the person's own", async () => {
     }),
   ).toBeTruthy();
   expect(history.location.pathname).toMatch(/^\/s\/platform\/chat\//);
+});
+
+test("stays in the open session as its place is pressed, and comes back to where the chat was left", async () => {
+  const user = userEvent.setup();
+  const { history } = open("/s/platform/chat/new");
+  await screen.findByRole("region", { name: "New chat" });
+  const press = async (name: string | RegExp) =>
+    user.click(await sidebar().findByRole("link", { name }));
+  // Not the newest of them.
+  await press(/incident reports/);
+  const name = "Summarize last week's incident reports";
+  await screen.findByRole("region", { name });
+  const session = history.location.pathname;
+  const { length } = history;
+  await press("Chat");
+  expect(history.location.pathname).toBe(session);
+  expect(history.length).toBe(length);
+
+  // A new chat that was left is there again, and leads back to the session.
+  await press("New chat");
+  await screen.findByRole("region", { name: "New chat" });
+  await press("Agents");
+  await screen.findByRole("region", { name: "Agents" });
+  await press(/^Chat/);
+  await screen.findByRole("region", { name: "New chat" });
+  expect(history.location.pathname).toBe("/s/platform/chat/new");
+  await press("Chat");
+  expect(await screen.findByRole("region", { name })).toBeTruthy();
+
+  // An address that leads to no session is not where the chat was left.
+  history.push("/s/platform/chat/0193a8b0-0000-7000-8000-000000000000");
+  await screen.findByText("No such session");
+  await press("Chat");
+  expect(await screen.findByRole("region", { name })).toBeTruthy();
+  expect(history.location.pathname).toBe(session);
 });
 
 test("says that the space has no sessions, or no such session", async () => {
@@ -510,14 +558,14 @@ test("keeps the sessions that have ended out of the list, and turns the list to 
 
   // The list turns to those that have ended, where the window stays: the
   // person's own, those that got a message last first.
-  await user.click(sidebar().getByRole("button", { name: "Archived" }));
+  await listWhich(user, "Ended");
   await waitFor(() =>
     expect(titles()).toEqual([cron, review, "10월 릴리스 노트 초안"]),
   );
   expect(history.location.pathname).toBe("/s/platform/chat/new");
-  expect(sidebar().getByText("Archived")).toBeTruthy();
+  expect(sidebar().getByText("Ended")).toBeTruthy();
   // Everyone's: only the person's own are theirs to delete.
-  await user.click(sidebar().getByRole("radio", { name: "All" }));
+  await listWhose(user, "All");
   await waitFor(() => expect(titles()).toHaveLength(5));
   expect(titles().slice(3)).toEqual([
     "Nightly regression, Nov 12",
@@ -589,11 +637,12 @@ test("keeps the sessions that have ended out of the list, and turns the list to 
   await waitFor(() => expect(titles()).toHaveLength(2));
 
   // The list turns back to those that have not ended.
-  await user.click(sidebar().getByRole("button", { name: "Archived" }));
+  await listWhich(user, "Open");
   await waitFor(() =>
     expect(titles()).not.toContain("Postmortem: checkout outage"),
   );
-  expect(sidebar().getByText("Sessions")).toBeTruthy();
+  expect(titles().length).toBeGreaterThan(2);
+  expect(sidebar().queryByText("Ended")).toBeNull();
 });
 
 test("ends a session from its line in the list, unless a turn of it goes on", async () => {
@@ -614,7 +663,7 @@ test("ends a session from its line in the list, unless a turn of it goes on", as
   expect(
     sessions.find((session) => session.title === title)!.ended_at,
   ).toBeTruthy();
-  await user.click(sidebar().getByRole("button", { name: "Archived" }));
+  await listWhich(user, "Ended");
   expect(await sidebar().findByText(title)).toBeTruthy();
   cleanup();
 
@@ -757,7 +806,7 @@ test("keeps search and pagination without guessing a total when statistics fail"
     await user.click(picker.getByRole("button", { name: "Show more results" }));
     expect(await picker.findByText("51 sessions")).toBeTruthy();
     await user.keyboard("{Escape}");
-    expect(await group.findByRole("button", { name: "+46 more" })).toBeTruthy();
+    expect(await group.findByRole("button", { name: "View all" })).toBeTruthy();
   } finally {
     page.close();
   }
@@ -767,17 +816,18 @@ test("opens extra requests with the sidebar's scope and keeps changes local to s
   const user = userEvent.setup();
   const page = withRequests(5);
   try {
-    await user.click(await screen.findByRole("radio", { name: "All" }));
+    await screen.findByRole("region", { name: "Needs you" });
+    await listWhose(user, "All");
     await sidebar().findByText(/Migrate cron jobs/);
     await user.click(
-      sidebar().getByRole("combobox", { name: "Filter by agent" }),
+      (await filters(user)).getByRole("combobox", { name: "Filter by agent" }),
     );
     await user.type(
       await screen.findByPlaceholderText("Find an agent"),
       "backend",
     );
     await user.click(screen.getByRole("option", { name: /backend-engineer/ }));
-    await user.keyboard("{Escape}");
+    await user.keyboard("{Escape}{Escape}");
     const more = await sidebar().findByRole("button", { name: "+1 more" });
     await user.click(more);
     const picker = within(
@@ -835,9 +885,8 @@ test("switches sessions from the keyboard, respects ownership, and returns to th
   expect(picker.getAllByRole("option")).toHaveLength(2);
   await user.keyboard("{Escape}");
   await waitFor(() => expect(document.activeElement).toBe(message));
-  expect(
-    sidebar().getByRole("radio", { name: "Mine" }).getAttribute("aria-checked"),
-  ).toBe("true");
+  // The search has a scope of its own, which leaves that of the list.
+  expect(sidebar().queryByText(/Migrate cron jobs/)).toBeNull();
   const again = await summon();
   const target = sessions.find((s) => s.title === "결제 모듈 타입 오류 정리")!;
   await user.type(again.getByRole("combobox"), target.id);
@@ -848,7 +897,7 @@ test("switches sessions from the keyboard, respects ownership, and returns to th
   );
 });
 
-test("searches all history by owner, then scopes the search to archived or open sessions", async () => {
+test("searches all history by owner, then scopes the search to ended or open sessions", async () => {
   const user = userEvent.setup();
   open("/s/platform/chat/new");
   await user.click(
@@ -872,7 +921,7 @@ test("searches all history by owner, then scopes the search to archived or open 
   expect(
     picker.queryByRole("button", { name: "Show more results" }),
   ).toBeNull();
-  await user.click(picker.getByRole("button", { name: "Archived" }));
+  await user.click(picker.getByRole("button", { name: "Ended" }));
   expect(
     await picker.findByRole("option", { name: /Nightly regression/ }),
   ).toBeTruthy();

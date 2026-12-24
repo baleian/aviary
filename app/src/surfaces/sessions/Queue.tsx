@@ -5,17 +5,18 @@ import type { Session } from "../../client/api.ts";
 import { Icon } from "../../ui/Icon.tsx";
 import { Mark } from "../../ui/Mark.tsx";
 import { useSeen } from "../../ui/seen.ts";
+import { dayAndTime } from "../../ui/when.ts";
 import { SessionMenu } from "../chat/SessionMenu.tsx";
 import { inShort } from "../chat/turn/tool.ts";
-import { ago, sessionTitle } from "../overview/counts.ts";
+import { ago, sessionTitle, since } from "../overview/counts.ts";
 import { Request } from "../overview/Request.tsx";
 import { useRequest } from "../overview/useRequest.ts";
 import styles from "./Queue.module.css";
 
-// The sessions that wait for the person, to answer one after another: one
-// is open with what it asks, and the others are a line each that tells it
-// in short. The one after it opens as it is answered. children come under
-// them, such as what reads more.
+// The sessions that wait for the person, to answer one after another, the
+// longest waiting first: one is open with what it asks, and the others are a
+// line each that tells it in short. The one after it opens as it is
+// answered. children come under them, such as what reads more.
 export function Queue({
   space,
   sessions,
@@ -79,7 +80,7 @@ function Waits({
   return (
     <li ref={line} data-open={open || undefined}>
       <div className={styles.line}>
-        <Mark small name={agent} />
+        <Mark name={agent} />
         {open ? (
           <Link
             to="/s/$space/chat/$session"
@@ -95,7 +96,12 @@ function Waits({
         )}
         <span className={styles.agent}>{agent}</span>
         <span className={styles.asks}>{!open && call && inShort(call)}</span>
-        <time dateTime={session.active_at}>{ago(session.active_at)}</time>
+        <time
+          dateTime={since(session)}
+          title={`Waiting since ${dayAndTime(since(session))}`}
+        >
+          {ago(since(session))}
+        </time>
         {!open && <Icon glyph={ChevronRight} size={14} />}
       </div>
       {open && (

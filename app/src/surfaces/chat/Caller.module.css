@@ -44,8 +44,8 @@
 
   & > b {
     flex: none;
-    color: var(--ink-2);
-    font-weight: 550;
+    color: var(--ink-1);
+    font-weight: 600;
   }
 
   &:hover > b {

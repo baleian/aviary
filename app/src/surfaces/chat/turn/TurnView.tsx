@@ -361,6 +361,7 @@ export const TurnView = memo(function TurnView({
         )}
         <Outcome
           turn={turn}
+          agent={agent}
           stoppedBy={stoppedBy}
           answers={onAnswer !== undefined}
           answer={turn.next_item ? undefined : lastSaid(said, previews)}
@@ -379,12 +380,14 @@ export const TurnView = memo(function TurnView({
 
 function Outcome({
   turn,
+  agent,
   stoppedBy,
   answers,
   answer,
   onAgain,
 }: {
   turn: Turn;
+  agent: string;
   stoppedBy?: string;
   answers: boolean;
   answer?: string;
@@ -413,7 +416,7 @@ function Outcome({
                 Waits for an answer
               </>
             ) : (
-              <Working from={turn.started_at} />
+              <Working agent={agent} at={stepOf(turn)} from={turn.started_at} />
             )}
           </p>
         )}
@@ -458,6 +461,12 @@ function Outcome({
     </>
   );
 }
+
+// The step of its plan that the turn is at.
+const stepOf = (turn: Turn) =>
+  turn.items
+    ?.findLast((item) => item.type === "plan")
+    ?.entries?.find(({ status }) => status === "in_progress")?.content;
 
 // The tokens that a turn took, by what they were for.
 function spent({ usage }: Turn): string | undefined {

@@ -8,8 +8,9 @@ import {
 } from "../../shell/queries.ts";
 import { Avatar } from "../../ui/Avatar.tsx";
 import { Button } from "../../ui/Button.tsx";
-import { Group, Page } from "../../shell/Page.tsx";
+import { Group } from "../../shell/Page.tsx";
 import styles from "./Account.module.css";
+import { SettingsPage } from "./SettingsPage.tsx";
 
 // Who is signed in, with which identity provider, a way to sign out, and
 // the role of the person in each space.
@@ -20,10 +21,10 @@ export function Account() {
   const signOut = useSignOut();
   const name = me.name ?? me.subject ?? "";
   return (
-    <Page title="Account">
+    <SettingsPage name="Account">
       <Group>
         <div className={styles.person}>
-          <Avatar name={name} />
+          <Avatar large name={name} />
           <div>
             <b>{name}</b>
             {me.issuer && <span>{host(me.issuer)}</span>}
@@ -49,7 +50,7 @@ export function Account() {
           </ul>
         </Group>
       )}
-    </Page>
+    </SettingsPage>
   );
 }
 

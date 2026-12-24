@@ -7,8 +7,8 @@ import { Mark } from "../../ui/Mark.tsx";
 import menu from "../../ui/menu.module.css";
 import styles from "./AgentPicker.module.css";
 
-// Chooses the agent of a new chat among the space's, which it finds by
-// name, purpose, runtime or connected tools.
+// Names the agent of a new chat in a sentence, and chooses another among the
+// space's, which it finds by name, purpose, runtime or connected tools.
 export function AgentPicker({
   agents,
   agent,
@@ -42,16 +42,8 @@ export function AgentPicker({
         aria-label="Agent"
         aria-description={agent.name}
       >
-        <Mark large name={agent.name} />
-        <span className={styles.identity}>
-          <span>
-            <span className={styles.name}>{agent.name}</span>
-            <Icon glyph={ChevronDown} />
-          </span>
-          {agent.description && (
-            <span className={styles.purpose}>{agent.description}</span>
-          )}
-        </span>
+        {agent.name}
+        <Icon glyph={ChevronDown} size={20} bold />
       </Combobox.Trigger>
       <Combobox.Portal>
         <Combobox.Positioner align="start" sideOffset={6}>
@@ -74,7 +66,7 @@ export function AgentPicker({
                   title={`${item.name} · ${item.harness} · ${item.model}`}
                   className={styles.item}
                 >
-                  <Mark name={item.name} />
+                  <Mark size={20} name={item.name} />
                   <span className={styles.about}>
                     <span className={styles.summary}>
                       <span className={styles.name}>{item.name}</span>
@@ -90,7 +82,7 @@ export function AgentPicker({
                   </span>
                   <span className={styles.checked}>
                     <Combobox.ItemIndicator>
-                      <Icon glyph={Check} />
+                      <Icon glyph={Check} bold />
                     </Combobox.ItemIndicator>
                   </span>
                 </Combobox.Item>

@@ -1,39 +1,49 @@
-.brand {
+.space {
   display: flex;
   align-items: center;
-  gap: 10px;
-  width: 100%;
+  gap: 5px;
   min-width: 0;
-  height: 32px;
-  padding: 0 6px 0 8px;
-  color: var(--ink-1);
-  font: var(--text);
-  font-weight: 500;
-  letter-spacing: inherit;
+  max-width: 100%;
+  height: 26px;
+  color: var(--ink-2);
+  font: var(--text-row);
+  font-weight: 600;
+  letter-spacing: -0.01em;
 
-  & > svg {
-    color: var(--ink-3);
+  &.large {
+    gap: 6px;
+    height: 34px;
+    color: var(--ink-1);
+    font: var(--heading);
+    letter-spacing: -0.022em;
   }
 }
 
-.collapsed {
-  display: grid;
-  place-items: center;
-  width: 32px;
-  height: 32px;
-  padding: 0;
-  color: var(--ink-2);
-}
-
+/* Its name is where a title without a button would be. */
 .trigger {
+  margin-left: -8px;
+  padding: 0 7px 0 8px;
   border: 0;
-  border-radius: var(--r-control);
+  border-radius: 9px;
   background: none;
-  transition: background var(--fast) var(--ease);
+  transition:
+    background var(--fast) var(--ease),
+    color var(--fast) var(--ease);
+
+  & > svg {
+    margin-top: 1px;
+    color: var(--ink-3);
+    transition: rotate var(--medium) var(--ease);
+  }
 
   &:hover,
   &[data-popup-open] {
-    background: var(--fill);
+    background: var(--fill-2);
+    color: var(--ink-1);
+  }
+
+  &[data-popup-open] > svg {
+    rotate: 180deg;
   }
 }
 
@@ -48,12 +58,8 @@
 .here {
   display: grid;
   flex: none;
-  color: var(--sky-ink);
 }
 
-.caret {
-  display: grid;
-  flex: none;
-  margin-left: auto;
-  color: var(--ink-3);
+.about:hover {
+  background: var(--fill-2);
 }

@@ -11,7 +11,6 @@ import { Heading } from "../../shell/Heading.tsx";
 import page from "../../shell/Page.module.css";
 import { useApi, useMe, useSpace } from "../../shell/queries.ts";
 import { actsIn, editsIn } from "../../shell/roles.ts";
-import { Wire } from "../../ui/Birds.tsx";
 import { Button } from "../../ui/Button.tsx";
 import { Icon } from "../../ui/Icon.tsx";
 import { IconButton } from "../../ui/IconButton.tsx";
@@ -23,15 +22,18 @@ import { listedSessions, sessionsQuery } from "../chat/queries.ts";
 import { Activity } from "./Activity.tsx";
 import { AgentTicks } from "./AgentTicks.tsx";
 import { counted } from "./counts.ts";
-import { Figures } from "./Figures.tsx";
+import { Now, Usage } from "./Figures.tsx";
+import { Flock } from "./Flock.tsx";
+import { headline } from "./headline.ts";
 import { Needing } from "./Needing.tsx";
 import styles from "./Overview.module.css";
 
 const all = new Intl.ListFormat("en");
 
-// What goes on in the space: how many sessions are in each state now and
-// what was asked of the agents in a period, what waits for the person,
-// each agent with its latest sessions, and what happened last.
+// What goes on in the space, told in a sentence over its agents on a wire:
+// how many sessions are in each state now, what waits for the person, each
+// agent with its latest sessions, what was asked of them in a period, and
+// what happened last.
 export function Overview() {
   const { space } = useParams({ from: "/window/s/$space/overview" });
   const api = useApi();
@@ -46,7 +48,7 @@ export function Overview() {
   });
   const total = workload.stats?.total;
   const requests = useInfiniteQuery(
-    sessionsQuery(api, space, false, [], "open", { needsResponse: true }),
+    sessionsQuery(api, space, false, [], "open", { needsResponse: "longest" }),
   );
   const needing = listedSessions(requests.data);
   // A complete inbox reflects answers immediately, before stats refresh.
@@ -77,63 +79,49 @@ export function Overview() {
     recent.isError && "recent sessions",
     requests.isError && "pending requests",
   ].filter((what) => what !== false);
+  const empty = rows.length === 0;
   return (
     <section className={page.page} aria-label="Overview">
-      <Heading
-        title="Overview"
-        tools={
-          <>
-            {workload.stats && (
-              <span className={styles.updated}>
-                Updated {when(workload.stats.observed_at, workload.now)}
-              </span>
-            )}
-            <IconButton
-              label="Refresh"
-              glyph={RefreshCw}
-              disabled={
-                recent.isFetching ||
-                workload.query.isFetching ||
-                agents.isFetching ||
-                requests.isFetching
-              }
-              onClick={refresh}
-            />
-          </>
-        }
-      />
-      <div className={page.scroll}>
-        {unavailable.length > 0 && (
-          <p role="alert" className={styles.error}>
-            Could not load the {all.format(unavailable)}
-            <Button small onClick={refresh}>
-              Try again
-            </Button>
-          </p>
-        )}
-        <Figures
-          space={space}
-          counts={total}
-          needs={pending}
-          workload={workload}
-        />
-        <div className={styles.content}>
-          {needing.length > 0 && (
-            <Needing
-              key={`needs ${space}`}
-              space={space}
-              sessions={needing}
-              names={names}
-              count={pending}
-            />
-          )}
-          {rows.length > 0 ? (
-            <AgentTicks rows={rows} />
-          ) : (
-            <div className={page.none}>
-              <Wire />
-              <h2>No agents</h2>
-              {edits ? (
+      <div className={`${page.scroll} ${styles.whole}`}>
+        <div className={styles.hero}>
+          <Heading
+            // Nothing is said of the agents before it is known.
+            title={
+              empty || workload.stats
+                ? headline(rows)
+                : workload.query.isError
+                  ? "Overview"
+                  : ""
+            }
+            tools={
+              <>
+                {workload.stats && (
+                  <span className={styles.updated}>
+                    Updated {when(workload.stats.observed_at, workload.now)}
+                  </span>
+                )}
+                <IconButton
+                  label="Refresh"
+                  glyph={RefreshCw}
+                  disabled={
+                    recent.isFetching ||
+                    workload.query.isFetching ||
+                    agents.isFetching ||
+                    requests.isFetching
+                  }
+                  onClick={refresh}
+                />
+              </>
+            }
+          />
+          {empty ? (
+            <div className={styles.empty}>
+              <p>
+                {edits
+                  ? "Give one a model, the tools it may use and what it is for. It will land on this wire."
+                  : "An editor of the space adds them."}
+              </p>
+              {edits && (
                 <Link
                   to="/s/$space/agents/new"
                   params={{ space }}
@@ -142,19 +130,49 @@ export function Overview() {
                   <Icon glyph={Plus} />
                   New agent
                 </Link>
-              ) : (
-                <p>An editor of the space adds them.</p>
               )}
+            </div>
+          ) : (
+            <div className={styles.now}>
+              <Now space={space} counts={total} needs={pending} />
+            </div>
+          )}
+          <Flock space={space} rows={rows} now={workload.now} />
+        </div>
+        {unavailable.length > 0 && (
+          <p role="alert" className={styles.error}>
+            Could not load the {all.format(unavailable)}
+            <Button small onClick={refresh}>
+              Try again
+            </Button>
+          </p>
+        )}
+        <div className={styles.content} data-empty={empty || undefined}>
+          {!empty && (
+            <div className={styles.main}>
+              {needing.length > 0 && (
+                <Needing
+                  key={`needs ${space}`}
+                  space={space}
+                  sessions={needing}
+                  names={names}
+                  count={pending}
+                />
+              )}
+              <AgentTicks rows={rows} />
             </div>
           )}
           {/* The sessions of a deleted agent stay. */}
-          {(rows.length > 0 || !!recent.data?.length) && (
-            <Activity
-              key={`activity ${space}`}
-              space={space}
-              acts={acts}
-              names={names}
-            />
+          {(!empty || !!recent.data?.length) && (
+            <div className={styles.side}>
+              {!empty && <Usage period={total?.period} workload={workload} />}
+              <Activity
+                key={`activity ${space}`}
+                space={space}
+                acts={acts}
+                names={names}
+              />
+            </div>
           )}
         </div>
       </div>

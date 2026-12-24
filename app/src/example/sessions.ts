@@ -15,7 +15,7 @@ import { actsIn, manages } from "../shell/roles.ts";
 import { ended } from "../client/turn.ts";
 import { forbidden, type Handler, notFound, refused } from "./answer.ts";
 import { attendBeside, backgroundOf, furnish, goOn } from "./background.ts";
-import { changed, follow, tell } from "./events.ts";
+import { changed, follow, tell, timed } from "./events.ts";
 import { agents, id, mcpServers, me, spaces } from "./installation.ts";
 import { discount, draft, latency, rollout, signups } from "./surfaces.ts";
 
@@ -608,7 +608,10 @@ export const sessions: Session[] = Object.entries(opened).flatMap(
     }),
 );
 
-for (const session of sessions) furnish(session, turns.get(session.id)!);
+for (const session of sessions) {
+  furnish(session, turns.get(session.id)!);
+  timed(session, session.active_at);
+}
 
 // Attends to the requests about sessions: lists them, reads one with its
 // turns or follows its events, gives one a title, ends it, deletes
@@ -923,17 +926,24 @@ function matching(of: Session[], asked: URLSearchParams): Session[] {
     );
 }
 
-// The newest messages first, after the previous page's last session.
+// The newest messages first, or the longest waiting, after the previous
+// page's last session.
 function paged(of: Session[], asked: URLSearchParams): Response {
-  const [at, last] = (asked.get("before") ?? "").split(",");
+  const longest = asked.get("order") === "waiting";
+  if (
+    longest &&
+    asked.get("needs_response") !== "true" &&
+    asked.getAll("status").join() !== "waiting"
+  )
+    return refused(400, "invalid_request", "order=waiting lists what waits");
+  // The sessions are in the order of their cursors.
+  const cursor = ({ id, active_at, waiting_since = active_at }: Session) =>
+    `${longest ? waiting_since : active_at},${id}`;
+  const after = (a: string, b: string) => (longest ? a > b : a < b);
+  const before = asked.get("before");
   const page = matching(of, asked)
-    .toSorted(newest)
-    .filter(
-      (session) =>
-        !at ||
-        session.active_at < at ||
-        (session.active_at === at && session.id < last!),
-    )
+    .toSorted((a, b) => (after(cursor(a), cursor(b)) ? 1 : -1))
+    .filter((session) => !before || after(cursor(session), before))
     .slice(0, Number(asked.get("limit") ?? 20));
   return Response.json({ sessions: page });
 }

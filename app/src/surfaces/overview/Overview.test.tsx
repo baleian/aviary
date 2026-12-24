@@ -1,5 +1,5 @@
 import { screen, waitFor, within } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
+import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { expect, test } from "vitest";
 import { exampleFetch } from "../../example/fetch.ts";
 import { agents, me } from "../../example/installation.ts";
@@ -13,6 +13,14 @@ const counted = (page: HTMLElement, name: string) =>
     .closest("div")!
     .querySelector("dd")!.textContent;
 
+// Tells of only such activity.
+async function only(user: UserEvent, activity: HTMLElement, which: string) {
+  await user.click(
+    within(activity).getByRole("combobox", { name: "Which activity" }),
+  );
+  await user.click(await screen.findByRole("option", { name: which }));
+}
+
 test("shows what goes on in a space: what needs the person, the agents with their sessions, and what happened last", async () => {
   const user = userEvent.setup();
   open("/s/platform/agents");
@@ -21,6 +29,10 @@ test("shows what goes on in a space: what needs the person, the agents with thei
   const page = await screen.findByRole("region", { name: "Overview" });
   await waitFor(() => expect(counted(page, "Needs you")).toBe("2"));
   expect(counted(page, "Open")).toBe("66");
+  // It says so in a sentence, over all else.
+  expect(within(page).getByRole("heading", { level: 1 }).textContent).toBe(
+    "Two agents need you.",
+  );
 
   // The agents that need the person first, each with how many sessions it
   // has open and what goes on with it.
@@ -43,23 +55,25 @@ test("shows what goes on in a space: what needs the person, the agents with thei
     within(activity)
       .getAllByRole("listitem")
       .map((entry) => entry.textContent);
-  expect(
-    told().filter((entry) => entry!.includes("waits for you")),
-  ).toHaveLength(2);
-  expect(told().some((entry) => /\d+ turns ended/.test(entry!))).toBe(true);
+  expect(told().filter((entry) => entry!.includes("Needs you"))).toHaveLength(
+    2,
+  );
+  expect(told().some((entry) => /\d+ sessions answered/.test(entry!))).toBe(
+    true,
+  );
   const grouped = told().length;
   await user.click(
-    within(activity).getAllByRole("button", { name: /turns ended/ })[0]!,
+    within(activity).getAllByRole("button", { name: /sessions answered/ })[0]!,
   );
   expect(told().length).toBeGreaterThan(grouped);
-  await user.click(
-    within(activity).getByRole("button", { name: "Group completed turns" }),
-  );
+  await user.click(within(activity).getByRole("button", { name: "Show less" }));
   expect(told()).toHaveLength(grouped);
-  await user.click(within(activity).getByRole("radio", { name: "Failed" }));
+  await only(user, activity, "Failed");
   await waitFor(() => expect(told()).toHaveLength(1));
-  expect(told()[0]).toContain("Bump the payment SDK to v4 failed");
-  await user.click(within(activity).getByRole("radio", { name: "Needs you" }));
+  expect(told()[0]).toContain("Bump the payment SDK to v4");
+  expect(told()[0]).toContain("Failed · backend-engineer");
+  await only(user, activity, "Needs you");
+  await waitFor(() => expect(told()).toHaveLength(2));
   await user.click(within(activity).getAllByRole("link")[0]!);
   expect(
     await screen.findByRole("region", {
@@ -164,7 +178,11 @@ test("keeps the oldest request visible past 499 newer sessions and reads the wai
       activity.getByRole("button", { name: "Show more activity" }),
     );
     await waitFor(() => expect(paths).toContain("next-page"));
-    await user.click(activity.getByRole("radio", { name: "Needs you" }));
+    await only(
+      user,
+      overview.getByRole("region", { name: "Activity" }),
+      "Needs you",
+    );
     expect(await activity.findByText(waiting.title!)).toBeTruthy();
     await user.click(inbox.getByRole("link", { name: waiting.title! }));
     const chat = within(
@@ -221,6 +239,8 @@ test("clears an answered request from both windows and their sidebars", async ()
     ],
   });
   session.active_at = now;
+  // It has waited longer than the others, so it is the first to answer.
+  session.waiting_since = "2020-01-01T00:00:00Z";
   session.last_turn = {
     id: `asks-${seq}`,
     seq,
@@ -402,12 +422,12 @@ test("leads from a space without agents to a new one, and keeps what went on wit
     },
   });
   const page = within(await screen.findByRole("region", { name: "Overview" }));
-  expect(await page.findByText("No agents")).toBeTruthy();
+  expect(await page.findByText("No agents yet")).toBeTruthy();
   expect(page.queryByRole("region", { name: "Activity" })).toBeNull();
   deleted = true;
   await user.click(page.getByRole("button", { name: "Refresh" }));
   expect(await page.findByRole("region", { name: "Activity" })).toBeTruthy();
-  expect(page.getByText("No agents")).toBeTruthy();
+  expect(page.getByText("No agents yet")).toBeTruthy();
   await user.click(page.getByRole("link", { name: "New agent" }));
   expect(await screen.findByRole("region", { name: "New agent" })).toBeTruthy();
 });

@@ -2,15 +2,16 @@ import { Link } from "@tanstack/react-router";
 import { useState } from "react";
 import type { Session } from "../../client/api.ts";
 import { Mark } from "../../ui/Mark.tsx";
-import { ago, sessionTitle } from "./counts.ts";
+import { dayAndTime } from "../../ui/when.ts";
+import { ago, sessionTitle, since } from "./counts.ts";
 import styles from "./Overview.module.css";
 import { Request } from "./Request.tsx";
 
 // The rest of the overview stays in view under so many.
 const room = 2;
 
-// What waits for the person: a few to answer here, and the way to the list
-// of all.
+// What waits for the person: a few to answer here, the longest waiting
+// first, and the way to the list of all.
 export function Needing({
   space,
   sessions,
@@ -45,15 +46,23 @@ export function Needing({
             // One that moves takes no press for a moment, like a new one.
             <li key={`${at} ${session.id}`}>
               <div className={styles.of}>
-                <Mark small name={agent} />
-                <Link
-                  to="/s/$space/chat/$session"
-                  params={{ space, session: session.id }}
+                <Mark name={agent} size={18} />
+                <span>
+                  <Link
+                    to="/s/$space/chat/$session"
+                    params={{ space, session: session.id }}
+                  >
+                    {sessionTitle(session)}
+                  </Link>
+                  <small>{agent}</small>
+                </span>
+                <time
+                  className={styles.time}
+                  dateTime={since(session)}
+                  title={`Waiting since ${dayAndTime(since(session))}`}
                 >
-                  {sessionTitle(session)}
-                </Link>
-                <span className={styles.agent}>{agent}</span>
-                <span className={styles.time}>{ago(session.active_at)}</span>
+                  {ago(since(session))}
+                </time>
               </div>
               <Request space={space} session={session} />
             </li>

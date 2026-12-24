@@ -1,9 +1,22 @@
-import { ChevronRight } from "lucide-react";
-import { Fragment, memo, type MouseEvent, useMemo, useState } from "react";
+import {
+  ChevronRight,
+  FilePen,
+  FileText,
+  FolderInput,
+  Globe,
+  type LucideIcon,
+  Plug,
+  Search,
+  ShieldCheck,
+  ShieldX,
+  Terminal,
+  Trash2,
+  Wrench,
+} from "lucide-react";
+import { memo, type MouseEvent, useMemo, useState } from "react";
 import type { Approval, Block, Item, ToolCall } from "../../../client/api.ts";
 import { Dot } from "../../../ui/Dot.tsx";
 import { Icon } from "../../../ui/Icon.tsx";
-import { Tick } from "../../../ui/Tick.tsx";
 import { Carried } from "../files/Carried.tsx";
 import { Pictures } from "../files/Pictures.tsx";
 import { given, type Shown } from "../files/shown.ts";
@@ -18,6 +31,8 @@ import {
   type Call,
   firstLine,
   inShort,
+  summed,
+  tenseOf,
   textOf,
   verbOf,
 } from "./tool.ts";
@@ -27,8 +42,9 @@ import { detailNodes, type FieldDetails } from "./useDetails.tsx";
 const room = 4;
 
 // What the agent thought and did between two things that it said, folded
-// into a line that tells how much it was: under it, a line for each thing
-// that it thought, called or asked. A thought alone is its own line. While
+// into a line that tells what it was: under it, a line for each thing that
+// it thought, called or asked, strung on a wire. A thought alone is its own
+// line. While
 // the agent is at it, active, the latest lines show under that line, which
 // is there once they are more than there is room for. The pictures that the calls showed are drawn whether anything is folded or
 // not: each under the line of its call, or all under the line that the
@@ -82,10 +98,15 @@ export function Work({
   }
   const calls = items.filter((item) => item.type === "tool_call");
   const steps = calls.length;
-  const failed = calls.filter((call) => call.status === "failed").length;
+  // A harness tells a call that the person did not allow as one that failed.
+  const refused = refusedIn(items);
+  const failed = calls.filter(
+    (call) => call.status === "failed" && !refused.has(call.id),
+  ).length;
   const pending = calls.filter((call) => waiting.has(call.id)).length;
   // A failure that the agent went on from is told, and no alarm.
-  const broke = calls.at(-1)?.status === "failed";
+  const last = calls.at(-1);
+  const broke = last?.status === "failed" && !refused.has(last.id);
   const now =
     !over &&
     calls.findLast(
@@ -95,8 +116,11 @@ export function Work({
   const focus =
     !shown &&
     !rolling &&
-    (now || (broke && calls.at(-1)) || (steps === 1 && !pending && calls[0]));
-  const detail = focus && about(focus) ? inShort(focus) : breakdown(calls);
+    (now || (broke && last) || (steps === 1 && !pending && last));
+  const detail =
+    focus && about(focus)
+      ? inShort(focus, refused.has(focus.id) ? "asked" : tenseOf(focus, over))
+      : summed(calls.filter((call) => !refused.has(call.id)));
   // What only the line tells: all but the latest, and what is there to see.
   const before = new Set(
     rolling && items.length > room
@@ -149,37 +173,48 @@ export function Work({
               {steps === 1 ? "Failed" : `${failed} failed`}
             </span>
           )}
+          {refused.size > 0 && (
+            <span className={styles.result} data-past>
+              {steps === 1 ? "Not allowed" : `${refused.size} not allowed`}
+            </span>
+          )}
           <Icon glyph={ChevronRight} size={14} />
         </summary>
-        {items.map((item, index) =>
-          before.has(item) ? null : item.type === "thought" ? (
-            <Thought
-              key={index}
-              text={item.text ?? ""}
-              details={fields?.get(item)}
-              live={live && index === items.length - 1}
-            />
-          ) : item.type === "tool_call" ? (
-            <Fragment key={index}>
-              <Step
-                call={item}
-                details={fields?.get(item)}
-                of={of?.(item.content)}
-                over={over}
-                waiting={waiting.get(item.id)}
-              />
-              {(shown || rolling) && (
-                <Pictures
-                  files={filesOf(item, of?.(item.content)).pictures}
-                  className={styles.drawn}
-                  onOpen={setViewed}
+        <div className={styles.wire}>
+          {items.map((item, index) =>
+            before.has(item) ? null : item.type === "thought" ? (
+              <div key={index}>
+                <Thought
+                  text={item.text ?? ""}
+                  details={fields?.get(item)}
+                  live={live && index === items.length - 1}
                 />
-              )}
-            </Fragment>
-          ) : item.type === "approval" ? (
-            <Asked key={index} request={item} />
-          ) : null,
-        )}
+              </div>
+            ) : item.type === "tool_call" ? (
+              <div key={index}>
+                <Step
+                  call={item}
+                  details={fields?.get(item)}
+                  of={of?.(item.content)}
+                  over={over}
+                  waiting={waiting.get(item.id)}
+                  refused={refused.has(item.id)}
+                />
+                {(shown || rolling) && (
+                  <Pictures
+                    files={filesOf(item, of?.(item.content)).pictures}
+                    className={styles.drawn}
+                    onOpen={setViewed}
+                  />
+                )}
+              </div>
+            ) : item.type === "approval" ? (
+              <div key={index}>
+                <Asked request={item} />
+              </div>
+            ) : null,
+          )}
+        </div>
       </details>
       {!shown && !rolling && <Pictures files={pictures} onOpen={setViewed} />}
       {at >= 0 && (
@@ -195,28 +230,15 @@ export function Work({
   );
 }
 
-const activities: Record<string, string> = {
-  read: "read",
-  edit: "edit",
-  execute: "command",
-  delete: "deletion",
-  move: "move",
-  fetch: "fetch",
-  search: "search",
-  think: "thought",
-};
-
-function breakdown(calls: ToolCall[]) {
-  const counts = new Map<string, number>();
-  for (const call of calls) {
-    const name =
-      activities[call.kind ?? ""] ?? (call.mcp ? "MCP call" : "tool call");
-    counts.set(name, (counts.get(name) ?? 0) + 1);
-  }
-  return Array.from(counts, ([name, count]) => {
-    const plural = name === "search" || name === "fetch" ? "es" : "s";
-    return count + " " + name + (count === 1 ? "" : plural);
-  }).join(" · ");
+// The calls that a person did not allow, by their IDs.
+function refusedIn(items: readonly Item[]): ReadonlySet<string> {
+  return new Set(
+    items.flatMap((item) => {
+      if (item.type !== "approval" || !item.tool_call) return [];
+      const chosen = item.options?.find(({ id }) => id === item.option_id);
+      return chosen?.kind?.startsWith("reject") ? item.tool_call.id : [];
+    }),
+  );
 }
 
 // A status update keeps the content array. A replacement gets a new
@@ -278,28 +300,24 @@ const Thought = memo(function Thought({
   return (
     <div>
       <details className={alone ? styles.work : styles.more} open={open}>
-        {alone ? (
-          <summary onClick={toggle}>
-            {live && <Dot state="running" silent />}
+        <summary className={alone ? undefined : styles.step} onClick={toggle}>
+          {live ? (
+            <span className={styles.mark}>
+              <Dot state="running" silent />
+            </span>
+          ) : (
+            !alone && <i className={styles.thinks} aria-hidden />
+          )}
+          <span className={styles.thinking}>
             {live ? "Thinking" : "Thought"}
-            <Icon glyph={ChevronRight} size={14} />
-          </summary>
-        ) : (
-          <summary className={styles.step} onClick={toggle}>
-            {live ? (
-              <Tick state="running" silent />
-            ) : (
-              <i className={styles.thinks} aria-hidden />
-            )}
-            <b>{live ? "Thinking" : "Thought"}</b>
-            {!live && !open && (
-              <span className={styles.said}>
-                {lines.find((line) => line.trim() !== "")}
-              </span>
-            )}
-            <Icon glyph={ChevronRight} size={14} />
-          </summary>
-        )}
+          </span>
+          {!live && !open && (
+            <span className={styles.said}>
+              {lines.find((line) => line.trim() !== "")}
+            </span>
+          )}
+          <Icon glyph={ChevronRight} size={14} />
+        </summary>
         {open && (
           <div className={styles.thought} data-alone={alone || undefined}>
             {lines.map((line, index) => (
@@ -324,21 +342,24 @@ const Thought = memo(function Thought({
 // A call of a tool in a line: how it went, what the tool does, and what it
 // was called on. A line whose call shows something opens to show it, but
 // for its pictures, which are drawn apart. over tells that the turn has
-// ended, when a call that did not end is not going on, and of tells the
-// call from those of other turns. A call that is as it was is not drawn
-// again, which a turn that goes on is for every piece that it is told.
+// ended, when a call that did not end is not going on, refused that a person
+// did not allow the call, and of tells the call from those of other turns. A
+// call that is as it was is not drawn again, which a turn that goes on is
+// for every piece that it is told.
 export const Step = memo(function Step({
   call,
   details,
   of,
   over,
   waiting,
+  refused = false,
 }: {
   call: ToolCall;
   details?: FieldDetails;
   waiting?: Call;
   of?: string;
   over: boolean;
+  refused?: boolean;
 }) {
   const shown =
     textOf(call) ||
@@ -373,16 +394,25 @@ export const Step = memo(function Step({
     call.kind === "execute" && description.trim().includes("\n")
       ? description
       : undefined;
-  const verb = verbOf(call);
+  const verb = verbOf(call, waiting || refused ? "asked" : tenseOf(call, over));
   const line = (
     <>
-      {waiting ? (
-        <span className={styles.paused}>
-          <Dot state="waiting" />
-        </span>
-      ) : (
-        <State status={call.status} over={over} />
-      )}
+      <StepMark
+        call={call}
+        state={
+          waiting
+            ? "waiting"
+            : refused
+              ? "left"
+              : call.status === "completed"
+                ? "done"
+                : call.status === "failed"
+                  ? "failed"
+                  : over
+                    ? "left"
+                    : "running"
+        }
+      />
       <b>{verb || description}</b>
       {verb && (
         <span className={styles.what} title={description}>
@@ -395,7 +425,7 @@ export const Step = memo(function Step({
           removed={changes.reduce((sum, change) => sum + change.removed, 0)}
         />
       )}
-      {call.status === "failed" && (
+      {call.status === "failed" && !refused && (
         <span className={styles.result}>Failed</span>
       )}
     </>
@@ -466,20 +496,51 @@ function ToolText({ text, loaded }: { text: string; loaded: boolean }) {
   );
 }
 
-// How a call went, as a mark at the beginning of its line.
-function State({ status, over }: { status?: string; over: boolean }) {
+const glyphs: Record<string, LucideIcon> = {
+  execute: Terminal,
+  read: FileText,
+  edit: FilePen,
+  delete: Trash2,
+  move: FolderInput,
+  search: Search,
+  fetch: Globe,
+};
+
+const states = {
+  done: "Done",
+  failed: "Failed",
+  left: "Not done",
+};
+
+// A call on the wire: what kind of thing it is, and how it went, which is
+// told in words to those who do not see it. While it goes on, or waits for a
+// person, that is what shows.
+function StepMark({
+  call,
+  state,
+}: {
+  call: Call;
+  state: keyof typeof states | "running" | "waiting";
+}) {
+  if (state === "running" || state === "waiting") {
+    return (
+      <span className={styles.mark}>
+        <Dot state={state} />
+      </span>
+    );
+  }
   return (
-    <Tick
-      state={
-        status === "completed"
-          ? "done"
-          : status === "failed"
-            ? "failed"
-            : over
-              ? "left"
-              : "running"
-      }
-    />
+    <span
+      className={styles.mark}
+      data-state={state}
+      role="img"
+      aria-label={states[state]}
+    >
+      <Icon
+        glyph={glyphs[call.kind ?? ""] ?? (call.mcp ? Plug : Wrench)}
+        size={15}
+      />
+    </span>
   );
 }
 
@@ -493,10 +554,13 @@ export function Asked({ request }: { request: Approval }) {
   const by = request.answered_by?.name;
   return (
     <div className={styles.step}>
-      <Tick
-        state={allowed ? "done" : "left"}
-        label={allowed ? "Allowed" : "Not allowed"}
-      />
+      <span
+        className={styles.mark}
+        role="img"
+        aria-label={allowed ? "Allowed" : "Not allowed"}
+      >
+        <Icon glyph={allowed ? ShieldCheck : ShieldX} size={15} />
+      </span>
       <b>Asked</b>
       <span className={styles.what}>
         {shortly(request.tool_call ?? { id: "" })}

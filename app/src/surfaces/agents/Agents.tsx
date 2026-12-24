@@ -5,7 +5,7 @@ import {
   linkOptions,
   useParams,
 } from "@tanstack/react-router";
-import { MessageSquarePlus } from "lucide-react";
+import { SquarePen } from "lucide-react";
 import { useState } from "react";
 import type { Agent, SessionCounts } from "../../client/api.ts";
 import { Notice } from "../../shell/Notice.tsx";
@@ -13,23 +13,40 @@ import { Failure } from "../../shell/notices.tsx";
 import page from "../../shell/Page.module.css";
 import { useApi, useMe, useSpace } from "../../shell/queries.ts";
 import { editsIn } from "../../shell/roles.ts";
+import { useSettings } from "../../shell/settings.ts";
+import { Dot } from "../../ui/Dot.tsx";
 import { Find } from "../../ui/Find.tsx";
 import { Icon } from "../../ui/Icon.tsx";
 import { byName, finds } from "../../ui/lists.ts";
 import { Mark } from "../../ui/Mark.tsx";
+import { Segmented } from "../../ui/Segmented.tsx";
 import { Select } from "../../ui/Select.tsx";
 import { type Column, Table } from "../../ui/Table.tsx";
 import table from "../../ui/Table.module.css";
 import { Tooltip } from "../../ui/Tooltip.tsx";
 import { amount, dayAndTime } from "../../ui/when.ts";
-import { ago } from "../overview/counts.ts";
+import { ago, type Counted, counted, needing } from "../overview/counts.ts";
 import { Directory } from "../space/Directory.tsx";
+import { AgentCard } from "./AgentCard.tsx";
+import cardStyles from "./AgentCard.module.css";
 import styles from "./Agents.module.css";
+import { moodOf } from "./mood.ts";
+import { PeriodPicker, WorkloadError } from "./Period.tsx";
 import { agentsQuery } from "./queries.ts";
 import { sortValue, tokenDetails, useWorkload } from "./workload.ts";
-import { PeriodPicker, WorkloadError } from "./WorkloadSummary.tsx";
 
-type Order = "name" | "open" | "requests" | "failed" | "tokens" | "recent";
+// What the agents are in the order of. The most active are those that need
+// the person, then those that work, and so on.
+const orders = [
+  { value: "active", name: "Most active" },
+  { value: "name", name: "Name" },
+  { value: "open", name: "Open sessions" },
+  { value: "requests", name: "Requests" },
+  { value: "failed", name: "Failed requests" },
+  { value: "tokens", name: "Tokens" },
+  { value: "recent", name: "Last active" },
+] as const;
+type Order = (typeof orders)[number]["value"];
 
 const columns: Column<Order>[] = [
   { name: "Agent", order: "name" },
@@ -43,44 +60,48 @@ const columns: Column<Order>[] = [
   { name: "" },
 ];
 
-// The agents of the space, in a table: what each is and runs on, and how
-// much it is used.
+// The agents of the space, as cards or in a table: what each is and runs
+// on, how it is now, and how much it is used.
 export function Agents() {
   const { space } = useParams({ from: "/window/s/$space/agents" });
   const agents = useSuspenseQuery(agentsQuery(useApi(), space)).data;
   const workload = useWorkload(space);
+  const [{ agentsAs }, change] = useSettings();
   const found = useSpace();
   const me = useMe();
   const edits = found && editsIn(me, found);
   const [sought, setSought] = useState("");
   const [harness, setHarness] = useState("");
-  const [order, setOrder] = useState<Order>("name");
+  const [order, setOrder] = useState<Order>("active");
   const harnesses = [...new Set(agents.map((a) => a.harness))].sort();
-  const statsOf = (agent: Agent) => workload.byAgent.get(agent.id);
-  const by = (agent: Agent) =>
-    order === "name"
-      ? 0
-      : order === "open"
-        ? opened(agent, statsOf(agent))
-        : sortValue(statsOf(agent), order);
-  const shown = agents
+  const by = ({ agent, stats }: Counted) =>
+    order === "open"
+      ? opened(agent, stats)
+      : order === "active" || order === "name"
+        ? 0
+        : sortValue(stats, order);
+  const shown = counted(agents, workload.byAgent, [])
     .filter(
-      (a) =>
-        (!harness || a.harness === harness) &&
+      ({ agent }) =>
+        (!harness || agent.harness === harness) &&
         finds(sought, [
-          a.name,
-          a.description,
-          a.harness,
-          a.model,
-          ...(a.mcp_server_names ?? []),
+          agent.name,
+          agent.description,
+          agent.harness,
+          agent.model,
+          ...(agent.mcp_server_names ?? []),
         ]),
     )
-    .toSorted((a, b) => by(b) - by(a) || byName(a, b));
+    .toSorted((a, b) =>
+      order === "active" ? 0 : by(b) - by(a) || byName(a.agent, b.agent),
+    );
+  const cards = agentsAs === "cards";
   return (
     <Directory
       title="Agents"
       kind="agent"
-      none="No agents"
+      none="No agents yet"
+      about="Give one a model, the tools it may use and what it is for."
       count={agents.length}
       shown={shown.length}
       pages
@@ -88,6 +109,17 @@ export function Agents() {
         edits
           ? linkOptions({ to: "/s/$space/agents/new", params: { space } })
           : undefined
+      }
+      tools={
+        <Segmented
+          label="Show agents as"
+          value={agentsAs}
+          choices={[
+            { value: "cards", name: "Cards" },
+            { value: "table", name: "Table" },
+          ]}
+          onChange={(agentsAs) => change({ agentsAs })}
+        />
       }
       reset={() => {
         setSought("");
@@ -112,26 +144,132 @@ export function Agents() {
               onChange={setHarness}
             />
           )}
+          <Select
+            label="Order"
+            value={order}
+            choices={orders}
+            onChange={setOrder}
+          />
           <span className={page.end}>
             <WorkloadError workload={workload} />
-            <PeriodPicker workload={workload} />
+            {/* Of cards, only those in the order of it tell what was asked. */}
+            {(!cards || ["requests", "failed", "tokens"].includes(order)) && (
+              <PeriodPicker workload={workload} />
+            )}
           </span>
         </>
       }
     >
-      <Table
-        label="Agents"
-        columns={columns}
-        order={order}
-        onOrder={(order) => setOrder(order ?? "name")}
-        className={styles.agents}
-      >
-        {shown.map((agent) => (
-          <Row key={agent.id} agent={agent} stats={statsOf(agent)} />
-        ))}
-      </Table>
+      {cards ? (
+        <ul className={cardStyles.list}>
+          {shown.map((row) => (
+            <li key={row.agent.id}>
+              <Card row={row} order={order} now={workload.now} />
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <Table
+          label="Agents"
+          columns={columns}
+          order={order}
+          onOrder={(order) => setOrder(order ?? "active")}
+          className={styles.agents}
+        >
+          {shown.map(({ agent, stats }) => (
+            <Row key={agent.id} agent={agent} stats={stats} />
+          ))}
+        </Table>
+      )}
     </Directory>
   );
+}
+
+// What a card says at its foot: how many sessions are open, or how much
+// there is of what the cards are in the order of.
+function said({ agent, stats }: Counted, order: Order) {
+  const { period, last_active_at: active } = stats ?? {};
+  const many = (count = 0, what: string) =>
+    count > 0 ? `${count.toLocaleString("en-US")} ${what}` : undefined;
+  switch (order) {
+    case "requests":
+      return many(period?.requests, "requests");
+    case "failed":
+      return many(period?.failed_requests, "failed");
+    case "tokens": {
+      const tokens = period?.usage?.total_tokens;
+      return tokens ? `${amount(tokens)} tokens` : undefined;
+    }
+    case "recent":
+      return active && (ago(active) === "now" ? "now" : `${ago(active)} ago`);
+    default:
+      return many(opened(agent, stats), "open");
+  }
+}
+
+function Card({ row, order, now }: { row: Counted; order: Order; now: Date }) {
+  const { agent, stats } = row;
+  return (
+    <AgentCard
+      name={
+        <Link
+          to="/s/$space/agents/$agent"
+          params={{ space: agent.space, agent: agent.id }}
+        >
+          {agent.name}
+        </Link>
+      }
+      bird={agent.name}
+      description={agent.description}
+      model={agent.model}
+      aside={said(row, order)}
+      state={moodOf(stats, now)}
+      badge={
+        stats?.needs_response ? (
+          <>
+            <Dot state="waiting" silent />
+            {needing(stats.needs_response)}
+          </>
+        ) : stats?.running ? (
+          <>
+            <Dot state="running" silent />
+            Working
+          </>
+        ) : stats?.failed ? (
+          <>
+            <Dot state="failed" silent />
+            {stats.failed} failed
+          </>
+        ) : undefined
+      }
+      acts={<Chat agent={agent} className={styles.start} named />}
+    />
+  );
+}
+
+// Begins a chat with the agent.
+function Chat({
+  agent,
+  className,
+  named = false,
+}: {
+  agent: Agent;
+  className?: string;
+  named?: boolean;
+}) {
+  const link = (
+    <Link
+      className={className}
+      aria-label={`Chat with ${agent.name}`}
+      to="/s/$space/chat/new"
+      params={{ space: agent.space }}
+      state={{ agent: agent.id }}
+    >
+      <Icon glyph={SquarePen} size={named ? 14 : 16} />
+      {named && "New chat"}
+    </Link>
+  );
+  return named ? link : <Tooltip label="New chat">{link}</Tooltip>;
 }
 
 const opened = (agent: Agent, stats?: SessionCounts) =>
@@ -151,7 +289,7 @@ function Row({ agent, stats }: { agent: Agent; stats?: SessionCounts }) {
   return (
     <div role="row" className={table.row}>
       <span role="cell" className={table.name}>
-        <Mark name={agent.name} />
+        <Mark name={agent.name} size={18} busy={!!stats?.running} />
         <span className={table.lines}>
           <Link
             className={table.link}
@@ -164,6 +302,12 @@ function Row({ agent, stats }: { agent: Agent; stats?: SessionCounts }) {
             <small title={agent.description}>{agent.description}</small>
           )}
         </span>
+        {!!stats?.needs_response && (
+          <span className={styles.needs}>
+            <Dot state="waiting" silent />
+            {needing(stats.needs_response)}
+          </span>
+        )}
       </span>
       <span role="cell" className={table.lines}>
         <span className={table.cell} title={agent.model}>
@@ -198,17 +342,7 @@ function Row({ agent, stats }: { agent: Agent; stats?: SessionCounts }) {
         {active ? ago(active) : "—"}
       </span>
       <span role="cell" className={table.over}>
-        <Tooltip label="New chat">
-          <Link
-            className={styles.chat}
-            aria-label={`Chat with ${agent.name}`}
-            to="/s/$space/chat/new"
-            params={{ space: agent.space }}
-            state={{ agent: agent.id }}
-          >
-            <Icon glyph={MessageSquarePlus} />
-          </Link>
-        </Tooltip>
+        <Chat agent={agent} className={styles.chat} />
       </span>
     </div>
   );

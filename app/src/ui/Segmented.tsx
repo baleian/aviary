@@ -33,7 +33,6 @@ export function Segmented<Value extends string>({
           key={choice.value}
           value={choice.value}
           className={styles.choice}
-          data-name={choice.name}
         >
           {choice.name}
           {!!choice.count && (

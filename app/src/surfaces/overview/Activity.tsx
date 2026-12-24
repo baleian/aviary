@@ -4,21 +4,21 @@ import { ChevronRight } from "lucide-react";
 import { useState } from "react";
 import type { Session } from "../../client/api.ts";
 import { useApi } from "../../shell/queries.ts";
-import { listedSessions, sessionsQuery } from "../chat/queries.ts";
-import { Dot } from "../../ui/Dot.tsx";
 import { Icon } from "../../ui/Icon.tsx";
-import { Segmented } from "../../ui/Segmented.tsx";
+import { Mark } from "../../ui/Mark.tsx";
+import { Select } from "../../ui/Select.tsx";
+import { listedSessions, sessionsQuery } from "../chat/queries.ts";
 import {
   ago,
   type Happened,
   happened,
   sessionTitle,
-  type State,
+  stateLabels,
 } from "./counts.ts";
 import styles from "./Overview.module.css";
 
 const filters = [
-  { value: "all", name: "All" },
+  { value: "all", name: "All activity" },
   { value: "running", name: "Running" },
   { value: "needs", name: "Needs you" },
   { value: "failed", name: "Failed" },
@@ -46,7 +46,7 @@ export function Activity({
       [],
       filter === "all" ? "both" : filter === "ended" ? "ended" : "open",
       filter === "needs"
-        ? { needsResponse: true }
+        ? { needsResponse: "latest" }
         : filter === "running" || filter === "failed"
           ? { status: [filter] }
           : {},
@@ -57,28 +57,26 @@ export function Activity({
     <section aria-label="Activity">
       <header className={styles.head}>
         <h2>Activity</h2>
-        <div>
-          <Segmented
-            small
-            label="Which activity"
-            value={filter}
-            choices={filters}
-            onChange={(choice) => {
-              setExpanded(false);
-              setFilter(choice);
-            }}
-          />
-        </div>
+        <Select
+          quiet
+          label="Which activity"
+          value={filter}
+          choices={filters}
+          onChange={(choice) => {
+            setExpanded(false);
+            setFilter(choice);
+          }}
+        />
       </header>
       {told.length === 0 ? (
         <p className={styles.none}>
           {filtered.isPending
-            ? "Loading sessions…"
+            ? "Loading…"
             : filtered.isError
               ? "Activity unavailable."
               : filter === "all"
-                ? "No session activity yet."
-                : "No matching activity."}
+                ? "Nothing has happened yet."
+                : "Nothing like that lately."}
           {filtered.isError && (
             <button
               type="button"
@@ -91,22 +89,11 @@ export function Activity({
         </p>
       ) : (
         <ol key={filter} className={styles.activity}>
-          {expanded && (
-            <li className={styles.fold}>
-              <span />
-              <button type="button" onClick={() => setExpanded(false)}>
-                Group completed turns
-              </button>
-            </li>
-          )}
           {(expanded ? told : folded(told)).map((entry) =>
             "count" in entry ? (
               <li key={entry.first} className={styles.fold}>
-                <span className={styles.glyph}>
-                  <i data-state="idle" />
-                </span>
                 <button type="button" onClick={() => setExpanded(true)}>
-                  {entry.count} turns ended{" "}
+                  {entry.count} sessions answered
                   <Icon glyph={ChevronRight} size={13} />
                 </button>
               </li>
@@ -115,12 +102,19 @@ export function Activity({
                 key={entry.session.id}
                 space={space}
                 entry={entry}
-                agent={names.get(entry.session.agent_id) ?? ""}
+                agent={names.get(entry.session.agent_id) ?? "Deleted agent"}
               />
             ),
           )}
+          {expanded && (
+            <li className={styles.fold}>
+              <button type="button" onClick={() => setExpanded(false)}>
+                Show less
+              </button>
+            </li>
+          )}
           {(filtered.hasNextPage || filtered.isError) && (
-            <li>
+            <li className={styles.last}>
               <button
                 type="button"
                 className={styles.more}
@@ -145,15 +139,18 @@ export function Activity({
   );
 }
 
-// What is told of what happened: one that is plain is told with those
-// around it, as how many they are.
+// How many of the newest are told each by itself, whatever they are.
+const newest = 4;
+
+// What is told of what happened: after the newest, one that is plain is told
+// with those around it, as how many they are.
 function folded(
   told: Happened[],
 ): (Happened | { count: number; first: string })[] {
   const entries: (Happened | { count: number; first: string })[] = [];
-  for (const entry of told) {
+  for (const [at, entry] of told.entries()) {
     const last = entries.at(-1);
-    if (!entry.plain) entries.push(entry);
+    if (!entry.plain || at < newest) entries.push(entry);
     else if (last && "count" in last) last.count++;
     else entries.push({ count: 1, first: entry.session.id });
   }
@@ -165,20 +162,8 @@ function folded(
   );
 }
 
-const says: Record<State, string> = {
-  needs: "waits for you",
-  waits: "waits for an answer",
-  running: "runs",
-  background: "runs in the background",
-  queued: "waits in the queue",
-  failed: "failed",
-  idle: "ended its turn",
-  ended: "ended",
-};
-
-// What happened last in a session, in a line: how it is, its agent, the
-// session by its title with what happened, and when. It leads to the
-// session.
+// What happened last in a session: the session by its title, which leads
+// to it, over its agent and how it is, and when.
 function Event({
   space,
   entry: { session, state, at },
@@ -188,42 +173,33 @@ function Event({
   entry: Happened;
   agent: string;
 }) {
-  const failure = session.last_turn?.failure;
+  const failure =
+    state === "failed"
+      ? (session.last_turn?.failure?.message ??
+        session.last_turn?.failure?.reason)
+      : undefined;
+  const says =
+    state === "idle"
+      ? "Answered"
+      : state === "waits" && session.owner?.name
+        ? `Waits for ${session.owner.name}`
+        : state === "ended" && session.end_reason === "expired"
+          ? "Expired"
+          : stateLabels[state];
   return (
     <li>
-      <span className={styles.glyph}>
-        {state === "needs" ? (
-          <Dot state="waiting" silent />
-        ) : state === "running" ? (
-          <Dot state="running" silent />
-        ) : state === "failed" ? (
-          <Dot state="failed" silent />
-        ) : state === "background" ? (
-          <Dot state="background" silent />
-        ) : state === "queued" || state === "waits" ? (
-          <Dot state="queued" silent />
-        ) : (
-          <i data-state={state} />
-        )}
-      </span>
+      <Mark name={agent} busy={state === "running"} />
       <span className={styles.what}>
         <Link
           to="/s/$space/chat/$session"
           params={{ space, session: session.id }}
         >
           {sessionTitle(session)}
-        </Link>{" "}
-        {state === "waits" && session.owner?.name
-          ? `waits for ${session.owner.name}`
-          : state === "ended" && session.end_reason === "expired"
-            ? "expired"
-            : says[state]}{" "}
-        <span className={styles.agent}>{agent}</span>
-        {state === "failed" && (failure?.message ?? failure?.reason) && (
-          <span className={styles.sub}>
-            {failure?.message ?? failure?.reason}
-          </span>
-        )}
+        </Link>
+        <small title={failure}>
+          <span data-state={state}>{says}</span> · {agent}
+          {failure && ` · ${failure}`}
+        </small>
       </span>
       <span className={styles.time}>{ago(at)}</span>
     </li>

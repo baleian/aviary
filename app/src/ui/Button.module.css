@@ -3,38 +3,42 @@
   flex: none;
   align-items: center;
   justify-content: center;
-  gap: 6px;
-  min-height: 32px;
-  padding: 0 12px;
+  gap: 7px;
+  min-height: 34px;
+  padding: 0 14px;
   border: 0;
   border-radius: var(--r-control);
   background: var(--raised);
   box-shadow: var(--shadow-control);
   color: var(--ink-1);
-  font: var(--text);
-  font-weight: 500;
+  font: var(--text-row);
+  font-weight: 600;
   letter-spacing: inherit;
   text-decoration: none;
   white-space: nowrap;
+  user-select: none;
   transition:
     background var(--fast) var(--ease),
-    color var(--fast) var(--ease);
+    color var(--fast) var(--ease),
+    scale var(--fast) var(--ease);
 
   /* An icon before the name stands nearer the edge than the name would. */
   &:has(> svg:first-child) {
-    padding-left: 10px;
+    padding-left: 11px;
   }
 
   &:hover {
     background: color-mix(in srgb, var(--raised), var(--ink-1) 4%);
   }
 
-  &:active {
-    background: color-mix(in srgb, var(--raised), var(--ink-1) 8%);
+  /* It gives a little under the finger. */
+  &:active:enabled,
+  &:is(a):active {
+    scale: 0.975;
   }
 
   &:disabled {
-    opacity: 0.45;
+    opacity: 0.42;
   }
 
   &[data-tone="primary"] {
@@ -44,11 +48,7 @@
 
     &:hover:enabled,
     &:is(a):hover {
-      background: color-mix(in srgb, var(--strong), var(--sheet) 14%);
-    }
-
-    &:active:enabled {
-      background: color-mix(in srgb, var(--strong), var(--sheet) 24%);
+      background: color-mix(in srgb, var(--strong), var(--sheet) 15%);
     }
   }
 
@@ -59,12 +59,8 @@
 
     &:hover:enabled,
     &:is(a):hover {
-      background: var(--fill);
-      color: var(--ink-1);
-    }
-
-    &:active:enabled {
       background: var(--fill-2);
+      color: var(--ink-1);
     }
   }
 
@@ -74,22 +70,20 @@
     color: #fff;
 
     &:hover:enabled {
-      background: color-mix(in srgb, var(--red), #000 9%);
-    }
-
-    &:active:enabled {
-      background: color-mix(in srgb, var(--red), #000 17%);
+      background: color-mix(in srgb, var(--red), #000 10%);
     }
   }
 
   &[data-small] {
-    min-height: 28px;
-    padding: 0 10px;
-    font: var(--text-row);
-    font-weight: 500;
+    min-height: 30px;
+    padding: 0 11px;
+    border-radius: 9px;
+    font: var(--text-small);
+    font-size: 12.5px;
+    font-weight: 600;
 
     &:has(> svg:first-child) {
-      padding-left: 8px;
+      padding-left: 9px;
     }
   }
 }

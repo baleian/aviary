@@ -1,50 +1,22 @@
-/* In the line that names a list: as tall as what is beside it there. With
-   agents chosen it is filled, and has beside their number what clears
-   them. */
+/* On a line of controls: which agents are chosen, and what clears them. */
 .filter {
   display: flex;
   align-items: center;
-  border-radius: var(--r-chip);
-  color: var(--ink-3);
+  border-radius: var(--r-control);
+  background: var(--desk);
+  color: var(--ink-1);
+  transition: background var(--fast) var(--ease);
+
+  &:hover {
+    background: var(--fill-2);
+  }
 
   &[data-chosen] {
     background: var(--fill-2);
-    color: var(--ink-1);
-    font-weight: 500;
   }
 
-  /* On a line of controls that have names. */
-  &[data-named] {
-    border-radius: var(--r-control);
-    background: var(--sheet);
-    box-shadow: inset 0 0 0 1px var(--line-2);
-    color: var(--ink-1);
-
-    & > * {
-      height: 32px;
-    }
-
-    & > :first-child {
-      gap: 6px;
-      max-width: 220px;
-      padding: 0 9px 0 11px;
-      font: var(--text-row);
-
-      & > span {
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
-      }
-    }
-
-    & > :nth-child(2) {
-      width: 26px;
-      margin-left: -4px;
-    }
-
-    & svg {
-      color: var(--ink-3);
-    }
+  & svg {
+    color: var(--ink-3);
   }
 }
 
@@ -52,35 +24,37 @@
 .clear {
   display: flex;
   align-items: center;
-  height: 24px;
+  height: 34px;
   border: 0;
-  border-radius: var(--r-chip);
+  border-radius: inherit;
   background: none;
   color: inherit;
-  transition:
-    background var(--fast) var(--ease),
-    color var(--fast) var(--ease);
-
-  &:hover,
-  &[data-popup-open] {
-    background: var(--fill);
-    color: var(--ink-1);
-  }
 }
 
 .trigger {
-  gap: 4px;
-  padding: 0 6px;
-  font: var(--text-small);
-  font-variant-numeric: tabular-nums;
-  font-weight: inherit;
+  gap: 7px;
+  max-width: 220px;
+  padding: 0 10px 0 12px;
+  font: var(--text-row);
+  font-weight: 500;
   letter-spacing: inherit;
+
+  & > span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
 }
 
 .clear {
   justify-content: center;
-  width: 20px;
+  width: 26px;
+  margin-left: -5px;
   padding: 0;
+
+  &:hover svg {
+    color: var(--ink-1);
+  }
 }
 
 /* Whether the agent is chosen: a box, with a mark in it if it is. */
@@ -88,14 +62,15 @@
   display: grid;
   flex: none;
   place-items: center;
-  width: 16px;
-  height: 16px;
-  border-radius: 4px;
-  box-shadow: inset 0 0 0 1px var(--line-2);
-  color: var(--sheet);
+  width: 17px;
+  height: 17px;
+  border-radius: 5px;
+  box-shadow: inset 0 0 0 1.5px var(--ink-4);
+  color: var(--on-strong);
+  transition: background var(--fast) var(--ease);
 
   [data-selected] > & {
-    background: var(--ink-1);
+    background: var(--strong);
     box-shadow: none;
   }
 }

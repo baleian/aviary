@@ -10,16 +10,23 @@ import {
   reviewChanges,
 } from "./change.ts";
 
-// How much a turn changed: its files, and how many lines were put in them
-// and taken out, if that is known of each.
-interface Sum {
+// How much a turn changed: its files, each with how many lines were put in
+// it and taken out if that is known, and the sum of those of all.
+export interface Sum {
   paths: string[];
+  files: Pick<Changed, "path" | "added" | "removed" | "incomplete">[];
   lines?: { added: number; removed: number };
 }
 
 function sumOf(files: Changed[]): Sum {
   return {
     paths: files.map((file) => file.path),
+    files: files.map(({ path, added, removed, incomplete }) => ({
+      path,
+      added,
+      removed,
+      incomplete,
+    })),
     lines: files.some((file) => file.incomplete)
       ? undefined
       : {

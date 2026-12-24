@@ -1,22 +1,25 @@
 /* What waits for the person stands out from what is around it: a card in
-   the color of what waits. */
+   the color of what waits, which lights the ground a little. */
 .ask {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  gap: 10px;
+  gap: 12px;
   min-width: 0;
-  padding: 14px;
-  border: 1px solid color-mix(in srgb, var(--canary) 62%, var(--line-2));
-  border-radius: var(--r-card);
+  padding: 16px;
+  border-radius: 16px;
   background: var(--raised);
+  box-shadow:
+    0 0 0 1.5px var(--canary-line),
+    0 12px 32px -14px var(--canary-glow);
+  animation: come var(--slow) var(--ease);
 
   & pre {
     max-height: 320px;
     margin: 0;
-    padding: 8px 12px;
+    padding: 11px 14px;
     overflow: auto;
     border-radius: var(--r-control);
-    background: var(--fill);
+    background: var(--desk);
     color: var(--ink-2);
     font: var(--text-code);
     letter-spacing: 0;
@@ -28,6 +31,7 @@
     width: fit-content;
     color: var(--ink-3);
     font: var(--text-small);
+    font-weight: 500;
 
     &:hover {
       color: var(--ink-1);
@@ -35,7 +39,14 @@
   }
 
   & details[open] summary {
-    margin-bottom: 6px;
+    margin-bottom: 7px;
+  }
+}
+
+@keyframes come {
+  from {
+    opacity: 0;
+    translate: 0 8px;
   }
 }
 
@@ -44,19 +55,36 @@
   display: grid;
   grid-auto-rows: max-content;
   grid-template-columns: minmax(0, 1fr);
-  gap: inherit;
+  gap: 10px;
 }
 
 .question {
   display: flex;
   align-items: center;
-  gap: 9px;
+  gap: 10px;
   margin: 0;
-  font-weight: 600;
+  font: var(--subheading);
+  letter-spacing: -0.012em;
 }
 
 .ask .about {
   color: var(--ink-1);
+  font-weight: 500;
+
+  /* A command is as at a prompt, which is no part of it. */
+  &[data-kind="execute"] {
+    padding-left: 32px;
+    text-indent: -18px;
+
+    &::before {
+      display: inline-block;
+      width: 18px;
+      color: var(--ink-4);
+      content: "$";
+      text-indent: 0;
+      user-select: none;
+    }
+  }
 }
 
 .options {
@@ -64,7 +92,12 @@
   flex-wrap: wrap;
   align-items: center;
   gap: 8px;
-  margin-top: 2px;
+  margin-top: 1px;
+
+  /* What refuses is apart from what allows. */
+  & > [data-tone="quiet"]:last-child {
+    margin-left: auto;
+  }
 }
 
 /* What asks, at the end of the line. */
@@ -81,7 +114,7 @@
 .note {
   margin: 0;
   color: var(--ink-2);
-  font: var(--text-small);
+  font: var(--text-row);
 }
 
 .refused {
@@ -95,10 +128,11 @@
   display: flex;
   flex: 1;
   flex-direction: column;
-  gap: 8px;
+  gap: 10px;
   padding: 0;
-  border: 0;
   background: none;
+  box-shadow: none;
+  animation: none;
 
   & > * {
     flex: none;
@@ -119,6 +153,7 @@
 
   & .question {
     font: var(--text-row);
+    color: var(--ink-2);
 
     & > i {
       display: none;

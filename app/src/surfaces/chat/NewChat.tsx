@@ -13,10 +13,10 @@ import {
 import { Popover } from "@base-ui/react/popover";
 import { ChevronDown } from "lucide-react";
 import { useLayoutEffect, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import type { Sent } from "../../client/a2a.ts";
 import { type Agent, titleOf } from "../../client/api.ts";
 import { Notice } from "../../shell/Notice.tsx";
-import { Panel } from "../../shell/Panel.tsx";
 import { actsIn, editsIn } from "../../shell/roles.ts";
 import {
   useApi,
@@ -26,10 +26,13 @@ import {
   useSpace,
 } from "../../shell/queries.ts";
 import { useSettings } from "../../shell/settings.ts";
+import { ToSessions } from "../../shell/Window.tsx";
 import { byName } from "../../ui/lists.ts";
-import { Perched } from "../../ui/Birds.tsx";
+import { Bird } from "../../ui/Bird.tsx";
 import { Confirm } from "../../ui/Confirm.tsx";
 import { Icon } from "../../ui/Icon.tsx";
+import sheet from "../../ui/sheet.module.css";
+import { Tooltip } from "../../ui/Tooltip.tsx";
 import { dayAndTime } from "../../ui/when.ts";
 import { sessionTitle, stateOf } from "../overview/counts.ts";
 import { agentsQuery } from "../agents/queries.ts";
@@ -80,10 +83,15 @@ export function NewChat() {
       agents={agents}
       mine={mine}
       asked={asked}
-      initial={newest.data?.pages[0]?.sessions[0]?.agent_id}
+      recent={
+        newest.data?.pages[0]?.sessions.map(({ agent_id }) => agent_id) ?? []
+      }
     />
   );
 }
+
+// How many agents wait beside the one that is chosen.
+const beside = 6;
 
 // Pin the recipient at the start of a draft. Incoming sessions may change
 // the order of the list while a person is writing.
@@ -92,13 +100,15 @@ function Start({
   agents,
   mine,
   asked,
-  initial,
+  recent,
 }: {
   space: string;
   agents: Agent[];
   mine: boolean;
   asked?: string;
-  initial?: string;
+  // The agents of the person's newest sessions, by their IDs, the newest
+  // first.
+  recent: string[];
 }) {
   const api = useApi();
   const talk = useTalk();
@@ -108,10 +118,18 @@ function Start({
   const [chosen, setChosen] = useState(() => {
     const saved = draft.read().recipient;
     return (
-      [asked, saved, initial].find((id) => agents.some((a) => a.id === id)) ??
+      [asked, saved, recent[0]].find((id) => agents.some((a) => a.id === id)) ??
       agents[0]!.id
     );
   });
+  // The agent, and those that the person talked to last or could: each has
+  // its place, whichever is chosen.
+  const [flock] = useState(() =>
+    [...new Set([chosen, ...recent, ...agents.map(({ id }) => id)])].slice(
+      0,
+      beside + 1,
+    ),
+  );
   const [attached, setAttached] = useState(false);
   const [pending, request] = useState<Agent>();
   const latest = useRef<symbol | null>(null);
@@ -135,7 +153,7 @@ function Start({
   const choose = (next: Agent) => {
     if (next.id === chosen) return;
     if (attached) request(next);
-    else setChosen(next.id);
+    else fly(() => setChosen(next.id));
   };
   const send = async (message: Sent) => {
     const opening = Symbol();
@@ -164,17 +182,59 @@ function Start({
   };
 
   return (
-    <Panel title="New chat">
+    <section className={`${sheet.sheet} ${styles.sheet}`} aria-label="New chat">
+      <span className={styles.back}>
+        <ToSessions />
+      </span>
       <div className={styles.new}>
-        <div className={styles.agent}>
-          <AgentPicker agents={agents} agent={agent} onChange={choose} />
-          <Perched className={styles.birds} />
+        <h1 className={styles.asks}>
+          What should{" "}
+          <AgentPicker agents={agents} agent={agent} onChange={choose} /> work
+          on?
+        </h1>
+        {agent.description && (
+          <p className={styles.purpose}>{agent.description}</p>
+        )}
+        <div className={styles.flock}>
+          <span
+            className={styles.chosen}
+            style={{ viewTransitionName: `bird-${agent.id}` }}
+          >
+            <Bird name={agent.name} size={104} />
+          </span>
+          {flock.length > 1 && (
+            <span
+              role="group"
+              className={styles.others}
+              aria-label="Other agents"
+            >
+              {flock.map((id) => {
+                const other = agents.find((one) => one.id === id);
+                return (
+                  other &&
+                  id !== agent.id && (
+                    <Tooltip key={id} label={other.name} side="top">
+                      <button
+                        type="button"
+                        className={styles.other}
+                        style={{ viewTransitionName: `bird-${id}` }}
+                        onClick={() => choose(other)}
+                      >
+                        <Bird name={other.name} size={46} />
+                      </button>
+                    </Tooltip>
+                  )
+                );
+              })}
+            </span>
+          )}
         </div>
         <Composer
           key={agent.id}
           draft={draft}
           recipient={agent.id}
           agent={agent.name}
+          hint="Describe a task, paste an error or drop a file"
           rows={3}
           onSend={send}
           onAttachedChange={setAttached}
@@ -196,8 +256,19 @@ function Start({
           need to attach the files again for {pending?.name}.
         </Confirm>
       </div>
-    </Panel>
+    </section>
   );
+}
+
+// Lets what the page shows change its place in one move, where the browser
+// can and the person does not mind.
+function fly(change: () => void) {
+  if (
+    !document.startViewTransition ||
+    matchMedia("(prefers-reduced-motion: reduce)").matches
+  )
+    return change();
+  document.startViewTransition(() => flushSync(change));
 }
 
 // What the first message runs on, as the agent is configured.
@@ -252,7 +323,10 @@ function Recent({
 }) {
   const me = useMe();
   const recent = useQuery(recentQuery(useApi(), agent.id, mine));
-  const sessions = recent.data ?? [];
+  // The person left off in none that another agent opened.
+  const sessions = (recent.data ?? []).filter(
+    ({ parent_session }) => !parent_session,
+  );
   if (recent.isError)
     return (
       <p className={styles.error}>
@@ -265,7 +339,7 @@ function Recent({
   if (!sessions.length) return null;
   return (
     <section className={styles.recent} aria-label={`Recent with ${agent.name}`}>
-      <h2>Recent</h2>
+      <h2>Pick up where you left off</h2>
       {sessions.map((session) => (
         <Link
           key={session.id}

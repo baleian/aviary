@@ -120,8 +120,8 @@ export function Servers({
         <Tooltip label="MCP servers">
           <Popover.Trigger className={styles.trigger}>
             <Icon glyph={Plug} />
-            {on.length > 0 && on.length}
-            <Icon glyph={ChevronDown} size={14} />
+            {on.length === 1 ? "1 server" : `${on.length || "No"} servers`}
+            <Icon glyph={ChevronDown} size={13} />
           </Popover.Trigger>
         </Tooltip>
       )}

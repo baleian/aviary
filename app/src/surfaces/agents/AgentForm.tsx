@@ -4,19 +4,22 @@ import {
   useSuspenseQuery,
 } from "@tanstack/react-query";
 import { Link, useNavigate, useParams } from "@tanstack/react-router";
-import { useId, useState } from "react";
+import { useId, useMemo, useState } from "react";
 import type { Agent, AgentDraft, Versioned } from "../../client/api.ts";
 import { Notice } from "../../shell/Notice.tsx";
 import { useApi, useSpace } from "../../shell/queries.ts";
 import { Field, TextArea, TextInput } from "../../ui/Field.tsx";
 import { byName, few, finds } from "../../ui/lists.ts";
+import { PlumageContext, plumages } from "../../ui/plumage.ts";
 import { Select } from "../../ui/Select.tsx";
+import { useSettled } from "../../ui/settled.ts";
 import { Switch } from "../../ui/Switch.tsx";
 import { providerCheckQuery } from "../space/checks.ts";
 import { Form } from "../space/Form.tsx";
 import { providersQuery, serversQuery } from "../space/queries.ts";
+import { AgentCard } from "./AgentCard.tsx";
 import styles from "./AgentForm.module.css";
-import { agentQuery, harnessesQuery } from "./queries.ts";
+import { agentQuery, agentsQuery, harnessesQuery } from "./queries.ts";
 
 // An agent that is not registered yet, for an editor to fill in.
 export function NewAgent() {
@@ -35,8 +38,9 @@ export function EditAgent() {
 
 // The form of an agent: what it is called and does, what runs it, the
 // model that it uses, the MCP servers that it has, whether it draws
-// surfaces, and what it is told before every turn. An agent's model is one of a provider of its space,
-// and its harness does not change.
+// surfaces, and what it is told before every turn. An agent's model is one
+// of a provider of its space, and its harness does not change. Beside the
+// form is the agent's card, as the space will have it.
 function AgentForm({ read }: { read?: Versioned<Agent> }) {
   // The route found the space.
   const space = useSpace()!;
@@ -160,7 +164,15 @@ function AgentForm({ read }: { read?: Versioned<Agent> }) {
       toList={toList}
       toOne={toOne}
       under={{
-        title: was ? "Edit" : "New agent",
+        title: was ? "Edit agent" : "New agent",
+        aside: (
+          <Preview
+            was={was}
+            name={name}
+            description={description}
+            model={model}
+          />
+        ),
         links: [
           <Link
             key="agents"
@@ -207,7 +219,7 @@ function AgentForm({ read }: { read?: Versioned<Agent> }) {
           </Field>
           <Field
             name="Description"
-            note="Shown to people here, and to A2A clients on the agent's card"
+            note="Shown to people here, and to A2A clients on its agent card"
           >
             <TextArea
               rows={2}
@@ -223,7 +235,11 @@ function AgentForm({ read }: { read?: Versioned<Agent> }) {
             <Field
               name="Harness"
               group
-              note={was ? "An agent's harness does not change" : undefined}
+              note={
+                was
+                  ? "An agent's harness does not change"
+                  : "What runs it. This cannot change later."
+              }
             >
               <Select
                 label="Harness"
@@ -253,12 +269,12 @@ function AgentForm({ read }: { read?: Versioned<Agent> }) {
                 ? "Loading models…"
                 : models.length > 0
                   ? `The provider lists ${models.length === 1 ? "1 model" : `${models.length} models`}`
-                  : "Enter the model ID manually."
+                  : "The provider does not list its models: give the model's ID"
             }
           >
             <TextInput
               aria-invalid={(tried && !!wrong.model) || undefined}
-              placeholder="Choose or enter a model ID"
+              placeholder="Choose one, or give its ID"
               list={offered}
               value={model}
               onChange={({ currentTarget }) => setModel(currentTarget.value)}
@@ -291,12 +307,17 @@ function AgentForm({ read }: { read?: Versioned<Agent> }) {
                   ? "MCP servers"
                   : `MCP servers · ${used.length}`
               }
+              note={
+                used.length === 0
+                  ? "The tools that it may use. It can do without."
+                  : undefined
+              }
               group
             >
               {servers.length > few && (
                 <TextInput
                   aria-label="Find a server"
-                  placeholder="Search servers…"
+                  placeholder="Find a server"
                   value={sought}
                   onChange={({ currentTarget }) =>
                     setSought(currentTarget.value)
@@ -330,7 +351,7 @@ function AgentForm({ read }: { read?: Versioned<Agent> }) {
                       <span>{server.name}</span>
                       <code>
                         {server.transport === "stdio"
-                          ? "Runs in the sandbox"
+                          ? [server.command, ...(server.args ?? [])].join(" ")
                           : server.url}
                       </code>
                     </label>
@@ -339,19 +360,22 @@ function AgentForm({ read }: { read?: Versioned<Agent> }) {
               </ul>
             </Field>
           )}
-          <Field
-            name="A2UI"
-            note="Lets the agent draw forms, tables and charts in the conversation"
-          >
+          <div className={styles.toggle}>
+            <span>
+              A2UI
+              <small>
+                Lets the agent draw forms, tables and charts in the conversation
+              </small>
+            </span>
             <Switch label="A2UI" on={a2ui} onChange={setA2ui} />
-          </Field>
+          </div>
           <Field
             name="Instructions"
             note="Given to the agent before every turn"
           >
             <TextArea
-              placeholder="Describe the agent’s goals, constraints and preferred output."
-              rows={7}
+              placeholder="What it is to do, what it must not, and how it answers"
+              rows={8}
               value={instructions}
               onChange={({ currentTarget }) =>
                 setInstructions(currentTarget.value)
@@ -361,5 +385,51 @@ function AgentForm({ read }: { read?: Versioned<Agent> }) {
         </>
       )}
     </Form>
+  );
+}
+
+// The card of the agent as it is written, with the bird that its name gives
+// it among the others of the space. A name that is still being written
+// gives none yet.
+function Preview({
+  was,
+  name,
+  description,
+  model,
+}: {
+  was?: Agent;
+  name: string;
+  description: string;
+  model: string;
+}) {
+  const space = useSpace()!;
+  const agents = useQuery(agentsQuery(useApi(), space.name)).data;
+  const named = useSettled(name.trim(), 280) || undefined;
+  const worn = useMemo(
+    () =>
+      plumages([
+        ...(agents ?? []).filter(({ id }) => id !== was?.id),
+        // A new one comes after all others.
+        { name: named ?? "", created_at: was?.created_at ?? "9" },
+      ]),
+    [agents, named, was],
+  );
+  return (
+    <PlumageContext value={worn}>
+      <div className={styles.preview} aria-hidden>
+        <AgentCard
+          bird={named}
+          name={name.trim() || <span>Your agent</span>}
+          description={description.trim()}
+          model={model.trim()}
+          state="awake"
+        />
+        <p>
+          {named
+            ? "Its name gives it its bird."
+            : "Every agent is a bird of its own. A name shows which."}
+        </p>
+      </div>
+    </PlumageContext>
   );
 }

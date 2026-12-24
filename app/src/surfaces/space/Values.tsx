@@ -21,15 +21,15 @@ const keyKinds: { value: Kind; name: string }[] = [
   { value: "plain", name: "Plain text" },
   { value: "secret", name: "Secret" },
   { value: "stored", name: "Keep the stored secret" },
-  { value: "key", name: "Key of the secret store" },
-  { value: "sender", name: "Token of each turn's sender" },
+  { value: "key", name: "From the secret store" },
+  { value: "sender", name: "The sender's own token" },
 ];
 
 const headerKinds: { value: Kind; name: string }[] = [
   { value: "plain", name: "Plain text" },
   { value: "secret", name: "Secret" },
   { value: "stored", name: "Stored secret" },
-  { value: "key", name: "Store key" },
+  { value: "key", name: "Secret store" },
 ];
 
 // The kinds among which a value is chosen: was is the kind that it had.
@@ -66,27 +66,37 @@ function Text({
       // A secret is not shown as it is written, nor kept by the browser.
       type={value.kind === "secret" ? "password" : "text"}
       autoComplete={value.kind === "secret" ? "new-password" : "off"}
-      placeholder={value.kind === "key" ? "Key in the secret store" : "Value"}
+      placeholder={value.kind === "key" ? "Its key in the store" : "Value"}
       value={value.text}
       onChange={({ currentTarget }) => onChange(currentTarget.value)}
     />
   );
 }
 
+// What there is to know of a key that is kept in the way.
+const notes: Partial<Record<Kind, string>> = {
+  plain: "Everyone in the space can read it.",
+  secret:
+    "Encrypted, and never shown again. It joins requests on their way out, so no sandbox holds it.",
+  sender: "Requests carry the token of whoever sent the message.",
+};
+
 // The key of an endpoint: how it is kept, and its value or the name of
-// its key in the space's secret store. was is how the key was kept, store
-// whether the space declares a secret store, and tried whether to say what
-// is wrong with it.
+// its key in the space's secret store. was is how the key was kept, moved
+// whether the endpoint is at another URL since, store whether the space
+// declares a secret store, and tried whether to say what is wrong with it.
 export function KeyField({
   value,
   onChange,
   was,
+  moved,
   store,
   tried,
 }: {
   value: Filled;
   onChange: (value: Filled) => void;
   was?: Kind;
+  moved: boolean;
   store: boolean;
   tried: boolean;
 }) {
@@ -98,13 +108,9 @@ export function KeyField({
       group
       wrong={wrong}
       note={
-        value.kind === "plain"
-          ? "Anyone with access to this space can read this value."
-          : value.kind === "secret"
-            ? "You won’t be able to view this secret after saving."
-            : value.kind === "sender"
-              ? "Requests carry the token of who sent the turn, in place of a key"
-              : undefined
+        value.kind === "stored" && moved
+          ? "A secret stays with its URL. Give it again for the new one."
+          : notes[value.kind]
       }
     >
       <div className={written ? styles.key : undefined}>
@@ -150,7 +156,15 @@ export function Headers({
       ),
     );
   return (
-    <Field name="Headers" group>
+    <Field
+      name="Headers"
+      group
+      note={
+        headers.length === 0
+          ? "Every request carries them, such as a tenant or a version."
+          : undefined
+      }
+    >
       {headers.length > 0 && (
         <ul className={styles.headers}>
           {headers.map((header, at) => {

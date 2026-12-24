@@ -1,7 +1,7 @@
 // What changes in the example installation's spaces and what happens in
 // its sessions, as the API streams it to those that watch a space or
 // follow a session.
-import type { Session } from "../client/api.ts";
+import { type Session, waits } from "../client/api.ts";
 import { type Handler, notFound } from "./answer.ts";
 import { agents, spaces } from "./installation.ts";
 
@@ -25,9 +25,16 @@ export const inUse = {
   memory: { used: 1_288_490_188, limit: 2 * 1024 ** 3 },
 };
 
+// Keeps since when the session waits for an answer, for as long as it does.
+export function timed(session: Session, at = new Date().toISOString()) {
+  if (waits(session)) session.waiting_since ??= at;
+  else delete session.waiting_since;
+}
+
 // Tells those that watch the session's space, and those that follow the
 // session, the session as it is now.
 export function changed(session: Session) {
+  timed(session);
   const agent = agents.find((other) => other.id === session.agent_id);
   for (const tell of watching.get(agent?.space ?? "") ?? []) {
     tell("session", session);

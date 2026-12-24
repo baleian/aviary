@@ -1,18 +1,20 @@
 .field {
   display: grid;
-  gap: 6px;
+  gap: 7px;
   min-width: 0;
 }
 
 .name {
   color: var(--ink-1);
   font: var(--text-row);
-  font-weight: 500;
+  font-weight: 600;
 }
 
 .note,
 .wrong {
   font: var(--text-small);
+  font-size: 12.5px;
+  line-height: 17px;
 }
 
 .note {
@@ -26,8 +28,8 @@
 .input {
   width: 100%;
   min-width: 0;
-  height: 34px;
-  padding: 0 10px;
+  height: 38px;
+  padding: 0 12px;
   border: 0;
   border-radius: var(--r-control);
   outline: 0;
@@ -49,22 +51,22 @@
   &:focus-visible {
     outline: 0;
     box-shadow:
-      inset 0 0 0 1px var(--sky),
-      0 0 0 3px var(--sky-wash);
+      inset 0 0 0 1.5px var(--focus),
+      0 0 0 3px var(--halo);
   }
 
   &:read-only {
-    background: var(--fill);
+    background: var(--desk);
     box-shadow: none;
     color: var(--ink-2);
   }
 
   &[aria-invalid="true"] {
-    box-shadow: inset 0 0 0 1px var(--red);
+    box-shadow: inset 0 0 0 1.5px var(--red);
 
     &:focus-visible {
       box-shadow:
-        inset 0 0 0 1px var(--red),
+        inset 0 0 0 1.5px var(--red),
         0 0 0 3px color-mix(in srgb, var(--red) 18%, transparent);
     }
   }
@@ -74,9 +76,9 @@
 .area {
   display: block;
   height: auto;
-  min-height: calc(var(--rows) * 1lh + 14px);
+  min-height: calc(var(--rows) * 1lh + 18px);
   max-height: 60vh;
-  padding: 7px 10px;
+  padding: 9px 12px;
   field-sizing: content;
   resize: vertical;
 }

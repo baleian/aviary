@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { Wire } from "../ui/Birds.tsx";
+import { Wire } from "../ui/Wire.tsx";
 import sheet from "../ui/sheet.module.css";
 import styles from "./Notice.module.css";
 

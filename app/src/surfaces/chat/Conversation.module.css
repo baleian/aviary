@@ -16,11 +16,10 @@
   display: flex;
   flex: none;
   align-items: center;
-  gap: 10px;
-  height: var(--panel-head-height, 52px);
-  padding: 0 10px 0 16px;
+  gap: 13px;
+  height: var(--panel-head-height, 60px);
+  padding: 0 14px 0 20px;
   border-bottom: 1px solid var(--line);
-  background: var(--head);
   white-space: nowrap;
   user-select: none;
 
@@ -34,37 +33,64 @@
     margin: 0;
     overflow: hidden;
     font: var(--subheading);
+    letter-spacing: -0.014em;
     text-overflow: ellipsis;
+  }
+
+  & > button:first-child {
+    margin: 0 -6px 0 -10px;
+  }
+}
+
+/* What the session is about, over who is at it. */
+.title {
+  display: grid;
+  flex: 1;
+  gap: 0;
+  min-width: 0;
+
+  & > div {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    height: 22px;
   }
 }
 
 .agent {
   display: flex;
-  flex: none;
-  align-items: center;
-  gap: 8px;
-  max-width: 28%;
-  margin-right: 4px;
+  gap: 6px;
+  width: fit-content;
+  max-width: 100%;
   color: var(--ink-3);
-  font: var(--text-row);
+  font: var(--text-small);
   text-decoration: none;
 
-  & > span:last-child {
+  & > span {
     overflow: hidden;
     text-overflow: ellipsis;
   }
 
-  &:hover {
-    color: var(--ink-1);
-  }
-}
+  & > small {
+    flex: 0 1 auto;
+    overflow: hidden;
+    color: var(--ink-4);
+    font: inherit;
+    text-overflow: ellipsis;
 
-.title {
-  display: flex;
-  flex: 1;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
+    &::before {
+      margin-right: 6px;
+      content: "·";
+    }
+  }
+
+  &:hover > span {
+    color: var(--ink-1);
+    text-decoration: underline;
+    text-decoration-color: var(--ink-4);
+    text-underline-offset: 3px;
+  }
 }
 
 /* What opens the panels beside the conversation, at the end of the head. */
@@ -72,27 +98,30 @@
   display: flex;
   flex: none;
   align-items: center;
-  gap: 2px;
+  gap: 3px;
 }
 
 .toggle {
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 6px;
-  min-width: 28px;
-  height: 28px;
+  gap: 7px;
+  min-width: 32px;
+  height: 32px;
   padding: 0 8px;
   border: 0;
-  border-radius: var(--r-control);
+  border-radius: 9px;
   background: none;
   color: var(--ink-3);
   font: var(--text-row);
+  font-weight: 500;
   transition:
     background var(--fast) var(--ease),
-    color var(--fast) var(--ease);
+    color var(--fast) var(--ease),
+    scale var(--fast) var(--ease);
 
-  & > span {
+  &[data-counts] {
+    padding: 0 10px;
     color: var(--ink-2);
   }
 
@@ -103,17 +132,17 @@
   }
 
   &:hover {
-    background: var(--fill);
+    background: var(--fill-2);
     color: var(--ink-1);
+  }
+
+  &:active {
+    scale: 0.95;
   }
 
   &[aria-pressed="true"] {
     background: var(--fill-2);
     color: var(--ink-1);
-
-    & > span {
-      color: inherit;
-    }
   }
 }
 
@@ -122,6 +151,18 @@
   display: flex;
   min-height: 0;
   flex: 1;
+
+  /* What is said goes out of sight before the composer, not at its edge. */
+  &::after {
+    position: absolute;
+    right: 14px;
+    bottom: 0;
+    left: 0;
+    height: 28px;
+    background: linear-gradient(transparent, var(--sheet));
+    content: "";
+    pointer-events: none;
+  }
 }
 
 /* What is out of view, and goes to it. */
@@ -134,17 +175,18 @@
   align-items: center;
   gap: 8px;
   max-width: min(420px, 100% - 32px);
-  height: 32px;
-  padding: 0 14px;
+  height: 36px;
+  padding: 0 15px;
   translate: -50% 0;
   border: 0;
-  border-radius: 16px;
+  border-radius: 18px;
   background: var(--raised);
   box-shadow: var(--shadow-popover);
   color: var(--ink-1);
   font: var(--text-row);
-  font-weight: 500;
+  font-weight: 600;
   white-space: nowrap;
+  animation: rise var(--slow) var(--ease);
 
   & > span {
     overflow: hidden;
@@ -158,6 +200,13 @@
 
   &:hover > svg {
     color: var(--ink-1);
+  }
+}
+
+@keyframes rise {
+  from {
+    opacity: 0;
+    translate: -50% 10px;
   }
 }
 
@@ -195,7 +244,7 @@
   flex-direction: column;
   max-width: var(--column);
   margin: 0 auto;
-  padding: 12px 32px 40px;
+  padding: 14px 32px 36px;
 }
 
 /* What work beside the turns asks, after all that was said. */
@@ -226,14 +275,15 @@
 
 .earlier {
   align-self: center;
-  height: 28px;
+  height: 30px;
   margin-top: 8px;
-  padding: 0 10px;
+  padding: 0 12px;
   border: 0;
-  border-radius: var(--r-control);
+  border-radius: 9px;
   background: none;
   color: var(--ink-3);
   font: var(--text-small);
+  font-weight: 500;
 
   &:hover {
     background: var(--fill);
@@ -249,46 +299,56 @@
   align-items: center;
   justify-content: center;
   gap: 2px 14px;
-  margin: 0;
-  padding: 14px 16px;
-  border-top: 1px solid var(--line);
-  color: var(--ink-3);
+  width: calc(100% - 64px);
+  max-width: calc(var(--column) - 64px);
+  margin: 0 auto 18px;
+  padding: 14px 18px;
+  border-radius: 16px;
+  background: var(--desk);
+  color: var(--ink-2);
   font: var(--text-row);
 
   & a {
-    color: var(--sky-ink);
-    text-decoration: none;
+    color: var(--ink-1);
+    font-weight: 600;
+    text-decoration-color: var(--ink-4);
+    text-underline-offset: 3px;
 
     &:hover {
-      text-decoration: underline;
-      text-underline-offset: 3px;
+      text-decoration-color: currentcolor;
     }
   }
 }
 
-@container conversation (width < 960px) {
+@container conversation (width < 760px) {
   .toggle > span {
     display: none;
+  }
+
+  .toggle[data-counts] {
+    padding: 0 8px;
   }
 }
 
 @container conversation (width < 680px) {
-  .agent > span:last-child {
+  .agent > small {
     display: none;
   }
 
   .column {
-    padding: 8px 16px 28px;
+    padding: 8px 18px 28px;
   }
 
-  .refused {
-    width: calc(100% - 32px);
+  .refused,
+  .closed {
+    width: calc(100% - 24px);
+    margin-bottom: 12px;
   }
 }
 
 @container conversation (width < 480px) {
   .head {
-    gap: 6px;
-    padding: 0 4px 0 12px;
+    gap: 9px;
+    padding: 0 6px 0 14px;
   }
 }

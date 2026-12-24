@@ -9,4 +9,10 @@
   color: var(--ink-1);
   font: 600 10px/1 var(--sans);
   letter-spacing: 0;
+
+  &[data-large] {
+    width: 34px;
+    height: 34px;
+    font-size: 12px;
+  }
 }

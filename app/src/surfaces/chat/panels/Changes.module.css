@@ -100,7 +100,7 @@
   flex: none;
   min-height: 30px;
   padding: 0 10px;
-  color: var(--sky-ink);
+  color: var(--ink-1);
 }
 
 /* The file list shares the width of a wide review, or the height of a
@@ -142,7 +142,7 @@
   font: var(--text-small);
   font-variant-numeric: tabular-nums;
   &:focus-within {
-    box-shadow: inset 0 0 0 1.5px var(--sky);
+    box-shadow: inset 0 0 0 1.5px var(--focus);
   }
   & input {
     flex: 1;

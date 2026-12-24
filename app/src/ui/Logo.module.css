@@ -1,0 +1,13 @@
+.tile {
+  display: grid;
+  flex: none;
+  place-items: center;
+  border-radius: 30%;
+  background: var(--navy);
+  color: #fff;
+
+  /* On its own navy it needs no ground. */
+  :root[data-air="night"] [data-theme="dark"] & {
+    background: none;
+  }
+}

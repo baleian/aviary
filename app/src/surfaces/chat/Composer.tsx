@@ -1,5 +1,11 @@
 import { ArrowUp, Square } from "lucide-react";
-import { type ReactNode, useEffect, useLayoutEffect, useRef } from "react";
+import {
+  type ReactNode,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import type { Sent } from "../../client/a2a.ts";
 import type { Uploaded } from "../../client/api.ts";
 import { Icon } from "../../ui/Icon.tsx";
@@ -16,9 +22,11 @@ function fit(area: HTMLTextAreaElement) {
 }
 
 // Enter sends, Shift+Enter starts a line. The draft is restored if the
-// send cannot be confirmed.
+// send cannot be confirmed. hint is what the field says while it is empty,
+// if not whom the message is for.
 export function Composer({
   agent,
+  hint = `Message ${agent}`,
   recipient,
   onSend,
   onStop,
@@ -29,6 +37,7 @@ export function Composer({
   draft,
 }: {
   agent: string;
+  hint?: string;
   recipient?: string;
   onSend: (message: Sent) => Promise<void>;
   onStop?: () => void;
@@ -75,6 +84,9 @@ export function Composer({
     return () => sized.disconnect();
   }, []);
 
+  // Whether files are dragged over the form, which takes them.
+  const [over, setOver] = useState(false);
+
   // What sends and what stops go as they are pressed, with data-goes. The
   // person stays in the field if they were in it, and is back in it from a
   // key on them. No keyboard opens over the answer on a phone.
@@ -85,6 +97,7 @@ export function Composer({
   return (
     <form
       className={styles.composer}
+      data-over={over || undefined}
       onSubmit={(event) => {
         event.preventDefault();
         stay(event.currentTarget);
@@ -101,10 +114,17 @@ export function Composer({
         field.current?.focus();
       }}
       onDragOver={(event) => {
-        if (event.dataTransfer.types.includes("Files")) event.preventDefault();
+        if (!event.dataTransfer.types.includes("Files")) return;
+        event.preventDefault();
+        setOver(true);
+      }}
+      onDragLeave={({ currentTarget, relatedTarget }) => {
+        if (!currentTarget.contains(relatedTarget as Node | null))
+          setOver(false);
       }}
       onDrop={(event) => {
         event.preventDefault();
+        setOver(false);
         attach(event.dataTransfer.files);
       }}
     >
@@ -119,7 +139,7 @@ export function Composer({
         ref={field}
         rows={rows}
         value={text}
-        placeholder={`Message ${agent}`}
+        placeholder={over ? "Drop to attach" : hint}
         aria-label={`Message ${agent}`}
         onChange={(event) => write(event.target.value)}
         onPaste={(event) => {
@@ -154,7 +174,7 @@ export function Composer({
                 onStop();
               }}
             >
-              <Icon glyph={Square} size={10} />
+              <Icon glyph={Square} size={11} />
             </button>
           </Tooltip>
         )}
@@ -166,7 +186,7 @@ export function Composer({
               disabled={!ready}
               data-goes
             >
-              <Icon glyph={ArrowUp} />
+              <Icon glyph={ArrowUp} size={17} bold />
             </button>
           </Tooltip>
         )}

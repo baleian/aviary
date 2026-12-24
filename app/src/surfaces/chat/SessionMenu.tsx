@@ -21,7 +21,7 @@ export function SessionMenu({
 }) {
   const me = useMe();
   const pin = usePin(space, session.id);
-  const archived = !!session.ended_at;
+  const ended = !!session.ended_at;
   const busy =
     !!session.waiting_turn_id ||
     (!!session.last_turn && !session.last_turn.ended_at);
@@ -32,10 +32,10 @@ export function SessionMenu({
       align="end"
       groups={[
         [pin],
-        !manages(me, session) || (busy && !archived)
+        !manages(me, session) || (busy && !ended)
           ? []
           : [
-              archived
+              ended
                 ? {
                     name: "Delete",
                     glyph: Trash2,

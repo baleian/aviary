@@ -16,6 +16,7 @@ import { finds } from "../../ui/lists.ts";
 import { Segmented } from "../../ui/Segmented.tsx";
 import { Table } from "../../ui/Table.tsx";
 import table from "../../ui/Table.module.css";
+import { ConnectionTabs } from "./ConnectionTabs.tsx";
 import { providersQuery, serversQuery, storeCheckQuery } from "./queries.ts";
 import styles from "./SecretStore.module.css";
 
@@ -35,10 +36,13 @@ export function SecretStore() {
         <Keys key={space.name} space={space} vault={vault} />
       ) : (
         <>
-          <Heading title="Secret store" />
+          <Heading title="Connections" tabs={<ConnectionTabs />} />
           <div className={page.none}>
             <h2>No secret store</h2>
-            <p>The space does not declare one.</p>
+            <p>
+              This space does not declare one, so it keeps the keys of its
+              connections itself.
+            </p>
           </div>
         </>
       )}
@@ -71,10 +75,7 @@ function Keys({ space, vault }: { space: Space; vault: Vault }) {
   );
   return (
     <>
-      <Heading
-        title="Secret store"
-        count={all.length > 0 ? shown.length : undefined}
-      />
+      <Heading title="Connections" tabs={<ConnectionTabs />} />
       <dl className={styles.place}>
         {checks && (
           <div>
@@ -139,7 +140,10 @@ function Keys({ space, vault }: { space: Space; vault: Vault }) {
         {all.length === 0 ? (
           <div className={page.none}>
             <h2>No keys in use</h2>
-            <p>Model providers and MCP servers name the keys that they use.</p>
+            <p>
+              A model provider or an MCP server can name a key of this store in
+              place of keeping one.
+            </p>
           </div>
         ) : shown.length === 0 ? (
           <div className={page.none}>

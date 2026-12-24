@@ -1,115 +1,115 @@
-/* The figures: how the sessions are now, and what was asked of the agents
-   in the period. */
-.figures {
-  display: grid;
-  grid-template-columns: 5fr 4fr;
-  gap: 24px 40px;
-  padding: 18px var(--gutter) 22px;
-  border-bottom: 1px solid var(--line);
+/* On a line under the title of the page, which begins where the title
+   does. */
+.now {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px;
+  margin: 0 -10px;
 
-  & > section + section {
-    padding-left: 40px;
-    border-left: 1px solid var(--line);
-  }
-
-  & h2 {
+  & > div {
+    position: relative;
     display: flex;
     align-items: center;
-    height: 24px;
-    margin: 0 0 10px;
-    font: var(--text-row);
-    font-weight: 600;
-  }
+    gap: 7px;
+    height: 32px;
+    padding: 0 10px;
+    border-radius: 9px;
+    font: var(--text);
+    transition: background var(--fast) var(--ease);
 
-  & dl {
-    display: flex;
-    margin: 0;
-  }
-
-  & dl > div {
-    position: relative;
-    flex: 1;
-    min-width: 0;
+    &:hover {
+      background: var(--fill-2);
+    }
   }
 
   & dt {
     display: flex;
     align-items: center;
-    gap: 6px;
+    gap: 7px;
     color: var(--ink-3);
-    font: var(--text-small);
-    white-space: nowrap;
   }
 
-  /* The link of a figure reaches over the figure. */
+  /* The link of a number reaches over it. */
   & a {
     color: inherit;
     text-decoration: none;
 
     &::after {
       position: absolute;
+      border-radius: inherit;
       content: "";
       inset: 0;
     }
 
+    &:focus-visible {
+      outline: 0;
+
+      &::after {
+        border-radius: 9px;
+        outline: 2px solid var(--focus);
+      }
+    }
+
     div:hover > dt > & {
       color: var(--ink-1);
-      text-decoration: underline;
-      text-underline-offset: 3px;
     }
   }
 
   & dd {
-    margin: 4px 0 0;
-    font: var(--text-number);
+    margin: 0;
+    font-weight: 600;
     font-variant-numeric: tabular-nums;
-    letter-spacing: -0.02em;
 
     &[data-none] {
-      color: var(--ink-3);
-    }
-
-    &[data-failed] {
-      color: var(--red-ink);
+      color: var(--ink-4);
+      font-weight: 400;
     }
   }
 }
 
-@container page (width < 1000px) {
-  .figures {
-    grid-template-columns: minmax(0, 1fr);
+.usage {
+  & > header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    min-height: 28px;
+  }
 
-    & > section + section {
-      padding-top: 18px;
-      padding-left: 0;
-      border-top: 1px solid var(--line);
-      border-left: 0;
+  & h2 {
+    margin: 0;
+    font: var(--subheading);
+    letter-spacing: -0.012em;
+  }
+
+  & dl {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 18px 16px;
+    margin: 16px 0 0;
+  }
+
+  & dt {
+    color: var(--ink-3);
+    font: var(--text-row);
+    white-space: nowrap;
+  }
+
+  & dd {
+    margin: 1px 0 0;
+    font: var(--text-number);
+    font-variant-numeric: tabular-nums;
+    letter-spacing: -0.03em;
+
+    &[data-none] {
+      color: var(--ink-4);
     }
   }
 }
 
-/* On a phone each row of figures is one line, as wide as its names need. */
-@container page (width < 520px) {
-  .figures {
-    gap: 14px;
-    padding-block: 12px 14px;
-
-    & > section + section {
-      padding-top: 14px;
-    }
-
-    & h2 {
-      margin-bottom: 6px;
-    }
-
-    & dl {
-      flex-wrap: wrap;
-      justify-content: space-between;
-      gap: 10px 12px;
-    }
-
-    & dl > div {
-      flex: none;
-    }
+/* Where there is more width than a column, they are on one line. */
+@container page (620px <= width < 1100px) {
+  .usage dl {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
   }
 }

@@ -3,15 +3,17 @@ import type { Platform } from "../platform/platform.ts";
 
 // How the app is set on this device.
 export interface Settings {
-  // Whether the sidebar shows its names, or is collapsed into a rail.
+  // Whether the sessions show beside a conversation, or are put away.
   sidebar: "open" | "collapsed";
   // Calendar days of agent workload to show in the overview and of an agent.
   workload: "today" | "week" | "month";
   // The theme: the device's, or the person's choice over it.
   theme: "system" | "light" | "dark";
-  // What is around the sheets of the window: a sky at dawn, a clear one, or
-  // one at night, which is dark in a light theme too.
-  air: "dawn" | "clear" | "night";
+  // What is around the sheets of the window: paper, paper with a rail in the
+  // navy of night, or a sky.
+  air: "paper" | "night" | "sky";
+  // Whether the agents of a space are cards or a table.
+  agentsAs: "cards" | "table";
   // The typeface: the app's, or the device's.
   font: "pretendard" | "system";
   // How large the text is.
@@ -54,7 +56,8 @@ const defaults: Settings = {
   sidebar: "open",
   workload: "week",
   theme: "system",
-  air: "dawn",
+  air: "paper",
+  agentsAs: "cards",
   font: "pretendard",
   size: "medium",
   sessions: "mine",
@@ -75,6 +78,7 @@ type Choice =
   | "sidebar"
   | "theme"
   | "air"
+  | "agentsAs"
   | "font"
   | "size"
   | "sessions"
@@ -84,7 +88,8 @@ const choices: { [Key in Choice]: readonly Settings[Key][] } = {
   sidebar: ["open", "collapsed"],
   workload: ["today", "week", "month"],
   theme: ["system", "light", "dark"],
-  air: ["dawn", "clear", "night"],
+  air: ["paper", "night", "sky"],
+  agentsAs: ["cards", "table"],
   font: ["pretendard", "system"],
   size: ["small", "medium", "large"],
   sessions: ["mine", "all"],
@@ -132,6 +137,7 @@ export function readSettings(platform: Platform): Settings {
     workload: setting("workload"),
     theme: setting("theme"),
     air: setting("air"),
+    agentsAs: setting("agentsAs"),
     font: setting("font"),
     size: setting("size"),
     sessions: setting("sessions"),

@@ -1,10 +1,11 @@
 .tooltip {
-  max-width: min(440px, calc(100vw - 24px));
-  padding: 5px 8px;
-  border-radius: 6px;
-  background: light-dark(#1c1e22, #33363c);
+  max-width: min(400px, calc(100vw - 24px));
+  padding: 6px 10px;
+  border-radius: 9px;
+  background: light-dark(#14181f, #3a3d43);
   color: #fff;
   font: var(--text-small);
+  font-weight: 500;
   overflow-wrap: anywhere;
   transform-origin: var(--transform-origin);
   transition:
@@ -14,7 +15,7 @@
   &[data-starting-style],
   &[data-ending-style] {
     opacity: 0;
-    scale: 0.98;
+    scale: 0.96;
   }
 
   /* The next one of a row of controls is there at once. */
@@ -24,7 +25,7 @@
 
   & kbd {
     margin-left: 8px;
-    color: rgb(255 255 255 / 62%);
+    color: rgb(255 255 255 / 60%);
     font: inherit;
   }
 }

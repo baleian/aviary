@@ -86,6 +86,10 @@ export function counted(
   );
 }
 
+// Says that so many sessions of an agent need the person.
+export const needing = (count: number) =>
+  count === 1 ? "Needs you" : `${count.toLocaleString("en-US")} need you`;
+
 export function activityLabel(stats: SessionCounts) {
   const {
     needs_response: needs,
@@ -98,7 +102,7 @@ export function activityLabel(stats: SessionCounts) {
   const waits = waiting - needs;
   return (
     [
-      needs > 0 && (needs === 1 ? "Needs you" : `${needs} need you`),
+      needs > 0 && needing(needs),
       running > 0 && `${running} running`,
       queued > 0 && `${queued} queued`,
       waits > 0 && `${waits} waiting`,
@@ -108,6 +112,11 @@ export function activityLabel(stats: SessionCounts) {
       .join(" · ") || (idle ? `${idle} idle` : "No open sessions")
   );
 }
+
+// Since when a session is as it is: since it waits for an answer, or got its
+// newest message.
+export const since = (session: Session) =>
+  session.waiting_since ?? session.active_at;
 
 // How long ago a time was, briefly: now, 2m, 3h, 5d.
 export function ago(time: string, now = new Date()): string {
@@ -146,7 +155,7 @@ export function happened(
             ? session.ended_at!
             : ((state === "idle" || state === "background" || state === "failed"
                 ? turn?.ended_at
-                : undefined) ?? session.active_at),
+                : undefined) ?? since(session)),
       };
     })
     .toSorted((a, b) => b.at.localeCompare(a.at));

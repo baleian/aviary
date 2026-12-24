@@ -1,11 +1,16 @@
 import { type ReactNode, useId } from "react";
+import styles from "./Logo.module.css";
 
 // The wing that crosses the A, in the units of the name.
 const wing = "M12.6 127.4Q34.9 92.7 99.3 86.4Q72.1 128.5 12.6 127.4Z";
 
-// The A of Aviary, where the whole name has no room.
-export function Logo({ size = 22 }: { size?: number }) {
-  return <Drawn viewBox="-2 38 107 104" height={size} />;
+// The icon of the app: the A of its name, on its navy.
+export function Tile({ size = 40 }: { size?: number }) {
+  return (
+    <span className={styles.tile} style={{ width: size, height: size }}>
+      <Drawn viewBox="-2 38 107 104" height={size * 0.54} />
+    </span>
+  );
 }
 
 // The name, in strokes like those of its A.

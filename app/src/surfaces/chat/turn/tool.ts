@@ -5,25 +5,105 @@ import { inWorkspace } from "../sandbox/paths.ts";
 // to make it has it.
 export type Call = Omit<ToolCall, "type">;
 
-// What a call of a tool is called, by the kind of the tool.
-const verbs: Record<string, string> = {
-  execute: "Run",
-  read: "Read",
-  edit: "Edit",
-  delete: "Delete",
-  move: "Move",
-  search: "Search",
-  fetch: "Fetch",
-  think: "Think",
+// When a call is: asked for, going on, or done.
+export type Tense = "asked" | "going" | "done";
+
+// What a tool of each kind does, in each tense, and what many calls of it
+// did.
+const verbs: Record<
+  string,
+  { [Key in Tense]: string } & { many: (count: number) => string }
+> = {
+  execute: {
+    asked: "Run",
+    going: "Running",
+    done: "Ran",
+    many: counted("ran", "command"),
+  },
+  read: {
+    asked: "Read",
+    going: "Reading",
+    done: "Read",
+    many: counted("read", "file"),
+  },
+  edit: {
+    asked: "Edit",
+    going: "Editing",
+    done: "Edited",
+    many: counted("edited", "file"),
+  },
+  delete: {
+    asked: "Delete",
+    going: "Deleting",
+    done: "Deleted",
+    many: counted("deleted", "file"),
+  },
+  move: {
+    asked: "Move",
+    going: "Moving",
+    done: "Moved",
+    many: counted("moved", "file"),
+  },
+  search: {
+    asked: "Search",
+    going: "Searching",
+    done: "Searched",
+    many: (count) => (count === 1 ? "searched" : `searched ${count} times`),
+  },
+  fetch: {
+    asked: "Fetch",
+    going: "Fetching",
+    done: "Fetched",
+    many: counted("fetched", "page"),
+  },
+  think: {
+    asked: "Think",
+    going: "Thinking",
+    done: "Thought",
+    many: () => "thought",
+  },
 };
+
+const calls = { asked: "Call", going: "Calling", done: "Called" };
+
+function counted(did: string, what: string) {
+  return (count: number) =>
+    count === 1 ? `${did} a ${what}` : `${did} ${count} ${what}s`;
+}
 
 // The kinds of the tools that are for a file.
 const files = new Set<string | undefined>(["read", "edit", "delete", "move"]);
 
 // What the line of a call begins with: what the tool does. A tool of no
 // known kind has none, and goes by its title alone.
-export function verbOf(call: Call): string {
-  return verbs[call.kind ?? ""] ?? (call.mcp ? "Call" : "");
+export function verbOf(call: Call, tense: Tense = "asked"): string {
+  return verbs[call.kind ?? ""]?.[tense] ?? (call.mcp ? calls[tense] : "");
+}
+
+// When a call is, by how it goes. In a turn that is over, none goes on.
+export function tenseOf({ status }: Call, over = false): Tense {
+  if (status === "completed" || status === "failed") return "done";
+  return status === "in_progress" && !over ? "going" : "asked";
+}
+
+// What the calls did, in a sentence: Ran 4 commands, edited 2 files. A file
+// that was read or changed many times is one file.
+export function summed(calls: readonly ToolCall[]): string {
+  const kinds = new Map<string, Set<string>>();
+  for (const call of calls) {
+    const kind = call.kind && call.kind in verbs ? call.kind : "";
+    const of = kinds.get(kind) ?? new Set<string>();
+    of.add(files.has(kind) ? about(call) || call.id : call.id);
+    kinds.set(kind, of);
+  }
+  const told = Array.from(kinds, ([kind, { size }]) =>
+    kind
+      ? verbs[kind]!.many(size)
+      : size === 1
+        ? "used a tool"
+        : `used tools ${size} times`,
+  ).join(", ");
+  return told.charAt(0).toUpperCase() + told.slice(1);
 }
 
 // The text under one of the names in what a tool was given, if it has one.
@@ -74,10 +154,10 @@ export function shortly(call: Call): string {
 
 // The call in a few words, where there is no room for all of it: what the
 // agent said that its command is for, or how the command begins.
-export function inShort(call: Call): string {
+export function inShort(call: Call, tense: Tense = "asked"): string {
   const purpose =
     call.kind === "execute" ? given(call.input, "description") : undefined;
-  return purpose ?? `${verbOf(call)} ${firstLine(shortly(call))}`.trim();
+  return purpose ?? `${verbOf(call, tense)} ${firstLine(shortly(call))}`.trim();
 }
 
 // The first line of a text, marked if there are more.

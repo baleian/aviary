@@ -1,9 +1,9 @@
 .followUp {
   display: flex;
   flex-direction: column;
+  gap: 11px;
   min-width: 0;
-  gap: 10px;
-  margin-top: 28px;
+  margin-top: 26px;
 }
 
 /* No message began it: what it is stands where one would, with when it was
@@ -12,11 +12,16 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  min-height: 22px;
+  min-height: 24px;
   margin: 0;
   color: var(--ink-3);
   font: var(--text-small);
   font-variant-numeric: tabular-nums;
+
+  & > b {
+    color: var(--ink-1);
+    font-weight: 600;
+  }
 
   & button {
     margin-left: -2px;

@@ -1,9 +1,23 @@
-.link {
-  color: var(--sky-ink);
+/* What leads to the pages of what a row counts, over all of the row. */
+.to {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: inherit;
+  font-variant-numeric: tabular-nums;
   text-decoration: none;
 
+  & > svg {
+    color: var(--ink-4);
+    transition: translate var(--fast) var(--ease);
+  }
+
   &:hover {
-    text-decoration: underline;
-    text-underline-offset: 3px;
+    color: var(--ink-1);
+
+    & > svg {
+      translate: 2px;
+    }
   }
 }

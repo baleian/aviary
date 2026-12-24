@@ -227,7 +227,9 @@ export interface SessionStats {
 export interface SessionFilters {
   q?: string;
   status?: readonly SessionStatus[];
-  needsResponse?: boolean;
+  // Only those that wait for the caller's answer: the longest waiting first,
+  // or the latest active like any others.
+  needsResponse?: "longest" | "latest";
 }
 
 // A session: a conversation with an agent, in a sandbox of its own.
@@ -248,6 +250,8 @@ export interface Session {
   last_turn?: TurnState;
   // The turn to answer can be older than the last message in the queue.
   waiting_turn_id?: string;
+  // Since when it waits for an answer, while it does.
+  waiting_since?: string;
   // The MCP servers that the session's next turns use: its agent's, but
   // for those that the session turned on or off for itself.
   mcp_servers?: { id: string; name: string }[];
@@ -831,10 +835,11 @@ export class Api {
   }
 
   // A page of the sessions of the space's agents, those that got a message
-  // last first: the sessions before the one that the page before ended
-  // with, only the caller's own with mine, with agents only those of the
-  // agents with those IDs, and with ended only those that have ended, or
-  // only those that have not.
+  // last first unless needsResponse asks for the longest waiting: the
+  // sessions after the one that the page before ended with, only the
+  // caller's own with mine, with agents only those of the agents with those
+  // IDs, and with ended only those that have ended, or only those that have
+  // not.
   async sessions(
     space: string,
     page: SessionFilters & {
@@ -845,8 +850,9 @@ export class Api {
     } = {},
     signal?: AbortSignal,
   ): Promise<Session[]> {
+    const longest = page.needsResponse === "longest";
     const query = new URLSearchParams({
-      order: "active",
+      order: longest ? "waiting" : "active",
       limit: String(pageSize.sessions),
     });
     if (page.mine) query.set("mine", "true");
@@ -856,7 +862,8 @@ export class Api {
     for (const status of page.status ?? []) query.append("status", status);
     if (page.needsResponse) query.set("needs_response", "true");
     if (page.before) {
-      query.set("before", `${page.before.active_at},${page.before.id}`);
+      const { id, active_at, waiting_since } = page.before;
+      query.set("before", `${longest ? waiting_since : active_at},${id}`);
     }
     const listed = await this.#get<{ sessions: Session[] }>(
       `/v1/spaces/${encodeURIComponent(space)}/sessions?${query}`,

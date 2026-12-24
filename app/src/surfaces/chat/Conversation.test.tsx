@@ -13,7 +13,7 @@ import { me } from "../../example/installation.ts";
 import { exampleFetch } from "../../example/fetch.ts";
 import { sessions, turns } from "../../example/sessions.ts";
 import type { Fetch } from "../../platform/platform.ts";
-import { device, open, sidebar } from "../../testing.tsx";
+import { device, listWhose, open, sidebar } from "../../testing.tsx";
 import styles from "./Conversation.module.css";
 
 // No PDF is read in a test: one has its pages, with nothing drawn on them.
@@ -56,16 +56,18 @@ test("reads a session: what was said, with what was done folded", async () => {
   expect(
     first.getByText("어젯밤 결제 웹훅이 일부 누락됐어. 원인을 찾아줘."),
   ).toBeTruthy();
-  expect(first.getByText("4 commands · 1 edit")).toBeTruthy();
+  expect(first.getByText("Ran 4 commands, edited a file")).toBeTruthy();
   expect(first.getByRole("cell", { name: "connection reset" })).toBeTruthy();
   expect(first.getByText("webhooks/sender.go").tagName).toBe("CODE");
   expect(first.getByText("21s · 19.3k tokens").title).toBe("18.4k in, 920 out");
-  const work = first.getByText("4 commands · 1 edit").closest("details")!;
+  const work = first
+    .getByText("Ran 4 commands, edited a file")
+    .closest("details")!;
   expect(work.open).toBe(false);
   expect(within(work).getByText("cat webhooks/sender.go")).toBeTruthy();
   // Each step in a line: what the tool does, and what it was called on. A
   // line opens to what the call showed.
-  await user.click(first.getByText("4 commands · 1 edit"));
+  await user.click(first.getByText("Ran 4 commands, edited a file"));
   // What the agent thought is a line among them, which names how the
   // thought begins and opens to it: a line of it a block, the empty one
   // too.
@@ -97,13 +99,13 @@ test("reads a session: what was said, with what was done folded", async () => {
     ["", true],
     ["수신 쪽 장애인지 우리 쪽 문제인지부터 가른다.", false],
   ]);
-  expect(within(work).getAllByText("Run")).toHaveLength(4);
+  expect(within(work).getAllByText("Ran")).toHaveLength(4);
   expect(within(work).getAllByRole("img", { name: "Done" })).toHaveLength(5);
   const counted = within(work)
     .getByText("grep -c ' 5[0-9][0-9] ' logs/webhook-1207.log")
     .closest("details")!;
   expect(counted.open).toBe(false);
-  await user.click(within(counted).getByText("Run"));
+  await user.click(within(counted).getByText("Ran"));
   expect(counted.open).toBe(true);
   expect(within(counted).getByText("37")).toBeTruthy();
   // A call that showed nothing does not open.
@@ -116,17 +118,17 @@ test("reads a session: what was said, with what was done folded", async () => {
   // Files that were changed, with how many lines were put in and taken
   // out, and under each line the change.
   const changed = second
-    .getAllByText("Edit")
+    .getAllByText("Edited")
     .map((verb) => verb.closest("details")!);
   expect(
     changed.map((line) => line.querySelector("summary")!.textContent),
   ).toEqual([
-    "Editwebhooks/sender.go+9 −1",
-    "Editwebhooks/sender.go+1 −0",
-    "Editwebhooks/sender_test.go+7 −0",
-    "Editwebhooks/sender_test.go+4 −0",
+    "Editedwebhooks/sender.go+9 −1",
+    "Editedwebhooks/sender.go+1 −0",
+    "Editedwebhooks/sender_test.go+7 −0",
+    "Editedwebhooks/sender_test.go+4 −0",
   ]);
-  await user.click(second.getAllByText("Edit")[0]!);
+  await user.click(second.getAllByText("Edited")[0]!);
   expect(changed[0]!.open).toBe(true);
   const put = within(changed[0]!).getByText(
     /for attempt := 0; ; attempt\+\+ \{/,
@@ -152,7 +154,9 @@ test("reads a session: what was said, with what was done folded", async () => {
   ]);
   // What it did before it asked is there to see.
   const before = last.getByText("git checkout -b retry-backoff");
-  expect(before.closest("details")!.parentElement).toHaveProperty("open", true);
+  expect(
+    before.closest("details")!.parentElement!.closest("details")!.open,
+  ).toBe(true);
   expect(last.getAllByText("git push origin retry-backoff")).toHaveLength(1);
   expect(last.queryByRole("img", { name: "Running" })).toBeNull();
   // What it waits for: the command that it means to run, and the answers.
@@ -225,12 +229,12 @@ test("says how a turn that did not complete is", async () => {
   expect(
     await screen.findByText("the model endpoint refused the request: 429"),
   ).toBeTruthy();
-  expect(screen.getByText("Run go get example.com/payments/v4")).toBeTruthy();
+  expect(screen.getByText("Ran go get example.com/payments/v4")).toBeTruthy();
   // The step that failed says so, folded and open.
   expect(
     within(
       screen
-        .getByText("Run go get example.com/payments/v4")
+        .getByText("Ran go get example.com/payments/v4")
         .closest("summary")!,
     ).getByText("Failed"),
   ).toBeTruthy();
@@ -262,7 +266,7 @@ test("turns the MCP servers of a session's next turns on and off, and gives it i
   });
   // How many are on, where the person writes: the agent's.
   const servers = within(session).getByRole("button", { name: "MCP servers" });
-  expect(servers.textContent).toBe("3");
+  expect(servers.textContent).toBe("3 servers");
   // The session's panel names them.
   const named = () =>
     within(
@@ -303,7 +307,7 @@ test("turns the MCP servers of a session's next turns on and off, and gives it i
   );
   expect(within(list).getAllByRole("switch")).toHaveLength(1);
   await user.click(within(list).getByRole("switch", { name: "slack" }));
-  await waitFor(() => expect(servers.textContent).toBe("4"));
+  await waitFor(() => expect(servers.textContent).toBe("4 servers"));
   expect(within(list).getByRole("region", { name: "Off" })).toBeTruthy();
   expect(named()).toContain("slack");
   // One of the agent's is turned off.
@@ -755,9 +759,9 @@ test("shows the end of what a turn thinks now, under a line that opens to all of
   expect(work.open).toBe(true);
   expect(
     within(work)
-      .getAllByText(/^(Thought|Run|Read|Thinking)$/)
+      .getAllByText(/^(Thought|Ran|Read|Thinking)$/)
       .map((line) => line.textContent),
-  ).toEqual(["Thought", "Run", "Read", "Thinking"]);
+  ).toEqual(["Thought", "Ran", "Read", "Thinking"]);
   expect(
     within(work).getByText(
       "The limiter is in the gateway, so that is where the keys are read.",
@@ -916,12 +920,19 @@ test("answers what a turn asks, and the turn goes on", async () => {
       name: "Not allowed",
     }),
   ).toBeTruthy();
+  // The command did not run, which is no failure of it.
+  expect(
+    within(rotated).getByText("Run vault kv get secret/staging/db"),
+  ).toBeTruthy();
+  expect(within(rotated).getByText("Not allowed")).toBeTruthy();
+  expect(within(rotated).queryByText("Failed")).toBeNull();
 });
 
 test("shows what a turn asks to those who may not answer", async () => {
   const user = userEvent.setup();
   open("/s/platform/chat/new");
-  await user.click(await screen.findByRole("radio", { name: "All" }));
+  await screen.findByRole("region", { name: "Needs you" });
+  await listWhose(user, "All");
   // The session of someone else waits for them: it is with its day.
   const theirs = await screen.findByRole("link", { name: /Migrate cron jobs/ });
   expect(theirs.closest("section")!.getAttribute("aria-label")).not.toBe(

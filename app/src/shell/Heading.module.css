@@ -1,36 +1,38 @@
 .heading {
-  display: flex;
   flex: none;
-  align-items: center;
-  gap: 8px;
-  min-height: 52px;
-  padding: 8px var(--gutter);
-  border-bottom: 1px solid var(--line);
-  background: var(--head);
+  padding: 18px var(--gutter) 16px;
+}
 
-  & h1 {
-    min-width: 0;
-    margin: 0;
-    overflow: hidden;
-    font: var(--heading);
-    letter-spacing: -0.012em;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
+/* Where the page is, over its title. */
+.over {
+  display: flex;
+  align-items: center;
+  height: 26px;
+  margin-bottom: 4px;
 
   & > nav,
   & > nav > span {
     display: flex;
     align-items: center;
-    gap: 6px;
     min-width: 0;
+  }
+
+  & > nav > span::before {
+    margin: 0 7px;
     color: var(--ink-4);
+    content: "/";
+  }
+
+  /* The name of the space has room of its own after it. */
+  & > nav > span:first-child::before {
+    margin-left: 3px;
   }
 
   & > nav a {
     overflow: hidden;
     color: var(--ink-3);
-    font: var(--text);
+    font: var(--text-row);
+    font-weight: 500;
     text-decoration: none;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -39,18 +41,59 @@
       color: var(--ink-1);
     }
   }
+}
 
-  & > span:not([data-size]) {
-    color: var(--ink-3);
-    font: var(--text-row);
-    font-variant-numeric: tabular-nums;
+.who {
+  margin-left: auto;
+}
+
+.line {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  min-height: 38px;
+}
+
+.name {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+
+  & > h1 {
+    min-width: 0;
+    margin: 0;
+    overflow: hidden;
+    font: var(--title);
+    letter-spacing: -0.032em;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+}
+
+.count {
+  align-self: end;
+  padding-bottom: 6px;
+  color: var(--ink-3);
+  font: var(--text);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+
+.tools {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+}
+
+@container page (width < 620px) {
+  .heading {
+    padding-top: 12px;
   }
 
-  & > div {
-    display: flex;
-    flex: none;
-    align-items: center;
-    gap: 8px;
-    margin-left: auto;
+  .line {
+    flex-wrap: wrap;
   }
 }

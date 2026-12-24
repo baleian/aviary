@@ -47,7 +47,7 @@
 /* Where files that are dragged would go: the workspace, as the line of a
    directory shows it of the directory. */
 .tree[data-over] {
-  box-shadow: inset 0 0 0 1.5px var(--sky);
+  box-shadow: inset 0 0 0 1.5px var(--focus);
 }
 
 /* What acts on the files, at the end of the head. */

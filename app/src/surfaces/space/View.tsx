@@ -97,11 +97,11 @@ export function Kept({ value, auth }: { value?: Value; auth?: string }) {
   if (kind === "key") {
     return (
       <>
-        Store key <code>{text}</code>
+        Secret store · <code>{text}</code>
       </>
     );
   }
-  if (kind === "sender") return "Token of each turn's sender";
+  if (kind === "sender") return "The sender's own token";
   return kind === "stored" ? "Stored secret" : "None";
 }
 

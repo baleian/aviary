@@ -1,5 +1,5 @@
 import { Combobox } from "@base-ui/react/combobox";
-import { Check, ChevronsUpDown, ListFilter, Search, X } from "lucide-react";
+import { Check, ChevronDown, Search, X } from "lucide-react";
 import type { Agent } from "../../client/api.ts";
 import { Icon } from "../../ui/Icon.tsx";
 import { Mark } from "../../ui/Mark.tsx";
@@ -10,18 +10,16 @@ import styles from "./AgentFilter.module.css";
 // Chooses the agents whose sessions a list has, among the space's, which
 // it finds by their names: any number of them, and with none chosen the
 // list has the sessions of all. chosen has the IDs of those chosen. What
-// is chosen is cleared at once where it is chosen, and beside how many
-// are. A named one says which are chosen, for a page of its own.
+// is chosen is cleared at once where it is chosen, and beside what names
+// it.
 export function AgentFilter({
   agents,
   chosen,
   onChange,
-  named = false,
 }: {
   agents: Agent[];
   chosen: readonly string[];
   onChange: (chosen: string[]) => void;
-  named?: boolean;
 }) {
   const only = agents.find((agent) => agent.id === chosen[0]);
   return (
@@ -39,28 +37,17 @@ export function AgentFilter({
       <span
         className={styles.filter}
         data-chosen={chosen.length > 0 || undefined}
-        data-named={named || undefined}
       >
         <Tooltip label="Filter by agent">
           <Combobox.Trigger className={styles.trigger}>
-            {named ? (
-              <span>
-                {chosen.length === 0
-                  ? "All agents"
-                  : chosen.length === 1 && only
-                    ? only.name
-                    : `${chosen.length} agents`}
-              </span>
-            ) : (
-              <>
-                <Icon glyph={ListFilter} size={14} />
-                {/* How many are chosen, of all. */}
-                {chosen.length > 0 && chosen.length}
-              </>
-            )}
-            {named && chosen.length === 0 && (
-              <Icon glyph={ChevronsUpDown} size={14} />
-            )}
+            <span>
+              {chosen.length === 0
+                ? "All agents"
+                : chosen.length === 1 && only
+                  ? only.name
+                  : `${chosen.length} agents`}
+            </span>
+            {chosen.length === 0 && <Icon glyph={ChevronDown} size={13} bold />}
           </Combobox.Trigger>
         </Tooltip>
         {chosen.length > 0 && (
@@ -93,10 +80,10 @@ export function AgentFilter({
                 <Combobox.Item key={item.id} value={item} className={menu.item}>
                   <span className={styles.check}>
                     <Combobox.ItemIndicator>
-                      <Icon glyph={Check} size={12} />
+                      <Icon glyph={Check} size={11} bold />
                     </Combobox.ItemIndicator>
                   </span>
-                  <Mark small name={item.name} />
+                  <Mark name={item.name} />
                   <span className={styles.name}>{item.name}</span>
                 </Combobox.Item>
               )}

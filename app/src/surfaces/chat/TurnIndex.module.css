@@ -84,7 +84,7 @@
     color: var(--red-ink);
   }
   & [data-state="running"] {
-    color: var(--sky-ink);
+    color: var(--ink-1);
   }
 }
 .load {

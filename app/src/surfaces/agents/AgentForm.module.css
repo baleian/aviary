@@ -1,9 +1,10 @@
 /* The name of what fields have in common. */
 .group {
-  margin: 12px 0 -4px;
-  padding-top: 28px;
+  margin: 14px 0 -4px;
+  padding-top: 32px;
   border-top: 1px solid var(--line);
-  font: var(--subheading);
+  font: var(--heading);
+  letter-spacing: -0.02em;
 
   &:first-child {
     margin-top: 0;
@@ -27,16 +28,21 @@
   margin-top: -10px;
 
   & button {
-    padding: 3px 9px;
+    height: 28px;
+    padding: 0 11px;
     border: 0;
-    border-radius: var(--r-chip);
-    background: var(--fill);
+    border-radius: 14px;
+    background: var(--fill-2);
     color: var(--ink-2);
-    font: var(--text-small);
+    font: var(--text-code);
+    font-size: 12px;
     overflow-wrap: anywhere;
+    transition:
+      background var(--fast) var(--ease),
+      color var(--fast) var(--ease);
 
     &:hover {
-      background: var(--fill-2);
+      background: var(--fill-3);
       color: var(--ink-1);
     }
 
@@ -48,17 +54,17 @@
 }
 
 .none {
-  padding: 10px 12px;
+  padding: 12px 14px;
   color: var(--ink-3);
 }
 
 /* The servers to choose among, a line each, as many as seven at once. */
 .servers {
-  max-height: 252px;
+  max-height: 281px;
   margin: 0;
   padding: 0;
   overflow-y: auto;
-  border-radius: var(--r-control);
+  border-radius: 12px;
   box-shadow: inset 0 0 0 1px var(--line-2);
   list-style: none;
 
@@ -69,9 +75,9 @@
   & label {
     display: flex;
     align-items: center;
-    gap: 10px;
-    height: 36px;
-    padding: 0 12px;
+    gap: 12px;
+    height: 40px;
+    padding: 0 14px;
     cursor: pointer;
 
     &:hover {
@@ -81,8 +87,8 @@
 
   & input {
     flex: none;
-    width: 14px;
-    height: 14px;
+    width: 15px;
+    height: 15px;
     margin: 0;
     accent-color: var(--strong);
   }
@@ -91,6 +97,7 @@
     flex: none;
     max-width: 55%;
     overflow: hidden;
+    font-weight: 500;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
@@ -101,8 +108,43 @@
     overflow: hidden;
     color: var(--ink-3);
     font: var(--text-code);
+    font-size: 12px;
     letter-spacing: 0;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+}
+
+/* What is on or off, on the line of its name. */
+.toggle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 24px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  box-shadow: inset 0 0 0 1px var(--line-2);
+  font: var(--text-row);
+  font-weight: 600;
+
+  & small {
+    display: block;
+    color: var(--ink-3);
+    font: var(--text-small);
+    font-size: 12.5px;
+    line-height: 17px;
+  }
+}
+
+.preview {
+  & h3 > span {
+    color: var(--ink-4);
+  }
+
+  & > p {
+    margin: 14px 4px 0;
+    color: var(--ink-3);
+    font: var(--text-row);
+    text-wrap: pretty;
   }
 }

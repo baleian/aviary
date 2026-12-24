@@ -8,11 +8,10 @@
   display: flex;
   flex: none;
   align-items: center;
-  gap: 8px;
-  height: var(--panel-head-height, 52px);
-  padding: 0 10px 0 16px;
+  gap: 9px;
+  height: var(--panel-head-height, 56px);
+  padding: 0 12px 0 18px;
   border-bottom: 1px solid var(--line);
-  background: var(--head);
   user-select: none;
 
   &[data-moves] {
@@ -30,6 +29,7 @@
   & h2 {
     margin: 0;
     font: var(--subheading);
+    letter-spacing: -0.012em;
     white-space: nowrap;
   }
 }

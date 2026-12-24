@@ -7,7 +7,7 @@
   }
 
   & > * + * {
-    margin-top: 12px;
+    margin-top: 13px;
   }
 
   & h1,
@@ -19,17 +19,24 @@
   }
 
   & h1 {
-    font-size: 1.27em;
-    line-height: 1.42;
+    font-size: 1.34em;
+    font-weight: 700;
+    line-height: 1.4;
+    letter-spacing: -0.022em;
   }
 
   & h2 {
-    font-size: 1.13em;
-    line-height: 1.47;
+    font-size: 1.16em;
+    font-weight: 700;
+    line-height: 1.45;
+    letter-spacing: -0.016em;
   }
 
   & * + h1,
-  & * + h2,
+  & * + h2 {
+    margin-top: 26px;
+  }
+
   & * + h3 {
     margin-top: 20px;
   }
@@ -39,15 +46,22 @@
   }
 
   & a {
-    color: var(--sky-ink);
+    color: inherit;
+    font-weight: 500;
     text-decoration: underline;
-    text-decoration-color: color-mix(in srgb, var(--sky-ink) 40%, transparent);
-    text-underline-offset: 3px;
+    text-decoration-color: var(--ink-4);
+    text-decoration-thickness: 1px;
+    text-underline-offset: 3.5px;
+    transition: text-decoration-color var(--fast) var(--ease);
+
+    &:hover {
+      text-decoration-color: currentcolor;
+    }
   }
 
   & ul,
   & ol {
-    padding-left: 20px;
+    padding-left: 22px;
 
     & ul,
     & ol {
@@ -56,7 +70,7 @@
   }
 
   & li + li {
-    margin-top: 4px;
+    margin-top: 5px;
   }
 
   & li::marker {
@@ -64,8 +78,8 @@
   }
 
   & blockquote {
-    padding-left: 14px;
-    border-left: 2px solid var(--line-2);
+    padding-left: 16px;
+    border-left: 2.5px solid var(--line-2);
     color: var(--ink-2);
   }
 
@@ -76,24 +90,27 @@
   }
 
   & code {
-    padding: 2px 5px;
-    border-radius: var(--r-chip);
+    padding: 2px 6px;
+    border-radius: 6px;
     background: var(--fill-2);
     font: var(--text-code);
+    font-size: 0.87em;
     letter-spacing: 0;
   }
 
   & pre {
     margin: 0;
-    padding: 0 12px 12px;
+    padding: 0 16px 14px;
     overflow-x: auto;
     color: var(--ink-2);
+    font: var(--text-code);
     tab-size: 4;
 
     & code {
       padding: 0;
       background: none;
-      line-height: 20px;
+      font-size: inherit;
+      line-height: 21px;
     }
   }
 
@@ -106,15 +123,16 @@
   }
 
   & th {
-    padding: 0 16px 6px 0;
+    padding: 0 18px 7px 0;
     border-bottom: 1px solid var(--line-2);
     color: var(--ink-3);
     font: var(--text-small);
+    font-weight: 500;
     text-align: left;
   }
 
   & td {
-    padding: 7px 16px 7px 0;
+    padding: 8px 18px 8px 0;
     border-bottom: 1px solid var(--line);
     line-height: 22px;
   }
@@ -125,7 +143,7 @@
 
   & img {
     max-width: 100%;
-    border-radius: var(--r-control);
+    border-radius: var(--r-card);
   }
 }
 
@@ -134,7 +152,7 @@
 .code {
   overflow: hidden;
   border-radius: var(--r-card);
-  background: var(--fill);
+  background: var(--desk);
 
   & code {
     background: none;
@@ -149,10 +167,11 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  height: 32px;
-  padding: 0 2px 0 12px;
+  height: 36px;
+  padding: 0 5px 0 16px;
   color: var(--ink-3);
   font: var(--text-small);
+  font-weight: 500;
 }
 
 /* What copies code of no named language is beside its first line. */
@@ -161,36 +180,38 @@
 
   & .named {
     position: absolute;
-    top: 2px;
+    top: 3px;
     right: 0;
-    padding: 0 2px 0 0;
+    padding: 0 5px 0 0;
   }
 
   & pre {
-    padding: 8px 40px 8px 12px;
+    padding: 11px 44px 11px 16px;
   }
 }
 
-/* The parts of code, in three tones: what the language gives, what is
-   written out, and what is said beside the code. What a change adds and
-   removes has the colors of a change. */
+/* The parts of code, which are told apart as in a file that is open. What a
+   change adds and removes has the colors of a change. */
 .code :global(.hljs-keyword),
 .code :global(.hljs-built_in),
 .code :global(.hljs-type),
-.code :global(.hljs-literal),
 .code :global(.hljs-selector-tag),
 .code :global(.hljs-name),
 .code :global(.hljs-section) {
-  color: var(--ink-1);
-  font-weight: 500;
+  color: var(--code-key);
 }
 
 .code :global(.hljs-string),
-.code :global(.hljs-number),
 .code :global(.hljs-regexp),
 .code :global(.hljs-symbol),
 .code :global(.hljs-link) {
-  color: var(--sky-ink);
+  color: var(--code-text);
+}
+
+.code :global(.hljs-number),
+.code :global(.hljs-literal),
+.code :global(.hljs-attr) {
+  color: var(--code-value);
 }
 
 .code :global(.hljs-comment),

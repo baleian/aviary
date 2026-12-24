@@ -1,0 +1,193 @@
+.card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-width: 0;
+  overflow: hidden;
+  border-radius: 18px;
+  background: var(--raised);
+  box-shadow: 0 0 0 1px var(--line-2);
+  transition:
+    box-shadow var(--medium) var(--ease),
+    translate var(--medium) var(--ease);
+
+  /* One that leads to its agent comes nearer. */
+  &:has(a):hover {
+    box-shadow:
+      0 0 0 1px var(--ink-4),
+      0 18px 36px -20px light-dark(rgb(20 24 31 / 36%), rgb(0 0 0 / 70%));
+  }
+
+  &:has(h3 a:focus-visible) {
+    box-shadow: 0 0 0 2px var(--focus);
+  }
+}
+
+.sky {
+  position: relative;
+  flex: none;
+  height: 104px;
+  background: var(--ground);
+
+  /* The bird stands on the edge of what is under it. */
+  & > svg {
+    position: absolute;
+    bottom: -4px;
+    left: 18px;
+    animation: comes 460ms var(--spring);
+    transition: translate var(--slow) var(--spring);
+  }
+
+  .card:has(a):hover > & > svg {
+    translate: 0 -6px;
+  }
+}
+
+@keyframes comes {
+  from {
+    opacity: 0;
+    translate: 0 -10px;
+  }
+}
+
+.badge {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  height: 24px;
+  padding: 0 10px;
+  border-radius: 12px;
+  background: light-dark(rgb(255 255 255 / 82%), rgb(0 0 0 / 40%));
+  font: var(--text-small);
+  font-weight: 600;
+}
+
+.text {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  padding: 14px 18px 13px;
+  border-top: 1.5px solid
+    light-dark(rgb(20 24 31 / 10%), rgb(255 255 255 / 12%));
+
+  & > h3 {
+    margin: 0;
+    overflow: hidden;
+    font: var(--subheading);
+    letter-spacing: -0.014em;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  & > p {
+    display: -webkit-box;
+    min-height: 2lh;
+    margin: 1px 0 16px;
+    overflow: hidden;
+    -webkit-box-orient: vertical;
+    color: var(--ink-2);
+    font: var(--text-row);
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+    overflow-wrap: anywhere;
+  }
+
+  /* The link of the name reaches over the card. */
+  & > h3 > a {
+    color: inherit;
+    text-decoration: none;
+
+    &::after {
+      position: absolute;
+      content: "";
+      inset: 0;
+    }
+
+    &:focus-visible {
+      outline: 0;
+    }
+  }
+
+  & > footer {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 12px;
+    margin-top: auto;
+    color: var(--ink-3);
+    font: var(--text-small);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+
+    & > code {
+      min-width: 0;
+      overflow: hidden;
+      font: var(--text-code);
+      font-size: 11.5px;
+      letter-spacing: 0;
+      text-overflow: ellipsis;
+    }
+  }
+}
+
+/* In a narrow list it is a line of it, with the bird at its side. */
+@container page (width < 620px) {
+  .list .card {
+    flex-direction: row;
+  }
+
+  /* The bird stands at the foot of the card, and the badge is at its top. */
+  .list .sky {
+    position: static;
+    width: 92px;
+    height: auto;
+
+    & > svg {
+      left: 12px;
+      width: 66px;
+      height: 63px;
+    }
+  }
+
+  .list .text {
+    padding: 12px 14px 11px;
+    border-top: 0;
+
+    & > p {
+      min-height: 0;
+      margin-bottom: 8px;
+      -webkit-line-clamp: 1;
+      line-clamp: 1;
+    }
+  }
+
+  .list .badge {
+    top: 11px;
+    right: 14px;
+    padding: 0;
+    background: none;
+  }
+
+  .list .card:has(.badge) h3 {
+    padding-right: 98px;
+  }
+}
+
+.list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 256px), 1fr));
+  gap: 16px;
+  margin: 0;
+  padding: 2px var(--gutter) 40px;
+  list-style: none;
+
+  @container page (width < 620px) {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 10px;
+  }
+}

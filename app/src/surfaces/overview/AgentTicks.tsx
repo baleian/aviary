@@ -109,7 +109,7 @@ function AgentRow({ row }: { row: Counted }) {
   return (
     <div role="row" className={table.row}>
       <span role="cell" className={table.name}>
-        <Mark name={agent.name} />
+        <Mark name={agent.name} size={18} busy={!!stats?.running} />
         <span className={table.lines}>
           <Link
             className={table.link}

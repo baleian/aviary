@@ -2,11 +2,11 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 6px;
+  gap: 8px;
   width: 100%;
   min-width: 0;
-  height: 34px;
-  padding: 0 8px 0 10px;
+  height: 38px;
+  padding: 0 10px 0 12px;
   border: 0;
   border-radius: var(--r-control);
   background: var(--sheet);
@@ -24,13 +24,49 @@
     text-overflow: ellipsis;
   }
 
-  &:hover,
-  &[data-popup-open] {
+  &:hover {
     box-shadow: inset 0 0 0 1px var(--ink-4);
   }
 
+  &:focus-visible,
+  &[data-popup-open] {
+    outline: 0;
+    box-shadow:
+      inset 0 0 0 1.5px var(--focus),
+      0 0 0 3px var(--halo);
+  }
+
   &[data-disabled] {
-    opacity: 0.5;
+    background: var(--desk);
+    box-shadow: none;
+    color: var(--ink-2);
+
+    & > .caret {
+      visibility: hidden;
+    }
+  }
+}
+
+.quiet {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  margin-right: -7px;
+  padding: 0 7px 0 9px;
+  border: 0;
+  border-radius: 8px;
+  background: none;
+  color: var(--ink-2);
+  font: var(--text-row);
+  font-weight: 500;
+  white-space: nowrap;
+
+  &:hover,
+  &[data-popup-open] {
+    background: var(--fill-2);
+    color: var(--ink-1);
   }
 }
 

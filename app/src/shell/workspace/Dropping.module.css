@@ -16,8 +16,8 @@
     position: absolute;
     inset: 0;
     border-radius: var(--r-sheet);
-    background: color-mix(in srgb, var(--sky) 12%, transparent);
-    border: 1.5px solid var(--sky);
+    background: color-mix(in srgb, var(--focus) 12%, transparent);
+    border: 1.5px solid var(--focus);
   }
 }
 

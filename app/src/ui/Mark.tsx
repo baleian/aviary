@@ -1,41 +1,38 @@
-import type { CSSProperties } from "react";
 import styles from "./Mark.module.css";
+import { shown, usePlumage } from "./plumage.ts";
 
-// The hues of the marks, apart from those that say how something is.
-const hues = [250, 285, 318, 350, 48, 125, 158, 192, 222];
-
-// The mark of an agent: the letters that its name begins with, in a hue
-// that the name decides, so that both are the same before the agent loads.
+// The mark of an agent where there is no room for its bird: the feathers of
+// a folded wing, in the two colors that its plumage has most of. They beat
+// while it works. Without a name they are in the ink of what is around them.
 export function Mark({
   name,
-  small = false,
-  large = false,
+  size = 16,
+  busy = false,
 }: {
-  name: string;
-  small?: boolean;
-  large?: boolean;
+  name?: string;
+  size?: number;
+  busy?: boolean;
 }) {
-  let hash = 0;
-  for (const letter of name)
-    hash = (Math.imul(hash, 31) + letter.codePointAt(0)!) >>> 0;
+  const { species, turned } = usePlumage(name);
+  const [upper, lower] = name === undefined ? [] : species.tones;
   return (
-    <span
-      aria-hidden
+    <svg
       className={styles.mark}
-      data-size={small ? "small" : large ? "large" : undefined}
-      style={{ "--hue": hues[hash % hues.length] } as CSSProperties}
+      data-busy={busy || undefined}
+      width={size}
+      height={size}
+      viewBox="0 0 20 20"
+      aria-hidden
     >
-      {initials(name)}
-    </span>
+      <path
+        d="M1.2 13.2Q4.2 2.2 17.2 2Q15.8 13 1.2 13.2Z"
+        fill={upper ? shown(upper, turned) : "currentColor"}
+      />
+      <path
+        d="M3.2 18.4Q6.6 9.4 19 7.2Q16.6 18.4 3.2 18.4Z"
+        fill={lower ? shown(lower, turned) : "currentColor"}
+        opacity={lower ? undefined : 0.5}
+      />
+    </svg>
   );
-}
-
-// The first letters of the first two words, or the first two of the only
-// one.
-function initials(name: string): string {
-  const [first = "", second] = name.split(/[^\p{L}\p{N}]+/u).filter(Boolean);
-  const letters = [...first];
-  return second
-    ? `${letters[0]}${[...second][0]}`
-    : letters.slice(0, 2).join("");
 }

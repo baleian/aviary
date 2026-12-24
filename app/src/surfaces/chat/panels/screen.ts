@@ -17,7 +17,7 @@ export interface Told {
 function textSize(): number {
   const { documentElement: root } = document;
   const font = getComputedStyle(root).getPropertyValue("--text-code");
-  return Number.parseInt(/(\d+)px/.exec(font)?.[1] ?? "12", 10);
+  return Number.parseFloat(/([\d.]+)px/.exec(font)?.[1] ?? "12");
 }
 
 // The colors of a screen, each by the name that the styles around the

@@ -1,7 +1,7 @@
 .turn {
   display: flex;
   flex-direction: column;
-  margin-top: 36px;
+  margin-top: 22px;
 
   &:first-of-type {
     margin-top: 12px;
@@ -12,7 +12,7 @@
     outline: none;
 
     & > .sent .bubble {
-      box-shadow: 0 0 0 1.5px var(--sky);
+      box-shadow: 0 0 0 2px var(--focus);
     }
 
     & > .sent .meta {
@@ -23,37 +23,44 @@
 
 .state.failed {
   flex-wrap: wrap;
-  padding: 10px 12px;
-  border-radius: var(--r-control);
+  padding: 11px 12px 11px 15px;
+  border-radius: 12px;
   background: var(--red-wash);
   color: var(--red-ink);
+
   & span {
     flex: 1 1 180px;
     min-width: 0;
     overflow-wrap: anywhere;
+
     /* What a server says begins in lower case. */
     &::first-letter {
       text-transform: uppercase;
     }
   }
+
   & button {
     margin-left: auto;
+    background: var(--sheet);
+    box-shadow: var(--shadow-control);
   }
 }
 
 /* The message that the turn began with, at the end of the line. */
 .sent {
+  position: relative;
   display: flex;
   flex-direction: column;
   align-items: flex-end;
-  margin-left: auto;
+  gap: 6px;
   min-width: 0;
-  gap: 4px;
   max-width: 82%;
+  margin-bottom: 18px;
+  margin-left: auto;
 
   &[data-queued] .bubble {
     background: none;
-    box-shadow: inset 0 0 0 1px var(--line-2);
+    box-shadow: inset 0 0 0 1.5px var(--line-2);
     color: var(--ink-2);
   }
 }
@@ -62,20 +69,29 @@
 .sent[data-out] {
   align-items: flex-start;
   margin-left: 0;
+
+  & .bubble {
+    border-radius: 18px 18px 18px 5px;
+  }
 }
 
-/* Which turn it is, when it was sent, and what copies it: there once the
-   pointer or the keyboard comes to the message. */
+/* Which turn it is, when it was sent, and what copies it, beside the
+   message: there once the pointer or the keyboard comes to it. */
 .meta {
+  position: absolute;
+  right: calc(100% + 8px);
+  bottom: 9px;
   display: flex;
+  flex-direction: row-reverse;
   align-items: center;
   gap: 8px;
-  height: 20px;
-  margin: 0 2px 4px 0;
+  height: 26px;
+  margin: 0;
   color: var(--ink-3);
   font: var(--text-small);
   font-variant-numeric: tabular-nums;
   opacity: 0;
+  white-space: nowrap;
   transition: opacity var(--fast) var(--ease);
 
   .sent:hover &,
@@ -84,13 +100,27 @@
   }
 
   & > button {
-    margin-right: -6px;
+    margin: 0 -2px;
+  }
+}
+
+/* Under it where there is no room beside, or no pointer to show it, which
+   gives it a line of its own. */
+@container conversation (width < 680px) {
+  .meta {
+    top: calc(100% + 1px);
+    right: 4px;
+    bottom: auto;
+    flex-direction: row;
+    height: 20px;
   }
 }
 
 @media (hover: none) {
   .meta {
-    margin-bottom: 12px;
+    position: static;
+    flex-direction: row;
+    height: 20px;
     opacity: 1;
   }
 }
@@ -99,27 +129,25 @@
 .under {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 6px;
   min-height: 24px;
   color: var(--ink-3);
   font: var(--text-small);
+  font-weight: 500;
 }
 
 .under button {
   height: 24px;
-  padding: 0 6px;
+  padding: 0 7px;
   border: 0;
   border-radius: var(--r-chip);
   background: none;
-  color: var(--ink-2);
+  color: var(--ink-1);
   font: inherit;
-  transition:
-    background var(--fast) var(--ease),
-    color var(--fast) var(--ease);
+  transition: background var(--fast) var(--ease);
 
   &:hover {
-    background: var(--fill);
-    color: var(--ink-1);
+    background: var(--fill-2);
   }
 }
 
@@ -158,10 +186,11 @@
   font: var(--text-small);
 }
 
+/* What a person says is cut at the corner that is nearest to them. */
 .bubble {
-  padding: 8px 14px;
-  border-radius: 14px;
-  background: var(--sky-wash);
+  padding: 9px 17px;
+  border-radius: 20px 20px 6px 20px;
+  background: light-dark(#f0f0ec, #282a2e);
   font: var(--text-prose);
   overflow-wrap: anywhere;
   white-space: pre-wrap;
@@ -170,9 +199,8 @@
 .answer {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 14px;
   min-width: 0;
-  margin-top: 0;
 
   /* Lines that something is folded into, one under another. */
   & > details:not([open]) + details:not([open]) {
@@ -184,37 +212,40 @@
 .foot {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 9px;
   margin: 0;
   color: var(--ink-2);
 }
 
+/* What the turn took, and what copies it. Turns that are past say so once
+   the pointer or the keyboard comes to them. */
 .foot {
-  gap: 6px;
-  margin-top: -4px;
+  gap: 7px;
+  height: 24px;
+  margin-top: -6px;
   color: var(--ink-3);
   font: var(--text-small);
   font-variant-numeric: tabular-nums;
+  transition: opacity var(--fast) var(--ease);
 
   & > button {
     margin-left: -6px;
   }
+
+  @media (hover: hover) {
+    .turn:has(~ .turn):not(:hover, :focus-within) & {
+      opacity: 0;
+    }
+  }
 }
 
 .working {
-  animation: breathe 1.8s ease-in-out infinite;
-}
-
-@keyframes breathe {
-  50% {
-    opacity: 0.45;
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .working {
-    animation: none;
-  }
+  min-width: 0;
+  overflow: hidden;
+  color: var(--ink-1);
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .elapsed {
@@ -226,13 +257,14 @@
    took, until the pointer or the keyboard comes to it. */
 .act {
   display: grid;
+  flex: none;
+  place-items: center;
   width: 26px;
   height: 26px;
   margin: -3px 0;
   padding: 0;
-  place-items: center;
   border: 0;
-  border-radius: var(--r-chip);
+  border-radius: 8px;
   background: none;
   color: var(--ink-3);
   transition:
@@ -240,33 +272,39 @@
     color var(--fast) var(--ease);
 
   &:hover:enabled {
-    background: var(--fill);
+    background: var(--fill-2);
     color: var(--ink-1);
   }
 }
 
 /* Where something that the agent names is, as what it says has its links. */
 .state a {
-  color: var(--sky-ink);
+  color: var(--ink-1);
+  font-weight: 500;
   text-decoration: underline;
-  text-decoration-color: color-mix(in srgb, var(--sky-ink) 40%, transparent);
+  text-decoration-color: var(--ink-4);
   text-underline-offset: 3px;
+
+  &:hover {
+    text-decoration-color: currentcolor;
+  }
 }
 
 /* What is done about how a turn ended, beside how it did. */
 .state button {
-  height: 24px;
-  padding: 0 8px;
+  height: 28px;
+  padding: 0 11px;
   border: 0;
-  border-radius: var(--r-chip);
-  background: var(--fill);
+  border-radius: 9px;
+  background: var(--fill-2);
   color: var(--ink-1);
   font: var(--text-small);
+  font-weight: 600;
   letter-spacing: inherit;
   transition: background var(--fast) var(--ease);
 
   &:hover:enabled {
-    background: var(--fill-2);
+    background: var(--fill-3);
   }
 
   &:disabled {
@@ -284,9 +322,9 @@
   overflow: auto;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-  padding: 12px;
-  border-radius: var(--r-chip);
-  background: var(--fill);
+  padding: 12px 14px;
+  border-radius: var(--r-control);
+  background: var(--desk);
   font: var(--text-code);
 }
 
@@ -297,7 +335,7 @@
   max-height: 240px;
   border-radius: var(--r-control);
   font: var(--text-code);
-  background: var(--fill);
+  background: var(--desk);
   color: var(--ink-2);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
@@ -338,19 +376,18 @@
     gap: 6px;
     pointer-events: auto;
     padding: 7px 12px 7px 15px;
-    border: none;
+    border: 0;
     border-radius: 999px;
     background: var(--raised);
+    box-shadow: var(--shadow-control);
     color: var(--ink-1);
     font: inherit;
-    font-weight: 550;
-    box-shadow: var(--shadow-control);
+    font-weight: 600;
     transition:
-      color var(--fast) var(--ease),
+      background var(--fast) var(--ease),
       box-shadow var(--fast) var(--ease);
 
     &:hover:enabled {
-      color: var(--sky-ink);
       box-shadow: var(--shadow-popover);
     }
 

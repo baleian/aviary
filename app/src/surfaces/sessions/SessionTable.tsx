@@ -112,7 +112,7 @@ function Line({
         {failure && <small title={failure}>{failure}</small>}
       </span>
       <span role="cell" className={table.name}>
-        <Mark small name={agent} />
+        <Mark name={agent} />
         <span className={table.cell}>{agent}</span>
       </span>
       <span role="cell" className={table.name} title={who}>

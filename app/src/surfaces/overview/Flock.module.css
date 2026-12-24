@@ -1,0 +1,128 @@
+/* The wire hangs down by half of --sag in its middle. What stands on it is
+   at --at, 0 to 1 from its start, and as low as the wire is there. */
+.flock {
+  --sag: 58px;
+  --top: 68px;
+
+  position: relative;
+  height: 142px;
+  margin: 0 var(--gutter);
+}
+
+.wire {
+  position: absolute;
+  top: var(--top);
+  left: 0;
+  width: 100%;
+  height: var(--sag);
+  overflow: visible;
+
+  & path {
+    fill: none;
+    stroke: color-mix(in srgb, var(--ink-4) 62%, transparent);
+    stroke-width: 1.5;
+    vector-effect: non-scaling-stroke;
+  }
+}
+
+.perch {
+  position: absolute;
+  top: calc(var(--top) + 2 * var(--at) * (1 - var(--at)) * var(--sag) + 3px);
+  left: calc(var(--at) * 100%);
+  color: inherit;
+  text-decoration: none;
+  translate: -50% -100%;
+  transition:
+    top var(--slow) var(--ease),
+    left var(--slow) var(--ease);
+
+  /* It comes down on the wire, one after another, and hops up to a pointer. */
+  & > svg {
+    animation: land 560ms var(--spring) backwards;
+    animation-delay: calc(var(--nth, 0) * 26ms);
+    transition: translate var(--slow) var(--spring);
+  }
+
+  &:hover > svg {
+    translate: 0 -8px;
+  }
+
+  /* One that needs the person, where there is no room for its name. */
+  & > i {
+    position: absolute;
+    top: -6px;
+    left: 56%;
+  }
+}
+
+@keyframes land {
+  from {
+    opacity: 0;
+    translate: 0 -16px;
+  }
+}
+
+/* The name of one that needs the person, under the wire. */
+.tag {
+  position: absolute;
+  top: calc(100% + 8px);
+  left: 50%;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  max-width: 154px;
+  height: 27px;
+  margin-left: -46px;
+  padding: 0 11px 0 10px;
+  border-radius: 14px;
+  background: var(--raised);
+  box-shadow: var(--shadow-control);
+  color: var(--ink-1);
+  font: var(--text-small);
+  font-weight: 600;
+  animation: shows var(--slow) 260ms var(--ease) backwards;
+
+  & > span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+}
+
+@keyframes shows {
+  from {
+    opacity: 0;
+  }
+}
+
+/* How many more there are, at the end of the wire. */
+.more {
+  position: absolute;
+  top: calc(var(--top) - 30px);
+  right: 0;
+  display: grid;
+  place-items: center;
+  min-width: 34px;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 12px;
+  background: var(--fill-2);
+  color: var(--ink-2);
+  font: var(--text-small);
+  font-weight: 600;
+  text-decoration: none;
+
+  &:hover {
+    background: var(--fill-3);
+    color: var(--ink-1);
+  }
+}
+
+@container page (width < 620px) {
+  .flock {
+    --sag: 34px;
+    --top: 62px;
+
+    height: 122px;
+  }
+}

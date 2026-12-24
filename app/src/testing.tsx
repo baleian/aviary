@@ -1,5 +1,6 @@
 import { createMemoryHistory } from "@tanstack/react-router";
 import { render, screen, within } from "@testing-library/react";
+import type { UserEvent } from "@testing-library/user-event";
 import { App } from "./App.tsx";
 import { exampleFetch } from "./example/fetch.ts";
 import { accessToken, approve } from "./example/provider.ts";
@@ -75,6 +76,26 @@ export function open(
 
 // The sidebar, which names who is signed in.
 export const sidebar = () => within(screen.getByRole("complementary"));
+
+// What narrows the list of the sessions, once it is open.
+export async function filters(user: UserEvent) {
+  await user.click(sidebar().getByRole("button", { name: "Filter sessions" }));
+  return within(await screen.findByRole("dialog", { name: "Filter sessions" }));
+}
+
+// Lists everyone's sessions, or the person's own again.
+export async function listWhose(user: UserEvent, whose: "All" | "Mine") {
+  const open = await filters(user);
+  await user.click(open.getByRole("radio", { name: whose }));
+  await user.keyboard("{Escape}");
+}
+
+// Lists the sessions that have ended, or those that are open again.
+export async function listWhich(user: UserEvent, which: "Open" | "Ended") {
+  const open = await filters(user);
+  await user.click(open.getByRole("radio", { name: which }));
+  await user.keyboard("{Escape}");
+}
 
 // The rows of the table of a page, without the names of its columns.
 export const rows = (page: HTMLElement) =>

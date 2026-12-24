@@ -3,13 +3,16 @@
   flex: 1;
   place-content: center;
   justify-items: center;
-  gap: 10px;
+  gap: 6px;
   padding: 24px;
   text-align: center;
 
   & h1 {
     margin: 0;
-    font: var(--subheading);
+    font: var(--title);
+    font-size: 22px;
+    line-height: 30px;
+    letter-spacing: -0.026em;
   }
 
   & p {
@@ -18,14 +21,20 @@
     color: var(--ink-2);
   }
 
-  & p a {
-    color: var(--sky-ink);
-    font-weight: 560;
+  & p a,
+  & > a:not([class]) {
+    color: var(--ink-1);
+    font-weight: 600;
+    text-decoration-color: var(--ink-4);
     text-underline-offset: 4px;
+
+    &:hover {
+      text-decoration-color: currentcolor;
+    }
   }
 
   & > :is(button, a) {
-    margin-top: 12px;
+    margin-top: 14px;
   }
 }
 
@@ -42,7 +51,7 @@
   }
 
   & > p {
-    margin: 104px 0 0;
+    margin: 112px 0 0;
     color: var(--ink-2);
   }
 }
@@ -51,5 +60,15 @@
 .waiting {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 11px;
+}
+
+/* The app names itself where the window has not opened. */
+.name {
+  position: fixed;
+  z-index: 1;
+  top: 36px;
+  left: 50%;
+  color: var(--brand);
+  translate: -50%;
 }

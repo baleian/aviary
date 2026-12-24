@@ -2,26 +2,27 @@
   display: grid;
   flex: none;
   place-items: center;
-  width: 14px;
-  height: 14px;
+  width: 16px;
+  height: 16px;
   border-radius: 50%;
 }
 
 .done {
-  background: var(--fill-2);
-  color: var(--ink-2);
+  background: var(--ink-1);
+  color: var(--sheet);
 }
 
 .failed {
-  background: var(--red-wash);
-  color: var(--red-ink);
+  background: var(--red);
+  color: #fff;
 }
 
 .left {
-  box-shadow: inset 0 0 0 1.5px var(--ink-4);
+  border: 1.5px dashed var(--ink-4);
 }
 
 .now {
-  background: radial-gradient(var(--sky) 2.5px, transparent 3px);
-  box-shadow: inset 0 0 0 1.5px var(--sky);
+  border: 1.75px solid var(--fill-3);
+  border-top-color: var(--ink-1);
+  border-right-color: var(--ink-1);
 }

@@ -55,6 +55,7 @@ import {
   usePanel,
 } from "../../shell/workspace/arrangement.ts";
 import { PanelTools } from "../../shell/workspace/PanelTools.tsx";
+import { ToSessions } from "../../shell/Window.tsx";
 import { Dot } from "../../ui/Dot.tsx";
 import { Icon } from "../../ui/Icon.tsx";
 import { IconButton } from "../../ui/IconButton.tsx";
@@ -549,25 +550,31 @@ export function Conversation() {
       data-width={width}
     >
       <header className={styles.head} {...head}>
+        <ToSessions />
         {caller && <CallerMark caller={caller} />}
-        {agent && (
-          <Link
-            className={styles.agent}
-            to="/s/$space/agents/$agent"
-            params={{ space, agent: agent.id }}
-            title={agent.name}
-          >
-            <Mark small name={agent.name} />
-            <span>{agent.name}</span>
-          </Link>
-        )}
+        {agent && <Mark size={22} name={agent.name} />}
         <div className={styles.title}>
-          <SessionTitle
-            session={session}
-            space={space}
-            mine={mine}
-            busy={busy}
-          />
+          <div>
+            <SessionTitle
+              session={session}
+              space={space}
+              mine={mine}
+              busy={busy}
+            />
+          </div>
+          {agent && (
+            <Link
+              className={styles.agent}
+              to="/s/$space/agents/$agent"
+              params={{ space, agent: agent.id }}
+              title={`${agent.name} · ${agent.harness} · ${agent.model}`}
+            >
+              <span>{agent.name}</span>
+              <small>
+                {agent.harness} · {agent.model}
+              </small>
+            </Link>
+          )}
         </div>
         <span className={styles.tools}>
           {canStop && !mine && stopping && (
@@ -829,7 +836,8 @@ interface Toggle {
   onClick: () => void;
 }
 
-// The name of the panel shows where the head has room.
+// A panel that has something to show says so by its name, where the head has
+// room.
 function PanelToggle({ label, glyph, on, count = 0, onClick }: Toggle) {
   return (
     <Tooltip label={label}>
@@ -838,11 +846,16 @@ function PanelToggle({ label, glyph, on, count = 0, onClick }: Toggle) {
         className={styles.toggle}
         aria-label={count > 0 ? `${label} ${count}` : label}
         aria-pressed={on}
+        data-counts={count > 0 || undefined}
         onClick={onClick}
       >
         <Icon glyph={glyph} />
-        <span>{label}</span>
-        {count > 0 && <b>{count}</b>}
+        {count > 0 && (
+          <>
+            <span>{label}</span>
+            <b>{count}</b>
+          </>
+        )}
       </button>
     </Tooltip>
   );
@@ -860,7 +873,7 @@ function activity(turn: Turn) {
   const last = turn.items?.at(-1);
   if (last?.type === "thought") return "Thinking";
   if (last?.type === "tool_call" && last.status === "in_progress")
-    return inShort(last);
+    return inShort(last, "going");
 }
 
 // What the turn's message said, to send it again: its text, and the files

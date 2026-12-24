@@ -1,52 +1,53 @@
 import { Dialog } from "@base-ui/react/dialog";
 import { useInfiniteQuery, useQueries, useQuery } from "@tanstack/react-query";
 import { Link, useParams } from "@tanstack/react-router";
-import { Archive, CornerDownRight } from "lucide-react";
-import { useEffect, useState } from "react";
+import { CornerDownRight, PanelLeftClose, SquarePen } from "lucide-react";
+import { type ComponentProps, useEffect, useState } from "react";
 import { ApiError, type Session } from "../../client/api.ts";
 import { useApi, useMe } from "../../shell/queries.ts";
 import { actsIn } from "../../shell/roles.ts";
 import { useSettings } from "../../shell/settings.ts";
+import { SpaceSwitcher } from "../../shell/SpaceSwitcher.tsx";
+import { Who } from "../../shell/Who.tsx";
 import { Icon } from "../../ui/Icon.tsx";
+import { IconButton } from "../../ui/IconButton.tsx";
 import { Mark } from "../../ui/Mark.tsx";
 import { useSeen } from "../../ui/seen.ts";
-import { Segmented } from "../../ui/Segmented.tsx";
 import { Tooltip } from "../../ui/Tooltip.tsx";
 import { dayAndTime, daysAgo } from "../../ui/when.ts";
 import { agentsQuery } from "../agents/queries.ts";
 import { sessionTitle, stateLabels, stateOf } from "../overview/counts.ts";
-import { AgentFilter } from "./AgentFilter.tsx";
 import {
   listedSessions,
   sessionQuery,
   sessionsQuery,
   useResponseCount,
 } from "./queries.ts";
-import type { SessionSearch } from "./SessionFinder.tsx";
+import { SessionFinder, type SessionSearch } from "./SessionFinder.tsx";
 import styles from "./SessionList.module.css";
+import { ListFilters } from "./ListFilters.tsx";
 import { SessionMenu } from "./SessionMenu.tsx";
 import { SessionState } from "./SessionState.tsx";
 import { useEnding } from "./useEnding.tsx";
 
 const preview = 5;
 
-const whose = [
-  { value: "mine", name: "Mine" },
-  { value: "all", name: "All" },
-] as const;
-
-// The sessions of the space in the sidebar that have not ended: those that
-// wait for a person first, then those that the person pinned, whatever else
-// the list has, and then by the day of their newest message. It has the
-// sessions of the agents that the person chose, or of all, and where
-// callers sign in the person's own, or everyone's. The list turns to those
-// that have ended.
+// The sessions of the space that have not ended, under the space's name and
+// what begins a new one: those that wait for a person first, then those
+// that the person pinned, whatever else the list has, and then by the day
+// of their newest message. It has the sessions of the agents that the
+// person chose, or of all, and where callers sign in the person's own, or
+// everyone's. The list turns to those that have ended. With collapse, it is
+// beside a conversation and can be put away. Otherwise it has the window to
+// itself, and what the rail would have.
 export function SessionList({
   space,
   finder,
+  collapse,
 }: {
   space: string;
   finder: Dialog.Handle<SessionSearch>;
+  collapse?: Pick<ComponentProps<"button">, "ref" | "onClick">;
 }) {
   const api = useApi();
   const current = useParams({
@@ -66,19 +67,22 @@ export function SessionList({
   );
   // Whether the list has the sessions that have ended, in place of those
   // that have not.
-  const [archived, setArchived] = useState(false);
+  const [ended, setEnded] = useState(false);
   const sessions = useInfiniteQuery(
-    sessionsQuery(api, space, mine, chosen, archived ? "ended" : "open"),
+    sessionsQuery(api, space, mine, chosen, ended ? "ended" : "open"),
   );
   const requests = useInfiniteQuery({
-    ...sessionsQuery(api, space, mine, chosen, "open", { needsResponse: true }),
-    enabled: !archived,
+    // Like the rest of the list: what the person was just in is on top.
+    ...sessionsQuery(api, space, mine, chosen, "open", {
+      needsResponse: "latest",
+    }),
+    enabled: !ended,
   });
-  const waiting = archived ? [] : listedSessions(requests.data);
+  const waiting = ended ? [] : listedSessions(requests.data);
   const listed = listedSessions(sessions.data);
   const { [space]: ids = [] } = settings.pinned;
   const pins = useQueries({
-    queries: archived ? [] : ids.map((id) => sessionQuery(api, id)),
+    queries: ended ? [] : ids.map((id) => sessionQuery(api, id)),
   });
   const pinned = pins.flatMap(({ data }) => data ?? []);
   // One that is no more is pinned no more.
@@ -97,7 +101,7 @@ export function SessionList({
     mine,
     chosen,
     waiting.length,
-    !archived && requests.hasNextPage,
+    !ended && requests.hasNextPage,
   );
   const total = requests.isError
     ? undefined
@@ -109,38 +113,46 @@ export function SessionList({
     if (!sessions.isFetchingNextPage) void sessions.fetchNextPage();
   });
   return (
-    <div className={styles.list}>
-      <div className={styles.head}>
-        {archived ? "Archived" : "Sessions"}
-        <span className={styles.filters}>
-          <Tooltip label="Archived">
-            <button
-              type="button"
-              className={styles.archived}
-              aria-pressed={archived}
-              onClick={() => setArchived(!archived)}
-            >
-              <Icon glyph={Archive} size={14} />
-            </button>
-          </Tooltip>
-          <AgentFilter
+    <section className={styles.list} aria-label="Your sessions">
+      <header className={styles.head}>
+        <SpaceSwitcher large />
+        <span className={styles.tools}>
+          {!collapse && (
+            <SessionFinder handle={finder} space={space} side="bottom" />
+          )}
+          <ListFilters
             agents={agents.data ?? []}
             chosen={chosen}
-            onChange={(chosen) =>
+            onChoose={(chosen) =>
               change({ agents: { ...settings.agents, [space]: chosen } })
             }
+            whose={signedIn ? settings.sessions : undefined}
+            onWhose={(sessions) => change({ sessions })}
+            ended={ended}
+            onEnded={setEnded}
           />
-          {signedIn && (
-            <Segmented
-              small
-              label="Whose sessions"
-              value={settings.sessions}
-              choices={whose}
-              onChange={(sessions) => change({ sessions })}
+          {collapse ? (
+            <IconButton
+              label="Collapse sidebar"
+              glyph={PanelLeftClose}
+              {...collapse}
             />
+          ) : (
+            <Who below />
           )}
+          <Tooltip label="New chat">
+            <Link
+              to="/s/$space/chat/new"
+              params={{ space }}
+              className={styles.compose}
+              // A session is not a new chat, though its address is beside it.
+              activeOptions={{ exact: true }}
+            >
+              <Icon glyph={SquarePen} />
+            </Link>
+          </Tooltip>
         </span>
-      </div>
+      </header>
       <div className={styles.scroll}>
         {sessions.isPending && (
           <p className={`${styles.note} ${styles.waiting}`} role="status">
@@ -155,7 +167,7 @@ export function SessionList({
             </button>
           </p>
         )}
-        {!archived && requests.isError && (
+        {!ended && requests.isError && (
           <p className={styles.note}>
             Could not load requests.{" "}
             <button
@@ -225,7 +237,7 @@ export function SessionList({
                     data-untitled={!session.title?.trim() || undefined}
                     title={`${title}\n${agent} · ${stateLabels[state]} · ${dayAndTime(session.active_at)}${session.parent_session ? "\nCalled by an agent" : ""}`}
                   >
-                    <Mark small name={agent} />
+                    <Mark name={agent} />
                     {session.parent_session && (
                       <span
                         role="img"
@@ -260,9 +272,9 @@ export function SessionList({
         ))}
         {sessions.isSuccess &&
           listed.length === 0 &&
-          (archived || (requests.isSuccess && !waiting.length)) && (
+          (ended || (requests.isSuccess && !waiting.length)) && (
             <p className={styles.note}>
-              {archived ? "No archived sessions" : "No sessions"}
+              {ended ? "No ended sessions" : "No sessions"}
             </p>
           )}
         {sessions.hasNextPage && (
@@ -280,7 +292,7 @@ export function SessionList({
         )}
       </div>
       {question}
-    </div>
+    </section>
   );
 }
 

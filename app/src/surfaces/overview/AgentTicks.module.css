@@ -1,9 +1,11 @@
 .agents {
-  --columns: minmax(170px, 2fr) 240px minmax(52px, 0.6fr) minmax(62px, 0.6fr)
-    minmax(48px, 0.6fr) minmax(56px, 0.6fr) minmax(72px, 0.6fr);
+  --columns: minmax(170px, 2fr) 240px minmax(52px, 0.6fr) minmax(66px, 0.6fr)
+    minmax(48px, 0.6fr) minmax(60px, 0.6fr) minmax(76px, 0.6fr);
+
+  margin-top: 8px;
 
   & > [role="row"] {
-    min-height: 48px;
+    min-height: 52px;
   }
 
   /* The names stay over the rows under the head of the page. */
@@ -33,31 +35,33 @@
   }
 
   & i {
-    width: 7px;
+    width: 6px;
     height: 12px;
-    border-radius: 2px;
+    border-radius: 3px;
   }
 }
 
 .legend i,
 .tick::before {
   background: var(--tile);
-  box-shadow: inset 0 0 0 1px var(--tile-edge, transparent);
+  box-shadow: inset 0 0 0 1.25px var(--tile-edge, transparent);
 }
 
+/* What goes on is in ink, what needs the person canary, and what is over
+   has an edge alone. */
 .legend,
 .ticks {
   & [data-kind="idle"] {
-    --tile: light-dark(#ccd3de, #465063);
+    --tile: light-dark(#d9d9d4, #45484d);
   }
 
   & [data-kind="running"] {
-    --tile: var(--sky);
+    --tile: var(--ink-1);
   }
 
   & [data-kind="queued"] {
-    --tile: var(--sky-wash);
-    --tile-edge: var(--sky);
+    --tile: transparent;
+    --tile-edge: var(--ink-2);
   }
 
   & [data-kind="needs"] {
@@ -66,7 +70,7 @@
 
   & [data-kind="waits"] {
     --tile: var(--canary-wash);
-    --tile-edge: light-dark(#d9a21b, #b98a20);
+    --tile-edge: var(--canary-line);
   }
 
   & [data-kind="failed"] {
@@ -87,6 +91,7 @@
 .agents small {
   &[data-attention="needs"] {
     color: var(--canary-ink);
+    font-weight: 500;
   }
 
   &[data-attention="failed"] {
@@ -103,20 +108,20 @@
   display: grid;
   place-items: center;
   width: 12px;
-  height: 36px;
-  border-radius: 3px;
+  height: 40px;
+  border-radius: 6px;
 
   &::before {
-    width: 9px;
+    width: 8px;
     height: 20px;
-    border-radius: 2px;
+    border-radius: 4px;
     content: "";
-    transition: height var(--fast) var(--ease);
+    transition: height var(--medium) var(--spring);
   }
 
   &:hover::before,
   &:focus-visible::before {
-    height: 28px;
+    height: 30px;
   }
 }
 
@@ -138,7 +143,7 @@
   }
 }
 
-@container page (width < 560px) {
+@container page (width < 620px) {
   .agents {
     --columns: minmax(0, 1fr) max-content max-content;
 

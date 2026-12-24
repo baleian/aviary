@@ -8,7 +8,8 @@ import { SignedOut, SignInError } from "../client/signin.ts";
 import { Button } from "../ui/Button.tsx";
 import { looks } from "../ui/looks.ts";
 import { said } from "../ui/said.ts";
-import { Wings } from "../ui/Wings.tsx";
+import { Wordmark } from "../ui/Logo.tsx";
+import { Mark } from "../ui/Mark.tsx";
 import { Notice } from "./Notice.tsx";
 import notice from "./Notice.module.css";
 import { useSignIn } from "./queries.ts";
@@ -22,7 +23,7 @@ export function Waiting({ title = "Loading" }: { title?: string }) {
   return (
     <Notice>
       <p className={notice.waiting} role="status">
-        <Wings />
+        <Mark busy size={18} />
         {title}
       </p>
     </Notice>
@@ -34,7 +35,7 @@ export function Waiting({ title = "Loading" }: { title?: string }) {
 function Opening({ title }: { title: string }) {
   return (
     <div className={notice.opening}>
-      <img src="/favicon.svg" width={56} height={56} alt="" />
+      <img src="/favicon.svg" width={60} height={60} alt="" />
       <p role="status">{title}</p>
     </div>
   );
@@ -71,9 +72,15 @@ export function NotOpened({ error }: ErrorComponentProps) {
   const failed = stopped ?? error;
   return (
     <div className={frame.window}>
+      <span className={notice.name}>
+        <Wordmark height={30} />
+      </span>
       {failed instanceof SignedOut ? (
         <Notice title="Signed out" empty>
-          <Button onClick={() => signIn.begin("/", true).catch(setStopped)}>
+          <Button
+            tone="primary"
+            onClick={() => signIn.begin("/", true).catch(setStopped)}
+          >
             Sign in
           </Button>
         </Notice>
@@ -96,6 +103,9 @@ export function NotSignedIn({ error }: ErrorComponentProps) {
   const router = useRouter();
   return (
     <div className={frame.window}>
+      <span className={notice.name}>
+        <Wordmark height={30} />
+      </span>
       <Notice title="Could not sign in">
         <p>{said(error)}</p>
         <Button onClick={() => router.navigate({ to: "/" })}>Try again</Button>

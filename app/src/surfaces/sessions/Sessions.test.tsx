@@ -1,6 +1,8 @@
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { expect, test } from "vitest";
+import type { Session } from "../../client/api.ts";
+import { sessions } from "../../example/sessions.ts";
 import { cells, open, openToAnyone, rows, sidebar } from "../../testing.tsx";
 
 const page = () => screen.findByRole("region", { name: "Sessions" });
@@ -99,6 +101,71 @@ test("answers what waits for the person, one after another", async () => {
   await waitFor(() => expect(asked()).toHaveLength(1));
 });
 
+test("begins with what has waited longest where it is answered, and in the chat with what is newest", async () => {
+  const user = userEvent.setup();
+  const { length } = sessions;
+  const waiting = sessions.find(
+    (session) => session.title === "Rotate the staging DB credentials",
+  )!;
+  const hours = (ago: number) =>
+    new Date(Date.now() - ago * 3_600_000).toISOString();
+  const asked = (ago: number) => `Asked ${ago} hours ago`;
+  // With the two that asked just now they are more than a page has. The one
+  // that has waited longest got a message since.
+  for (let ago = 1; ago <= 50; ago++) {
+    sessions.push({
+      ...waiting,
+      id: `asks-${ago}`,
+      title: asked(ago),
+      active_at: hours(ago === 50 ? 0 : ago),
+      waiting_since: hours(ago),
+    } satisfies Session);
+  }
+  const app = open("/s/platform/sessions?view=needs");
+  try {
+    const list = await page();
+    const lines = () => within(list).getAllByRole("listitem");
+    await waitFor(() => expect(lines()).toHaveLength(50));
+    expect(lines()[0]!.textContent).toContain(asked(50));
+    expect(within(lines()[0]!).getByText("2d").title).toMatch(/^Waiting since/);
+    expect(lines()[1]!.textContent).toContain(asked(49));
+    expect(lines()[49]!.textContent).toContain(asked(1));
+    await user.click(within(list).getByRole("button", { name: "Show more" }));
+    await waitFor(() => expect(lines()).toHaveLength(52));
+    expect(lines()[50]!.textContent).toContain(waiting.title);
+
+    await user.click(sidebar().getByRole("link", { name: "Overview" }));
+    const needs = within(
+      await screen.findByRole("region", { name: "Needs you" }),
+    );
+    expect(
+      needs.getAllByRole("link", { name: /^Asked/ }).map((a) => a.textContent),
+    ).toEqual([asked(50), asked(49)]);
+
+    app.history.push("/s/platform/chat/new");
+    const group = within(
+      await sidebar().findByRole("region", { name: "Needs you" }),
+    );
+    const titles = group.getAllByRole("link").map((link) => link.textContent);
+    expect(titles[0]).toContain(asked(50));
+    expect(titles.slice(1)).not.toContainEqual(
+      expect.stringContaining(asked(49)),
+    );
+    expect(titles.at(-1)).toContain(asked(2));
+    // All of them are there to be gone through from the first.
+    await user.click(group.getByRole("button", { name: "+47 more" }));
+    const found = within(
+      await screen.findByRole("dialog", { name: "Find a session" }),
+    );
+    const [first, second] = await found.findAllByRole("option");
+    expect(first!.textContent).toContain(asked(50));
+    expect(second!.textContent).toContain(asked(49));
+  } finally {
+    app.close();
+    sessions.splice(length);
+  }
+});
+
 test("leads from a figure of the overview to the sessions that it counts", async () => {
   const user = userEvent.setup();
   const { history } = open("/s/platform/overview");
@@ -138,14 +205,22 @@ test("offers whose sessions only where callers sign in", async () => {
   ).toBe("Title, agent or ID");
 });
 
-test("goes between the chats and the console, which keeps the page that it had", async () => {
+test("goes between the pages and the chat, which is where the person left it", async () => {
   const user = userEvent.setup();
   const { history } = open("/s/platform/sessions");
   await page();
   expect(sidebar().queryByRole("link", { name: "New chat" })).toBeNull();
   await user.click(sidebar().getByRole("link", { name: /^Chat/ }));
-  expect(await sidebar().findByRole("link", { name: "New chat" })).toBeTruthy();
-  await user.click(sidebar().getByRole("link", { name: /^Console/ }));
+  await user.click(
+    await sidebar().findByRole("link", { name: /incident reports/ }),
+  );
+  await screen.findByRole("region", {
+    name: "Summarize last week's incident reports",
+  });
+  const chat = history.location.pathname;
+  await user.click(sidebar().getByRole("link", { name: "Sessions" }));
   await page();
   expect(history.location.pathname).toBe("/s/platform/sessions");
+  await user.click(sidebar().getByRole("link", { name: /^Chat/ }));
+  await waitFor(() => expect(history.location.pathname).toBe(chat));
 });

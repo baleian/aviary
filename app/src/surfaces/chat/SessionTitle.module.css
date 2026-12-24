@@ -22,21 +22,26 @@
   }
 }
 
+/* It is written where the title is. */
 .rename {
   flex: 0 1 420px;
   min-width: 120px;
-  height: 28px;
+  height: 21px;
   margin-left: -6px;
   padding: 0 6px;
   border: 0;
-  border-radius: var(--r-control);
-  outline: 0;
-  background: var(--fill);
-  box-shadow: 0 0 0 1.5px var(--sky);
+  border-radius: 5px;
+  background: var(--sheet);
+  box-shadow:
+    0 0 0 1.5px var(--focus),
+    0 0 0 4px var(--halo);
   color: var(--ink-1);
-  font: var(--text);
-  font-weight: 500;
-  letter-spacing: inherit;
+  font: var(--subheading);
+  letter-spacing: -0.014em;
+
+  &:focus-visible {
+    outline: 0;
+  }
 }
 
 .refused {

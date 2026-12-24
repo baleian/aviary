@@ -1,75 +1,87 @@
-/* The marks are on the line of the sidebar's icons, and the titles where
-   the names beside them are. */
 .list {
   display: flex;
-  flex: 1;
   flex-direction: column;
-  min-height: 132px;
-  margin-top: 12px;
+  width: clamp(256px, 19vw, 300px);
+  min-height: 0;
 
-  & section + section {
-    margin-top: 14px;
-  }
-
-  & h2,
-  & .head {
-    display: flex;
-    align-items: center;
-    height: 28px;
-    margin: 0;
-    padding: 0 2px 0 8px;
-    color: var(--ink-3);
-    font: var(--text-small);
+  [data-narrow] & {
+    flex: 1;
+    width: auto;
   }
 }
 
 .head {
+  position: relative;
+  display: flex;
   flex: none;
-  justify-content: space-between;
+  align-items: center;
+  gap: 6px;
+  height: 64px;
+  padding: 0 14px 0 18px;
+
+  /* What narrows the list has a line under it. */
+  &:has(#narrowed) {
+    height: 98px;
+    padding-bottom: 34px;
+  }
+}
+
+.tools {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 2px;
+  margin-left: auto;
+}
+
+/* What begins a new chat, which is what the person does here most. */
+.compose {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  margin-left: 5px;
+  border-radius: var(--r-control);
+  background: var(--strong);
+  color: var(--on-strong);
+  transition:
+    background var(--fast) var(--ease),
+    scale var(--fast) var(--ease);
+
+  &:hover {
+    background: color-mix(in srgb, var(--strong), var(--sheet) 16%);
+  }
+
+  &:active {
+    scale: 0.94;
+  }
 }
 
 .scroll {
   flex: 1;
   min-height: 0;
-  margin: 0 -10px;
-  padding: 0 10px 12px;
+  padding: 0 10px 16px;
   overflow-y: auto;
-}
-
-/* What the list has: of which agents, and whose. */
-.filters {
-  display: flex;
-  align-items: center;
-  gap: 2px;
-
-  & > [role="radiogroup"] {
-    margin-left: 4px;
-  }
-}
-
-/* What turns the list to the sessions that have ended, and back. */
-.archived {
-  display: grid;
-  place-items: center;
-  width: 24px;
-  height: 24px;
-  padding: 0;
-  border: 0;
-  border-radius: var(--r-chip);
-  background: none;
-  color: var(--ink-3);
-  transition:
-    background var(--fast) var(--ease),
-    color var(--fast) var(--ease);
+  scrollbar-width: none;
 
   &:hover {
-    background: var(--fill);
-    color: var(--ink-1);
+    scrollbar-width: thin;
   }
 
-  &[aria-pressed="true"] {
-    background: var(--fill-2);
-    color: var(--ink-1);
+  & section + section {
+    margin-top: 16px;
+  }
+
+  & h2 {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    height: 28px;
+    margin: 0;
+    padding: 0 2px 0 10px;
+    color: var(--ink-3);
+    font: var(--text-small);
+    font-weight: 600;
   }
 }
 
@@ -80,8 +92,8 @@
 
 .act {
   position: absolute;
-  top: 4px;
-  right: 4px;
+  top: 6px;
+  right: 6px;
   display: grid;
   place-items: center;
   width: 24px;
@@ -118,7 +130,7 @@
   & .title:last-child {
     mask-image: linear-gradient(
       90deg,
-      #000 calc(100% - 44px),
+      #000 calc(100% - 46px),
       transparent calc(100% - 22px)
     );
   }
@@ -127,10 +139,10 @@
 .row {
   display: flex;
   align-items: center;
-  gap: 8px;
-  height: 32px;
-  padding: 0 8px 0 6px;
-  scroll-margin: 30px 0 4px;
+  gap: 10px;
+  height: 36px;
+  padding: 0 11px 0 10px;
+  scroll-margin: 32px 0 8px;
   border-radius: var(--r-control);
   color: var(--ink-1);
   font: var(--text-row);
@@ -138,12 +150,13 @@
   transition: background var(--fast) var(--ease);
 
   &:hover {
-    background: var(--fill);
+    background: var(--fill-2);
   }
 
-  /* The session that the window shows. */
+  /* The session that the window shows is a sheet of its own. */
   &[aria-current="page"] {
-    background: var(--fill-2);
+    background: var(--sheet);
+    box-shadow: var(--shadow-card);
     font-weight: 500;
   }
 
@@ -167,13 +180,12 @@
   & > .called {
     display: grid;
     flex: none;
-    margin-right: -3px;
+    margin-right: -4px;
     color: var(--ink-3);
   }
 
-  /* A dot stands where the end of a time would. */
   & > i {
-    margin: 0 4px;
+    margin: 0 2px;
   }
 }
 
@@ -186,12 +198,8 @@
 }
 
 /* The sessions that wait for the person, over the others. */
-.list section[data-needs] {
-  & h2 {
-    gap: 6px;
-    color: var(--canary-ink);
-    font-weight: 500;
-  }
+.scroll section[data-needs] > h2 {
+  color: var(--canary-ink);
 }
 
 .total {
@@ -200,24 +208,25 @@
 
 .moreRequests {
   margin-left: auto;
-  padding: 3px 7px;
+  padding: 4px 8px;
   border: 0;
   border-radius: var(--r-chip);
   background: none;
   color: var(--ink-2);
   font: var(--text-small);
+  font-weight: 500;
   font-variant-numeric: tabular-nums;
 
   &:hover,
   &:focus-visible {
-    background: var(--fill);
+    background: var(--fill-2);
     color: var(--ink-1);
   }
 }
 
 .note {
   margin: 0;
-  padding: 6px 8px;
+  padding: 8px 10px;
   color: var(--ink-3);
   font: var(--text-row);
 
@@ -227,24 +236,27 @@
     background: none;
     color: var(--ink-1);
     font: inherit;
+    font-weight: 500;
     text-decoration: underline;
+    text-decoration-color: var(--ink-4);
     text-underline-offset: 3px;
   }
 }
 
 .more {
   display: block;
-  height: 28px;
-  margin-top: 4px;
-  padding: 0 8px;
+  height: 30px;
+  margin-top: 6px;
+  padding: 0 10px;
   border: 0;
-  border-radius: var(--r-control);
+  border-radius: 9px;
   background: none;
   color: var(--ink-3);
   font: var(--text-small);
+  font-weight: 500;
 
   &:hover {
-    background: var(--fill);
+    background: var(--fill-2);
     color: var(--ink-1);
   }
 }
@@ -261,12 +273,17 @@
 }
 
 @media (pointer: coarse) {
-  .line:has(.act) .row {
-    padding-right: 34px;
+  .row {
+    height: 44px;
   }
 
   .act {
+    top: 10px;
     opacity: 1;
+  }
+
+  .line:has(.act) .row {
+    padding-right: 36px;
   }
 
   .line .row:is(a) > i {
