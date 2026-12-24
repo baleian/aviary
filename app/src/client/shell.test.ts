@@ -1,4 +1,3 @@
-// @vitest-environment node
 import { expect, test } from "vitest";
 import { exampleShell } from "../example/shell.ts";
 import type { Socket } from "../platform/platform.ts";
