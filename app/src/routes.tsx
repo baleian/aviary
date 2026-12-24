@@ -6,6 +6,7 @@ import {
   lazyRouteComponent,
   notFound,
   redirect,
+  retainSearchParams,
   type RouterHistory,
 } from "@tanstack/react-router";
 import { type Api, ApiError } from "./client/api.ts";
@@ -46,6 +47,8 @@ import { SessionPanels } from "./surfaces/chat/panels/SessionPanels.tsx";
 import type { Terminals } from "./surfaces/chat/panels/terminals.ts";
 import { sessionQuery, turnsQuery } from "./surfaces/chat/queries.ts";
 import { sessionsSearch } from "./surfaces/sessions/search.ts";
+import { daysSearch } from "./surfaces/usage/period.ts";
+import type { Days } from "./ui/Calendar.tsx";
 import {
   providerQuery,
   providersQuery,
@@ -158,9 +161,18 @@ const spaceIndex = createRoute({
   },
 });
 
+// The days that the address names go along between what shows usage.
+const ofDays = {
+  validateSearch: daysSearch,
+  search: {
+    middlewares: [retainSearchParams<Partial<Days>>(["from", "to"])],
+  },
+};
+
 const agents = createRoute({
   getParentRoute: () => space,
   path: "agents",
+  ...ofDays,
   loader: ({ context: { api, queryClient }, params }) =>
     queryClient.ensureQueryData(agentsQuery(api, params.space)),
   component: Agents,
@@ -172,6 +184,7 @@ const agents = createRoute({
 const overviewOf = createRoute({
   getParentRoute: () => space,
   path: "overview",
+  ...ofDays,
   loader: ({ context: { api, queryClient }, params }) =>
     queryClient.ensureQueryData(agentsQuery(api, params.space)),
   component: lazyRouteComponent(

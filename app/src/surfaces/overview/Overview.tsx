@@ -16,13 +16,14 @@ import { Icon } from "../../ui/Icon.tsx";
 import { IconButton } from "../../ui/IconButton.tsx";
 import { looks } from "../../ui/looks.ts";
 import { when } from "../../ui/when.ts";
-import { agentsQuery } from "../agents/queries.ts";
-import { useWorkload } from "../agents/workload.ts";
+import { agentsQuery, byAgent, countsQuery } from "../agents/queries.ts";
 import { listedSessions, sessionsQuery } from "../chat/queries.ts";
+import { Usage } from "../usage/Usage.tsx";
+import { useUsage } from "../usage/useUsage.ts";
 import { Activity } from "./Activity.tsx";
 import { AgentTicks } from "./AgentTicks.tsx";
 import { counted } from "./counts.ts";
-import { Now, Usage } from "./Figures.tsx";
+import { Now } from "./Figures.tsx";
 import { Flock } from "./Flock.tsx";
 import { headline } from "./headline.ts";
 import { Needing } from "./Needing.tsx";
@@ -40,13 +41,15 @@ export function Overview() {
   const me = useMe();
   const agents = useSuspenseQuery(agentsQuery(api, space));
   const client = useQueryClient();
-  const workload = useWorkload(space);
+  const counts = useQuery(countsQuery(api, space));
+  const usage = useUsage(space);
   const recent = useQuery({
     queryKey: ["recent-sessions", space],
     queryFn: ({ signal }) => api.recentSessions(space, signal),
     staleTime: 15000,
   });
-  const total = workload.stats?.total;
+  const stats = counts.isError ? undefined : counts.data;
+  const total = stats?.total;
   const requests = useInfiniteQuery(
     sessionsQuery(api, space, false, [], "open", {
       needsResponse: true,
@@ -66,19 +69,21 @@ export function Overview() {
   const acts = (session: Session) => actsIn(me, session);
   const rows = counted(
     agents.data,
-    workload.byAgent,
+    byAgent(counts),
+    usage.byAgent,
     recent.isError ? [] : (recent.data ?? []),
   );
   const names = new Map(agents.data.map((agent) => [agent.id, agent.name]));
   const refresh = () => {
     void agents.refetch();
-    void workload.query.refetch();
+    void counts.refetch();
+    void usage.query.refetch();
     void recent.refetch();
     void client.invalidateQueries({ queryKey: ["sessions", { space }] });
   };
   const unavailable = [
     agents.isError && "agent list",
-    workload.query.isError && "workload statistics",
+    counts.isError && "session counts",
     recent.isError && "recent sessions",
     requests.isError && "pending requests",
   ].filter((what) => what !== false);
@@ -90,17 +95,13 @@ export function Overview() {
           <Heading
             // Nothing is said of the agents before it is known.
             title={
-              empty || workload.stats
-                ? headline(rows)
-                : workload.query.isError
-                  ? "Overview"
-                  : ""
+              empty || stats ? headline(rows) : counts.isError ? "Overview" : ""
             }
             tools={
               <>
-                {workload.stats && (
+                {stats && (
                   <span className={styles.updated}>
-                    Updated {when(workload.stats.observed_at, workload.now)}
+                    Updated {when(stats.observed_at, usage.now)}
                   </span>
                 )}
                 <IconButton
@@ -108,7 +109,8 @@ export function Overview() {
                   glyph={RefreshCw}
                   disabled={
                     recent.isFetching ||
-                    workload.query.isFetching ||
+                    counts.isFetching ||
+                    usage.query.isFetching ||
                     agents.isFetching ||
                     requests.isFetching
                   }
@@ -140,7 +142,7 @@ export function Overview() {
               <Now space={space} counts={total} needs={pending} />
             </div>
           )}
-          <Flock space={space} rows={rows} now={workload.now} />
+          <Flock space={space} rows={rows} now={usage.now} />
         </div>
         {unavailable.length > 0 && (
           <p role="alert" className={styles.error}>
@@ -168,7 +170,7 @@ export function Overview() {
           {/* The sessions of a deleted agent stay. */}
           {(!empty || !!recent.data?.length) && (
             <div className={styles.side}>
-              {!empty && <Usage period={total?.period} workload={workload} />}
+              {!empty && <Usage usage={usage} />}
               <Activity
                 key={`activity ${space}`}
                 space={space}

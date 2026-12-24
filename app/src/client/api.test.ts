@@ -176,7 +176,7 @@ test("counts actionable sessions in the same space, ownership and agent scope", 
   expect(url.searchParams.get("mine")).toBe("true");
 });
 
-test("reads period totals and the latest twenty sessions per agent separately", async () => {
+test("reads what is now, what was asked in a period and the latest twenty sessions per agent separately", async () => {
   const since = "2026-12-01T00:00:00+09:00";
   const sessions = [
     {
@@ -191,11 +191,19 @@ test("reads period totals and the latest twenty sessions per agent separately", 
     Response.json({ sessions, since }),
   );
   const api = new Api("http://api.test", send);
-  expect((await api.sessionStats("team a", since)).since).toBe(since);
+  await api.sessionStats("team a");
+  const usage = await api.usage("team a", { since, bucket: "1d" }, "reviewer");
+  expect(usage.since).toBe(since);
   expect(await api.recentSessions("team a")).toEqual(sessions);
-  const [stats, preview] = requests.map((r) => new URL(r.url));
-  expect(stats!.pathname).toBe("/v1/spaces/team%20a/sessions/stats");
-  expect(stats!.searchParams.get("since")).toBe(since);
+  const [stats, asked, preview] = requests.map((r) => new URL(r.url));
+  expect(stats!.href).toMatch(/\/v1\/spaces\/team%20a\/sessions\/stats$/);
+  expect(asked!.pathname).toBe("/v1/spaces/team%20a/sessions/stats");
+  expect(Object.fromEntries(asked!.searchParams)).toEqual({
+    since,
+    bucket: "1d",
+    time_zone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+    agent: "reviewer",
+  });
   expect(preview!.pathname).toBe("/v1/spaces/team%20a/sessions/recent");
   expect(preview!.search).toBe("?limit=20");
 });

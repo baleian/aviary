@@ -1,13 +1,14 @@
-import { useSuspenseQuery } from "@tanstack/react-query";
+import { useQuery, useSuspenseQuery } from "@tanstack/react-query";
 import {
   type ErrorComponentProps,
   Link,
   linkOptions,
+  useLocation,
   useParams,
 } from "@tanstack/react-router";
 import { SquarePen } from "lucide-react";
 import { useState } from "react";
-import type { Agent, SessionCounts } from "../../client/api.ts";
+import { type Agent, fresh, type SessionCounts } from "../../client/api.ts";
 import { Notice } from "../../shell/Notice.tsx";
 import { Failure } from "../../shell/notices.tsx";
 import page from "../../shell/Page.module.css";
@@ -25,15 +26,23 @@ import { type Column, Table } from "../../ui/Table.tsx";
 import table from "../../ui/Table.module.css";
 import { Tooltip } from "../../ui/Tooltip.tsx";
 import { amount, dayAndTime } from "../../ui/when.ts";
-import { ago, type Counted, counted, needing } from "../overview/counts.ts";
+import {
+  ago,
+  type Counted,
+  counted,
+  needing,
+  orderedBy,
+} from "../overview/counts.ts";
 import { Directory } from "../space/Directory.tsx";
+import { PeriodPicker } from "../usage/PeriodPicker.tsx";
+import { UsageError } from "../usage/Usage.tsx";
+import { periodName } from "../usage/period.ts";
+import { tokenDetails, usePeriod, useUsage } from "../usage/useUsage.ts";
 import { AgentCard } from "./AgentCard.tsx";
 import cardStyles from "./AgentCard.module.css";
 import styles from "./Agents.module.css";
 import { moodOf } from "./mood.ts";
-import { PeriodPicker, WorkloadError } from "./Period.tsx";
-import { agentsQuery } from "./queries.ts";
-import { sortValue, tokenDetails, useWorkload } from "./workload.ts";
+import { agentsQuery, byAgent, countsQuery } from "./queries.ts";
 
 // What the agents are in the order of. The most active are those that need
 // the person, then those that work, and so on.
@@ -48,14 +57,15 @@ const orders = [
 ] as const;
 type Order = (typeof orders)[number]["value"];
 
-const columns: Column<Order>[] = [
+// note says when that was which was asked.
+const columns = (note: string): Column<Order>[] => [
   { name: "Agent", order: "name" },
   { name: "Model" },
   { name: "MCP servers" },
   { name: "Open", number: true, order: "open" },
-  { name: "Requests", number: true, order: "requests" },
-  { name: "Failed", number: true, order: "failed" },
-  { name: "Tokens", number: true, order: "tokens" },
+  { name: "Requests", number: true, order: "requests", note },
+  { name: "Failed", number: true, order: "failed", note },
+  { name: "Tokens", number: true, order: "tokens", note },
   { name: "Last active", number: true, order: "recent" },
   { name: "" },
 ];
@@ -64,8 +74,13 @@ const columns: Column<Order>[] = [
 // on, how it is now, and how much it is used.
 export function Agents() {
   const { space } = useParams({ from: "/window/s/$space/agents" });
-  const agents = useSuspenseQuery(agentsQuery(useApi(), space)).data;
-  const workload = useWorkload(space);
+  const api = useApi();
+  const agents = useSuspenseQuery(agentsQuery(api, space)).data;
+  const counts = useQuery(countsQuery(api, space));
+  // An agent's page covers the list of them.
+  const covered = !useLocation().pathname.endsWith("/agents");
+  const usage = useUsage(space, { covered });
+  const [period] = usePeriod();
   const [{ agentsAs }, change] = useSettings();
   const found = useSpace();
   const me = useMe();
@@ -74,13 +89,13 @@ export function Agents() {
   const [harness, setHarness] = useState("");
   const [order, setOrder] = useState<Order>("active");
   const harnesses = [...new Set(agents.map((a) => a.harness))].sort();
-  const by = ({ agent, stats }: Counted) =>
+  const by = (row: Counted) =>
     order === "open"
-      ? opened(agent, stats)
+      ? opened(row.agent, row.stats)
       : order === "active" || order === "name"
         ? 0
-        : sortValue(stats, order);
-  const shown = counted(agents, workload.byAgent, [])
+        : orderedBy(row, order);
+  const shown = counted(agents, byAgent(counts), usage.byAgent, [])
     .filter(
       ({ agent }) =>
         (!harness || agent.harness === harness) &&
@@ -151,10 +166,12 @@ export function Agents() {
             onChange={setOrder}
           />
           <span className={page.end}>
-            <WorkloadError workload={workload} />
             {/* Of cards, only those in the order of it tell what was asked. */}
             {(!cards || ["requests", "failed", "tokens"].includes(order)) && (
-              <PeriodPicker workload={workload} />
+              <>
+                <UsageError usage={usage} />
+                <PeriodPicker />
+              </>
             )}
           </span>
         </>
@@ -164,20 +181,20 @@ export function Agents() {
         <ul className={cardStyles.list}>
           {shown.map((row) => (
             <li key={row.agent.id}>
-              <Card row={row} order={order} now={workload.now} />
+              <Card row={row} order={order} now={usage.now} />
             </li>
           ))}
         </ul>
       ) : (
         <Table
           label="Agents"
-          columns={columns}
+          columns={columns(periodName(period))}
           order={order}
           onOrder={(order) => setOrder(order ?? "active")}
           className={styles.agents}
         >
-          {shown.map(({ agent, stats }) => (
-            <Row key={agent.id} agent={agent} stats={stats} />
+          {shown.map((row) => (
+            <Row key={row.agent.id} row={row} />
           ))}
         </Table>
       )}
@@ -187,17 +204,17 @@ export function Agents() {
 
 // What a card says at its foot: how many sessions are open, or how much
 // there is of what the cards are in the order of.
-function said({ agent, stats }: Counted, order: Order) {
-  const { period, last_active_at: active } = stats ?? {};
+function said({ agent, stats, asked }: Counted, order: Order) {
+  const active = stats?.last_active_at;
   const many = (count = 0, what: string) =>
     count > 0 ? `${count.toLocaleString("en-US")} ${what}` : undefined;
   switch (order) {
     case "requests":
-      return many(period?.requests, "requests");
+      return many(asked?.requests, "requests");
     case "failed":
-      return many(period?.failed_requests, "failed");
+      return many(asked?.failed_requests, "failed");
     case "tokens": {
-      const tokens = period?.usage?.total_tokens;
+      const tokens = fresh(asked?.usage);
       return tokens ? `${amount(tokens)} tokens` : undefined;
     }
     case "recent":
@@ -275,10 +292,9 @@ function Chat({
 const opened = (agent: Agent, stats?: SessionCounts) =>
   stats?.open ?? agent.open_sessions ?? 0;
 
-function Row({ agent, stats }: { agent: Agent; stats?: SessionCounts }) {
+function Row({ row: { agent, stats, asked } }: { row: Counted }) {
   const servers = agent.mcp_server_names ?? [];
-  const period = stats?.period;
-  const tokens = period?.usage?.total_tokens;
+  const tokens = fresh(asked?.usage);
   const active = stats?.last_active_at;
   const open = opened(agent, stats);
   const number = (count?: number) => ({
@@ -324,18 +340,18 @@ function Row({ agent, stats }: { agent: Agent; stats?: SessionCounts }) {
         {servers.join(", ") || "—"}
       </span>
       <span {...number(open)} aria-label={`${open} open sessions`}>
-        {open}
+        {open.toLocaleString("en-US")}
       </span>
-      <span {...number(period?.requests)}>
-        {period?.requests.toLocaleString("en-US") ?? "—"}
+      <span {...number(asked?.requests)}>
+        {asked?.requests.toLocaleString("en-US") ?? "—"}
       </span>
       <span
-        {...number(period?.failed_requests)}
-        data-failed={!!period?.failed_requests || undefined}
+        {...number(asked?.failed_requests)}
+        data-failed={!!asked?.failed_requests || undefined}
       >
-        {period?.failed_requests.toLocaleString("en-US") ?? "—"}
+        {asked?.failed_requests.toLocaleString("en-US") ?? "—"}
       </span>
-      <span {...number(tokens)} title={tokenDetails(period)}>
+      <span {...number(tokens)} title={tokenDetails(asked)}>
         {tokens === undefined ? "—" : amount(tokens)}
       </span>
       <span {...number(active ? 1 : 0)} title={active && dayAndTime(active)}>

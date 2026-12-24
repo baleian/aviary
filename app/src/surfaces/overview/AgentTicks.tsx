@@ -1,17 +1,19 @@
 import { Link } from "@tanstack/react-router";
 import { useState } from "react";
-import type { SessionSummary } from "../../client/api.ts";
+import { fresh, type SessionSummary } from "../../client/api.ts";
 import { Caption } from "../../ui/Caption.tsx";
 import { Mark } from "../../ui/Mark.tsx";
 import { type Column, Table } from "../../ui/Table.tsx";
 import table from "../../ui/Table.module.css";
 import { amount, dayAndTime } from "../../ui/when.ts";
-import { sortValue, tokenDetails } from "../agents/workload.ts";
+import { periodName } from "../usage/period.ts";
+import { tokenDetails, usePeriod } from "../usage/useUsage.ts";
 import styles from "./AgentTicks.module.css";
 import {
   activityLabel,
   ago,
   type Counted,
+  orderedBy,
   sessionTitle,
   stateLabels,
   type State,
@@ -30,13 +32,14 @@ const states: State[] = [
 ];
 
 type Order = "requests" | "failed" | "tokens" | "recent" | "open";
-const columns: Column<Order>[] = [
+// note says when that was which was asked.
+const columns = (note: string): Column<Order>[] => [
   { name: "Agent" },
   { name: "Latest sessions", note: "Up to 20, the newest on the right" },
   { name: "Open", number: true, order: "open" },
-  { name: "Requests", number: true, order: "requests" },
-  { name: "Failed", number: true, order: "failed" },
-  { name: "Tokens", number: true, order: "tokens" },
+  { name: "Requests", number: true, order: "requests", note },
+  { name: "Failed", number: true, order: "failed", note },
+  { name: "Tokens", number: true, order: "tokens", note },
   { name: "Last active", number: true, order: "recent" },
 ];
 
@@ -52,19 +55,20 @@ const opened = ({ agent, stats }: Counted) =>
 // person puts them in another order.
 export function AgentTicks({ rows }: { rows: Counted[] }) {
   const [order, setOrder] = useState<Order>();
+  const [period] = usePeriod();
   const ordered = !order
     ? rows
     : rows.toSorted((a, b) =>
         order === "open"
           ? opened(b) - opened(a)
-          : sortValue(b.stats, order) - sortValue(a.stats, order),
+          : orderedBy(b, order) - orderedBy(a, order),
       );
   // The legend names what is drawn.
   const drawn = new Set<string>(
     rows.flatMap(({ sessions }) => sessions.map(tickOf)),
   );
   return (
-    <section aria-label="Agents">
+    <section aria-label="Agents" className={styles.room}>
       <header className={overview.head}>
         <h2>Agents</h2>
         <span>{rows.length}</span>
@@ -81,7 +85,7 @@ export function AgentTicks({ rows }: { rows: Counted[] }) {
       </header>
       <Table
         label="Agents"
-        columns={columns}
+        columns={columns(periodName(period))}
         order={order}
         onOrder={setOrder}
         className={styles.agents}
@@ -95,10 +99,9 @@ export function AgentTicks({ rows }: { rows: Counted[] }) {
 }
 
 function AgentRow({ row }: { row: Counted }) {
-  const { agent, stats, sessions } = row;
+  const { agent, stats, asked, sessions } = row;
   const open = opened(row);
-  const period = stats?.period;
-  const tokens = period?.usage?.total_tokens;
+  const tokens = fresh(asked?.usage);
   const recent = sessions.toReversed();
   const active = stats?.last_active_at ?? sessions[0]?.active_at;
   const label = stats ? activityLabel(stats) : "—";
@@ -158,18 +161,18 @@ function AgentRow({ row }: { row: Counted }) {
         </span>
       </span>
       <span {...number(open)} aria-label={`${open} open sessions`}>
-        {open}
+        {open.toLocaleString("en-US")}
       </span>
-      <span {...number(period?.requests)}>
-        {period?.requests.toLocaleString("en-US") ?? "—"}
+      <span {...number(asked?.requests)}>
+        {asked?.requests.toLocaleString("en-US") ?? "—"}
       </span>
       <span
-        {...number(period?.failed_requests)}
-        data-failed={!!period?.failed_requests || undefined}
+        {...number(asked?.failed_requests)}
+        data-failed={!!asked?.failed_requests || undefined}
       >
-        {period?.failed_requests.toLocaleString("en-US") ?? "—"}
+        {asked?.failed_requests.toLocaleString("en-US") ?? "—"}
       </span>
-      <span {...number(tokens)} title={tokenDetails(period)}>
+      <span {...number(tokens)} title={tokenDetails(asked)}>
         {tokens === undefined ? "—" : amount(tokens)}
       </span>
       <span {...number(active ? 1 : 0)} title={active && dayAndTime(active)}>

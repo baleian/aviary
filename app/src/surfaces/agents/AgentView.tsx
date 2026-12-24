@@ -6,6 +6,7 @@ import {
 import { Link, useParams } from "@tanstack/react-router";
 import { Pencil, SquarePen } from "lucide-react";
 import { type CSSProperties, useState } from "react";
+import { fresh } from "../../client/api.ts";
 import { Heading } from "../../shell/Heading.tsx";
 import page from "../../shell/Page.module.css";
 import { useApi, useMe, useSpace } from "../../shell/queries.ts";
@@ -21,15 +22,15 @@ import table from "../../ui/Table.module.css";
 import { amount, dayAndTime } from "../../ui/when.ts";
 import { listedSessions, sessionsQuery, type Which } from "../chat/queries.ts";
 import { useEnding } from "../chat/useEnding.tsx";
-import { Now, Usage } from "../overview/Figures.tsx";
+import { Now } from "../overview/Figures.tsx";
 import type { TableOrder } from "../sessions/search.ts";
 import { SessionTable } from "../sessions/SessionTable.tsx";
 import { providersQuery } from "../space/queries.ts";
+import { Usage } from "../usage/Usage.tsx";
+import { useUsage } from "../usage/useUsage.ts";
 import styles from "./AgentView.module.css";
 import { moodOf } from "./mood.ts";
-import { WorkloadError } from "./Period.tsx";
-import { agentQuery } from "./queries.ts";
-import { useWorkload } from "./workload.ts";
+import { agentQuery, byAgent, countsQuery } from "./queries.ts";
 
 // An agent of a space, with its bird before the ground of its plumage: how
 // its sessions are, what was asked of it, what it is and runs on, and how to
@@ -48,9 +49,10 @@ export function AgentView() {
   const provider = useQuery(providersQuery(api, space)).data?.find(
     (other) => other.id === agent.provider,
   );
-  const workload = useWorkload(space);
-  const stats = workload.byAgent.get(id);
+  const stats = byAgent(useQuery(countsQuery(api, space))).get(id);
+  const usage = useUsage(space, { agent: id });
   const ground = groundOf(usePlumage(agent.name));
+  const tokens = fresh(agent.usage);
   return (
     <section className={page.page} aria-label={agent.name}>
       <div key={agent.id} className={`${page.scroll} ${styles.whole}`}>
@@ -97,15 +99,14 @@ export function AgentView() {
             <Bird
               name={agent.name}
               size={136}
-              state={moodOf(stats, workload.now)}
+              state={moodOf(stats, usage.now)}
             />
           </div>
         </div>
         <div className={styles.both}>
           <AgentSessions agent={id} space={space} />
           <div className={styles.about}>
-            <Usage period={stats?.period} workload={workload} />
-            <WorkloadError workload={workload} />
+            <Usage usage={usage} />
             <section aria-label="About">
               <h2>About</h2>
               <dl>
@@ -144,10 +145,10 @@ export function AgentView() {
                 </dd>
                 <dt>A2UI</dt>
                 <dd>{agent.a2ui ? "On" : "Off"}</dd>
-                {agent.usage?.total_tokens !== undefined && (
+                {tokens !== undefined && (
                   <>
-                    <dt>All tokens</dt>
-                    <dd>{amount(agent.usage.total_tokens)}</dd>
+                    <dt>All-time tokens</dt>
+                    <dd>{amount(tokens)}</dd>
                   </>
                 )}
                 {stats?.last_active_at && (

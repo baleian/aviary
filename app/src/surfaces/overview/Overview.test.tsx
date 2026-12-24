@@ -395,7 +395,7 @@ test("keeps recent links and the exact inbox usable without statistics, and reco
   const reviewer = () =>
     within(page.getByRole("group", { name: /Recent sessions for reviewer,/ }));
   expect(
-    await page.findByText(/Could not load the workload statistics/),
+    await page.findByText(/Could not load the session counts/),
   ).toBeTruthy();
   expect(openCount()).toBe("—");
   expect(counted(shown, "Needs you")).toBe("2");

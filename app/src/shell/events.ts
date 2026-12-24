@@ -22,7 +22,9 @@ export function useSpaceEvents() {
     if (!space) return;
     const read = (...queryKeys: string[][]) => {
       for (const queryKey of queryKeys) {
-        void queryClient.invalidateQueries({ queryKey });
+        // Usage only learns that it is out of date: see useUsage.
+        const refetchType = queryKey[0] === "usage" ? "none" : "active";
+        void queryClient.invalidateQueries({ queryKey, refetchType });
       }
     };
     // What a change or the deletion of each kind leaves out of date: the
@@ -32,7 +34,8 @@ export function useSpaceEvents() {
       space: [["spaces"], ["me"]],
       agent: [
         ["agents", space],
-        ["workload", space],
+        ["counts", space],
+        ["usage", space],
         ["recent-sessions", space],
         ["response-count", space],
       ],
@@ -55,7 +58,8 @@ export function useSpaceEvents() {
         totals = undefined;
         read(
           ["agents", space],
-          ["workload", space],
+          ["counts", space],
+          ["usage", space],
           ["recent-sessions", space],
         );
       }, 3000);
@@ -83,7 +87,8 @@ export function useSpaceEvents() {
           ["session"],
           ["waiting"],
           ["calls"],
-          ["workload", space],
+          ["counts", space],
+          ["usage", space],
           ["recent-sessions", space],
           ["agents", space],
           ["response-count", space],
@@ -104,7 +109,8 @@ export function useSpaceEvents() {
             ["agents", space],
             ["sessions"],
             ["session"],
-            ["workload", space],
+            ["counts", space],
+            ["usage", space],
             ["recent-sessions", space],
             ["response-count", space],
           );

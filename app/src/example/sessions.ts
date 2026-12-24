@@ -2,10 +2,12 @@
 // Their times are counted back from now, so that some are of today.
 import {
   type Agent,
+  type Bucket,
   type Item,
   type Person,
   type Session,
   type SessionCounts,
+  type SessionPeriod,
   type SessionSummary,
   titleOf,
   together,
@@ -15,11 +17,13 @@ import {
 } from "../client/api.ts";
 import { actsIn, manages } from "../shell/roles.ts";
 import { ended } from "../client/turn.ts";
+import { startOf } from "../surfaces/usage/period.ts";
 import { forbidden, type Handler, notFound, refused } from "./answer.ts";
 import {
   asks,
   attendBeside,
   backgroundOf,
+  followedBy,
   furnish,
   goOn,
 } from "./background.ts";
@@ -680,20 +684,23 @@ export const attend: Handler = (url, init) => {
           ),
         });
       }
-      const since = searchParams.get("since") ?? undefined;
-      const until = new Date().toISOString();
+      const observed_at = new Date().toISOString();
+      const since = searchParams.get("since");
+      const until = searchParams.get("until") ?? observed_at;
+      const told = (rows: Session[]) => ({
+        ...counts(rows),
+        ...(since && { period: periodOf(rows, since, until) }),
+      });
+      const bucket = searchParams.get("bucket") as Bucket | null;
       return Response.json({
-        observed_at: until,
-        since,
-        until,
-        total: counts(rows, since, until),
+        observed_at,
+        ...(since && { since, until }),
+        total: told(rows),
+        ...(since &&
+          bucket && { buckets: divided(rows, since, until, bucket) }),
         agents: selected.map(({ id }) => ({
           agent_id: id,
-          ...counts(
-            rows.filter((s) => s.agent_id === id),
-            since,
-            until,
-          ),
+          ...told(rows.filter((s) => s.agent_id === id)),
         })),
       });
     }
@@ -860,12 +867,7 @@ function summary(s: Session): SessionSummary {
   };
 }
 
-// Without since there is no period, and nothing is counted in it.
-function counts(
-  rows: Session[],
-  since: string | undefined,
-  until: string,
-): SessionCounts {
+function counts(rows: Session[]): SessionCounts {
   const counts: SessionCounts = {
     open: 0,
     waiting: 0,
@@ -875,18 +877,7 @@ function counts(
     failed: 0,
     background: 0,
     idle: 0,
-    period: {
-      requests: 0,
-      distinct_sessions: 0,
-      ended_sessions: 0,
-      failed_requests: 0,
-      waiting_requests: 0,
-      reported_requests: 0,
-    },
   };
-  const period = counts.period;
-  const inside = (at: string) =>
-    since !== undefined && at >= since && at < until;
   for (const s of rows) {
     if (!counts.last_active_at || s.active_at > counts.last_active_at)
       counts.last_active_at = s.active_at;
@@ -896,32 +887,63 @@ function counts(
       counts[status]++;
       if (needs_response) counts.needs_response++;
     }
-    if (s.ended_at && inside(s.ended_at)) period.ended_sessions++;
-    const received = (turns.get(s.id) ?? []).filter((t) =>
-      inside(t.created_at),
-    );
-    if (received.length) period.distinct_sessions++;
-    for (const turn of received) {
-      period.requests++;
-      if (turn.state === "failed") period.failed_requests++;
-      if (turn.waiting && !turn.ended_at) period.waiting_requests++;
-      if (turn.ended_at && turn.usage?.total_tokens !== undefined) {
-        period.reported_requests++;
-        const usage = (period.usage ??= {
-          total_tokens: 0,
-          input_tokens: 0,
-          output_tokens: 0,
-        });
-        for (const key of [
-          "total_tokens",
-          "input_tokens",
-          "output_tokens",
-        ] as const)
-          usage[key] = (usage[key] ?? 0) + (turn.usage[key] ?? 0);
-      }
-    }
   }
   return counts;
+}
+
+// What was asked in the sessions in some time, and what that took, with the
+// follow-ups that began in it.
+function periodOf(
+  rows: Session[],
+  since: string,
+  until: string,
+): SessionPeriod {
+  const inside = (at: string) => at >= since && at < until;
+  const received = rows.flatMap((s) =>
+    (turns.get(s.id) ?? []).filter((turn) => inside(turn.created_at)),
+  );
+  const told = received.filter(
+    (turn) => turn.ended_at && turn.usage?.total_tokens !== undefined,
+  );
+  const followed = rows.flatMap((s) =>
+    followedBy(s.id).filter((work) => inside(work.started_at) && work.usage),
+  );
+  const used = [...told, ...followed].map(({ usage }) => usage);
+  return {
+    requests: received.length,
+    distinct_sessions: rows.filter((s) =>
+      (turns.get(s.id) ?? []).some((turn) => inside(turn.created_at)),
+    ).length,
+    ended_sessions: rows.filter((s) => s.ended_at && inside(s.ended_at)).length,
+    failed_requests: received.filter((turn) => turn.state === "failed").length,
+    waiting_requests: received.filter((turn) => turn.waiting && !turn.ended_at)
+      .length,
+    reported_requests: told.length,
+    ...(used.length > 0 && { usage: together(used) }),
+  };
+}
+
+// The same by the parts of the time.
+function divided(
+  rows: Session[],
+  since: string,
+  until: string,
+  bucket: Bucket,
+) {
+  const starts = [since];
+  let next = startOf(new Date(since), bucket, 1);
+  while (next.toISOString() < until) {
+    starts.push(next.toISOString());
+    next = startOf(next, bucket, 1);
+  }
+  return starts.map((start, nth) => {
+    const { requests, distinct_sessions, failed_requests, usage } = periodOf(
+      rows,
+      start,
+      starts[nth + 1] ?? until,
+    );
+    return { start, requests, distinct_sessions, failed_requests, usage };
+  });
 }
 
 function newest(a: Session, b: Session) {

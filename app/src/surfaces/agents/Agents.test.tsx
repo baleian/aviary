@@ -558,9 +558,9 @@ test("pages through a busy agent's sessions without losing the agent filter", as
   ).toBeNull();
 });
 
-test("shares one period and one workload snapshot between the directory, detail and overview", async () => {
+test("shares one period between the directory, an agent and the overview, and reads only what shows", async () => {
   const user = userEvent.setup();
-  const since: string[] = [];
+  const asked: string[] = [];
   open("/s/platform/agents", {
     on: tabled(),
     send: (input, init) => {
@@ -569,7 +569,7 @@ test("shares one period and one workload snapshot between the directory, detail 
         url.pathname.endsWith("/sessions/stats") &&
         url.searchParams.has("since")
       )
-        since.push(url.searchParams.get("since")!);
+        asked.push(url.searchParams.has("agent") ? "an agent" : "all");
       return exampleFetch(input, init);
     },
   });
@@ -579,28 +579,35 @@ test("shares one period and one workload snapshot between the directory, detail 
   await waitFor(() => expect(named(page)[0]).toBe("incident-scribe"));
   const qa = () => directory.getByRole("link", { name: "qa-runner" });
   const listed = () => Number(cells(qa().closest('[role="row"]')!)[4]);
-  const requests = (node: HTMLElement) =>
-    Number(within(node).getByText("Requests").nextElementSibling!.textContent);
   expect(listed()).toBe(2);
   await user.click(qa());
   const detail = within(
     await screen.findByRole("region", { name: "qa-runner" }),
   );
-  const workload = detail.getByRole("region", { name: "Workload" });
-  expect(requests(workload)).toBe(2);
-  await user.click(within(workload).getByRole("radio", { name: "30 days" }));
-  await waitFor(() => expect(requests(workload)).toBeGreaterThan(20));
-  expect(listed()).toBe(requests(workload));
+  const usage = within(detail.getByRole("region", { name: "Usage" }));
+  const requests = () =>
+    Number(
+      usage.getAllByRole("figure")[0]!.querySelector("figcaption > b")!
+        .textContent,
+    );
+  await waitFor(() => expect(requests()).toBe(2));
+  await user.click(usage.getByRole("button", { name: "Period: Last 7 days" }));
+  await user.click(await screen.findByRole("button", { name: "Last 30 days" }));
+  await waitFor(() => expect(requests()).toBeGreaterThan(20));
+  expect(asked).toEqual(["all", "an agent", "an agent"]);
+
+  const many = requests();
+  await user.click(detail.getByRole("link", { name: "Agents" }));
+  await waitFor(() => expect(listed()).toBe(many));
   expect(
-    directory.getByRole("radio", { name: "30 days", checked: true }),
+    directory.getByRole("button", { name: "Period: Last 30 days" }),
   ).toBeTruthy();
   await user.click(sidebar().getByRole("link", { name: "Overview" }));
   const overview = within(
     await screen.findByRole("region", { name: "Overview" }),
   );
   expect(
-    overview.getByRole("radio", { name: "30 days", checked: true }),
+    overview.getByRole("button", { name: "Period: Last 30 days" }),
   ).toBeTruthy();
-  expect(since).toHaveLength(2);
-  expect(Date.parse(since[1]!)).toBeLessThan(Date.parse(since[0]!));
+  expect(asked).toEqual(["all", "an agent", "an agent", "all"]);
 });

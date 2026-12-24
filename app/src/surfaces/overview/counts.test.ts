@@ -1,7 +1,12 @@
 // @vitest-environment node
 import { expect, test } from "vitest";
-import type { Agent, Session, SessionCounts } from "../../client/api.ts";
-import { periodStart, tokenDetails } from "../agents/workload.ts";
+import type {
+  Agent,
+  Session,
+  SessionCounts,
+  SessionPeriod,
+} from "../../client/api.ts";
+import { tokenDetails } from "../usage/useUsage.ts";
 import {
   activityLabel,
   ago,
@@ -9,6 +14,7 @@ import {
   asksTo,
   counted,
   happened,
+  orderedBy,
   stateOf,
 } from "./counts.ts";
 
@@ -123,15 +129,15 @@ const stats: SessionCounts = {
   needs_response: 0,
   background: 0,
   idle: 82,
-  period: {
-    requests: 102,
-    distinct_sessions: 90,
-    ended_sessions: 8,
-    failed_requests: 4,
-    waiting_requests: 0,
-    reported_requests: 5,
-    usage: { total_tokens: 500 },
-  },
+};
+const asked: SessionPeriod = {
+  requests: 102,
+  distinct_sessions: 90,
+  ended_sessions: 8,
+  failed_requests: 4,
+  waiting_requests: 0,
+  reported_requests: 5,
+  usage: { total_tokens: 500, cached_read_tokens: 450 },
 };
 
 test("orders by live status across the space, independent of the recent sessions", () => {
@@ -151,6 +157,7 @@ test("orders by live status across the space, independent of the recent sessions
         },
       ],
     ]),
+    new Map([["busy", asked]]),
     [
       { ...session("busy", 0), status: "idle", needs_response: false },
       { ...session("deleted", 1), status: "idle", needs_response: false },
@@ -162,7 +169,10 @@ test("orders by live status across the space, independent of the recent sessions
   );
   expect(rows[0]!.sessions).toHaveLength(0);
   expect(rows[1]!.sessions).toHaveLength(1);
-  expect(rows[1]!.stats?.period.requests).toBe(102);
+  expect(rows[1]!.asked?.requests).toBe(102);
+  // The tokens are those that were new to the model.
+  expect(orderedBy(rows[1]!, "tokens")).toBe(50);
+  expect(orderedBy(rows[0]!, "tokens")).toBe(-1);
   expect(rows[2]!.stats).toBeUndefined();
 });
 
@@ -192,21 +202,15 @@ test("says briefly how long ago a time was", () => {
   expect(ago(at(50), now)).toBe("2d");
 });
 
-test("begins each period at local midnight, including today", () => {
-  expect(periodStart("today", now)).toBe(new Date(2026, 11, 9).toISOString());
-  expect(periodStart("week", now)).toBe(new Date(2026, 11, 3).toISOString());
-  expect(periodStart("month", now)).toBe(new Date(2026, 10, 10).toISOString());
-});
-
 test("distinguishes missing, partial and zero token usage", () => {
   expect(tokenDetails(undefined)).toBeUndefined();
-  expect(tokenDetails(stats.period)).toBe(
-    "500 tokens, reported for 5 of 102 requests",
+  expect(tokenDetails(asked)).toBe(
+    "500 in all, 450 read from cache, reported for 5 of 102 requests",
   );
-  expect(tokenDetails({ ...stats.period, usage: undefined })).toBe(
+  expect(tokenDetails({ ...asked, usage: undefined })).toBe(
     "No token usage reported",
   );
-  expect(tokenDetails({ ...stats.period, usage: { total_tokens: 0 } })).toBe(
-    "0 tokens, reported for 5 of 102 requests",
+  expect(tokenDetails({ ...asked, usage: { total_tokens: 0 } })).toBe(
+    "0 in all, reported for 5 of 102 requests",
   );
 });

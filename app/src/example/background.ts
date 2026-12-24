@@ -547,6 +547,12 @@ export function furnish(session: Session, turns: Turn[]) {
   listed(session.id, turns);
 }
 
+// What the agent wrote in the session by itself.
+export const followedBy = (session: string) =>
+  (beside.get(session)?.kept ?? [])
+    .map(({ work }) => work)
+    .filter(({ kind }) => kind === "response");
+
 // The last responses that follow a turn, in order, or those before one.
 function following(session: string, turn: Turn, before = "~", limit = 10) {
   const all = (beside.get(session)?.kept ?? []).filter(

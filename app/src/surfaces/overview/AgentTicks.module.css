@@ -1,6 +1,13 @@
+/* The columns are as the room is for the table, not for its page. */
+.room {
+  container: agents / inline-size;
+}
+
+/* Of the latest sessions there are as many as there is room for. */
 .agents {
-  --columns: minmax(170px, 2fr) 240px minmax(52px, 0.6fr) minmax(66px, 0.6fr)
-    minmax(48px, 0.6fr) minmax(60px, 0.6fr) minmax(76px, 0.6fr);
+  --columns: minmax(170px, 2fr) minmax(96px, 240px) minmax(52px, 0.6fr)
+    minmax(66px, 0.6fr) minmax(48px, 0.6fr) minmax(60px, 0.6fr)
+    minmax(76px, 0.6fr);
 
   margin-top: 8px;
 
@@ -103,13 +110,18 @@
   }
 }
 
+/* The oldest are left out, and none is cut. */
 .ticks {
   display: flex;
   justify-content: flex-end;
+  width: round(down, 100%, 12px);
+  margin-left: auto;
+  overflow: hidden;
 }
 
 .tick {
   display: grid;
+  flex: none;
   place-items: center;
   width: 12px;
   height: 40px;
@@ -129,12 +141,14 @@
   }
 }
 
-@container page (width < 860px) {
+@container agents (width < 860px) {
   .legend {
     width: 100%;
     margin-left: 0 !important;
   }
+}
 
+@container agents (width < 760px) {
   .agents {
     --gap: 14px;
     --columns: minmax(140px, 1fr) 240px max-content max-content;
@@ -147,7 +161,7 @@
   }
 }
 
-@container page (width < 620px) {
+@container agents (width < 620px) {
   .agents {
     --columns: minmax(0, 1fr) max-content max-content;
 

@@ -1,0 +1,86 @@
+/* As the other choices that narrow a list. */
+.field {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 36px;
+  padding: 0 10px 0 12px;
+  border: 0;
+  border-radius: var(--r-control);
+  background: var(--desk);
+  color: var(--ink-1);
+  font: var(--text-row);
+  font-weight: 500;
+  white-space: nowrap;
+
+  &:hover,
+  &[data-popup-open] {
+    background: var(--fill-2);
+  }
+}
+
+.popup {
+  display: grid;
+  grid-template-columns: auto auto;
+  width: max-content;
+  max-width: calc(100vw - 24px);
+  max-height: var(--available-height);
+  padding: 0;
+
+  & > * {
+    padding: 8px;
+    box-sizing: content-box;
+  }
+}
+
+.presets {
+  display: grid;
+  align-content: start;
+  border-right: 1px solid var(--line);
+
+  & > button {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    height: 34px;
+    padding: 0 14px 0 8px;
+    border: 0;
+    border-radius: 9px;
+    background: none;
+    color: var(--ink-1);
+    font: var(--text-row);
+    text-align: left;
+    white-space: nowrap;
+
+    &:hover {
+      background: var(--fill-2);
+    }
+
+    &[aria-pressed="true"] {
+      font-weight: 600;
+    }
+  }
+}
+
+/* One over the other. */
+@media (max-width: 760px) {
+  .popup {
+    grid-template-columns: minmax(0, 1fr);
+    width: 340px;
+
+    & > * {
+      box-sizing: border-box;
+    }
+  }
+
+  .presets {
+    grid-template-columns: 1fr 1fr;
+    border-right: 0;
+    border-bottom: 1px solid var(--line);
+
+    & > button {
+      height: 40px;
+      padding-right: 4px;
+    }
+  }
+}

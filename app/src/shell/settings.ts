@@ -1,12 +1,13 @@
 import { createContext, useContext } from "react";
 import type { Platform } from "../platform/platform.ts";
+import { type Preset, presets } from "../surfaces/usage/period.ts";
 
 // How the app is set on this device.
 export interface Settings {
   // Whether the sessions show beside a conversation, or are put away.
   sidebar: "open" | "collapsed";
-  // Calendar days of agent workload to show in the overview and of an agent.
-  workload: "today" | "week" | "month";
+  // The period until now that usage is shown of.
+  period: Preset;
   // The theme: the device's, or the person's choice over it.
   theme: "system" | "light" | "dark";
   // What is around the sheets of the window: paper, paper with a rail in the
@@ -57,7 +58,7 @@ export interface Settings {
 
 const defaults: Settings = {
   sidebar: "open",
-  workload: "week",
+  period: "7d",
   theme: "system",
   air: "paper",
   agentsAs: "cards",
@@ -78,7 +79,7 @@ const defaults: Settings = {
 
 // What each setting that is a choice may be.
 type Choice =
-  | "workload"
+  | "period"
   | "sidebar"
   | "theme"
   | "air"
@@ -91,7 +92,7 @@ type Choice =
   | "diff";
 const choices: { [Key in Choice]: readonly Settings[Key][] } = {
   sidebar: ["open", "collapsed"],
-  workload: ["today", "week", "month"],
+  period: presets.map(({ value }) => value),
   theme: ["system", "light", "dark"],
   air: ["paper", "night", "sky"],
   agentsAs: ["cards", "table"],
@@ -140,7 +141,7 @@ export function readSettings(platform: Platform): Settings {
     );
   return {
     sidebar: setting("sidebar"),
-    workload: setting("workload"),
+    period: setting("period"),
     theme: setting("theme"),
     air: setting("air"),
     agentsAs: setting("agentsAs"),

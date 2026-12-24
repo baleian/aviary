@@ -96,7 +96,8 @@ func (a *api) sessionStats(w http.ResponseWriter, r *http.Request) error {
 	}
 	for i, asked := range counted.Buckets {
 		bucket := &stats.Buckets[i]
-		bucket.Start, bucket.Requests, bucket.FailedRequests = scope.Starts[i], asked.Requests, asked.FailedRequests
+		bucket.Start, bucket.Requests = scope.Starts[i], asked.Requests
+		bucket.DistinctSessions, bucket.FailedRequests = asked.DistinctSessions, asked.FailedRequests
 		bucket.Usage = addUsage(nil, asked)
 	}
 	for i, row := range counted.Agents {
@@ -127,16 +128,19 @@ func statsTime(r *http.Request, name string) (*time.Time, error) {
 // maxBuckets has room for the hours of a month and the days of two years.
 const maxBuckets = 1000
 
-// statsStarts returns when the hours or days of the period start, as the
-// request asks, or nothing if it does not.
+// The buckets that divide an hour, in minutes. The others are days.
+var bucketMinutes = map[string]int{"1m": 1, "15m": 15, "1h": 60}
+
+// statsStarts returns when the buckets of the period start, as the request
+// asks, or nothing if it does not.
 func statsStarts(r *http.Request, since, until *time.Time) ([]time.Time, error) {
 	query := r.URL.Query()
 	bucket := query.Get("bucket")
 	if bucket == "" {
 		return nil, nil
 	}
-	if bucket != "hour" && bucket != "day" {
-		return nil, invalid("bucket must be hour or day")
+	if bucketMinutes[bucket] == 0 && bucket != "1d" && bucket != "1w" {
+		return nil, invalid("bucket must be 1m, 15m, 1h, 1d or 1w")
 	}
 	if since == nil {
 		return nil, invalid("bucket requires since")
@@ -162,15 +166,20 @@ func statsStarts(r *http.Request, since, until *time.Time) ([]time.Time, error) 
 	}
 }
 
-// nextStart returns when the next hour or day starts by the clocks of the
-// time's zone.
+// nextStart returns when the next bucket starts by the clocks of the time's
+// zone: at a full quarter, for example, at midnight, or at that of a Monday.
 func nextStart(at time.Time, bucket string) time.Time {
-	if bucket == "hour" {
-		return at.Add(time.Hour - time.Duration(at.Minute())*time.Minute - time.Duration(at.Second())*time.Second - time.Duration(at.Nanosecond()))
+	if minutes := bucketMinutes[bucket]; minutes > 0 {
+		past := time.Duration(at.Minute()%minutes)*time.Minute + time.Duration(at.Second())*time.Second + time.Duration(at.Nanosecond())
+		return at.Add(time.Duration(minutes)*time.Minute - past)
+	}
+	days := 1
+	if bucket == "1w" {
+		days = 7 - int(at.Weekday()+6)%7
 	}
 	year, month, day := at.Date()
-	next := time.Date(year, month, day+1, 0, 0, 0, 0, at.Location())
-	if next.Day() == day {
+	next := time.Date(year, month, day+days, 0, 0, 0, 0, at.Location())
+	if next.Hour() == 23 {
 		// The clocks skip midnight: the day starts as they change.
 		_, next = next.ZoneBounds()
 	}

@@ -13,14 +13,6 @@ const stats = (counts: Partial<SessionCounts> = {}): SessionCounts => ({
   failed: 0,
   background: 0,
   idle: 0,
-  period: {
-    requests: 0,
-    distinct_sessions: 0,
-    ended_sessions: 0,
-    failed_requests: 0,
-    waiting_requests: 0,
-    reported_requests: 0,
-  },
   ...counts,
 });
 

@@ -1,13 +1,14 @@
 // The registry of the example installation: what its spaces have, as the
 // API lists, registers, replaces, deletes and checks it for a space's
 // editors, and the secret stores of the spaces.
-import type {
-  AgentDraft,
-  Check,
-  Header,
-  McpServerDraft,
-  ProviderDraft,
-  Value,
+import {
+  type AgentDraft,
+  type Check,
+  type Header,
+  type McpServerDraft,
+  type ProviderDraft,
+  together,
+  type Value,
 } from "../client/api.ts";
 import { ended } from "../client/turn.ts";
 import { forbidden, type Handler, notFound, refused } from "./answer.ts";
@@ -285,15 +286,15 @@ export const register: Handler = (url, init) => {
   // Whoever has a role in a space reads what it has registered.
   if (method === "GET") {
     // What an agent's sessions used, summed.
-    const total = agent
-      ? sessions
-          .filter((session) => session.agent_id === had.id)
-          .reduce((sum, session) => sum + (session.usage?.total_tokens ?? 0), 0)
-      : 0;
+    const used = agent
+      ? sessions.flatMap((session) =>
+          session.agent_id === had.id ? (session.usage ?? []) : [],
+        )
+      : [];
     return Response.json(
       {
         ...(agent ? withSessions(had) : had),
-        ...(total > 0 && { usage: { total_tokens: total } }),
+        ...(used.length > 0 && { usage: together(used) }),
       },
       { headers: { etag: version(had) } },
     );

@@ -1,7 +1,9 @@
 import {
   type Agent,
+  fresh,
   type Session,
   type SessionCounts,
+  type SessionPeriod,
   type SessionStatus,
   type SessionSummary,
   type WaitingFor,
@@ -49,18 +51,25 @@ export function stateOf(session: Session, acts: boolean): State {
 export interface Counted {
   agent: Agent;
   stats?: SessionCounts;
+  asked?: SessionPeriod;
   sessions: SessionSummary[];
 }
 
 export function counted(
   agents: Agent[],
   stats: ReadonlyMap<string, SessionCounts>,
+  asked: ReadonlyMap<string, SessionPeriod>,
   recent: SessionSummary[],
 ): Counted[] {
   const rows = new Map<string, Counted>(
     agents.map((agent) => [
       agent.id,
-      { agent, stats: stats.get(agent.id), sessions: [] },
+      {
+        agent,
+        stats: stats.get(agent.id),
+        asked: asked.get(agent.id),
+        sessions: [],
+      },
     ]),
   );
   for (const session of recent)
@@ -72,7 +81,7 @@ export function counted(
       (b.stats?.needs_response ?? -1) - (a.stats?.needs_response ?? -1) ||
       going(b.stats) - going(a.stats) ||
       (b.stats?.failed ?? -1) - (a.stats?.failed ?? -1) ||
-      (b.stats?.period.requests ?? -1) - (a.stats?.period.requests ?? -1) ||
+      (b.asked?.requests ?? -1) - (a.asked?.requests ?? -1) ||
       (b.stats?.open ?? -1) - (a.stats?.open ?? -1) ||
       a.agent.name.localeCompare(b.agent.name),
   );
@@ -132,6 +141,19 @@ export function asksTo({ waiting_for: what }: Session): string | undefined {
   if (what?.kind === "surface") return withForm;
   return what?.title && askedTo(callOf(what));
 }
+
+// The value of a row of agents in an order of them.
+export const orderedBy = (
+  { stats, asked }: Counted,
+  order: "requests" | "failed" | "tokens" | "recent",
+) =>
+  order === "recent"
+    ? Date.parse(stats?.last_active_at ?? "") || -1
+    : ((order === "tokens"
+        ? fresh(asked?.usage)
+        : order === "failed"
+          ? asked?.failed_requests
+          : asked?.requests) ?? -1);
 
 // How long ago a time was, briefly: now, 2m, 3h, 5d.
 export function ago(time: string, now = new Date()): string {

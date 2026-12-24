@@ -233,17 +233,23 @@ export interface SessionSummary {
   needs_response: boolean;
 }
 
-export interface SessionPeriod {
+// What was asked of agents in some time, and what it took, as far as that is
+// known.
+export interface Asked {
   requests: number;
   distinct_sessions: number;
-  ended_sessions: number;
   failed_requests: number;
-  waiting_requests: number;
-  reported_requests: number;
   usage?: Usage;
 }
 
-// The workload query always asks for a period. Its status counts are live.
+// A whole period of it.
+export interface SessionPeriod extends Asked {
+  ended_sessions: number;
+  waiting_requests: number;
+  reported_requests: number;
+}
+
+// How the sessions are now.
 export interface SessionCounts {
   open: number;
   waiting: number;
@@ -254,15 +260,24 @@ export interface SessionCounts {
   background: number;
   idle: number;
   last_active_at?: string;
-  period: SessionPeriod;
 }
 
 export interface SessionStats {
   observed_at: string;
+  total: SessionCounts;
+  agents: ({ agent_id: string } & SessionCounts)[];
+}
+
+// How long a part of a period is.
+export type Bucket = "1m" | "15m" | "1h" | "1d" | "1w";
+
+// What was asked in a period, of all together, part by part, and of each.
+export interface UsageStats {
   since: string;
   until: string;
-  total: SessionCounts;
-  agents: (SessionCounts & { agent_id: string })[];
+  total: { period: SessionPeriod };
+  buckets: ({ start: string } & Asked)[];
+  agents: { agent_id: string; period: SessionPeriod }[];
 }
 
 // Which sessions a list has first: those that were active last, or those that
@@ -887,10 +902,29 @@ export class Api {
     return `${this.#base}/a2a/agents/${encodeURIComponent(id)}`;
   }
 
-  // The live counts and the work received since a local day began.
-  sessionStats(space: string, since: string, signal?: AbortSignal) {
+  // How the sessions of the space and of each of its agents are now.
+  sessionStats(space: string, signal?: AbortSignal) {
     return this.#get<SessionStats>(
-      `/v1/spaces/${encodeURIComponent(space)}/sessions/stats?${new URLSearchParams({ since })}`,
+      `/v1/spaces/${encodeURIComponent(space)}/sessions/stats`,
+      signal,
+    );
+  }
+
+  // What was asked of the space's agents, or of one, since a time until
+  // another, or until now, in parts that begin by the clock of this device.
+  usage(
+    space: string,
+    within: { since: string; until?: string; bucket: Bucket },
+    agent?: string,
+    signal?: AbortSignal,
+  ) {
+    const query = new URLSearchParams({
+      ...within,
+      time_zone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+      ...(agent && { agent }),
+    });
+    return this.#get<UsageStats>(
+      `/v1/spaces/${encodeURIComponent(space)}/sessions/stats?${query}`,
       signal,
     );
   }
