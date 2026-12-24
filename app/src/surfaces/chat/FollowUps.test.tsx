@@ -247,6 +247,122 @@ test("reads what a follow-up said that the turns had no room for", async () => {
   expect(reads).toHaveLength(1);
 });
 
+test("shows the pictures that a follow-up got before what it says, whether its steps are open or not", async () => {
+  const user = userEvent.setup();
+  open(`/s/research/chat/${titled("Posters for the research day").id}`);
+  const followUp = within(
+    await screen.findByRole("article", { name: "Follow-up" }),
+  );
+  const names = ["dawn", "tide", "forest", "night"].map(
+    (name) => `Open poster-${name}.svg`,
+  );
+  const pictures = () => followUp.getAllByRole("list", { name: "Pictures" });
+  const named = (list: HTMLElement) =>
+    within(list)
+      .getAllByRole("button")
+      .map((button) => button.getAttribute("aria-label"));
+  // The agent read each again from where it was saved.
+  const [drawn] = pictures();
+  await waitFor(() => expect(named(drawn!)).toEqual(names));
+  expect(within(drawn!).getAllByRole("listitem")).toHaveLength(4);
+  const answer = followUp.getByText(/Here are four ideas/);
+  const isBefore = (one: Element, other: Element) =>
+    one.compareDocumentPosition(other) & Node.DOCUMENT_POSITION_FOLLOWING;
+  expect(isBefore(drawn!, answer)).toBeTruthy();
+  expect(isBefore(followUp.getByText(/I'll get them/), drawn!)).toBeTruthy();
+
+  const steps = followUp.getByText(/read 4 files/).closest("summary")!;
+  expect(steps.parentElement!.hasAttribute("open")).toBe(false);
+  await user.click(steps);
+  expect(pictures()).toHaveLength(8);
+  await user.click(steps);
+  expect(pictures().map(named)).toEqual([names]);
+});
+
+test("reads all of a follow-up without being asked, but for a very long one", async () => {
+  const user = userEvent.setup();
+  const { session, respond } = lunch();
+  const response = respond(new Date().toISOString());
+  const says = (text: string) =>
+    add(response, "message.delta", { text, message_id: text });
+  const goesOn = (events: number) => {
+    for (let at = 0; at < events; at++) add(response, "context.update", {});
+  };
+  says("처음에 한 말.");
+  goesOn(900);
+  says("중간에 한 말.");
+  goesOn(1400);
+  says("끝에 한 말.");
+  listed(session.id, turns.get(session.id)!);
+  let refuse = true;
+  open(`/s/default/chat/${session.id}`, {
+    send: async (input, init) =>
+      refuse && new URL(String(input)).searchParams.has("before")
+        ? Response.json({ code: "x", message: "no" }, { status: 500 })
+        : exampleFetch(input, init),
+  });
+  expect(await screen.findByText("끝에 한 말.")).toBeTruthy();
+  const failed = await screen.findByRole("button", {
+    name: "Could not load earlier steps · Retry",
+  });
+  refuse = false;
+  await user.click(failed);
+  expect(await screen.findByText("중간에 한 말.")).toBeTruthy();
+  // The person asks for what is before that much.
+  const more = await screen.findByRole("button", { name: "Earlier steps" });
+  expect(screen.queryByText("처음에 한 말.")).toBeNull();
+  await user.click(more);
+  expect(await screen.findByText("처음에 한 말.")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: /earlier steps/i })).toBeNull();
+});
+
+test("leaves what shows of a follow-up as it is when the steps before it are read", async () => {
+  const user = userEvent.setup();
+  const { session, respond } = lunch();
+  const response = respond(new Date().toISOString());
+  const says = (text: string) =>
+    add(response, "message.delta", { text, message_id: text });
+  const runs = (command: string) =>
+    add(response, "tool.call", {
+      id: command,
+      kind: "execute",
+      title: command,
+      status: "completed",
+      input: { command },
+    });
+  says("먼저 한 말.");
+  runs("ls earlier");
+  says("다음에 한 말.");
+  // The rest is what a page of the last events has.
+  says("그다음 말.");
+  runs("ls later");
+  says("마지막 말.");
+  for (let at = 0; at < 497; at++) add(response, "context.update", {});
+  listed(session.id, turns.get(session.id)!);
+  const { pending, release } = hold();
+  open(`/s/default/chat/${session.id}`, {
+    send: async (input, init) => {
+      if (new URL(String(input)).searchParams.has("before")) await pending;
+      return exampleFetch(input, init);
+    },
+  });
+  const said = await screen.findByText("마지막 말.");
+  // The line that the steps are folded into comes before their own.
+  const steps = (command: RegExp) =>
+    screen.getAllByText(command)[0]!.closest("details")!;
+  const later = steps(/ls later/);
+  await user.click(later.querySelector("summary")!);
+  expect(later.open).toBe(true);
+  expect(screen.queryByText("먼저 한 말.")).toBeNull();
+
+  release();
+  expect(await screen.findByText("먼저 한 말.")).toBeTruthy();
+  expect(said.isConnected && said.textContent).toBe("마지막 말.");
+  expect(later.isConnected && later.open).toBe(true);
+  expect(later.textContent).toContain("ls later");
+  expect(steps(/ls earlier/).open).toBe(false);
+});
+
 test("keeps what the agent said by itself as it goes on to the next", async () => {
   const { session, respond } = lunch();
   const never = hold();

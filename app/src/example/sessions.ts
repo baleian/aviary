@@ -473,6 +473,7 @@ const opened: Record<string, Opened[]> = {
     ["analyst", "검색 논문 두 편 비교", 40, ada, [["검색 논문 두 편을 비교해서 우리 지표에 맞는 쪽을 골라줘.", [...work("논문은 paper-reader가 더 잘 읽는다.", "node call-agent.mjs paper-reader late-interaction.pdf", "node call-agent.mjs paper-reader dense-retrieval.pdf"), { type: "message", text: "**Late interaction** 쪽이 맞습니다. 재현율이 4% 높고, 색인은 1.6배 커지지만 지금 예산 안입니다." }]]]],
     ["paper-reader", "", 39.9, ada, [said("late-interaction.pdf를 세 문장으로 요약해줘.", "질의와 문서의 토큰을 따로 비교해 재현율을 4% 올렸다. 색인은 1.6배 커진다. 지연은 거의 같다.")]],
     ["paper-reader", "", 39.8, ada, [said("dense-retrieval.pdf를 세 문장으로 요약해줘.", "문서마다 벡터 하나를 쓴다. 색인이 작고 빠르다. 드문 낱말이 든 질의에서 재현율이 떨어진다.")]],
+    ["analyst", "Posters for the research day", 75, ada, [said("Draw four ideas for the poster of the research day.", "Four are being drawn. I'll show them as soon as they are done.")]],
   ],
   support: [
     ["ticket-triager", "Sort this morning's tickets", 8, ada, [said("Sort this morning's tickets.", "Sorted 64 tickets: 40 billing, 15 login, 9 other.")]],

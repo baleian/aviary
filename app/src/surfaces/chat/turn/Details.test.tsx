@@ -1,5 +1,11 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import {
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { expect, onTestFinished, test, vi } from "vitest";
 import type { A2A } from "../../../client/a2a.ts";
@@ -393,6 +399,148 @@ function toolPictures() {
   const steps = () => page.container.querySelector("details > summary")!;
   return { files, replace, steps, unmount: page.unmount };
 }
+
+test("shows a picture that two calls got once, until each call shows its own", async () => {
+  const user = userEvent.setup();
+  const image = (letter: string) => ({
+    type: "image",
+    mimeType: "image/svg+xml",
+    data: btoa(`<svg><text>${letter}</text></svg>`),
+  });
+  const call = (id: string, filename: string, letter: string): Item => ({
+    type: "tool_call",
+    id,
+    title: id,
+    status: "completed",
+    input: { filename },
+    content: [image(letter)],
+  });
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <TurnView
+        {...props}
+        turn={{
+          ...turn,
+          excerpts: [],
+          items: [
+            call("get", "a.svg", "A"),
+            call("read", "copy.svg", "A"),
+            // As large as the others, and not the same.
+            call("draw", "b.svg", "B"),
+            { type: "message", text: "Two pictures." },
+          ],
+        }}
+      />
+    </QueryClientProvider>,
+  );
+  const names = (list: HTMLElement) =>
+    within(list)
+      .getAllByRole("button")
+      .map((button) => button.getAttribute("aria-label"));
+  const drawn = screen.getByRole("list", { name: "Pictures" });
+  await waitFor(() =>
+    expect(names(drawn)).toEqual(["Open a.svg", "Open b.svg"]),
+  );
+  expect(within(drawn).getAllByRole("listitem")).toHaveLength(2);
+  await user.click(within(drawn).getByRole("button", { name: "Open b.svg" }));
+  const viewer = await screen.findByRole("dialog", { name: "b.svg" });
+  expect(within(viewer).getByText("2 / 2")).toBeTruthy();
+  await user.keyboard("{Escape}");
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+  await user.click(screen.getByText(/Used tools 3 times/));
+  expect(
+    screen.getAllByRole("list", { name: "Pictures" }).flatMap(names),
+  ).toEqual(["Open a.svg", "Open copy.svg", "Open b.svg"]);
+});
+
+test("keeps a place for each picture that is still read, until it comes or fails", async () => {
+  // Two calls got the same picture, and a third one another.
+  const files = ["same", "same", "other"];
+  const waiting = new Map<string, (response: Response) => void>();
+  send.mockReset().mockImplementation((input) => {
+    const { searchParams } = new URL(String(input));
+    const [item, field] = [searchParams.get("item"), searchParams.get("field")];
+    return new Promise((answer) => waiting.set(`${item} ${field}`, answer));
+  });
+  const line = '{"type":"image","mimeType":"image/svg+xml","data":3}\n';
+  const source = (item: number, field: string, of: Partial<Excerpt>) =>
+    ({ turn_id: "t", item, field, generation: 1, ...of }) as Excerpt;
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <TurnView
+        {...props}
+        turn={{
+          ...turn,
+          items: [
+            ...files.map((_, at): Item => ({
+              type: "tool_call",
+              id: `call-${at}`,
+              title: "draw",
+              status: "completed",
+            })),
+            { type: "message", text: "Two pictures." },
+          ],
+          excerpts: files.flatMap((sha256, at) => [
+            source(at + 1, "content", { format: "blocks", end: line.length }),
+            source(at + 1, "content.data", {
+              format: "binary",
+              end: 3,
+              sha256,
+            }),
+          ]),
+        }}
+      />
+    </QueryClientProvider>,
+  );
+  const answer = async (key: string, response: Response) => {
+    await waitFor(() => expect(waiting.has(key)).toBe(true));
+    waiting.get(key)!(response);
+  };
+  // Whether there is a picture in each place.
+  const places = () =>
+    within(screen.getByRole("list", { name: "Pictures" }))
+      .getAllByRole("listitem")
+      .map((place) => !!within(place).queryByRole("button"));
+  expect(places()).toEqual([false, false]);
+
+  // The last comes first, and has the last place.
+  await answer("3 content", new Response(line));
+  await answer("3 content.data", new Response("one"));
+  await waitFor(() => expect(places()).toEqual([false, true]));
+
+  // The other call can still get what this one could not.
+  await answer("1 content", Response.json({}, { status: 500 }));
+  await waitFor(() =>
+    expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy(),
+  );
+  expect(places()).toEqual([false, true]);
+  await answer("2 content", Response.json({}, { status: 500 }));
+  await waitFor(() => expect(places()).toEqual([true]));
+});
+
+test("shows the top of a picture that is too long to make out whole", async () => {
+  const { replace, unmount } = toolPictures();
+  const loaded = async (name: string, width: number, height: number) => {
+    const button = await screen.findByRole("button", {
+      name: `Open ${name}.svg`,
+    });
+    const image = button.querySelector("img")!;
+    Object.defineProperties(image, {
+      naturalWidth: { value: width },
+      naturalHeight: { value: height },
+    });
+    fireEvent.load(image);
+    return [button.dataset.long, image.getAttribute("height")];
+  };
+  expect(await loaded("A", 1280, 5200)).toEqual(["true", null]);
+  replace("B");
+  expect(await loaded("B", 720, 1280)).toEqual([undefined, "480"]);
+  // A small one is no trouble.
+  replace("C");
+  expect(await loaded("C", 20, 300)).toEqual([undefined, "300"]);
+  unmount();
+});
 
 test("release replaced tool pictures and viewer data while keeping the current image", async () => {
   const user = userEvent.setup();

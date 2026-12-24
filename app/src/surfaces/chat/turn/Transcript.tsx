@@ -3,7 +3,7 @@ import type { Item, Work as Beside } from "../../../client/api.ts";
 import { unanswered } from "../../../client/turn.ts";
 import type { Stretch } from "../../../client/work.ts";
 import { Prose } from "../../../ui/Prose.tsx";
-import { atWork, blocks } from "./blocks.ts";
+import { atWork, blocks, type Said } from "./blocks.ts";
 import { Expand } from "./Details.tsx";
 import { Given } from "./Given.tsx";
 import { Plan } from "./Plan.tsx";
@@ -42,7 +42,7 @@ const complete = new Set<Item>();
 
 const Piece = memo(function Piece({
   of,
-  stretch: { message, turn },
+  stretch: { message, turn, began },
   bare,
   over,
   last,
@@ -55,7 +55,7 @@ const Piece = memo(function Piece({
   last: boolean;
   onWhole: (seq: number) => Promise<void>;
 }) {
-  const { said, fields, waiting } = useMemo(() => {
+  const { said, keys, fields, waiting } = useMemo(() => {
     const fields = new Map<Item, Map<string, ReactNode>>();
     for (const { item, field, generation, end } of turn.excerpts ?? []) {
       const call = turn.items?.[item - 1];
@@ -86,8 +86,10 @@ const Piece = memo(function Piece({
       if (item.tool_call) waiting.set(item.tool_call.id, item.tool_call);
       return [];
     });
-    return { said: blocks(items, false, complete), fields, waiting };
-  }, [turn, over, onWhole]);
+    const said = blocks(items, false, complete);
+    const from = new Map(turn.items?.map((item, at) => [item, began[at]]));
+    return { said, keys: keysOf(said, from), fields, waiting };
+  }, [turn, began, over, onWhole]);
   const going = last && !over;
   return (
     <>
@@ -104,7 +106,7 @@ const Piece = memo(function Piece({
           {said.map((block, index) =>
             Array.isArray(block) ? (
               <Work
-                key={index}
+                key={keys[index]}
                 items={block}
                 fields={fields}
                 waiting={waiting}
@@ -113,15 +115,18 @@ const Piece = memo(function Piece({
                 over={over}
               />
             ) : block.type === "message" ? (
-              <Fragment key={index}>
+              <Fragment key={keys[index]}>
                 {block.item.text && <Prose text={block.item.text} />}
                 {block.item.content?.length ? (
-                  <Given of={`${of}:${index}`} pieces={block.item.content} />
+                  <Given
+                    of={`${of}:${keys[index]}`}
+                    pieces={block.item.content}
+                  />
                 ) : null}
               </Fragment>
             ) : block.type === "plan" ? (
               <Plan
-                key={index}
+                key={keys[index]}
                 entries={block.entries ?? []}
                 waiting={waiting.size > 0}
                 open={going}
@@ -134,6 +139,20 @@ const Piece = memo(function Piece({
     </>
   );
 });
+
+// What tells each block from the others, also as what is before them all is
+// read: the event that it began with, and for what the agent did between two
+// blocks, the one before that.
+function keysOf(
+  said: Said[],
+  from: ReadonlyMap<Item, number | undefined>,
+): string[] {
+  let last = "";
+  return said.map((block) => {
+    if (Array.isArray(block)) return `after ${last}`;
+    return (last = String(from.get("item" in block ? block.item : block)));
+  });
+}
 
 function textOf(value: unknown): string {
   return typeof value === "string" ? value : JSON.stringify(value, null, 2);

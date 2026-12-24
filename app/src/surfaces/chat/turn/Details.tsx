@@ -62,6 +62,7 @@ export function Details({
   expanded,
   show,
   automatic = false,
+  onFailed,
   prefix,
 }: {
   session: string;
@@ -71,6 +72,7 @@ export function Details({
   expanded: boolean;
   show: (body?: Partial<Item> | Message) => void;
   automatic?: boolean;
+  onFailed?: () => void;
   prefix?: { text: string; end: number };
 }) {
   const api = useApi();
@@ -127,7 +129,9 @@ export function Details({
   const open = () => run(load);
   const start = useEffectEvent((signal: AbortSignal) => {
     void load(signal).catch((e: unknown) => {
-      if (!signal.aborted) setError(e instanceof Error ? e.message : String(e));
+      if (signal.aborted) return;
+      setError(e instanceof Error ? e.message : String(e));
+      onFailed?.();
     });
   });
   useEffect(() => {

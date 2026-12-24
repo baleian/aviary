@@ -4,7 +4,7 @@ import { IconButton } from "../../../ui/IconButton.tsx";
 import styles from "./Carried.module.css";
 import { FileCard } from "./FileCard.tsx";
 import { save, type Shown } from "./shown.ts";
-import { Viewer } from "./Viewer.tsx";
+import { useViewer } from "./useViewer.tsx";
 
 // The files of a message, in order, a card each. A file that the app can
 // show opens over the window when its card is pressed, among the others
@@ -18,11 +18,9 @@ export function Carried({
   files: Shown[];
   side?: "start" | "end";
 }) {
-  const viewed = files.filter((file) => file.kind.view);
-  // The file that is open, by its key, and why a file was not saved.
-  const [open, setOpen] = useState<string>();
+  const [open, viewer] = useViewer(files.filter((file) => file.kind.view));
+  // Why a file was not saved, by its key.
   const [unsaved, setUnsaved] = useState<Record<string, string>>({});
-  const at = viewed.findIndex((file) => file.key === open);
   const keep = (file: Shown) => {
     setUnsaved((all) =>
       Object.fromEntries(
@@ -48,7 +46,7 @@ export function Carried({
               file={file}
               note={unsaved[file.key]}
               wrong={file.key in unsaved}
-              onOpen={file.kind.view && (() => setOpen(file.key))}
+              onOpen={file.kind.view && (() => open(file.key))}
             >
               <IconButton
                 label="Save"
@@ -59,15 +57,7 @@ export function Carried({
           </li>
         ))}
       </ul>
-      {at >= 0 && (
-        <Viewer
-          files={viewed}
-          at={at}
-          saves
-          onMove={(to) => setOpen(viewed[to]!.key)}
-          onClose={() => setOpen(undefined)}
-        />
-      )}
+      {viewer}
     </>
   );
 }

@@ -14,13 +14,21 @@ import {
   Wrench,
 } from "lucide-react";
 import { memo, type MouseEvent, useMemo, useState } from "react";
-import type { Approval, Block, Item, ToolCall } from "../../../client/api.ts";
+import type {
+  Api,
+  Approval,
+  Block,
+  Item,
+  ToolCall,
+} from "../../../client/api.ts";
+import { useApi } from "../../../shell/queries.ts";
 import { Dot } from "../../../ui/Dot.tsx";
 import { Icon } from "../../../ui/Icon.tsx";
 import { Carried } from "../files/Carried.tsx";
+import { Gallery } from "../files/Gallery.tsx";
 import { Pictures } from "../files/Pictures.tsx";
-import { given, type Shown } from "../files/shown.ts";
-import { Viewer } from "../files/Viewer.tsx";
+import { given, type Place, type Shown } from "../files/shown.ts";
+import { useViewer } from "../files/useViewer.tsx";
 import { changeOf, shownBy } from "./change.ts";
 import { Expand } from "./Details.tsx";
 import { Counts, Diff } from "./Diff.tsx";
@@ -31,6 +39,7 @@ import {
   type Call,
   firstLine,
   inShort,
+  pictureOf,
   summed,
   tenseOf,
   textOf,
@@ -44,16 +53,18 @@ const room = 4;
 // What the agent thought and did between two things that it said, folded
 // into a line that tells what it was: under it, a line for each thing that
 // it thought, called or asked, strung on a wire. A thought alone is its own
-// line. While
-// the agent is at it, active, the latest lines show under that line, which
-// is there once they are more than there is room for. The pictures that the calls showed are drawn whether anything is folded or
-// not: each under the line of its call, or all under the line that the
-// work is folded into. live tells that the last of the items is what the
-// turn tells now, and over that the turn has ended. of tells the calls
-// from those of other turns.
+// line. While the agent is at it, active, the latest lines show under that
+// line, which is there once they are more than there is room for. The pictures
+// that the calls showed are drawn whether anything is folded or not: each
+// under the line of its call, or all, each once, under the line that the work
+// is folded into. media tells the files of the calls apart, of which some are
+// still read. live tells that the last of the items is what the turn tells
+// now, and over that the turn has ended. of tells the calls from those of
+// other turns.
 export function Work({
   items,
   fields,
+  media,
   waiting,
   of,
   active,
@@ -62,6 +73,7 @@ export function Work({
 }: {
   items: Item[];
   fields?: ReadonlyMap<Item, FieldDetails>;
+  media?: ReadonlyMap<Item, string>;
   waiting: ReadonlyMap<string, Call>;
   of?: (pieces?: Block[]) => string;
   active: boolean;
@@ -72,19 +84,37 @@ export function Work({
   // opened while the agent was at it stays open.
   const [shown, setShown] = useState(false);
   const rolling = active && !shown;
-  // The pictures of the calls, and the one that is open over the window,
-  // by its key.
+  const api = useApi();
   const pictures = useMemo(
     () =>
       items.flatMap((item) =>
         item.type === "tool_call"
-          ? filesOf(item, of?.(item.content)).pictures
+          ? filesOf(api, item, of?.(item.content)).pictures
           : [],
       ),
-    [items, of],
+    [api, items, of],
   );
-  const [viewed, setViewed] = useState<string>();
-  const at = pictures.findIndex((file) => file.key === viewed);
+  const [open, viewer] = useViewer(pictures);
+  // One that is still read has its place among them, but for one that another
+  // call got too.
+  const got = new Set(
+    items.flatMap((item) =>
+      item.type === "tool_call" && item.content ? (media?.get(item) ?? []) : [],
+    ),
+  );
+  const places = items.some(
+    (item) => item.type === "tool_call" && !item.content && media?.has(item),
+  )
+    ? items.flatMap((item): Place[] => {
+        if (item.type !== "tool_call") return [];
+        const file = media?.get(item);
+        if (item.content || !file || got.has(file)) {
+          return filesOf(api, item, of?.(item.content)).pictures;
+        }
+        got.add(file);
+        return [{ key: `coming ${file}`, coming: true }];
+      })
+    : pictures;
   const [only] = items;
   if (items.length === 1 && only?.type === "thought") {
     return (
@@ -130,7 +160,7 @@ export function Work({
             (item) =>
               item.type !== "tool_call" ||
               (!waiting.has(item.id) &&
-                !filesOf(item, of?.(item.content)).pictures.length),
+                !filesOf(api, item, of?.(item.content)).pictures.length),
           )
       : [],
   );
@@ -202,9 +232,9 @@ export function Work({
                 />
                 {(shown || rolling) && (
                   <Pictures
-                    files={filesOf(item, of?.(item.content)).pictures}
+                    files={filesOf(api, item, of?.(item.content)).pictures}
                     className={styles.drawn}
-                    onOpen={setViewed}
+                    onOpen={open}
                   />
                 )}
               </div>
@@ -216,16 +246,8 @@ export function Work({
           )}
         </div>
       </details>
-      {!shown && !rolling && <Pictures files={pictures} onOpen={setViewed} />}
-      {at >= 0 && (
-        <Viewer
-          files={pictures}
-          at={at}
-          saves
-          onMove={(to) => setViewed(pictures[to]!.key)}
-          onClose={() => setViewed(undefined)}
-        />
-      )}
+      {!shown && !rolling && places.length > 0 && <Gallery files={places} />}
+      {viewer}
     </>
   );
 }
@@ -250,13 +272,15 @@ const read = new WeakMap<
 const empty = { pictures: [], others: [] };
 let next = 0;
 
-function filesOf({ content }: ToolCall, of?: string) {
+function filesOf(api: Api, call: ToolCall, of?: string) {
+  const { content } = call;
   if (!content?.length) return empty;
   let files = read.get(content);
   if (!files || files.of !== of) {
     const key = of ?? `live:${++next}`;
+    const how = { live: of === undefined, named: pictureOf(call) };
     const all = content.flatMap(
-      (piece, index) => given(piece, `${key}:${index}`, of === undefined) ?? [],
+      (piece, index) => given(api, piece, `${key}:${index}`, how) ?? [],
     );
     files = {
       of,
@@ -367,7 +391,7 @@ export const Step = memo(function Step({
       ? call.output
       : "");
   // What the call shows that is not text, such as a file that a tool made.
-  const files = filesOf(call, of).others;
+  const files = filesOf(useApi(), call, of).others;
   // The files that the call changed, each with its change.
   const changes = useMemo(
     () =>

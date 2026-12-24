@@ -1,4 +1,5 @@
 import type { ToolCall } from "../../../client/api.ts";
+import { kindOf } from "../files/kind.ts";
 import { inWorkspace } from "../sandbox/paths.ts";
 
 // A call of a tool, as an item of a turn has it or as a request for leave
@@ -150,6 +151,18 @@ export function about(call: Call): string {
 // from the workspace. A request to allow it tells all of the path.
 export function shortly(call: Call): string {
   return files.has(call.kind) ? inWorkspace(about(call)) : about(call);
+}
+
+// The name of the picture that the call is about, if it was told of one: the
+// file that it read, or one that it was asked for.
+export function pictureOf({ locations, input }: Call): string | undefined {
+  const asked =
+    typeof input === "object" && input !== null ? Object.values(input) : [];
+  return [locations?.[0]?.path, ...asked]
+    .flatMap((value) =>
+      typeof value === "string" ? value.split(/[\\/]/).at(-1)! : [],
+    )
+    .find((name) => kindOf(name).view === "image");
 }
 
 // The call in a few words, where there is no room for all of it: what the

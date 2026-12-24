@@ -2,6 +2,7 @@
 // responses, as its reference describes them.
 import { EventSourceParserStream } from "eventsource-parser/stream";
 import type { Fetch } from "../platform/platform.ts";
+import { limited } from "./limited.ts";
 
 // How callers sign in to the API.
 export interface Auth {
@@ -408,7 +409,8 @@ export interface Work {
 }
 
 // An event of work, as those of a turn are. omitted has the size of each
-// field of a tool call that a list leaves out.
+// field of a tool call that a list leaves out. A file in a long content has
+// its size there in place of its bytes.
 export interface WorkEvent {
   seq: number;
   type: string;
@@ -664,6 +666,10 @@ export interface ToolCall {
 // where it is, or a file with its text or its bytes.
 export interface Block {
   bytes?: Blob;
+  // How large the block's file is, in bytes, and where the file is read, if
+  // the block may have come without it.
+  size?: number;
+  url?: string;
   // image, audio, resource_link, or resource.
   type: string;
   data?: string;
@@ -730,6 +736,8 @@ export class ApiError extends Error {
 export class Api {
   readonly #base: string;
   readonly #fetch: Fetch;
+  // The API sends only a few files at once to a person.
+  readonly #few = limited(4);
 
   // The API is at base, and send is how requests reach it.
   constructor(base: string, send: Fetch) {
@@ -960,7 +968,8 @@ export class Api {
     return page;
   }
 
-  async source(
+  // One field of a turn, or a part of it.
+  source(
     session: string,
     ref: Excerpt,
     start = 0,
@@ -974,25 +983,27 @@ export class Api {
       end: String(ref.end),
     });
     const partial = start !== 0 || end !== ref.end;
-    const response = await this.#ask(
-      `/v1/sessions/${encodeURIComponent(session)}/turns/${encodeURIComponent(ref.turn_id)}/source?${query}`,
-      {
-        signal,
-        headers: partial ? { Range: `bytes=${start}-${end - 1}` } : undefined,
-      },
-    );
-    if (
-      (!partial && response.status !== 200) ||
-      (partial &&
-        (response.status !== 206 ||
-          response.headers.get("content-range") !==
-            `bytes ${start}-${end - 1}/${ref.end}`))
-    )
-      throw new Error("Unexpected range of turn data.");
-    const body = await response.blob();
-    if (body.size !== end - start)
-      throw new Error("The full field could not be read.");
-    return body;
+    return this.#file(async () => {
+      const response = await this.#ask(
+        `/v1/sessions/${encodeURIComponent(session)}/turns/${encodeURIComponent(ref.turn_id)}/source?${query}`,
+        {
+          signal,
+          headers: partial ? { Range: `bytes=${start}-${end - 1}` } : undefined,
+        },
+      );
+      if (
+        (!partial && response.status !== 200) ||
+        (partial &&
+          (response.status !== 206 ||
+            response.headers.get("content-range") !==
+              `bytes ${start}-${end - 1}/${ref.end}`))
+      )
+        throw new Error("Unexpected range of turn data.");
+      const body = await response.blob();
+      if (body.size !== end - start)
+        throw new Error("The full field could not be read.");
+      return body;
+    });
   }
 
   // The commands and subagents that go on in the session, and its open
@@ -1139,15 +1150,12 @@ export class Api {
     return (await response.json()) as Uploaded;
   }
 
-  // The bytes of a file that a message names by the URL, or with first as
-  // many of them from its beginning. They are read at the API's address
-  // here, whichever address the URL has for it.
+  // The bytes of a file that a message or an event names by the URL, or with
+  // first as many of them from its beginning. They are read at the API's
+  // address here, whichever address the URL has for it.
   read(url: string, first?: number, signal?: AbortSignal): Promise<Read> {
-    return this.#bytes(
-      new URL(url, "http://api.invalid").pathname,
-      first,
-      signal,
-    );
+    const { pathname } = new URL(url, "http://api.invalid");
+    return this.#file(() => this.#bytes(pathname, first, signal));
   }
 
   // A page of the directory at the path of the session's workspace, or of
@@ -1452,6 +1460,22 @@ export class Api {
     })();
   }
 
+  // Reads a file of a conversation when few enough others are read. The API
+  // is asked again if it has no room, as when other windows read too.
+  #file<T>(read: () => Promise<T>): Promise<T> {
+    return this.#few(async () => {
+      for (let wait = 200; ; wait *= 2) {
+        try {
+          return await read();
+        } catch (error) {
+          const busy = error instanceof ApiError && error.status === 429;
+          if (!busy || wait > 2000) throw error;
+        }
+        await new Promise((resolve) => setTimeout(resolve, wait));
+      }
+    });
+  }
+
   // Sends the request, and resolves with the answer if the API took it.
   async #ask(path: string, init: RequestInit): Promise<Response> {
     // Called on its own: a browser's fetch refuses to be another object's
@@ -1538,7 +1562,8 @@ function workspaceOf(session: string): string {
   return `/v1/sessions/${encodeURIComponent(session)}/workspace`;
 }
 
-function workOf(session: string, work: string): string {
+// The path of the requests about a work of the session.
+export function workOf(session: string, work: string): string {
   return `/v1/sessions/${encodeURIComponent(session)}/work/${encodeURIComponent(work)}`;
 }
 

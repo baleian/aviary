@@ -3,6 +3,7 @@
 // says by itself once they are done.
 import type {
   Background,
+  Block,
   Person,
   Session,
   Turn,
@@ -15,6 +16,7 @@ import { actsIn, manages } from "../shell/roles.ts";
 import { forbidden, notFound, refused } from "./answer.ts";
 import { changed, happened } from "./events.ts";
 import { id, me } from "./installation.ts";
+import { drawings } from "./posters.ts";
 
 // A work with its events, in order.
 interface Kept {
@@ -366,11 +368,69 @@ export function ask(
   return approval;
 }
 
+// A session whose agent waited for the pictures that it had drawn, and then
+// got each of them and read it from where it was saved.
+function posters(session: Session, turns: Turn[]) {
+  const turn = turns.at(-1)!;
+  const from = Date.parse(turn.ended_at!);
+  const after = (seconds: number) =>
+    new Date(from + seconds * 1000).toISOString();
+  const of = { turn_id: turn.id, turn_seq: turn.seq };
+  const wait = begin(session.id, {
+    ...of,
+    kind: "terminal",
+    title: "sleep 20",
+    started_at: after(-1),
+    ended_at: after(19),
+  });
+  add(wait, "terminal.update", {
+    terminalId: wait.work.id,
+    command: "sleep 20",
+  });
+  const response = begin(session.id, {
+    ...of,
+    kind: "response",
+    started_at: after(19),
+    ended_at: after(31),
+    stop_reason: "end_turn",
+  });
+  call(response, "other", "studio: list_jobs", "4 done, 0 left");
+  say(response, "All four are drawn. I'll get them.");
+  for (const [name, data] of drawings) {
+    const picture = { type: "image", mimeType: "image/svg+xml", data };
+    const path = `/home/workspace/posters/${name}`;
+    const got = [{ type: "text", text: `Saved to: ${path}` }, picture];
+    add(response, "tool.update", {
+      id: `get-${name}`,
+      kind: "other",
+      title: "studio: get_image",
+      status: "completed",
+      mcp: { server: id(3, 0, 1), slug: "studio", tool: "get_image" },
+      input: { filename: name },
+      content: got,
+      output: got,
+    });
+    add(response, "tool.update", {
+      id: `read-${name}`,
+      kind: "read",
+      title: `Read ${path}`,
+      status: "completed",
+      locations: [{ path }],
+      content: [picture],
+    });
+  }
+  say(
+    response,
+    "Here are four ideas: **dawn**, **tide**, **forest** and **night**. Dawn reads best from afar, and night leaves the most room for the programme. Which one should I finish?",
+  );
+}
+
 // Gives a session of the example what goes on beside its turns.
 export function furnish(session: Session, turns: Turn[]) {
   const make = {
     "Add a /healthz probe to the worker": probes,
     "Sort this morning's tickets": triage,
+    "Posters for the research day": posters,
   }[session.title ?? ""];
   if (!make) return;
   beside.set(session.id, { kept: [], approvals: [], tracked: true });
@@ -461,20 +521,63 @@ export function goOn(session: Session, signal?: AbortSignal | null) {
 // How much a list has of each field of a call.
 const large = 8 << 10;
 
-// The event as a list has it, with the sizes of what that leaves out.
+const sizeOf = (value: unknown) => JSON.stringify(value)?.length ?? 0;
+
+// The bytes of the file that a block has, if it has one.
+function fileOf({ type, data, resource }: Block) {
+  const held = type === "resource" ? resource?.blob : data;
+  if (held !== undefined) {
+    return Uint8Array.from(atob(held), (byte) => byte.charCodeAt(0));
+  }
+  return resource?.text && new TextEncoder().encode(resource.text);
+}
+
+// The event as a list has it, with the sizes of what that leaves out: of the
+// files in a long content, in place of their bytes, and of long fields.
 function shownOf({ data, ...event }: WorkEvent): WorkEvent {
+  if (!event.type.startsWith("tool.")) return { ...event, data };
   const omitted: Record<string, number> = {};
-  const fields = Object.entries(data).filter(([field, value]) => {
-    const size = JSON.stringify(value)?.length ?? 0;
-    if (!event.type.startsWith("tool.") || size <= large) return true;
+  const fields = Object.entries(data).flatMap(([field, value]) => {
+    const size = sizeOf(value);
+    if (size <= large) return [[field, value]];
+    if (field === "content") {
+      const all = (value as Block[]).map((block) => {
+        const { data: _bytes, resource, ...rest } = block;
+        const file = fileOf(block);
+        return file
+          ? {
+              ...rest,
+              ...(resource && {
+                resource: { uri: resource.uri, mimeType: resource.mimeType },
+              }),
+              size: file.length,
+            }
+          : block;
+      });
+      if (sizeOf(all) <= large) return [[field, all]];
+      omitted[field] = size;
+      const files = all.filter((_, at) => fileOf((value as Block[])[at]!));
+      return files.length > 0 ? [[field, files]] : [];
+    }
     omitted[field] = size;
-    return false;
+    return [];
   });
   return {
     ...event,
-    data: Object.fromEntries(fields),
+    data: Object.fromEntries(fields) as WorkEvent["data"],
     ...(Object.keys(omitted).length > 0 && { omitted }),
   };
+}
+
+// The nth file in the content of the event, as the server sends it.
+function mediaOf({ data }: WorkEvent, nth: number): Response {
+  const files = ((data.content ?? []) as Block[]).filter(fileOf);
+  const block = files[nth - 1];
+  if (!block) return notFound("no such file");
+  const type = block.mimeType ?? block.resource?.mimeType;
+  return new Response(fileOf(block) as Uint8Array<ArrayBuffer>, {
+    headers: { "content-type": type ?? "application/octet-stream" },
+  });
 }
 
 // A page of the events, from the end unless the request names a position.
@@ -502,7 +605,9 @@ export function attendBeside(
   init?: RequestInit,
 ): Response | null {
   const asked = /^\/v1\/sessions\/[^/]+\/(.*)$/.exec(url.pathname)?.[1] ?? "";
-  const [part, named, what, seq] = asked.split("/").map(decodeURIComponent);
+  const [part, named, what, seq, , nth] = asked
+    .split("/")
+    .map(decodeURIComponent);
   const method = init?.method ?? "GET";
   const of = beside.get(session.id) ?? none;
   if (part === "turns" && what === "follow-ups") {
@@ -548,7 +653,8 @@ export function attendBeside(
   if (what === "events" && method === "GET") {
     if (!seq) return Response.json(page(kept.events, url.searchParams));
     const event = kept.events.find((other) => other.seq === Number(seq));
-    return event ? Response.json(event) : notFound("no such event");
+    if (!event) return notFound("no such event");
+    return nth ? mediaOf(event, Number(nth)) : Response.json(event);
   }
   if (what === "cancel" && method === "POST") {
     if (!manages(me, session)) return forbidden();

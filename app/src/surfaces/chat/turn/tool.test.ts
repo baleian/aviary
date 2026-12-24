@@ -1,5 +1,12 @@
 import { expect, test } from "vitest";
-import { type Call, about, inShort, summed, tenseOf } from "./tool.ts";
+import {
+  type Call,
+  about,
+  inShort,
+  pictureOf,
+  summed,
+  tenseOf,
+} from "./tool.ts";
 
 const edit = (path: string): Call => ({
   id: "1",
@@ -60,4 +67,21 @@ test("tells a call as asked for, going on or done", () => {
   expect(told("failed")).toBe("Edited a.go");
   // Nothing goes on in a turn that is over.
   expect(told("in_progress", true)).toBe("Edit a.go");
+});
+
+test("finds the name of the picture that a call is about", () => {
+  const path = "/home/workspace/images/robin.png";
+  expect(pictureOf({ id: "1", kind: "read", locations: [{ path }] })).toBe(
+    "robin.png",
+  );
+  expect(
+    pictureOf({
+      id: "2",
+      input: { action: "get", filename: "wren.webp", save_dir: "/tmp/a.b" },
+    }),
+  ).toBe("wren.webp");
+  expect(pictureOf({ id: "3", input: "draw a robin.png" })).toBeUndefined();
+  expect(
+    pictureOf({ id: "4", locations: [{ path: "notes.md" }] }),
+  ).toBeUndefined();
 });

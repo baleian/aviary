@@ -26,6 +26,7 @@ export function useDetails(
   const [opened, setOpened] = useState(
     new Map<string, { ref: Excerpt; body: Partial<Item> | Message }>(),
   );
+  const [failed, setFailed] = useState<ReadonlySet<Excerpt>>(new Set());
   const turn = useMemo(() => {
     if (!opened.size) return original;
     const result = { ...original, items: original.items?.slice() };
@@ -56,8 +57,15 @@ export function useDetails(
   const previews = new Set<Item>();
   const incomplete = new Set<Item>();
   const raw = new Map<number, Excerpt>();
-  for (const ref of original.excerpts ?? [])
-    if (ref.field === "content.data") raw.set(ref.item, ref);
+  // The files of the calls, by what tells those that are not the same apart.
+  const media = new Map<Item, string>();
+  for (const ref of original.excerpts ?? []) {
+    if (ref.field !== "content.data") continue;
+    raw.set(ref.item, ref);
+    const item = items[ref.item - 1];
+    if (item?.type === "tool_call" && !failed.has(ref))
+      media.set(item, ref.sha256 ?? slot(ref));
+  }
   for (const ref of original.excerpts ?? []) {
     if (ref.field === "content.data") continue;
     const item = items[ref.item - 1];
@@ -97,6 +105,9 @@ export function useDetails(
         source={ref}
         bytes={bytes}
         automatic={auto}
+        onFailed={
+          bytes && (() => setFailed((others) => new Set([...others, bytes])))
+        }
         expanded={expanded}
         show={(body) => {
           setOpened((previous) => {
@@ -117,5 +128,5 @@ export function useDetails(
     } else if (ref.field === "message") input.push(detail);
     else failures.push(detail);
   }
-  return { turn, live, fields, previews, incomplete, input, failures };
+  return { turn, live, fields, media, previews, incomplete, input, failures };
 }

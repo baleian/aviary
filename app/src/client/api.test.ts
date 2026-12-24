@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import { Api, ApiError, titleOf } from "./api.ts";
 
 // answering is a fetch that answers every request with the response, and
@@ -629,4 +629,46 @@ test("stops a request that is no longer wanted", async () => {
   const asked = new Api("http://api.test", send).me(stopped.signal);
   stopped.abort(new Error("stopped"));
   await expect(asked).rejects.toThrow("stopped");
+});
+
+test("reads a few files at once, and again when the API has no room", async () => {
+  vi.useFakeTimers();
+  try {
+    let reading = 0;
+    let most = 0;
+    const tries = new Map<string, number>();
+    const api = new Api("http://api.test", async (input) => {
+      const { pathname } = new URL(String(input));
+      const tried = (tries.get(pathname) ?? 0) + 1;
+      tries.set(pathname, tried);
+      most = Math.max(most, ++reading);
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      reading--;
+      const busy = pathname === "/full" || (pathname === "/3" && tried < 3);
+      return busy
+        ? Response.json(
+            { code: "request_busy", message: "retry later" },
+            { status: 429 },
+          )
+        : new Response(pathname);
+    });
+    const paths = Array.from({ length: 9 }, (_, at) => `/${at}`);
+    const read = Promise.all(
+      paths.map(async (path) => (await api.read(path)).bytes.text()),
+    );
+    await vi.runAllTimersAsync();
+    expect(await read).toEqual(paths);
+    expect(most).toBe(4);
+    expect(tries.get("/3")).toBe(3);
+
+    // It does not try for ever.
+    const refused = expect(api.read("/full")).rejects.toMatchObject({
+      code: "request_busy",
+    });
+    await vi.runAllTimersAsync();
+    await refused;
+    expect(tries.get("/full")).toBe(5);
+  } finally {
+    vi.useRealTimers();
+  }
 });

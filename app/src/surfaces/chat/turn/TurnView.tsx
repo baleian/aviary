@@ -101,7 +101,7 @@ export const TurnView = memo(function TurnView({
   calls?: readonly Call[];
   onWork?: (work: string) => void;
 }) {
-  const { turn, live, fields, previews, incomplete, input, failures } =
+  const { turn, live, fields, media, previews, incomplete, input, failures } =
     useDetails(original, session, restoreInput, onMessage);
   const { parts } = turn.message;
   const text = parts.flatMap((part) => part.text ?? []).join("\n");
@@ -168,6 +168,7 @@ export const TurnView = memo(function TurnView({
         of={turn.revision === undefined ? undefined : fileKey}
         items={block}
         fields={fields}
+        media={media}
         waiting={waiting}
         active={!ended && index === atWork(all)}
         // The end of the turn's last block is what it tells now.

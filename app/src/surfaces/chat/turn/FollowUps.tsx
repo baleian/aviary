@@ -52,6 +52,10 @@ export function FollowUps({
   );
 }
 
+// How many events of a follow-up are read without the person asking, which
+// is all of any but the longest.
+const enough = 2000;
+
 const FollowUp = memo(function FollowUp({
   session,
   work,
@@ -60,8 +64,9 @@ const FollowUp = memo(function FollowUp({
   work: Work;
 }) {
   const me = useMe();
-  // What the turns had no room for is read as the person comes to it.
-  const [seen, near] = useNear();
+  // What the turns had no room for is read as the person comes to it: a few
+  // screens before, so that it does not come between what they read.
+  const [seen, near] = useNear(3000);
   const { read, error, retry, earlier, whole } = useWorkEvents(
     session,
     work,
@@ -72,6 +77,7 @@ const FollowUp = memo(function FollowUp({
     return lastSaid(blocks(items, false, new Set()));
   }, [read?.stretches]);
   const by = work.cancel?.by;
+  const long = (read?.events.length ?? 0) >= enough;
   return (
     <article ref={seen} className={styles.followUp} aria-label="Follow-up">
       <p className={styles.head}>
@@ -85,7 +91,15 @@ const FollowUp = memo(function FollowUp({
         )}
         {work.ended_at && answer && <CopyAnswer answer={answer} />}
       </p>
-      {read?.earlier && <Earlier what="steps" onRead={earlier} />}
+      {read?.earlier && (near || long) && (
+        <Earlier
+          // Each page is read once the one after it was.
+          key={read.first}
+          what="steps"
+          onRead={earlier}
+          automatic={!long}
+        />
+      )}
       {read && (
         <Transcript work={work} stretches={read.stretches} onWhole={whole} />
       )}
