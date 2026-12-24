@@ -701,11 +701,13 @@ type SessionSummary struct {
 
 // SessionStats describes the selected agents at one point in time. Since
 // and Until bound the optional period, including Since and excluding Until.
+// Buckets divide the period of the total by hours or days, if asked.
 type SessionStats struct {
 	ObservedAt time.Time            `json:"observed_at"`
 	Since      *time.Time           `json:"since,omitempty"`
 	Until      *time.Time           `json:"until,omitempty"`
 	Total      SessionCounts        `json:"total"`
+	Buckets    []RequestBucket      `json:"buckets,omitempty"`
 	Agents     []AgentSessionCounts `json:"agents"`
 }
 
@@ -730,7 +732,8 @@ type SessionCounts struct {
 }
 
 // SessionPeriod counts sessions that ended in the interval and original
-// turns received in it, with the usage reported for those turns so far.
+// turns received in it, with the usage reported so far for those turns and
+// for the follow-ups that began in it.
 type SessionPeriod struct {
 	EndedSessions    int64  `json:"ended_sessions"`
 	Requests         int64  `json:"requests"`
@@ -739,6 +742,15 @@ type SessionPeriod struct {
 	WaitingRequests  int64  `json:"waiting_requests"`
 	ReportedRequests int64  `json:"reported_requests"`
 	Usage            *Usage `json:"usage,omitempty"`
+}
+
+// RequestBucket is the part of a SessionPeriod from Start until the next
+// bucket starts or the period ends.
+type RequestBucket struct {
+	Start          time.Time `json:"start"`
+	Requests       int64     `json:"requests"`
+	FailedRequests int64     `json:"failed_requests"`
+	Usage          *Usage    `json:"usage,omitempty"`
 }
 
 // Turn states.

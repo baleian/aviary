@@ -509,8 +509,8 @@ left join session_status st on st.session_id = recent.id
 order by recent.agent_id, recent.active_at desc, recent.id desc;
 
 -- name: SessionStats :many
--- One snapshot for the entire scope, including agents with no sessions.
--- Omit the period to read just the current counts and latest activity.
+-- The current counts and the latest activity of each agent, including those
+-- with no sessions, and how many sessions ended in the period, if any.
 with working as (
     -- Look up each of the few sessions with work that goes on, where a join
     -- could read all that are open.
@@ -539,20 +539,6 @@ with working as (
       and s.ended_at < coalesce(sqlc.narg(until)::timestamptz, statement_timestamp())
       and (not @mine::boolean or (s.owner_issuer = @issuer::text and s.owner_subject = @subject::text))
     group by s.agent_id
-), received as (
-    select s.agent_id, count(*) as requests, count(distinct t.session_id) as distinct_sessions,
-           count(*) filter (where t.state = 'failed') as failed_requests,
-           count(*) filter (where t.waiting_since is not null and t.ended_at is null
-                            and t.cancel_requested_at is null and t.failure_reason is null) as waiting_requests,
-           count(t.total_tokens) filter (where t.ended_at is not null) as reported,
-           sum(t.total_tokens) filter (where t.ended_at is not null) as tokens,
-           sum(t.input_tokens) filter (where t.ended_at is not null and t.total_tokens is not null) as inputs,
-           sum(t.output_tokens) filter (where t.ended_at is not null and t.total_tokens is not null) as outputs
-    from turns t join sessions s on s.id = t.session_id
-    where s.agent_id = any(@agent_ids::uuid[]) and t.created_at >= sqlc.narg(since)
-      and t.created_at < coalesce(sqlc.narg(until), statement_timestamp())
-      and (not @mine::boolean or (s.owner_issuer = @issuer::text and s.owner_subject = @subject::text))
-    group by s.agent_id
 )
 select agent.id::uuid as agent_id, statement_timestamp()::timestamptz as observed_at,
        coalesce((select s.active_at from sessions s where s.agent_id = agent.id
@@ -563,18 +549,52 @@ select agent.id::uuid as agent_id, statement_timestamp()::timestamptz as observe
        coalesce(live.queued, 0)::bigint as queued, coalesce(live.failed, 0)::bigint as failed,
        (coalesce(live.idle, 0) - coalesce(working.background, 0))::bigint as idle,
        coalesce(working.background, 0)::bigint as background,
-       coalesce(ended.ended_sessions, 0)::bigint as ended_sessions,
-       coalesce(received.requests, 0)::bigint as requests, coalesce(received.distinct_sessions, 0)::bigint as distinct_sessions,
-       coalesce(received.failed_requests, 0)::bigint as failed_requests,
-       coalesce(received.waiting_requests, 0)::bigint as waiting_requests,
-       coalesce(received.reported, 0)::bigint as reported, coalesce(received.tokens, 0)::bigint as tokens,
-       coalesce(received.inputs, 0)::bigint as inputs, coalesce(received.outputs, 0)::bigint as outputs
+       coalesce(ended.ended_sessions, 0)::bigint as ended_sessions
 from unnest(@agent_ids::uuid[]) as agent(id)
 left join live on live.agent_id = agent.id
 left join working on working.agent_id = agent.id
 left join ended on ended.agent_id = agent.id
-left join received on received.agent_id = agent.id
 order by agent.id;
+
+-- name: RequestStats :many
+-- What was asked in the period and what it took, follow-ups included: a row
+-- for each agent and one, without an agent, for each bucket. The bucket of a
+-- request is the number of starts that it did not come before. One read
+-- serves both, and adding up each session first keeps them cheap.
+select coalesce(part.agent_id, '00000000-0000-0000-0000-000000000000')::uuid as agent_id,
+       coalesce(part.bucket, 0)::integer as bucket,
+       sum(part.requests)::bigint as requests,
+       count(distinct part.session_id) filter (where part.requests > 0) as distinct_sessions,
+       sum(part.failed)::bigint as failed_requests, sum(part.waiting)::bigint as waiting_requests,
+       sum(part.reported)::bigint as reported, (count(part.tokens) > 0)::boolean as used,
+       coalesce(sum(part.tokens), 0)::bigint as tokens, coalesce(sum(part.inputs), 0)::bigint as inputs,
+       coalesce(sum(part.outputs), 0)::bigint as outputs, coalesce(sum(part.cached), 0)::bigint as cached
+from (
+    select s.agent_id, t.session_id, width_bucket(t.created_at, @starts::timestamptz[]) as bucket,
+           count(*) as requests, count(*) filter (where t.state = 'failed') as failed,
+           count(*) filter (where t.waiting_since is not null and t.ended_at is null
+                            and t.cancel_requested_at is null and t.failure_reason is null) as waiting,
+           count(t.total_tokens) filter (where t.ended_at is not null) as reported,
+           sum(t.total_tokens) filter (where t.ended_at is not null) as tokens,
+           sum(t.input_tokens) filter (where t.ended_at is not null) as inputs,
+           sum(t.output_tokens) filter (where t.ended_at is not null) as outputs,
+           sum(t.cached_read_tokens) filter (where t.ended_at is not null) as cached
+    from turns t join sessions s on s.id = t.session_id
+    where s.agent_id = any(@agent_ids::uuid[]) and t.created_at >= @since and t.created_at < @until
+      -- A request makes its session active, so the others need no look.
+      and s.active_at >= @since
+      and (not @mine::boolean or (s.owner_issuer = @issuer::text and s.owner_subject = @subject::text))
+    group by 1, 2, 3
+    union all
+    select s.agent_id, w.session_id, width_bucket(w.started_at, @starts::timestamptz[]),
+           0, 0, 0, 0, sum(w.total_tokens), sum(w.input_tokens), sum(w.output_tokens), sum(w.cached_read_tokens)
+    from session_work w join sessions s on s.id = w.session_id
+    where s.agent_id = any(@agent_ids::uuid[]) and w.total_tokens is not null
+      and w.started_at >= @since and w.started_at < @until
+      and (not @mine::boolean or (s.owner_issuer = @issuer::text and s.owner_subject = @subject::text))
+    group by 1, 2, 3
+) part
+group by grouping sets ((part.agent_id), (part.bucket));
 
 -- name: DeleteSessionFiles :exec
 with removed as (

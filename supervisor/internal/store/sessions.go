@@ -214,11 +214,13 @@ func (s *Store) SpaceSessions(ctx context.Context, space uuid.UUID, ids []uuid.U
 }
 
 // StatsScope restricts the counts to the selected agents and, with Mine,
-// the caller's sessions.
+// the caller's sessions. With Since, they include what was asked from then
+// until Until, or until now. Starts, of which Since is the first, divide that.
 type StatsScope struct {
 	Caller       Person
 	Mine         bool
 	Since, Until *time.Time
+	Starts       []time.Time
 }
 
 // RecentSession is the part of a session shown in an agent's history strip.
@@ -239,23 +241,72 @@ func (s *Store) RecentSessions(ctx context.Context, agents []uuid.UUID, scope St
 	return recent, nil
 }
 
-// AgentStats holds the counts for one agent, including zeros.
-type AgentStats db.SessionStatsRow
+// Stats are the counts of a scope at one point in time, with a bucket for
+// each of its Starts.
+type Stats struct {
+	ObservedAt time.Time
+	Agents     []AgentStats
+	Buckets    []RequestStats
+}
 
-func (s *Store) SessionStats(ctx context.Context, agents []uuid.UUID, scope StatsScope) ([]AgentStats, error) {
-	rows, err := s.queries.SessionStats(ctx, db.SessionStatsParams{
+// AgentStats holds the counts for one agent, including zeros.
+type AgentStats struct {
+	db.SessionStatsRow
+	Asked RequestStats
+}
+
+// RequestStats sums up requests and what they and the follow-ups of the same
+// time took. Used reports that any of them told it.
+type RequestStats db.RequestStatsRow
+
+func (s *Store) SessionStats(ctx context.Context, agents []uuid.UUID, scope StatsScope) (Stats, error) {
+	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return Stats{}, err
+	}
+	defer tx.Rollback(ctx)
+	q := s.queries.WithTx(tx)
+	rows, err := q.SessionStats(ctx, db.SessionStatsParams{
 		AgentIds: agents, Mine: scope.Mine,
 		Issuer: scope.Caller.Issuer, Subject: scope.Caller.Subject,
 		Since: scope.Since, Until: scope.Until,
 	})
 	if err != nil {
-		return nil, err
+		return Stats{}, err
 	}
-	stats := make([]AgentStats, len(rows))
+	stats := Stats{Agents: make([]AgentStats, len(rows)), Buckets: make([]RequestStats, len(scope.Starts))}
+	nth := make(map[uuid.UUID]int, len(rows))
 	for i, row := range rows {
-		stats[i] = AgentStats(row)
+		stats.ObservedAt, stats.Agents[i].SessionStatsRow, nth[row.AgentID] = row.ObservedAt, row, i
 	}
-	return stats, nil
+	if scope.Since == nil || len(rows) == 0 {
+		return stats, tx.Commit(ctx)
+	}
+	// One plan for all values would read every request of the period to find
+	// one person's. Compiling the query takes longer than it saves.
+	if _, err := tx.Exec(ctx, "set local plan_cache_mode = force_custom_plan; set local jit = off"); err != nil {
+		return Stats{}, err
+	}
+	until := stats.ObservedAt
+	if scope.Until != nil {
+		until = *scope.Until
+	}
+	asked, err := q.RequestStats(ctx, db.RequestStatsParams{
+		AgentIds: agents, Mine: scope.Mine,
+		Issuer: scope.Caller.Issuer, Subject: scope.Caller.Subject,
+		Since: *scope.Since, Until: until, Starts: scope.Starts,
+	})
+	if err != nil {
+		return Stats{}, err
+	}
+	for _, row := range asked {
+		if i, ok := nth[row.AgentID]; ok {
+			stats.Agents[i].Asked = RequestStats(row)
+		} else if row.Bucket > 0 {
+			stats.Buckets[row.Bucket-1] = RequestStats(row)
+		}
+	}
+	return stats, tx.Commit(ctx)
 }
 
 // SetSessionTitle replaces the session's title. It does nothing if there is

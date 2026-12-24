@@ -332,15 +332,21 @@ func projectActivity(ctx context.Context, tx pgx.Tx, r Receiver, event ActivityE
 				r.Session, r.ID, event.Seq, id, origin, e.Session, data.Capabilities.Cancel != nil)
 			return err
 		}
-		tag, err := tx.Exec(ctx, `update session_work set state = 'idle', stop_reason = nullif($5, ''), ended_at = now()
+		// A harness need not tell the usage.
+		used := make([]any, 6)
+		if u := data.Usage; u != nil {
+			used = []any{u.TotalTokens, u.InputTokens, u.OutputTokens, u.ThoughtTokens, u.CachedReadTokens, u.CachedWriteTokens}
+		}
+		tag, err := tx.Exec(ctx, `update session_work set state = 'idle', stop_reason = nullif($5, ''), ended_at = now(),
+				total_tokens = $6, input_tokens = $7, output_tokens = $8,
+				thought_tokens = $9, cached_read_tokens = $10, cached_write_tokens = $11
 			where session_id = $1 and stream_id = $2 and start_seq = $3 and parent = $4 and ended_at is null`,
-			r.Session, r.ID, e.Work.Start, e.Session, data.StopReason)
+			append([]any{r.Session, r.ID, e.Work.Start, e.Session, data.StopReason}, used...)...)
 		if err == nil && tag.RowsAffected() != 1 {
 			return ErrChanged
 		}
-		if u := data.Usage; err == nil && u != nil {
-			_, err = tx.Exec(ctx, "select aviary_add_usage($1, $2, $3, $4, $5, $6, $7)", r.Session,
-				u.TotalTokens, u.InputTokens, u.OutputTokens, u.ThoughtTokens, u.CachedReadTokens, u.CachedWriteTokens)
+		if err == nil && data.Usage != nil {
+			_, err = tx.Exec(ctx, "select aviary_add_usage($1, $2, $3, $4, $5, $6, $7)", append([]any{r.Session}, used...)...)
 		}
 		return err
 	case "subagent.update":

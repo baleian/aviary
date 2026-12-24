@@ -227,7 +227,7 @@ func TestSessionStats(t *testing.T) {
 	empty := s.agent(`"name": "unused"`)
 	const path = "/v1/spaces/default/sessions/stats"
 	for _, query := range []string{"?mine=no", "?agent=oops", "?since=bad", "?since=", "?until=2026-01-02T00:00:00Z",
-		"?since=2026-01-02T00:00:00Z&until=2026-01-02T00:00:00Z"} {
+		"?since=2026-01-02T00:00:00Z&until=2026-01-02T00:00:00Z", "?bucket=day"} {
 		s.refused(http.StatusBadRequest, "GET", path+query, "")
 	}
 	read := func(query string) v1.SessionStats {
@@ -262,6 +262,28 @@ func TestSessionStats(t *testing.T) {
 		p == nil || p.EndedSessions != 1 || p.Requests != 4 || p.DistinctSessions != 2 || p.FailedRequests != 1 ||
 		p.ReportedRequests != 3 || p.Usage == nil || p.Usage.TotalTokens != 12 || p.Usage.InputTokens != 12 {
 		t.Fatalf("all agents: %+v, period %+v", stats, p)
+	}
+	if stats.Buckets != nil {
+		t.Errorf("buckets that nobody asked for: %+v", stats.Buckets)
+	}
+
+	// The second day in Seoul begins at 15:00 UTC, after the requests.
+	for query, want := range map[string]string{
+		window + "&bucket=day&time_zone=Asia/Seoul": "2025-03-04T09:00:00+09:00 4 1 12; 2025-03-05T00:00:00+09:00 0 0",
+		"?since=2025-03-04T00:00:00Z&until=2025-03-04T04:00:00Z&bucket=hour&agent=" + first: "2025-03-04T00:00:00Z 1 0 5; 2025-03-04T01:00:00Z 1 1; " +
+			"2025-03-04T02:00:00Z 1 0 7; 2025-03-04T03:00:00Z 0 0",
+	} {
+		var got []string
+		for _, bucket := range read(query).Buckets {
+			told := fmt.Sprint(bucket.Start.Format(time.RFC3339), " ", bucket.Requests, " ", bucket.FailedRequests)
+			if bucket.Usage != nil {
+				told += fmt.Sprint(" ", bucket.Usage.TotalTokens)
+			}
+			got = append(got, told)
+		}
+		if told := strings.Join(got, "; "); told != want {
+			t.Errorf("buckets of %s: %s\nwant %s", query, told, want)
+		}
 	}
 	stats = read(window + "&agent=" + first + "&agent=" + empty + "&agent=" + first)
 	if len(stats.Agents) != 2 || stats.Total.Period.Requests != 3 || stats.Total.Period.DistinctSessions != 1 ||

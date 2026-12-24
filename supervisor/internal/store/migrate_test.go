@@ -149,6 +149,34 @@ func TestBaselineRollbackWithPendingCleanup(t *testing.T) {
 	}
 }
 
+// What follow-ups took was only in the events that ended them. One that
+// PostgreSQL cannot read does not stop the migration.
+func TestMigrateFollowUpUsage(t *testing.T) {
+	t.Parallel()
+	database := storetest.Empty(t)
+	if err := store.MigrateTo(ctx, database, 66); err != nil {
+		t.Fatal(err)
+	}
+	storetest.Exec(t, database, `
+		insert into providers (id, name, url) values (gen_random_uuid(), 'p', 'https://api.example.com');
+		insert into agents (id, name, harness, provider_id, model) select gen_random_uuid(), 'a', 'opencode', id, 'm' from providers;
+		insert into sessions (id, agent_id) select gen_random_uuid(), id from agents;
+		insert into session_work (session_id, stream_id, start_seq, id, charged_to, parent, cancellable, state, ended_at)
+		select id, id, n, gen_random_uuid(), id, 'p', false, 'idle', now() from sessions, generate_series(1, 4) n;
+		insert into session_events (session_id, stream_id, seq, harness_id, work, name, body)
+		select id, id, n + 10, id, n, 'parent.idle', convert_to(body, 'UTF8') from sessions, (values
+			(1, '{"data":{"stopReason":"end_turn","usage":{"total_tokens":30,"input_tokens":4,"output_tokens":1,"cached_read_tokens":25}}}'),
+			(2, '{"data":{"stopReason":"cancelled"}}'),
+			(3, '{"data":{"stopReason":"a\u0000b","usage":{"total_tokens":5}}}')) as told(n, body)`)
+	if err := store.Migrate(ctx, database); err != nil {
+		t.Fatal(err)
+	}
+	got := rows(t, database, "select concat_ws('/', start_seq, total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens) from session_work order by start_seq")
+	if want := []string{"1/30/4/1/25", "2", "3", "4"}; !slices.Equal(got, want) {
+		t.Errorf("follow-ups = %q, want %q", got, want)
+	}
+}
+
 func TestSchemaBeforeBaseline(t *testing.T) {
 	t.Parallel()
 	database := storetest.Empty(t)

@@ -5317,6 +5317,113 @@ func (q *Queries) ReplaceProvider(ctx context.Context, arg ReplaceProviderParams
 	return i, err
 }
 
+const requestStats = `-- name: RequestStats :many
+select coalesce(part.agent_id, '00000000-0000-0000-0000-000000000000')::uuid as agent_id,
+       coalesce(part.bucket, 0)::integer as bucket,
+       sum(part.requests)::bigint as requests,
+       count(distinct part.session_id) filter (where part.requests > 0) as distinct_sessions,
+       sum(part.failed)::bigint as failed_requests, sum(part.waiting)::bigint as waiting_requests,
+       sum(part.reported)::bigint as reported, (count(part.tokens) > 0)::boolean as used,
+       coalesce(sum(part.tokens), 0)::bigint as tokens, coalesce(sum(part.inputs), 0)::bigint as inputs,
+       coalesce(sum(part.outputs), 0)::bigint as outputs, coalesce(sum(part.cached), 0)::bigint as cached
+from (
+    select s.agent_id, t.session_id, width_bucket(t.created_at, $1::timestamptz[]) as bucket,
+           count(*) as requests, count(*) filter (where t.state = 'failed') as failed,
+           count(*) filter (where t.waiting_since is not null and t.ended_at is null
+                            and t.cancel_requested_at is null and t.failure_reason is null) as waiting,
+           count(t.total_tokens) filter (where t.ended_at is not null) as reported,
+           sum(t.total_tokens) filter (where t.ended_at is not null) as tokens,
+           sum(t.input_tokens) filter (where t.ended_at is not null) as inputs,
+           sum(t.output_tokens) filter (where t.ended_at is not null) as outputs,
+           sum(t.cached_read_tokens) filter (where t.ended_at is not null) as cached
+    from turns t join sessions s on s.id = t.session_id
+    where s.agent_id = any($2::uuid[]) and t.created_at >= $3 and t.created_at < $4
+      -- A request makes its session active, so the others need no look.
+      and s.active_at >= $3
+      and (not $5::boolean or (s.owner_issuer = $6::text and s.owner_subject = $7::text))
+    group by 1, 2, 3
+    union all
+    select s.agent_id, w.session_id, width_bucket(w.started_at, $1::timestamptz[]),
+           0, 0, 0, 0, sum(w.total_tokens), sum(w.input_tokens), sum(w.output_tokens), sum(w.cached_read_tokens)
+    from session_work w join sessions s on s.id = w.session_id
+    where s.agent_id = any($2::uuid[]) and w.total_tokens is not null
+      and w.started_at >= $3 and w.started_at < $4
+      and (not $5::boolean or (s.owner_issuer = $6::text and s.owner_subject = $7::text))
+    group by 1, 2, 3
+) part
+group by grouping sets ((part.agent_id), (part.bucket))
+`
+
+type RequestStatsParams struct {
+	Starts   []time.Time
+	AgentIds []uuid.UUID
+	Since    time.Time
+	Until    time.Time
+	Mine     bool
+	Issuer   string
+	Subject  string
+}
+
+type RequestStatsRow struct {
+	AgentID          uuid.UUID
+	Bucket           int32
+	Requests         int64
+	DistinctSessions int64
+	FailedRequests   int64
+	WaitingRequests  int64
+	Reported         int64
+	Used             bool
+	Tokens           int64
+	Inputs           int64
+	Outputs          int64
+	Cached           int64
+}
+
+// What was asked in the period and what it took, follow-ups included: a row
+// for each agent and one, without an agent, for each bucket. The bucket of a
+// request is the number of starts that it did not come before. One read
+// serves both, and adding up each session first keeps them cheap.
+func (q *Queries) RequestStats(ctx context.Context, arg RequestStatsParams) ([]RequestStatsRow, error) {
+	rows, err := q.db.Query(ctx, requestStats,
+		arg.Starts,
+		arg.AgentIds,
+		arg.Since,
+		arg.Until,
+		arg.Mine,
+		arg.Issuer,
+		arg.Subject,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []RequestStatsRow
+	for rows.Next() {
+		var i RequestStatsRow
+		if err := rows.Scan(
+			&i.AgentID,
+			&i.Bucket,
+			&i.Requests,
+			&i.DistinctSessions,
+			&i.FailedRequests,
+			&i.WaitingRequests,
+			&i.Reported,
+			&i.Used,
+			&i.Tokens,
+			&i.Inputs,
+			&i.Outputs,
+			&i.Cached,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const requestStop = `-- name: RequestStop :one
 update turns set failure_reason = $1::text, failure_message = $2::text, failure_data = $3::jsonb::json,
        status_changed_at = greatest(status_changed_at, date_trunc('milliseconds', statement_timestamp())),
@@ -5949,20 +6056,6 @@ with working as (
       and s.ended_at < coalesce($6::timestamptz, statement_timestamp())
       and (not $1::boolean or (s.owner_issuer = $2::text and s.owner_subject = $3::text))
     group by s.agent_id
-), received as (
-    select s.agent_id, count(*) as requests, count(distinct t.session_id) as distinct_sessions,
-           count(*) filter (where t.state = 'failed') as failed_requests,
-           count(*) filter (where t.waiting_since is not null and t.ended_at is null
-                            and t.cancel_requested_at is null and t.failure_reason is null) as waiting_requests,
-           count(t.total_tokens) filter (where t.ended_at is not null) as reported,
-           sum(t.total_tokens) filter (where t.ended_at is not null) as tokens,
-           sum(t.input_tokens) filter (where t.ended_at is not null and t.total_tokens is not null) as inputs,
-           sum(t.output_tokens) filter (where t.ended_at is not null and t.total_tokens is not null) as outputs
-    from turns t join sessions s on s.id = t.session_id
-    where s.agent_id = any($4::uuid[]) and t.created_at >= $5
-      and t.created_at < coalesce($6, statement_timestamp())
-      and (not $1::boolean or (s.owner_issuer = $2::text and s.owner_subject = $3::text))
-    group by s.agent_id
 )
 select agent.id::uuid as agent_id, statement_timestamp()::timestamptz as observed_at,
        coalesce((select s.active_at from sessions s where s.agent_id = agent.id
@@ -5973,17 +6066,11 @@ select agent.id::uuid as agent_id, statement_timestamp()::timestamptz as observe
        coalesce(live.queued, 0)::bigint as queued, coalesce(live.failed, 0)::bigint as failed,
        (coalesce(live.idle, 0) - coalesce(working.background, 0))::bigint as idle,
        coalesce(working.background, 0)::bigint as background,
-       coalesce(ended.ended_sessions, 0)::bigint as ended_sessions,
-       coalesce(received.requests, 0)::bigint as requests, coalesce(received.distinct_sessions, 0)::bigint as distinct_sessions,
-       coalesce(received.failed_requests, 0)::bigint as failed_requests,
-       coalesce(received.waiting_requests, 0)::bigint as waiting_requests,
-       coalesce(received.reported, 0)::bigint as reported, coalesce(received.tokens, 0)::bigint as tokens,
-       coalesce(received.inputs, 0)::bigint as inputs, coalesce(received.outputs, 0)::bigint as outputs
+       coalesce(ended.ended_sessions, 0)::bigint as ended_sessions
 from unnest($4::uuid[]) as agent(id)
 left join live on live.agent_id = agent.id
 left join working on working.agent_id = agent.id
 left join ended on ended.agent_id = agent.id
-left join received on received.agent_id = agent.id
 order by agent.id
 `
 
@@ -5997,30 +6084,22 @@ type SessionStatsParams struct {
 }
 
 type SessionStatsRow struct {
-	AgentID          uuid.UUID
-	ObservedAt       time.Time
-	LastActiveAt     time.Time
-	Opened           int64
-	Waiting          int64
-	NeedsResponse    int64
-	Running          int64
-	Queued           int64
-	Failed           int64
-	Idle             int64
-	Background       int64
-	EndedSessions    int64
-	Requests         int64
-	DistinctSessions int64
-	FailedRequests   int64
-	WaitingRequests  int64
-	Reported         int64
-	Tokens           int64
-	Inputs           int64
-	Outputs          int64
+	AgentID       uuid.UUID
+	ObservedAt    time.Time
+	LastActiveAt  time.Time
+	Opened        int64
+	Waiting       int64
+	NeedsResponse int64
+	Running       int64
+	Queued        int64
+	Failed        int64
+	Idle          int64
+	Background    int64
+	EndedSessions int64
 }
 
-// One snapshot for the entire scope, including agents with no sessions.
-// Omit the period to read just the current counts and latest activity.
+// The current counts and the latest activity of each agent, including those
+// with no sessions, and how many sessions ended in the period, if any.
 func (q *Queries) SessionStats(ctx context.Context, arg SessionStatsParams) ([]SessionStatsRow, error) {
 	rows, err := q.db.Query(ctx, sessionStats,
 		arg.Mine,
@@ -6050,14 +6129,6 @@ func (q *Queries) SessionStats(ctx context.Context, arg SessionStatsParams) ([]S
 			&i.Idle,
 			&i.Background,
 			&i.EndedSessions,
-			&i.Requests,
-			&i.DistinctSessions,
-			&i.FailedRequests,
-			&i.WaitingRequests,
-			&i.Reported,
-			&i.Tokens,
-			&i.Inputs,
-			&i.Outputs,
 		); err != nil {
 			return nil, err
 		}

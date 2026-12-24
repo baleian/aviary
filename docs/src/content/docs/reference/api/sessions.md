@@ -198,7 +198,32 @@ unchanged.
 | `distinct_sessions` | Sessions that received at least one of those requests. |
 | `failed_requests`, `waiting_requests` | Those requests that have failed or are still awaiting an answer at observation time. |
 | `reported_requests` | Those requests that have ended with reported token usage, including a reported zero. |
-| `usage` | Sums of `total_tokens`, `input_tokens` and `output_tokens` for the reported requests. Absent when none reported usage. |
+| `usage` | Sums of `total_tokens`, `input_tokens`, `output_tokens` and `cached_read_tokens` for the reported requests and for the [follow-ups](#follow-ups) that began during the interval. Absent when none reported usage. |
+
+To see how these change over the period, pass `bucket=hour` or `bucket=day`
+with it. `time_zone`, UTC by default, names the time zone by whose clocks
+hours and days start. For example,
+`?since=2026-11-30T15:00:00Z&bucket=day&time_zone=Asia/Seoul` adds:
+
+```json
+{
+  "buckets": [
+    {
+      "start": "2026-12-01T00:00:00+09:00",
+      "requests": 12,
+      "failed_requests": 1,
+      "usage": {"total_tokens": 184200, "input_tokens": 182900, "output_tokens": 1300, "cached_read_tokens": 171000}
+    },
+    {"start": "2026-12-02T00:00:00+09:00", "requests": 0, "failed_requests": 0}
+  ]
+}
+```
+
+The first bucket starts with the period, and the others at each full hour or
+midnight in it. A period can have up to 1000 of them, which add up to the
+`period` of the total. To see one agent's, pass its ID as `agent`. A request
+counts in the bucket in which it came, even if it fails or reports its usage
+later.
 
 Deleting a session's record removes its turns from these counts.
 Console and other A2A clients contribute to the same counts.

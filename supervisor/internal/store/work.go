@@ -63,24 +63,21 @@ const selectWork = `select w.session_id, w.stream_id, w.start_seq, w.id,
 		and e.ended_at > greatest(w.started_at - interval '1 minute', (select p.started_at from session_work p
 			where p.session_id = w.session_id and p.stream_id = w.stream_id and p.start_seq < w.start_seq and p.parent is not null
 			order by p.start_seq desc limit 1))), false) else false end,
-	case when w.parent is not null and w.ended_at is not null then (select case when e.name = 'parent.idle' then e.body end from session_events e
-		where e.session_id = w.session_id and e.stream_id = w.stream_id and e.work = w.start_seq order by e.seq desc limit 1) end
+	w.total_tokens, coalesce(w.input_tokens, 0), coalesce(w.output_tokens, 0), w.thought_tokens, w.cached_read_tokens, w.cached_write_tokens
 	from session_work w
 	left join turns t on t.id = case when w.parent is not null then w.charged_to else w.turn_id end
 	where w.session_id = $1 and `
 
 func scanWork(row pgx.CollectableRow) (Work, error) {
 	var w Work
-	var idle []byte
+	var total *int64
+	var used Usage
 	err := row.Scan(&w.Session, &w.Stream, &w.Seq, &w.ID, &w.Kind, &w.Title, &w.Description, &w.Child, &w.Terminal, &w.Turn, &w.TurnSeq,
 		&w.State, &w.StopReason, &w.Cancellable, &w.OutputTruncated, &w.StartedAt, &w.EndedAt, &w.CancelledBy.Issuer, &w.CancelledBy.Subject, &w.CancelAt, &w.ConfirmBy,
-		&w.Continues, &idle)
-	if err != nil || idle == nil {
-		return w, err
+		&w.Continues, &total, &used.InputTokens, &used.OutputTokens, &used.ThoughtTokens, &used.CachedReadTokens, &used.CachedWriteTokens)
+	if total != nil {
+		used.TotalTokens, w.Usage = *total, &used
 	}
-	var end struct{ Data struct{ Usage *Usage } }
-	err = json.Unmarshal(idle, &end)
-	w.Usage = end.Data.Usage
 	return w, err
 }
 

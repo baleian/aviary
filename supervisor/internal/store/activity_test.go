@@ -689,6 +689,16 @@ func TestFollowUpUsage(t *testing.T) {
 		activity(pos, 3, 3, uuid.Nil, "parent.running", `{}`),
 		activity(pos, 4, 3, uuid.Nil, "parent.idle", `{"stopReason":"cancelled"}`))
 	used("48/31/17/5")
+
+	// So do the statistics of the time, where a follow-up is no request.
+	hourAgo := time.Now().Add(-time.Hour)
+	stats, err := s.SessionStats(ctx, []uuid.UUID{turn.AgentID}, store.StatsScope{Since: &hourAgo})
+	if err != nil || len(stats.Agents) != 1 {
+		t.Fatal(stats, err)
+	}
+	if got := stats.Agents[0].Asked; got.Tokens != 48 || got.Inputs != 31 || got.Outputs != 17 || got.Cached != 5 || got.Requests != 2 || got.Reported != 1 {
+		t.Errorf("SessionStats = %+v, want 48 tokens, and 1 of 2 requests that told it", got)
+	}
 }
 
 func TestIdleCountsFromTheEndOfWork(t *testing.T) {

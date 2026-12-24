@@ -2,6 +2,7 @@ package api
 
 import (
 	"net/http"
+	"strconv"
 	"time"
 
 	v1 "aviary/api/v1"
@@ -69,16 +70,20 @@ func (a *api) sessionStats(w http.ResponseWriter, r *http.Request) error {
 	if scope.Until != nil && (scope.Since == nil || !scope.Since.Before(*scope.Until)) {
 		return invalid("until requires an earlier since")
 	}
-	rows, err := a.store.SessionStats(r.Context(), ids, scope)
+	if scope.Starts, err = statsStarts(r, scope.Since, scope.Until); err != nil {
+		return err
+	}
+	counted, err := a.store.SessionStats(r.Context(), ids, scope)
 	if err != nil {
 		return err
 	}
 	stats := v1.SessionStats{
 		ObservedAt: time.Now().UTC(), Since: scope.Since, Until: scope.Until,
-		Agents: make([]v1.AgentSessionCounts, len(rows)),
+		Agents:  make([]v1.AgentSessionCounts, len(counted.Agents)),
+		Buckets: make([]v1.RequestBucket, len(counted.Buckets)),
 	}
-	if len(rows) > 0 {
-		stats.ObservedAt = rows[0].ObservedAt
+	if !counted.ObservedAt.IsZero() {
+		stats.ObservedAt = counted.ObservedAt
 	}
 	if stats.Since != nil {
 		if stats.Until == nil {
@@ -89,7 +94,12 @@ func (a *api) sessionStats(w http.ResponseWriter, r *http.Request) error {
 		}
 		stats.Total.Period = &v1.SessionPeriod{}
 	}
-	for i, row := range rows {
+	for i, asked := range counted.Buckets {
+		bucket := &stats.Buckets[i]
+		bucket.Start, bucket.Requests, bucket.FailedRequests = scope.Starts[i], asked.Requests, asked.FailedRequests
+		bucket.Usage = addUsage(nil, asked)
+	}
+	for i, row := range counted.Agents {
 		agent := &stats.Agents[i]
 		agent.AgentID = row.AgentID.String()
 		if stats.Since != nil {
@@ -114,6 +124,59 @@ func statsTime(r *http.Request, name string) (*time.Time, error) {
 	return &at, nil
 }
 
+// maxBuckets has room for the hours of a month and the days of two years.
+const maxBuckets = 1000
+
+// statsStarts returns when the hours or days of the period start, as the
+// request asks, or nothing if it does not.
+func statsStarts(r *http.Request, since, until *time.Time) ([]time.Time, error) {
+	query := r.URL.Query()
+	bucket := query.Get("bucket")
+	if bucket == "" {
+		return nil, nil
+	}
+	if bucket != "hour" && bucket != "day" {
+		return nil, invalid("bucket must be hour or day")
+	}
+	if since == nil {
+		return nil, invalid("bucket requires since")
+	}
+	zone, err := time.LoadLocation(query.Get("time_zone"))
+	if err != nil {
+		return nil, invalid("time_zone must be the name of a time zone, such as Asia/Seoul")
+	}
+	end := time.Now()
+	if until != nil {
+		end = *until
+	}
+	starts := []time.Time{since.In(zone)}
+	for {
+		next := nextStart(starts[len(starts)-1], bucket)
+		if !next.Before(end) {
+			return starts, nil
+		}
+		if len(starts) == maxBuckets {
+			return nil, invalid("the period has more than " + strconv.Itoa(maxBuckets) + " buckets")
+		}
+		starts = append(starts, next)
+	}
+}
+
+// nextStart returns when the next hour or day starts by the clocks of the
+// time's zone.
+func nextStart(at time.Time, bucket string) time.Time {
+	if bucket == "hour" {
+		return at.Add(time.Hour - time.Duration(at.Minute())*time.Minute - time.Duration(at.Second())*time.Second - time.Duration(at.Nanosecond()))
+	}
+	year, month, day := at.Date()
+	next := time.Date(year, month, day+1, 0, 0, 0, 0, at.Location())
+	if next.Day() == day {
+		// The clocks skip midnight: the day starts as they change.
+		_, next = next.ZoneBounds()
+	}
+	return next
+}
+
 // Each session belongs to exactly one agent, so even the distinct session
 // counts add up without another query or a second snapshot.
 func addSessionCounts(counts *v1.SessionCounts, row store.AgentStats) {
@@ -130,18 +193,26 @@ func addSessionCounts(counts *v1.SessionCounts, row store.AgentStats) {
 	}
 	if p := counts.Period; p != nil {
 		p.EndedSessions += row.EndedSessions
-		p.Requests += row.Requests
-		p.DistinctSessions += row.DistinctSessions
-		p.FailedRequests += row.FailedRequests
-		p.WaitingRequests += row.WaitingRequests
-		p.ReportedRequests += row.Reported
-		if row.Reported > 0 {
-			if p.Usage == nil {
-				p.Usage = &v1.Usage{}
-			}
-			p.Usage.TotalTokens += row.Tokens
-			p.Usage.InputTokens += row.Inputs
-			p.Usage.OutputTokens += row.Outputs
-		}
+		p.Requests += row.Asked.Requests
+		p.DistinctSessions += row.Asked.DistinctSessions
+		p.FailedRequests += row.Asked.FailedRequests
+		p.WaitingRequests += row.Asked.WaitingRequests
+		p.ReportedRequests += row.Asked.Reported
+		p.Usage = addUsage(p.Usage, row.Asked)
 	}
+}
+
+// addUsage adds what was used to the sum, which is nil until anything told it.
+func addUsage(sum *v1.Usage, asked store.RequestStats) *v1.Usage {
+	if !asked.Used {
+		return sum
+	}
+	if sum == nil {
+		sum = &v1.Usage{CachedReadTokens: new(int64)}
+	}
+	sum.TotalTokens += asked.Tokens
+	sum.InputTokens += asked.Inputs
+	sum.OutputTokens += asked.Outputs
+	*sum.CachedReadTokens += asked.Cached
+	return sum
 }

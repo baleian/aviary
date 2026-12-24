@@ -1,8 +1,10 @@
 package store_test
 
 import (
+	"bytes"
 	"cmp"
 	"errors"
+	"fmt"
 	"maps"
 	"slices"
 	"strings"
@@ -435,7 +437,7 @@ func TestSessionsInTheBackground(t *testing.T) {
 		}
 	}
 	stats, err := st.SessionStats(ctx, []uuid.UUID{agent.ID}, store.StatsScope{})
-	if err != nil || len(stats) != 1 || stats[0].Opened != 6 || stats[0].Idle != 2 || stats[0].Background != 2 {
+	if err != nil || len(stats.Agents) != 1 || stats.Agents[0].Opened != 6 || stats.Agents[0].Idle != 2 || stats.Agents[0].Background != 2 {
 		t.Errorf("SessionStats = %+v, %v, want 2 of the 6 idle, and 2 in the background", stats, err)
 	}
 	recent, err := st.RecentSessions(ctx, []uuid.UUID{agent.ID}, store.StatsScope{}, 10)
@@ -446,6 +448,75 @@ func TestSessionsInTheBackground(t *testing.T) {
 	want := map[uuid.UUID]string{quiet: "idle", over: "idle", works: "background", responds: "background", failed: "failed", running: "queued"}
 	if err != nil || !maps.Equal(told, want) {
 		t.Errorf("RecentSessions tells %v, %v, want %v", told, err, want)
+	}
+}
+
+// Requests count from when they came and follow-ups from when they began, for
+// their agent and in their bucket alike, even if the last request of a
+// follow-up's session came before the period.
+func TestRequestStats(t *testing.T) {
+	t.Parallel()
+	st := open(t)
+	agents := []uuid.UUID{st.agentOf("opencode").ID, st.agentOf("opencode").ID}
+	slices.SortFunc(agents, func(a, b uuid.UUID) int { return bytes.Compare(a[:], b[:]) })
+	ada, bob := store.Person{Issuer: "https://idp.example.com", Subject: "ada"}, store.Person{Issuer: "https://idp.example.com", Subject: "bob"}
+	start := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	at := func(hours float64) time.Time { return start.Add(time.Duration(hours * float64(time.Hour))) }
+	asked := func(session uuid.UUID, state string, hours float64, tokens, cached any) {
+		t.Helper()
+		storetest.Exec(t, st.database, `insert into turns (id, session_id, seq, state, created_at, ended_at, total_tokens, input_tokens, output_tokens, cached_read_tokens)
+			select gen_random_uuid(), $1, max(seq) + 1, $2, $3::timestamptz, case when $2 <> 'queued' then $3 end, $4::bigint, $4, 0, $5
+			from turns where session_id = $1`, session, state, at(hours), tokens, cached)
+		storetest.Exec(t, st.database, "update sessions set active_at = $2 where id = $1", session, at(hours))
+	}
+	first, second := st.ownedSession(agents[0], ada), st.ownedSession(agents[0], bob)
+	quiet, waits := st.ownedSession(agents[1], ada), st.ownedSession(agents[1], bob)
+	asked(first, "completed", -1, 1000, nil)
+	asked(first, "completed", 0, 100, 80)
+	asked(first, "failed", 25, nil, nil)
+	asked(second, "completed", 26, 10, nil)
+	asked(second, "completed", 48, 500, nil)
+	asked(quiet, "completed", -5, 2000, nil)
+	asked(waits, "queued", 40, 3, nil)
+	storetest.Exec(t, st.database, `insert into session_work (session_id, stream_id, start_seq, id, charged_to, parent, cancellable, state, started_at, ended_at, total_tokens, input_tokens, output_tokens, cached_read_tokens)
+		values ($1, $1, 1, gen_random_uuid(), $1, 'p', false, 'idle', $2, $2, 40, 40, 0, 30)`, quiet, at(30))
+
+	until := at(48)
+	starts := []time.Time{start, at(24), at(36), at(47)}
+	for _, test := range []struct {
+		name   string
+		mine   bool
+		starts []time.Time
+		agents []string
+		want   []string
+	}{
+		{"all", false, starts, []string{"3 of 2, 1 failed, 2 told 110/80", "1 of 1, 0 failed, 0 told 40/30"},
+			[]string{"1 of 1, 0 failed, 1 told 100/80", "2 of 2, 1 failed, 1 told 50/30", "1 of 1, 0 failed, 0 told nothing", "0 of 0, 0 failed, 0 told nothing"}},
+		{"ada's", true, starts, []string{"2 of 1, 1 failed, 1 told 100/80", "0 of 0, 0 failed, 0 told 40/30"},
+			[]string{"1 of 1, 0 failed, 1 told 100/80", "1 of 1, 1 failed, 0 told 40/30", "0 of 0, 0 failed, 0 told nothing", "0 of 0, 0 failed, 0 told nothing"}},
+		{"without buckets", false, nil, []string{"3 of 2, 1 failed, 2 told 110/80", "1 of 1, 0 failed, 0 told 40/30"}, nil},
+	} {
+		stats, err := st.SessionStats(ctx, agents, store.StatsScope{Caller: ada, Mine: test.mine, Since: &start, Until: &until, Starts: test.starts})
+		if err != nil {
+			t.Fatal(err)
+		}
+		tell := func(asked store.RequestStats) string {
+			used := "nothing"
+			if asked.Used {
+				used = fmt.Sprintf("%d/%d", asked.Tokens, asked.Cached)
+			}
+			return fmt.Sprintf("%d of %d, %d failed, %d told %s", asked.Requests, asked.DistinctSessions, asked.FailedRequests, asked.Reported, used)
+		}
+		var got, buckets []string
+		for _, agent := range stats.Agents {
+			got = append(got, tell(agent.Asked))
+		}
+		for _, bucket := range stats.Buckets {
+			buckets = append(buckets, tell(bucket))
+		}
+		if !slices.Equal(got, test.agents) || !slices.Equal(buckets, test.want) {
+			t.Errorf("%s: agents %q, buckets %q\nwant %q, %q", test.name, got, buckets, test.agents, test.want)
+		}
 	}
 }
 
