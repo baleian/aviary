@@ -1,10 +1,13 @@
 package api
 
 import (
+	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"math"
+	"mime"
 	"net/http"
 	"strconv"
 	"strings"
@@ -15,13 +18,12 @@ import (
 	v1 "aviary/api/v1"
 	"aviary/supervisor/internal/capacity"
 	"aviary/supervisor/internal/store"
+	"aviary/supervisor/internal/turnrecord"
 )
 
 const (
 	// outputKind is a change that only the events of a session's work tell.
 	outputKind = "output"
-	// Most bytes of a field of a tool call in a list of events.
-	toolFieldBytes = 8 << 10
 	// followUps is how many responses a turn is listed with.
 	followUps = 10
 )
@@ -350,48 +352,19 @@ func (a *api) workEvents(w http.ResponseWriter, r *http.Request) error {
 	if last {
 		position = before
 	}
-	return a.respondEvents(w, r, position, last, limit, func(events []store.WorkEvent, more bool) (any, error) {
-		return eventsShown(events, more)
-	})
-}
-
-// workEvent returns an event of the work with all that it has.
-func (a *api) workEvent(w http.ResponseWriter, r *http.Request) error {
-	seq, err := strconv.ParseInt(r.PathValue("seq"), 10, 64)
-	if err != nil || seq < 1 {
-		return errNotFound
-	}
-	return a.respondEvents(w, r, seq-1, false, 1, func(events []store.WorkEvent, _ bool) (any, error) {
-		if len(events) == 0 || events[0].Seq != seq {
-			return nil, errNotFound
-		}
-		event := events[0]
-		return v1.WorkEvent{Seq: event.Seq, Type: event.Name, At: event.At, Data: event.Data}, nil
-	})
-}
-
-func (a *api) respondEvents(w http.ResponseWriter, r *http.Request, position int64, last bool, limit int,
-	shown func(events []store.WorkEvent, more bool) (any, error)) error {
-	session, err := a.session(r)
-	if err != nil {
-		return err
-	}
-	work, err := a.workOf(r, session)
+	var room pageReservation
+	defer room.freePage()
+	work, admit, err := a.workToRead(r, &room)
 	if err != nil {
 		return err
 	}
 	ctx := r.Context()
-	var reservation pageReservation
-	defer reservation.freePage()
-	admit := reservation.admit(ctx, a.responses, 1)
-	events, more, err := a.store.WorkEvents(ctx, work.ActivityID, position, last, limit, func(bytes int) error {
-		return admit(min(bytes, historyBytes))
-	})
+	events, more, err := a.store.WorkEvents(ctx, work, position, last, limit, admit)
 	if err != nil {
 		return err
 	}
 	finishLookup(ctx)
-	page, err := shown(events, more)
+	page, err := eventsShown(events, more)
 	if err != nil {
 		return err
 	}
@@ -400,9 +373,91 @@ func (a *api) respondEvents(w http.ResponseWriter, r *http.Request, position int
 	return nil
 }
 
+// workEvent returns an event of the work with all that it has.
+func (a *api) workEvent(w http.ResponseWriter, r *http.Request) error {
+	var room pageReservation
+	defer room.freePage()
+	event, err := a.eventOf(r, &room)
+	if err != nil {
+		return err
+	}
+	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(pageTimeout))
+	respond(w, http.StatusOK, v1.WorkEvent{Seq: event.Seq, Type: event.Name, At: event.At, Data: event.Data})
+	return nil
+}
+
+// workEventMedia sends the nth image, audio or file in the content of an event
+// of the work.
+func (a *api) workEventMedia(w http.ResponseWriter, r *http.Request) error {
+	media, err := a.mediaOf(r)
+	if err != nil {
+		return err
+	}
+	done, err := a.download(r.Context(), int64(len(media.Data)))
+	if err != nil {
+		return err
+	}
+	defer done()
+	if _, _, err := mime.ParseMediaType(media.Type); err != nil {
+		media.Type = "application/octet-stream"
+	}
+	w.Header().Set("Cache-Control", "private, no-store")
+	asDownload(w, cmp.Or(media.Name, "media"), media.Type)
+	http.ServeContent(transfer{w}, r, "", time.Time{}, bytes.NewReader(media.Data))
+	return nil
+}
+
+// mediaOf takes the file that the request names out of its event, which has
+// room among the pages only until then.
+func (a *api) mediaOf(r *http.Request) (turnrecord.Media, error) {
+	var room pageReservation
+	defer room.freePage()
+	event, err := a.eventOf(r, &room)
+	if err != nil {
+		return turnrecord.Media{}, err
+	}
+	n, err := strconv.Atoi(r.PathValue("n"))
+	media, ok := event.Media(n)
+	if err != nil || !ok {
+		return turnrecord.Media{}, errNotFound
+	}
+	return media, nil
+}
+
+// eventOf reads the event that the request names. room keeps what it takes
+// until the caller frees it.
+func (a *api) eventOf(r *http.Request, room *pageReservation) (store.WorkEvent, error) {
+	seq, err := strconv.ParseInt(r.PathValue("seq"), 10, 64)
+	if err != nil {
+		return store.WorkEvent{}, errNotFound
+	}
+	work, admit, err := a.workToRead(r, room)
+	if err != nil {
+		return store.WorkEvent{}, err
+	}
+	event, err := a.store.WorkEvent(r.Context(), work, seq, admit)
+	finishLookup(r.Context())
+	return event, err
+}
+
+// workToRead returns the work that the request names, and what reserves the
+// room for what is read of it.
+func (a *api) workToRead(r *http.Request, room *pageReservation) (store.ActivityID, func(bytes int) error, error) {
+	session, err := a.session(r)
+	if err != nil {
+		return store.ActivityID{}, nil, err
+	}
+	work, err := a.workOf(r, session)
+	if err != nil {
+		return store.ActivityID{}, nil, err
+	}
+	admit := room.admit(r.Context(), a.responses, 1)
+	return work.ActivityID, func(bytes int) error { return admit(min(bytes, historyBytes)) }, nil
+}
+
 // eventsShown returns a page of the events of a work. It joins the pieces of
-// a message, and leaves out large fields of tool calls and the events that
-// only say what the work itself tells.
+// a message, and leaves out the events that only say what the work itself
+// tells.
 func eventsShown(events []store.WorkEvent, more bool) (v1.WorkEvents, error) {
 	page := v1.WorkEvents{Events: []v1.WorkEvent{}, More: more}
 	if len(events) > 0 {
@@ -426,7 +481,7 @@ func eventsShown(events []store.WorkEvent, more bool) (v1.WorkEvents, error) {
 		return err
 	}
 	for _, e := range events {
-		shown := v1.WorkEvent{Seq: e.Seq, Type: e.Name, At: e.At, Data: e.Data}
+		shown := v1.WorkEvent{Seq: e.Seq, Type: e.Name, At: e.At, Data: e.Data, Omitted: e.Omitted}
 		switch e.Name {
 		case "parent.running", "parent.idle":
 			continue
@@ -449,11 +504,6 @@ func eventsShown(events []store.WorkEvent, more bool) (v1.WorkEvents, error) {
 			said = next
 			text.WriteString(*next.Text)
 			continue
-		case "tool.call", "tool.update":
-			var err error
-			if shown.Data, shown.Omitted, err = withoutLarge(e.Data); err != nil {
-				return page, err
-			}
 		}
 		if err := join(); err != nil {
 			return page, err
@@ -461,25 +511,6 @@ func eventsShown(events []store.WorkEvent, more bool) (v1.WorkEvents, error) {
 		page.Events = append(page.Events, shown)
 	}
 	return page, join()
-}
-
-func withoutLarge(data json.RawMessage) (json.RawMessage, map[string]int, error) {
-	if len(data) <= toolFieldBytes {
-		return data, nil, nil
-	}
-	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(data, &fields); err != nil {
-		return nil, nil, err
-	}
-	omitted := map[string]int{}
-	for _, name := range []string{"input", "output", "content", "meta"} {
-		if size := len(fields[name]); size > toolFieldBytes {
-			omitted[name] = size
-			delete(fields, name)
-		}
-	}
-	data, err := json.Marshal(fields)
-	return data, omitted, err
 }
 
 // followUpsOf returns, for each of the turns that has any, what the agent said

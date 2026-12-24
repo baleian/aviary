@@ -2,9 +2,7 @@ package api
 
 import (
 	"context"
-	"encoding/base64"
 	"encoding/json"
-	"path"
 	"slices"
 	"strconv"
 	"strings"
@@ -14,6 +12,7 @@ import (
 
 	v1 "aviary/api/v1"
 	"aviary/supervisor/internal/store"
+	"aviary/supervisor/internal/turnrecord"
 )
 
 const (
@@ -302,37 +301,20 @@ func (v *turnView) projectItems(task *a2a.Task, base string, message json.RawMes
 // that is not text: its bytes as raw, a link as a URL, and another block as
 // data, as the harness sent it.
 func partOf(block json.RawMessage) *a2a.Part {
+	if media, ok := turnrecord.MediaOf(block); ok {
+		return &a2a.Part{Content: a2a.Raw(media.Data), Filename: media.Name, MediaType: media.Type}
+	}
 	var sent struct {
 		Type     string `json:"type"`
-		Data     string `json:"data"`
 		MimeType string `json:"mimeType"`
 		URI      string `json:"uri"`
 		Name     string `json:"name"`
-		Resource *struct {
-			URI      string  `json:"uri"`
-			MimeType string  `json:"mimeType"`
-			Text     *string `json:"text"`
-			Blob     string  `json:"blob"`
-		} `json:"resource"`
 	}
 	// The block comes from the sandbox: one that does not read as an ACP
 	// block is data.
 	_ = json.Unmarshal(block, &sent)
-	switch {
-	case (sent.Type == "image" || sent.Type == "audio") && sent.Data != "":
-		if raw, err := base64.StdEncoding.DecodeString(sent.Data); err == nil {
-			return &a2a.Part{Content: a2a.Raw(raw), MediaType: sent.MimeType}
-		}
-	case sent.Type == "image" && sent.URI != "", sent.Type == "resource_link" && sent.URI != "":
+	if sent.URI != "" && (sent.Type == "image" || sent.Type == "resource_link") {
 		return &a2a.Part{Content: a2a.URL(sent.URI), Filename: sent.Name, MediaType: sent.MimeType}
-	case sent.Type == "resource" && sent.Resource != nil && sent.Resource.Text != nil:
-		return &a2a.Part{
-			Content: a2a.Raw(*sent.Resource.Text), Filename: path.Base(sent.Resource.URI), MediaType: sent.Resource.MimeType,
-		}
-	case sent.Type == "resource" && sent.Resource != nil:
-		if raw, err := base64.StdEncoding.DecodeString(sent.Resource.Blob); err == nil {
-			return &a2a.Part{Content: a2a.Raw(raw), Filename: path.Base(sent.Resource.URI), MediaType: sent.Resource.MimeType}
-		}
 	}
 	var value any
 	_ = json.Unmarshal(block, &value)

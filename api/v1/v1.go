@@ -478,9 +478,11 @@ type SessionWork struct {
 // WorkEvent is an event of work, as the activity extension of A2A describes
 // those of a turn.
 type WorkEvent struct {
-	Seq  int64           `json:"seq"`
-	Type string          `json:"type"`
-	At   time.Time       `json:"at"`
+	Seq  int64     `json:"seq"`
+	Type string    `json:"type"`
+	At   time.Time `json:"at"`
+	// Data is what happened. In a list, the images, audio and files of a long
+	// content have their size in bytes in place of their data.
 	Data json.RawMessage `json:"data"`
 	// Omitted has the size in bytes of each field of a tool call that a list
 	// leaves out. The event itself has them.

@@ -116,9 +116,10 @@ func (s *Store) SaveActivity(ctx context.Context, r Receiver, events []ActivityE
 			cut = truncated[*work] && !had
 		}
 		if body != nil {
-			rows = append(rows, []any{r.Session, r.ID, event.Seq, e.Harness, work, event.Name, []byte(body)})
+			brief := briefOf(event.Name, e.Data)
+			rows = append(rows, []any{r.Session, r.ID, event.Seq, e.Harness, work, event.Name, []byte(body), brief})
 			g.added.Events++
-			g.added.Bytes += int64(len(event.Name) + len(body))
+			g.added.Bytes += int64(len(event.Name) + len(body) + len(brief))
 		}
 		if e.Harness == r.Harness && !ended {
 			// Output from a long-lived terminal cannot keep renewing access.
@@ -153,7 +154,7 @@ func (s *Store) SaveActivity(ctx context.Context, r Receiver, events []ActivityE
 			return r, err
 		}
 	}
-	_, err = tx.CopyFrom(ctx, pgx.Identifier{"session_events"}, []string{"session_id", "stream_id", "seq", "harness_id", "work", "name", "body"}, pgx.CopyFromRows(rows))
+	_, err = tx.CopyFrom(ctx, pgx.Identifier{"session_events"}, []string{"session_id", "stream_id", "seq", "harness_id", "work", "name", "body", "brief"}, pgx.CopyFromRows(rows))
 	if err != nil {
 		return r, err
 	}

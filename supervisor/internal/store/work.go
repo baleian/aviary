@@ -230,26 +230,42 @@ func eventData(body []byte) (json.RawMessage, error) {
 	return e.Data, err
 }
 
-// WorkEvent is an event of a session's work.
+// WorkEvent is an event of a session's work. In a list its data is brief.
 type WorkEvent struct {
 	Seq  int64
 	Name string
 	At   time.Time
 	Data json.RawMessage
+	// Omitted has the sizes of the fields that a list leaves out.
+	Omitted map[string]int
 }
 
-// WorkPageBytes is the most bytes of a page of events, unless its only event
-// is larger.
+// listed sets the event's data from what a list read: the event's brief, or
+// its body, which is shortened if it is from before briefs were stored.
+func (e *WorkEvent) listed(body []byte) error {
+	var shown brief
+	if err := json.Unmarshal(body, &shown); err != nil {
+		return err
+	}
+	if shown.Omitted == nil {
+		shown.shorten(e.Name)
+	}
+	e.Data, e.Omitted = json.RawMessage(shown.Data), shown.Omitted
+	return nil
+}
+
+// WorkPageBytes is the most bytes of a page of events as lists show them,
+// unless its only event is larger.
 const WorkPageBytes = 1 << 20
 
 // WorkEvents returns up to limit events of the work, in order, and whether
 // there are more: the first ones after the position, or with last, the last
 // ones before it. admit reserves room for the page before it is read.
 func (s *Store) WorkEvents(ctx context.Context, id ActivityID, position int64, last bool, limit int, admit func(bytes int) error) ([]WorkEvent, bool, error) {
-	sizes := `select seq, octet_length(body) from session_events
+	sizes := `select seq, octet_length(coalesce(brief, body)) from session_events
 		where session_id = $1 and stream_id = $2 and work = $3 and seq > $4 order by seq limit $5`
 	if last {
-		sizes = `select seq, octet_length(body) from session_events
+		sizes = `select seq, octet_length(coalesce(brief, body)) from session_events
 			where session_id = $1 and stream_id = $2 and work = $3 and seq < $4 order by seq desc limit $5`
 	}
 	rows, err := s.pool.Query(ctx, sizes, id.Session, id.Stream, id.Seq, position, limit+1)
@@ -276,7 +292,7 @@ func (s *Store) WorkEvents(ctx context.Context, id ActivityID, position int64, l
 	if err = admit(int(total)); err != nil {
 		return nil, false, err
 	}
-	rows, err = s.pool.Query(ctx, `select seq, name, received_at, body from session_events
+	rows, err = s.pool.Query(ctx, `select seq, name, received_at, coalesce(brief, body) from session_events
 		where session_id = $1 and stream_id = $2 and work = $3 and seq between $4 and $5 order by seq`,
 		id.Session, id.Stream, id.Seq, first, end)
 	if err != nil {
@@ -287,11 +303,34 @@ func (s *Store) WorkEvents(ctx context.Context, id ActivityID, position int64, l
 		var body []byte
 		err := row.Scan(&e.Seq, &e.Name, &e.At, &body)
 		if err == nil {
-			e.Data, err = eventData(body)
+			err = e.listed(body)
 		}
 		return e, err
 	})
 	return events, more, err
+}
+
+// WorkEvent returns the event of the work at the position with all that it
+// has. admit reserves room for it before it is read.
+func (s *Store) WorkEvent(ctx context.Context, id ActivityID, seq int64, admit func(bytes int) error) (WorkEvent, error) {
+	const from = ` from session_events where session_id = $1 and stream_id = $2 and work = $3 and seq = $4`
+	e := WorkEvent{Seq: seq}
+	var size int
+	err := s.pool.QueryRow(ctx, "select octet_length(body)"+from, id.Session, id.Stream, id.Seq, seq).Scan(&size)
+	if err == nil {
+		err = admit(size)
+	}
+	var body []byte
+	if err == nil {
+		err = s.pool.QueryRow(ctx, "select name, received_at, body"+from, id.Session, id.Stream, id.Seq, seq).Scan(&e.Name, &e.At, &body)
+	}
+	if errors.Is(err, pgx.ErrNoRows) {
+		return WorkEvent{}, ErrNotFound
+	}
+	if err == nil {
+		e.Data, err = eventData(body)
+	}
+	return e, err
 }
 
 // LastEvents returns the last events of each of the works, up to a page in
@@ -307,8 +346,8 @@ func (s *Store) LastEvents(ctx context.Context, session uuid.UUID, works []Work,
 			from unnest($2::uuid[], $3::uuid[], $4::bigint[]) with ordinality as listed(id, stream, start, n)
 			cross join lateral (
 				select * from (
-					select seq, name, received_at, body, octet_length(body) as size,
-						sum(octet_length(body)) over (order by seq desc) as within
+					select seq, name, received_at, coalesce(brief, body) as body, octet_length(coalesce(brief, body)) as size,
+						sum(octet_length(coalesce(brief, body))) over (order by seq desc) as within
 					from session_events where session_id = $1 and stream_id = listed.stream and work = listed.start
 					order by seq desc limit 1000) e
 				where within <= $5 / 4) last) found
@@ -328,7 +367,7 @@ func (s *Store) LastEvents(ctx context.Context, session uuid.UUID, works []Work,
 				return err
 			}
 		}
-		if e.Data, err = eventData(body); err == nil {
+		if err = e.listed(body); err == nil {
 			found[id] = append(found[id], e)
 		}
 		return err

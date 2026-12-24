@@ -6,8 +6,10 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -370,6 +372,98 @@ func TestFollowUpsWithoutRoom(t *testing.T) {
 	s.request(http.MethodGet, at+"/work/"+listed[0].ID+"/events", "", &page)
 	if len(page.Events) != 1 || !strings.HasPrefix(string(page.Events[0].Data), `{"text":"0 x`) || page.More {
 		t.Errorf("the first response alone has %d events, more %v", len(page.Events), page.More)
+	}
+}
+
+// A response that gets pictures is listed with all of its steps. Each picture
+// is read on its own, by whoever reads the session.
+func TestFollowUpMedia(t *testing.T) {
+	t.Parallel()
+	i, issuer := signingIn(t)
+	b := i.background()
+	s := i.supervisor()
+	alice := issuer.TokenWith(t, map[string]any{"sub": "alice", "groups": []string{"aviary-admins"}})
+	stranger := issuer.TokenWith(t, map[string]any{"sub": "mallory"})
+	agent, _ := s.delegationAgents(alice)
+	turn, err := s.sendAs(alice, agent, saying("", "draw two birds"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	runner := i.service.TurnWith(t, string(turn.ID))
+	runner.Tell("started", b.started())
+	b.tell(0, turn.ID, "terminal.update", `{"terminalId":"draw","command":"sleep 20"}`)
+	runner.Tell("finished", b.finished())
+	response := b.tell(0, "", "parent.running", "{}")
+	pictures := []string{strings.Repeat("robin", 60<<10), strings.Repeat("heron", 60<<10)}
+	var drawn []int64
+	for n, picture := range pictures {
+		data := base64.StdEncoding.EncodeToString([]byte(picture))
+		drawn = append(drawn, b.tell(response, "", "tool.update", fmt.Sprintf(
+			`{"id":"%d","status":"completed","content":[{"type":"text","text":"Drawn"},{"type":"image","mimeType":"image/png","data":%q}],"output":%q}`, n, data, data)))
+	}
+	b.tell(response, "", "message.delta", `{"text":"Two birds."}`)
+	b.tell(response, "", "parent.idle", "{}")
+
+	at := "/v1/sessions/" + turn.ContextID
+	var turns v1.Turns
+	eventually(t, "the response is listed", func() bool {
+		turns = v1.Turns{}
+		s.requestAs(alice, http.MethodGet, at+"/turns", "", &turns)
+		listed := turns.Turns[0].FollowUps
+		return len(listed) == 1 && listed[0].EndedAt != nil
+	})
+	work := turns.Turns[0].FollowUps[0]
+	if work.Events == nil || work.Events.More || len(work.Events.Events) != 3 {
+		t.Fatalf("listed with %+v", work.Events)
+	}
+	read := func(token, path, within string) (*http.Response, string) {
+		t.Helper()
+		request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, s.api+at+"/work/"+work.ID+"/events/"+path, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		request.Header.Set("Authorization", "Bearer "+token)
+		if within != "" {
+			request.Header.Set("Range", within)
+		}
+		response, err := http.DefaultClient.Do(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer response.Body.Close()
+		body, err := io.ReadAll(response.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return response, string(body)
+	}
+	for n, picture := range pictures {
+		event := work.Events.Events[n]
+		want := fmt.Sprintf(`{"id":"%d","status":"completed","content":[{"type":"text","text":"Drawn"},{"type":"image","mimeType":"image/png","size":%d}]}`, n, len(picture))
+		if event.Seq != drawn[n] || string(event.Data) != want || event.Omitted["output"] == 0 {
+			t.Errorf("picture %d is listed as %+v %s, want %s", n, event, event.Data, want)
+		}
+		media := fmt.Sprintf("%d/media/1", event.Seq)
+		if response, body := read(alice, media, ""); response.StatusCode != http.StatusOK || body != picture || response.Header.Get("Content-Type") != "image/png" ||
+			!strings.HasPrefix(response.Header.Get("Content-Disposition"), "attachment") || response.Header.Get("Content-Security-Policy") != "sandbox" {
+			t.Errorf("picture %d is %d bytes: %s %v", n, len(body), response.Status, response.Header)
+		}
+		if response, body := read(alice, media, "bytes=0-4"); response.StatusCode != http.StatusPartialContent || body != picture[:5] {
+			t.Errorf("picture %d begins with %q: %s", n, body, response.Status)
+		}
+		if response, _ := read(stranger, media, ""); response.StatusCode != http.StatusNotFound && response.StatusCode != http.StatusForbidden {
+			t.Errorf("a stranger reads picture %d: %s", n, response.Status)
+		}
+	}
+	var whole v1.WorkEvent
+	if response, body := read(alice, strconv.FormatInt(drawn[0], 10), ""); response.StatusCode != http.StatusOK || json.Unmarshal([]byte(body), &whole) != nil ||
+		len(whole.Omitted) != 0 || strings.Count(string(whole.Data), base64.StdEncoding.EncodeToString([]byte(pictures[0]))) != 2 {
+		t.Errorf("the whole event is %d bytes: %s", len(body), response.Status)
+	}
+	for _, path := range []string{"9999", "x", fmt.Sprintf("%d/media/0", drawn[0]), fmt.Sprintf("%d/media/2", drawn[0]), fmt.Sprintf("%d/media/x", drawn[0]), "9999/media/1"} {
+		if response, _ := read(alice, path, ""); response.StatusCode != http.StatusNotFound {
+			t.Errorf("read %s: %s", path, response.Status)
+		}
 	}
 }
 

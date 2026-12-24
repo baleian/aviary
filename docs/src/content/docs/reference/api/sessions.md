@@ -23,6 +23,7 @@ a context over [A2A](./a2a.md), and its ID is that context's.
 | `GET /v1/sessions/{session}/work` | Lists the session's [background work](#background-work) and its open approval requests. |
 | `GET /v1/sessions/{session}/work/{work}/events` | Lists the [events](#events-of-background-work) of one piece of background work, such as what a command printed. |
 | `GET /v1/sessions/{session}/work/{work}/events/{seq}` | Returns one of those events in full. |
+| `GET /v1/sessions/{session}/work/{work}/events/{seq}/media/{n}` | Sends an [image, audio or file](#events-of-background-work) of one of those events, or the part that a `Range` header names. |
 | `POST /v1/sessions/{session}/work/{work}/cancel` | [Stops one piece of background work](#stopping-background-work), and returns it. |
 | `POST /v1/sessions/{session}/approvals/{approval}` | Answers an [approval request of background work](#approvals-of-background-work) with the body `{"option_id": "allow"}`, and returns the request. |
 | `GET /v1/sessions/{session}/events` | Streams the session's [events](#events) as server-sent events: the session and its background work as they change, its turns as they are queued, how full its harness's context is, how its sandbox is readied for a turn, and how much of the sandbox's CPU and memory is in use. |
@@ -469,9 +470,33 @@ and `tool.call`, as the
 [activity extension](../extensions/activity/v1.md#the-events-of-a-stream)
 describes them. A tool call can begin with a `tool.update`: take the first
 event with a new `id` as its start. Pieces of text with the same `message_id`
-belong to one message. A list leaves out the fields of a tool call that are over 8 KiB and
-gives their sizes in `omitted`. `GET …/work/{work}/events/{seq}` returns the
-event with these fields.
+belong to one message.
+
+A list leaves out the fields of a tool call that are over 8 KiB and gives
+their sizes in `omitted`. `GET …/work/{work}/events/{seq}` returns the event
+with these fields.
+
+In a long `content`, a list keeps each image, audio and embedded file, with
+its `size` in bytes in place of its data:
+
+```json
+{
+  "seq": 52,
+  "type": "tool.update",
+  "at": "2026-12-01T09:00:09Z",
+  "data": {
+    "id": "t1",
+    "status": "completed",
+    "content": [
+      {"type": "text", "text": "Saved to chart.png"},
+      {"type": "image", "mimeType": "image/png", "size": 361137}
+    ]
+  }
+}
+```
+
+`GET …/work/{work}/events/{seq}/media/{n}` sends the bytes of the nth of
+them, counted from 1.
 
 Other events have the data of the harness's ACP message:
 

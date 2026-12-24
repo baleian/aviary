@@ -178,6 +178,7 @@ func New(ctx context.Context, st *store.Store, ev *events.Streams, dr *driver.Dr
 	mux.Handle("GET /v1/sessions/{session}/work", handler(a.listWork))
 	mux.Handle("GET /v1/sessions/{session}/work/{work}/events", handler(a.workEvents))
 	mux.Handle("GET /v1/sessions/{session}/work/{work}/events/{seq}", handler(a.workEvent))
+	mux.Handle("GET /v1/sessions/{session}/work/{work}/events/{seq}/media/{n}", handler(a.workEventMedia))
 	mux.Handle("POST /v1/sessions/{session}/work/{work}/cancel", handler(a.cancelWork))
 	mux.Handle("POST /v1/sessions/{session}/approvals/{approval}", handler(a.answerApproval))
 	mux.Handle("GET /v1/sessions/{session}/events", handler(a.sessionEvents))
