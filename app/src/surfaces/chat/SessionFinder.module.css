@@ -221,6 +221,13 @@
 
 .name {
   font-weight: 500;
+
+  & .called {
+    position: relative;
+    top: 2px;
+    margin-right: 5px;
+    color: var(--ink-3);
+  }
 }
 
 .meta {

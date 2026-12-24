@@ -28,6 +28,19 @@ test("lists the sessions of a space, whoever opened them, with how each is", asy
   ).toBeTruthy();
 });
 
+test("has the sessions that agents opened, and marks them", async () => {
+  open("/s/research/sessions");
+  const list = await page();
+  await within(list).findByRole("table");
+  const marked = rows(list).filter((row) =>
+    within(row).queryByRole("img", { name: "Called by an agent" }),
+  );
+  expect(marked.map((row) => cells(row)[0])).toEqual([
+    "dense-retrieval.pdf를 세 문장으로 요약해줘.",
+    "late-interaction.pdf를 세 문장으로 요약해줘.",
+  ]);
+});
+
 test("tells under the title of a session what it asks, or why it failed", async () => {
   open("/s/platform/sessions");
   const list = await page();

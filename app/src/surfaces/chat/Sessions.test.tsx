@@ -1,7 +1,8 @@
-import { cleanup, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { expect, test } from "vitest";
 import { pacing, say } from "../../example/a2a.ts";
+import { changed } from "../../example/events.ts";
 import { exampleFetch } from "../../example/fetch.ts";
 import { agents, me } from "../../example/installation.ts";
 import { accessToken } from "../../example/provider.ts";
@@ -125,16 +126,12 @@ test("lists the person's own sessions, or everyone's, a page at a time", async (
   expect(screen.queryByRole("button", { name: "Show older" })).toBeNull();
   await listWhose(user, "All");
   expect(await screen.findByText(/rate limiter/)).toBeTruthy();
-  // What another client opened has no title.
-  const before = screen.getAllByRole("link", {
-    name: /^[a-z-]+ · [0-9a-f]{8}\b/,
-  }).length;
+  // What another client opened is named after what it sent.
+  const nightly = () =>
+    screen.getAllByRole("link", { name: /^Run the nightly regression suite/ });
+  const before = nightly().length;
   await user.click(screen.getByRole("button", { name: "Show older" }));
-  await waitFor(() =>
-    expect(
-      screen.getAllByRole("link", { name: /^[a-z-]+ · [0-9a-f]{8}\b/ }).length,
-    ).toBeGreaterThan(before),
-  );
+  await waitFor(() => expect(nightly().length).toBeGreaterThan(before));
   expect(screen.queryByRole("button", { name: "Show older" })).toBeNull();
 
   // The device keeps whose sessions the person looks at.
@@ -196,6 +193,118 @@ test("keeps the sessions that the person pins at the top, whatever else the list
   await fromLine(user, reports, "Unpin");
   await waitFor(() => expect(pinned()).toEqual([limiter]));
   expect(JSON.parse(on.settings.read("aviary.settings")!).theme).toBe("dark");
+});
+
+test("reads what is pinned at once, and lets go only of what is gone", async () => {
+  const user = userEvent.setup();
+  const on = device();
+  const titles = [
+    "Explain the slow query on orders_by_day",
+    "Summarize last week's incident reports",
+  ];
+  const ids = titles.map(
+    (title) => sessions.find((other) => other.title === title)!.id,
+  );
+  const gone = "0193a8b0-0004-7000-8000-00ffffffffff";
+  on.settings.write(
+    "aviary.settings",
+    JSON.stringify({ pinned: { platform: [ids[0], gone, ids[1]] } }),
+  );
+  const together: string[][] = [];
+  const alone: string[] = [];
+  // What is refused: the one that is gone, then all at once, then nothing.
+  let refused: "one" | "all" | undefined = "one";
+  const send: Fetch = async (input, init) => {
+    const { pathname, searchParams } = new URL(String(input));
+    const named = searchParams.getAll("id");
+    const single = /^\/v1\/sessions\/([^/]+)$/.exec(pathname)?.[1];
+    if (named.length) together.push(named);
+    if (single) alone.push(single);
+    if (named.length && refused === "all")
+      return Response.json({ error: { code: "not_found" } }, { status: 404 });
+    if (single === gone && refused)
+      return Response.json({ error: { code: "internal" } }, { status: 503 });
+    return exampleFetch(input, init);
+  };
+  const kept = () =>
+    JSON.parse(on.settings.read("aviary.settings")!).pinned.platform;
+  const pinned = async () =>
+    within(await sidebar().findByRole("region", { name: "Pinned" }))
+      .getAllByRole("link")
+      .map((link) => link.textContent);
+  open("/s/platform/chat/new", { on, send });
+  await waitFor(async () => expect(await pinned()).toEqual(titles));
+  await sidebar().findByText(/Could not load pinned sessions/);
+  // One request had them all, and only the one that it lacked was read again.
+  expect(together[0]).toEqual([ids[0], gone, ids[1]]);
+  expect(new Set(alone)).toEqual(new Set([gone]));
+  expect(kept()).toHaveLength(3);
+
+  // That there is no such list does not mean that its sessions are gone.
+  cleanup();
+  refused = "all";
+  open("/s/platform/chat/new", { on, send });
+  await waitFor(async () => expect(await pinned()).toEqual(titles));
+  const again = await sidebar().findByText(/Could not load pinned sessions/);
+  expect(kept()).toHaveLength(3);
+
+  refused = undefined;
+  await user.click(within(again).getByRole("button", { name: "Try again" }));
+  await waitFor(() => expect(kept()).toEqual(ids));
+  expect(await pinned()).toEqual(titles);
+});
+
+test("leaves out the sessions that agents opened until the person wants them, but for those that wait", async () => {
+  const user = userEvent.setup();
+  const on = device();
+  const called = sessions.find(({ parent_session }) => parent_session)!;
+  const own = sessions.find(({ title }) => title === paper)!;
+  const title = called.title!;
+  const { close } = open("/s/research/chat/new", { on });
+  await screen.findByRole("region", { name: "Needs you" });
+  await sidebar().findByText(paper);
+  expect(sidebar().queryByText(title)).toBeNull();
+  // One that changes stays out. The change after it tells that it was seen.
+  act(() => {
+    changed(called);
+    own.title = "Retrieval, again";
+    changed(own);
+  });
+  await sidebar().findByText("Retrieval, again");
+  expect(sidebar().queryByText(title)).toBeNull();
+
+  // The search has it, and tells it from the others.
+  const marked = (element: Element) =>
+    within(element as HTMLElement).getByRole("img", {
+      name: "Called by an agent",
+    });
+  await user.click(screen.getByRole("button", { name: "Find a session" }));
+  const found = within(
+    await screen.findByRole("dialog", { name: "Find a session" }),
+  );
+  marked((await found.findByText(title)).closest("[role=option]")!);
+  await user.keyboard("{Escape}");
+
+  // While it waits for the person it is with the others that do.
+  called.waiting_turn_id = called.last_turn!.id;
+  act(() => changed(called));
+  const needs = within(
+    await sidebar().findByRole("region", { name: "Needs you" }),
+  );
+  marked((await needs.findByText(title)).closest("a")!);
+  delete called.waiting_turn_id;
+  act(() => changed(called));
+  await waitFor(() => expect(sidebar().queryByText(title)).toBeNull());
+
+  const narrowed = await filters(user);
+  await user.click(narrowed.getByRole("radio", { name: "Show" }));
+  marked((await sidebar().findByText(title)).closest("a")!);
+  close();
+  // The device keeps that the person wants them.
+  open("/s/research/chat/new", { on });
+  await screen.findByRole("region", { name: "Needs you" });
+  expect(await sidebar().findByText(title)).toBeTruthy();
+  own.title = paper;
 });
 
 test("lists the sessions of the agents that the person chooses, which the device keeps", async () => {
@@ -278,6 +387,22 @@ test("goes to the newest session of the person's own", async () => {
     }),
   ).toBeTruthy();
   expect(history.location.pathname).toMatch(/^\/s\/platform\/chat\//);
+});
+
+test("begins with what the person did last, not with what an agent opened since", async () => {
+  const called = sessions.find(({ title }) => title?.startsWith("Reproduce"))!;
+  const { active_at } = called;
+  called.active_at = new Date().toISOString();
+  const { close } = open("/s/support/chat");
+  expect(
+    await screen.findByRole("region", { name: "Sort this morning's tickets" }),
+  ).toBeTruthy();
+  close();
+  open("/s/support/chat/new");
+  expect(
+    await screen.findByRole("textbox", { name: "Message ticket-triager" }),
+  ).toBeTruthy();
+  called.active_at = active_at;
 });
 
 test("stays in the open session as its place is pressed, and comes back to where the chat was left", async () => {
@@ -386,6 +511,26 @@ test("begins a new chat with an agent, and names the session after the message",
   // Finish the example's stream before the next test watches this space.
   await waitFor(() =>
     expect(within(created).queryByRole("img", { name: "Running" })).toBeNull(),
+  );
+});
+
+test("names a session after the file of a first message without a text", async () => {
+  const user = userEvent.setup();
+  open("/s/default/chat/new");
+  await user.upload(
+    await screen.findByLabelText("Files to attach"),
+    new File(["Ship it."], "plan.txt", { type: "text/plain" }),
+  );
+  const button = screen.getByRole<HTMLButtonElement>("button", {
+    name: "Send",
+  });
+  await waitFor(() => expect(button.disabled).toBe(false));
+  await user.click(button);
+  expect(await screen.findByRole("region", { name: "plan.txt" })).toBeTruthy();
+  const line = await sidebar().findByRole("link", { name: /^plan\.txt/ });
+  // Finish the example's stream before the next test watches this space.
+  await waitFor(() =>
+    expect(within(line).queryByRole("img", { name: "Running" })).toBeNull(),
   );
 });
 

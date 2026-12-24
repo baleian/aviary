@@ -582,20 +582,24 @@ test("lists the sessions of an agent that were active last", async () => {
   expect(await api.recent("an-agent", true)).toEqual([]);
   const url = new URL(requests[0]!.url);
   expect(url.pathname + url.search).toBe(
-    "/v1/agents/an-agent/sessions?order=active&limit=5&ended=false&mine=true",
+    "/v1/agents/an-agent/sessions?order=active&limit=5&ended=false&called=false&mine=true",
   );
 });
 
-test("lists the sessions that have ended, or those that have not, apart", async () => {
+test("lists the sessions that have ended, those that agents opened, and those that it names, apart", async () => {
   const { send, requests } = answering(() => Response.json({ sessions: [] }));
   const api = new Api("http://api.test", send);
   await api.sessions("platform", { ended: false });
   await api.sessions("platform", { ended: true, mine: true });
+  await api.sessions("platform", { called: false });
   await api.sessions("platform");
+  await api.sessionsNamed("platform", ["one", "another"]);
   expect(requests.map((request) => new URL(request.url).search)).toEqual([
     "?order=active&limit=50&ended=false",
     "?order=active&limit=50&mine=true&ended=true",
+    "?order=active&limit=50&called=false",
     "?order=active&limit=50",
+    "?id=one&id=another",
   ]);
 });
 

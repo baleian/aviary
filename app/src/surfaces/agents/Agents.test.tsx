@@ -490,7 +490,9 @@ test("shows sessions for only the selected agent, including other callers and en
   await list.findByText("Nightly regression, Nov 12");
   expect(list.getAllByRole("link")).toHaveLength(43);
   expect(list.getAllByText(/ci-bot/).length).toBeGreaterThan(1);
-  expect(list.getAllByText(/^Session · /)).toHaveLength(40);
+  expect(list.getAllByText("Run the nightly regression suite.")).toHaveLength(
+    40,
+  );
   await user.click(list.getByRole("radio", { name: "Open" }));
   await list.findByText("Why is the checkout test flaky on CI?");
   expect(list.getAllByRole("link")).toHaveLength(42);

@@ -50,6 +50,9 @@ export const sessionsQuery = (
     }),
     ...(filters.needsResponse && { needsResponse: filters.needsResponse }),
   };
+  // Apart from the filters: a session tells this itself, so the events of the
+  // space keep the list.
+  const { called } = filters;
   return infiniteQueryOptions({
     // The agents of a list are in the order of their IDs, in whatever
     // order they were chosen.
@@ -59,6 +62,7 @@ export const sessionsQuery = (
         space,
         mine,
         which,
+        ...(called !== undefined && { called }),
         ...(agents.length > 0 && { agents: agents.toSorted() }),
         ...(Object.keys(filter).length > 0 && { filter }),
       },
@@ -68,6 +72,7 @@ export const sessionsQuery = (
         space,
         {
           ...filter,
+          called,
           before: pageParam,
           mine,
           agents,
@@ -203,10 +208,10 @@ export const farTurnQuery = (api: Api, session: string, id?: string) =>
   });
 
 // The few sessions of an agent that got a message last, of those that
-// have not ended.
+// have not ended and no agent opened.
 export const recentQuery = (api: Api, agent: string, mine: boolean) =>
   queryOptions({
-    queryKey: ["sessions", { agent, mine, which: "open" }],
+    queryKey: ["sessions", { agent, mine, which: "open", called: false }],
     queryFn: ({ signal }) => api.recent(agent, mine, signal),
   });
 
@@ -215,6 +220,33 @@ export const sessionQuery = (api: Api, id: string) =>
     queryKey: ["session", id],
     queryFn: ({ signal }) => api.session(id, signal),
   });
+
+// Sessions of the space, each as sessionQuery has it. Those that are read at
+// the same moment share a request. One that its answer lacks is read alone,
+// which tells whether it is gone.
+export const sessionQueries = (
+  api: Api,
+  space: string,
+  ids: readonly string[],
+) => {
+  const wanted: string[] = [];
+  let answer: Promise<Session[]>;
+  return ids.map((id) =>
+    queryOptions({
+      ...sessionQuery(api, id),
+      queryFn: async ({ signal }) => {
+        if (wanted.push(id) === 1)
+          answer = Promise.resolve()
+            .then(() =>
+              api.sessionsNamed(space, wanted.splice(0).slice(0, 100)),
+            )
+            .catch(() => []);
+        const read = (await answer).find((session) => session.id === id);
+        return read ?? api.session(id, signal);
+      },
+    }),
+  );
+};
 
 // The turns of a session, a page at a time, newest first.
 export const turnsQuery = (api: Api, session: string) =>
@@ -265,6 +297,7 @@ export function keepSession(
       agents?: string[];
       mine: boolean;
       which: Which;
+      called?: boolean;
       filter?: SessionFilters;
     };
     // Only the server knows which sessions match a search or may be
@@ -275,6 +308,7 @@ export function keepSession(
       (of.agent === undefined || of.agent === session.agent_id) &&
       (of.agents === undefined || of.agents.includes(session.agent_id)) &&
       (!of.mine || own) &&
+      (of.called === undefined || of.called === !!session.parent_session) &&
       (of.which === "both" ||
         (of.which === "ended") === (session.ended_at !== undefined));
     change<InfiniteData<Page> | Session[]>(queryClient, query, (read) => {

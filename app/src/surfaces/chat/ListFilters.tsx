@@ -18,8 +18,14 @@ const whiches = [
   { value: "ended", name: "Ended" },
 ] as const;
 
+const calleds = [
+  { value: "hidden", name: "Hide" },
+  { value: "shown", name: "Show" },
+] as const;
+
 // Which sessions the list has, behind one button: whose, where callers sign
-// in, whether those that have ended, and of which agents. What narrows the
+// in, whether those that have ended, of which agents, and whether those too
+// that agents opened. What narrows the
 // list to less than the person would look for is said under the head of the
 // list, where it is undone at once.
 export function ListFilters({
@@ -30,6 +36,8 @@ export function ListFilters({
   onWhose,
   ended,
   onEnded,
+  called,
+  onCalled,
 }: {
   agents: Agent[];
   chosen: readonly string[];
@@ -38,6 +46,8 @@ export function ListFilters({
   onWhose: (whose: "mine" | "all") => void;
   ended: boolean;
   onEnded: (ended: boolean) => void;
+  called: "hidden" | "shown";
+  onCalled: (called: "hidden" | "shown") => void;
 }) {
   const only = agents.find((agent) => agent.id === chosen[0]);
   const narrowed = [
@@ -89,6 +99,15 @@ export function ListFilters({
                   agents={agents}
                   chosen={chosen}
                   onChange={onChoose}
+                />
+              </div>
+              <div>
+                <span>Called by agents</span>
+                <Segmented
+                  label="Sessions called by agents"
+                  value={called}
+                  choices={calleds}
+                  onChange={onCalled}
                 />
               </div>
             </Popover.Popup>

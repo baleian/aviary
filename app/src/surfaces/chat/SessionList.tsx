@@ -1,7 +1,7 @@
 import { Dialog } from "@base-ui/react/dialog";
 import { useInfiniteQuery, useQueries, useQuery } from "@tanstack/react-query";
 import { Link, useParams } from "@tanstack/react-router";
-import { CornerDownRight, PanelLeftClose, SquarePen } from "lucide-react";
+import { PanelLeftClose, SquarePen } from "lucide-react";
 import { type ComponentProps, useEffect, useState } from "react";
 import { ApiError, type Session } from "../../client/api.ts";
 import { useApi, useMe } from "../../shell/queries.ts";
@@ -23,9 +23,10 @@ import {
   stateLabels,
   stateOf,
 } from "../overview/counts.ts";
+import { CalledMark } from "./Caller.tsx";
 import {
   listedSessions,
-  sessionQuery,
+  sessionQueries,
   sessionsQuery,
   useResponseCount,
 } from "./queries.ts";
@@ -43,9 +44,11 @@ const preview = 5;
 // ask, then those that the person pinned, whatever else the list has, and
 // then by the day of their newest message. It has the sessions of the agents
 // that the person chose, or of all, and where callers sign in the person's
-// own, or everyone's. The list turns to those that have ended. With collapse,
-// it is beside a conversation and can be put away. Otherwise it has the
-// window to itself, and what the rail would have.
+// own, or everyone's. Those that agents opened are left out unless the person
+// wants them: the conversation that each was called in leads to it. The list
+// turns to those that have ended. With collapse, it is beside a conversation
+// and can be put away. Otherwise it has the window to itself, and what the
+// rail would have.
 export function SessionList({
   space,
   finder,
@@ -75,7 +78,9 @@ export function SessionList({
   // that have not.
   const [ended, setEnded] = useState(false);
   const sessions = useInfiniteQuery(
-    sessionsQuery(api, space, mine, chosen, ended ? "ended" : "open"),
+    sessionsQuery(api, space, mine, chosen, ended ? "ended" : "open", {
+      ...(settings.called === "hidden" && { called: false }),
+    }),
   );
   const requests = useInfiniteQuery({
     // Like the rest of the list: what the person was just in is on top.
@@ -88,7 +93,7 @@ export function SessionList({
   const listed = listedSessions(sessions.data);
   const { [space]: ids = [] } = settings.pinned;
   const pins = useQueries({
-    queries: ended ? [] : ids.map((id) => sessionQuery(api, id)),
+    queries: ended ? [] : sessionQueries(api, space, ids),
   });
   const pinned = pins.flatMap(({ data }) => data ?? []);
   // One that is no more is pinned no more.
@@ -136,6 +141,8 @@ export function SessionList({
             onWhose={(sessions) => change({ sessions })}
             ended={ended}
             onEnded={setEnded}
+            called={settings.called}
+            onCalled={(called) => change({ called })}
           />
           {collapse ? (
             <IconButton
@@ -253,13 +260,7 @@ export function SessionList({
                   >
                     <Mark name={agent} />
                     {session.parent_session && (
-                      <span
-                        role="img"
-                        aria-label="Called by an agent"
-                        className={styles.called}
-                      >
-                        <Icon glyph={CornerDownRight} size={13} />
-                      </span>
+                      <CalledMark className={styles.called} />
                     )}
                     <span className={styles.what}>
                       <span className={styles.title}>

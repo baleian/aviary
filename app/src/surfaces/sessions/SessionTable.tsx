@@ -1,15 +1,14 @@
 import { Link } from "@tanstack/react-router";
-import { CornerDownRight } from "lucide-react";
 import type { ReactNode } from "react";
 import { fresh, type Session } from "../../client/api.ts";
 import { useMe } from "../../shell/queries.ts";
 import { actsIn } from "../../shell/roles.ts";
 import { Avatar } from "../../ui/Avatar.tsx";
-import { Icon } from "../../ui/Icon.tsx";
 import { Mark } from "../../ui/Mark.tsx";
 import { type Column, Table } from "../../ui/Table.tsx";
 import table from "../../ui/Table.module.css";
 import { amount, dayAndTime } from "../../ui/when.ts";
+import { CalledMark } from "../chat/Caller.tsx";
 import { SessionMenu } from "../chat/SessionMenu.tsx";
 import { StatusLabel } from "../chat/SessionState.tsx";
 import { ago, asks, sessionTitle, stateOf } from "../overview/counts.ts";
@@ -99,16 +98,7 @@ function Line({
           className={table.link}
           data-untitled={!session.title?.trim() || undefined}
         >
-          {session.parent_session && (
-            <span
-              role="img"
-              aria-label="Called by an agent"
-              title="Called by an agent"
-              className={styles.called}
-            >
-              <Icon glyph={CornerDownRight} size={13} />
-            </span>
-          )}
+          {session.parent_session && <CalledMark className={styles.called} />}
           {sessionTitle(session)}
         </Link>
         {(asked || failure) && (

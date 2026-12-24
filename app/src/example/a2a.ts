@@ -3,14 +3,15 @@
 // and says what it was told: enough to see a turn run.
 import { actsIn, manages } from "../shell/roles.ts";
 import { CATALOG } from "../a2ui/shown.ts";
-import type {
-  Approval,
-  Message,
-  Part,
-  Person,
-  Session,
-  SurfaceRequest,
-  Turn,
+import {
+  type Approval,
+  type Message,
+  type Part,
+  type Person,
+  type Session,
+  type SurfaceRequest,
+  type Turn,
+  titleOf,
 } from "../client/api.ts";
 import { after, ended, type TurnEvent, unanswered } from "../client/turn.ts";
 import { asks } from "./background.ts";
@@ -249,9 +250,11 @@ function begin(
 ): Turn {
   let session = sessions.find((other) => other.id === context);
   if (!session) {
+    const title = titleOf(parts.flatMap((part) => part.text ?? []).join("\n"));
     session = {
       id: id(7, 0, sequence.opened++),
       agent_id: agent,
+      ...(title && { title }),
       created_at: now(),
       active_at: now(),
       owner: sender,

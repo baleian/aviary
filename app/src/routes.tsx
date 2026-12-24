@@ -391,8 +391,9 @@ async function editing(
 // The conversations with the space's agents.
 const chat = createRoute({ getParentRoute: () => space, path: "chat" });
 
-// Their address leads to the newest session that has not ended, of the
-// person's own where callers sign in, or to a new chat if there is none.
+// Their address leads to the newest session that has not ended and no agent
+// opened, of the person's own where callers sign in, or to a new chat if
+// there is none.
 const chatIndex = createRoute({
   getParentRoute: () => chat,
   path: "/",
@@ -401,6 +402,7 @@ const chatIndex = createRoute({
     const [newest] = await api.sessions(params.space, {
       mine: me.kind === "person",
       ended: false,
+      called: false,
     });
     throw newest
       ? redirect({

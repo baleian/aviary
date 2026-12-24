@@ -259,6 +259,8 @@ export interface SessionFilters {
   // Only those that wait for the caller's answer: the longest waiting first,
   // or the latest active like any others.
   needsResponse?: "longest" | "latest";
+  // Only those that agents opened, or only those that none did.
+  called?: boolean;
 }
 
 // A session: a conversation with an agent, in a sandbox of its own.
@@ -917,6 +919,7 @@ export class Api {
     });
     if (page.mine) query.set("mine", "true");
     if (page.ended !== undefined) query.set("ended", String(page.ended));
+    if (page.called !== undefined) query.set("called", String(page.called));
     for (const agent of page.agents ?? []) query.append("agent", agent);
     if (page.q) query.set("q", page.q);
     for (const status of page.status ?? []) query.append("status", status);
@@ -936,8 +939,21 @@ export class Api {
     return this.#get(`/v1/sessions/${encodeURIComponent(id)}`, signal);
   }
 
+  // Those of the sessions that are in the space, by their IDs, of which a
+  // request takes at most 100.
+  async sessionsNamed(
+    space: string,
+    ids: readonly string[],
+  ): Promise<Session[]> {
+    const query = new URLSearchParams(ids.map((id) => ["id", id]));
+    const listed = await this.#get<{ sessions: Session[] }>(
+      `/v1/spaces/${encodeURIComponent(space)}/sessions?${query}`,
+    );
+    return listed.sessions;
+  }
+
   // The few sessions of the agent that got a message last, of those that
-  // have not ended: only the caller's own with mine.
+  // have not ended and no agent opened: only the caller's own with mine.
   async recent(
     agent: string,
     mine: boolean,
@@ -947,6 +963,7 @@ export class Api {
       order: "active",
       limit: String(pageSize.recent),
       ended: "false",
+      called: "false",
     });
     if (mine) query.set("mine", "true");
     const listed = await this.#get<{ sessions: Session[] }>(

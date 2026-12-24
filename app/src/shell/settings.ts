@@ -21,6 +21,9 @@ export interface Settings {
   // Whose sessions the list has, where callers sign in: the person's own,
   // or everyone's.
   sessions: "mine" | "all";
+  // Whether the list has the sessions that agents opened. Those that wait for
+  // the person are there in any case.
+  called: "hidden" | "shown";
   // How wide what is said in a conversation reads: in a column, or across
   // the whole panel.
   width: "column" | "full";
@@ -61,6 +64,7 @@ const defaults: Settings = {
   font: "pretendard",
   size: "medium",
   sessions: "mine",
+  called: "hidden",
   width: "column",
   diff: "unified",
   agents: {},
@@ -82,6 +86,7 @@ type Choice =
   | "font"
   | "size"
   | "sessions"
+  | "called"
   | "width"
   | "diff";
 const choices: { [Key in Choice]: readonly Settings[Key][] } = {
@@ -93,6 +98,7 @@ const choices: { [Key in Choice]: readonly Settings[Key][] } = {
   font: ["pretendard", "system"],
   size: ["small", "medium", "large"],
   sessions: ["mine", "all"],
+  called: ["hidden", "shown"],
   width: ["column", "full"],
   diff: ["unified", "split"],
 };
@@ -141,6 +147,7 @@ export function readSettings(platform: Platform): Settings {
     font: setting("font"),
     size: setting("size"),
     sessions: setting("sessions"),
+    called: setting("called"),
     width: setting("width"),
     diff: setting("diff"),
     agents: lists(agents),

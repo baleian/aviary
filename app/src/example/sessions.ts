@@ -7,6 +7,7 @@ import {
   type Session,
   type SessionCounts,
   type SessionSummary,
+  titleOf,
   together,
   type ToolCall,
   type Turn,
@@ -477,7 +478,7 @@ const opened: Record<string, Opened[]> = {
     ["docs-writer", "10월 릴리스 노트 초안", 30200, ada, [said("10월 릴리스 노트 초안을 써줘.", "초안을 `notes/2026-10.md`에 두었습니다.")], { ended: 30100 }],
     ["incident-scribe", "Postmortem: checkout outage", 45000, others[0]!, [said("Write the postmortem of the checkout outage.", "The postmortem is in `incidents/2026-11-02.md`.")], { ended: 44900 }],
     ["qa-runner", "Nightly regression, Nov 12", 38000, others[2]!, [said("Run the nightly regression suite.", "All 187 tests passed.")], { ended: 36500, reason: "expired" }],
-    // What a client opened that gave its sessions no titles.
+    // What a client opened that gives its sessions no titles.
     ...Array.from({ length: 40 }, (_, index): Opened => ["qa-runner", "", 14400 + index * 1440, others[2]!, [said("Run the nightly regression suite.", `All ${212 + index} tests passed.`)]]),
   ],
   research: [
@@ -594,7 +595,7 @@ export const sessions: Session[] = Object.entries(opened).flatMap(
       return {
         id: session,
         agent_id: its.id,
-        ...(title && { title }),
+        title: title || titleOf(saids[0]![0]),
         ...(by !== undefined && { parent_session: id(4, spaceIndex, by) }),
         ...(!over && serversOf(its)),
         created_at: told[0]!.created_at,
@@ -657,6 +658,14 @@ export const attend: Handler = (url, init) => {
     );
     const ids = new Set(selected.map(({ id }) => id));
     const scoped = sessions.filter((s) => ids.has(s.agent_id));
+    const named = searchParams.getAll("id");
+    if (named.length) {
+      return Response.json({
+        sessions: scoped
+          .filter((s) => named.includes(s.id))
+          .sort((a, b) => b.id.localeCompare(a.id)),
+      });
+    }
     if (listed[2]) {
       const rows = matching(scoped, searchParams);
       if (listed[2] === "/recent") {
@@ -941,8 +950,10 @@ function matching(of: Session[], asked: URLSearchParams): Session[] {
     })
     .filter(
       (session) =>
-        !asked.has("ended") ||
-        (asked.get("ended") === "true") === (session.ended_at !== undefined),
+        (!asked.has("ended") ||
+          (asked.get("ended") === "true") === !!session.ended_at) &&
+        (!asked.has("called") ||
+          (asked.get("called") === "true") === !!session.parent_session),
     );
 }
 

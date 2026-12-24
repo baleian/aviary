@@ -5,7 +5,7 @@ import type { Turn } from "../../client/api.ts";
 import { begin, beside } from "../../example/background.ts";
 import { changed, happened } from "../../example/events.ts";
 import { sessions, turns } from "../../example/sessions.ts";
-import { open, sidebar } from "../../testing.tsx";
+import { open } from "../../testing.tsx";
 
 // Nothing is laid out here: all counts as in view.
 beforeEach(() => vi.stubGlobal("IntersectionObserver", undefined));
@@ -52,13 +52,6 @@ test("says in the caller's conversation that an agent it called needs the person
   open(`/s/support/chat/${reply.id}`);
   const line = within(await called()).getByRole("link");
   expect(within(line).getByLabelText("Running")).toBeTruthy();
-  // The lists tell such a session from those that the person began.
-  const row = sidebar()
-    .getAllByRole("link")
-    .find((link) => link.getAttribute("href")?.endsWith(child.id))!;
-  expect(
-    within(row).getByRole("img", { name: "Called by an agent" }),
-  ).toBeTruthy();
 
   child.waiting_turn_id = child.last_turn!.id;
   act(() => changed(child));

@@ -26,6 +26,7 @@ import { Segmented } from "../../ui/Segmented.tsx";
 import { dayAndTime } from "../../ui/when.ts";
 import { agentsQuery } from "../agents/queries.ts";
 import { asks, sessionTitle, since, stateOf } from "../overview/counts.ts";
+import { CalledMark } from "./Caller.tsx";
 import { listedSessions, sessionsQuery, useResponseCount } from "./queries.ts";
 import { StatusLabel } from "./SessionState.tsx";
 import styles from "./SessionFinder.module.css";
@@ -366,7 +367,12 @@ function Results({
             >
               <Mark size={18} name={agent} />
               <span className={styles.details}>
-                <span className={styles.name}>{sessionTitle(session)}</span>
+                <span className={styles.name}>
+                  {session.parent_session && (
+                    <CalledMark className={styles.called} />
+                  )}
+                  {sessionTitle(session)}
+                </span>
                 <span className={styles.meta}>
                   {asked && (
                     <span className={styles.asks} data-state={state}>

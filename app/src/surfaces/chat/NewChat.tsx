@@ -1,7 +1,6 @@
 import {
   useInfiniteQuery,
   useQuery,
-  useQueryClient,
   useSuspenseQuery,
 } from "@tanstack/react-query";
 import {
@@ -15,7 +14,7 @@ import { ChevronDown } from "lucide-react";
 import { useLayoutEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import type { Sent } from "../../client/a2a.ts";
-import { type Agent, titleOf } from "../../client/api.ts";
+import type { Agent } from "../../client/api.ts";
 import { Notice } from "../../shell/Notice.tsx";
 import { actsIn, editsIn } from "../../shell/roles.ts";
 import {
@@ -58,7 +57,9 @@ export function NewChat() {
     byName,
   );
   // Changing the sidebar scope should not retarget or unmount a draft.
-  const newest = useInfiniteQuery(sessionsQuery(api, space, signedIn));
+  const newest = useInfiniteQuery(
+    sessionsQuery(api, space, signedIn, [], "open", { called: false }),
+  );
   const asked = useRouterState({
     select: (state) => state.location.state.agent,
   });
@@ -113,7 +114,6 @@ function Start({
   const api = useApi();
   const talk = useTalk();
   const router = useRouter();
-  const queryClient = useQueryClient();
   const draft = useDraft(`new.${space}`);
   const [chosen, setChosen] = useState(() => {
     const saved = draft.read().recipient;
@@ -166,18 +166,12 @@ function Start({
     latest.current = opening;
     const path = router.history.location.pathname;
     const session = await talk.open(agent.id, message);
-    // A message without a text names the session after its first file. A
-    // session that keeps no title is still the session.
-    void api
-      .retitle(
-        session,
-        titleOf(message.text) || (message.files?.[0]?.name ?? ""),
-      )
-      .then(() => queryClient.invalidateQueries({ queryKey: ["sessions"] }))
-      .then(() =>
-        queryClient.invalidateQueries({ queryKey: ["session", session] }),
-      )
-      .catch(() => {});
+    // The server names the session after the text of the message. One without
+    // a text names it after its first file. A session that keeps no title is
+    // still the session.
+    const [file] = message.files ?? [];
+    if (!message.text.trim() && file)
+      void api.retitle(session, file.name).catch(() => {});
     // A route change can start before this form unmounts.
     if (latest.current !== opening || router.history.location.pathname !== path)
       return;
@@ -330,10 +324,7 @@ function Recent({
 }) {
   const me = useMe();
   const recent = useQuery(recentQuery(useApi(), agent.id, mine));
-  // The person left off in none that another agent opened.
-  const sessions = (recent.data ?? []).filter(
-    ({ parent_session }) => !parent_session,
-  );
+  const sessions = recent.data ?? [];
   if (recent.isError)
     return (
       <p className={styles.error}>

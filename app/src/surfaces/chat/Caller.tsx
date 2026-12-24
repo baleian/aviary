@@ -1,5 +1,5 @@
 import { Link } from "@tanstack/react-router";
-import { ChevronRight, CornerLeftUp } from "lucide-react";
+import { ChevronRight, CornerDownRight, CornerLeftUp } from "lucide-react";
 import { Icon } from "../../ui/Icon.tsx";
 import { Mark } from "../../ui/Mark.tsx";
 import { sessionTitle } from "../overview/counts.ts";
@@ -25,6 +25,20 @@ export function CallerMark({ caller }: { caller: Calling }) {
         <Mark name={agent.name} />
       </Link>
       <Icon glyph={ChevronRight} size={13} />
+    </span>
+  );
+}
+
+// In a list of sessions: tells one that an agent opened.
+export function CalledMark({ className }: { className?: string }) {
+  return (
+    <span
+      role="img"
+      aria-label="Called by an agent"
+      title="Called by an agent"
+      className={className}
+    >
+      <Icon glyph={CornerDownRight} size={13} />
     </span>
   );
 }
