@@ -24,7 +24,8 @@ export interface Shown {
 // A picture among others, or the place of one that is still to come.
 export type Place = Shown | { key: string; coming: true };
 
-export const isRead = (place: Place): place is Shown => !("coming" in place);
+export const isRead = (place: Shown | { coming: true }): place is Shown =>
+  !("coming" in place);
 
 // A file of a message: one that the message names by its address, which is
 // read from the API as whoever reads the session may, or one whose bytes
@@ -189,10 +190,11 @@ export function useSize(file: Shown, near: boolean): number | undefined {
 }
 
 // A ref for an element, and whether the element has come into view, or been
-// as many pixels from it.
+// as many pixels from it, or something else has it count as if it had.
 export function useNear(before = 0) {
   const [near, setNear] = useState(typeof IntersectionObserver === "undefined");
-  return [useSeen(() => setNear(true), before), near] as const;
+  const come = () => setNear(true);
+  return [useSeen(come, before), near, come] as const;
 }
 
 // Saves the bytes on the device, under the name.

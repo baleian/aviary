@@ -78,11 +78,13 @@
   }
 }
 
+/* Said once it takes a while, not between two pictures. */
 .state {
   display: flex;
   align-items: center;
   gap: 8px;
   color: var(--ink-2);
+  animation: appear var(--fast) var(--ease) 250ms both;
 }
 
 .picture {
@@ -197,5 +199,28 @@
   &:hover {
     background: color-mix(in srgb, var(--raised), var(--ink-1) 6%);
     color: var(--ink-1);
+  }
+
+  /* One that leads nowhere is not seen, but is still what a press there
+     meets, which would close the window beside the file. */
+  &[aria-disabled] {
+    opacity: 0;
+    cursor: default;
+  }
+
+  /* That something is still read shows as late. */
+  &[aria-busy] > * {
+    grid-area: 1 / 1;
+    animation: appear var(--fast) var(--ease) 250ms both;
+  }
+
+  &[aria-busy] > svg {
+    animation-direction: reverse;
+  }
+}
+
+@keyframes appear {
+  from {
+    opacity: 0;
   }
 }

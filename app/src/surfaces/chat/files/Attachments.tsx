@@ -1,11 +1,11 @@
 import { Paperclip, X } from "lucide-react";
-import { useMemo, useRef, useState } from "react";
+import { useMemo, useRef } from "react";
 import { IconButton } from "../../../ui/IconButton.tsx";
 import styles from "./Attachments.module.css";
 import type { Attached } from "../drafts.ts";
 import { FileCard } from "./FileCard.tsx";
 import { chosen } from "./shown.ts";
-import { Viewer } from "./Viewer.tsx";
+import { useViewer } from "./useViewer.tsx";
 
 // The files that are attached to a message, over what is written: a card
 // each, which says while it is uploaded and why the server did not take
@@ -17,15 +17,14 @@ export function Attachments({
   attached: Attached[];
   onRemove: (one: Attached) => void;
 }) {
-  // The files as they show, and the one that is open over the window, by
-  // its key: the files can change while it is open.
   const shown = useMemo(
     () => attached.map(({ key, file }) => chosen(key, file)),
     [attached],
   );
-  const viewed = shown.filter((file) => file.kind.view);
-  const [opened, setOpened] = useState<string>();
-  const open = viewed.findIndex((file) => file.key === opened);
+  const [open, viewer] = useViewer(
+    shown.filter((file) => file.kind.view),
+    { saves: false },
+  );
   return (
     <>
       {attached.length > 0 && (
@@ -38,8 +37,7 @@ export function Attachments({
                 note={one.refused ?? (one.kept ? undefined : "Uploading")}
                 wrong={one.refused !== undefined}
                 onOpen={
-                  shown[index]!.kind.view &&
-                  (() => setOpened(shown[index]!.key))
+                  shown[index]!.kind.view && (() => open(shown[index]!.key))
                 }
               >
                 <IconButton
@@ -52,14 +50,7 @@ export function Attachments({
           ))}
         </ul>
       )}
-      {open >= 0 && (
-        <Viewer
-          files={viewed}
-          at={open}
-          onMove={(to) => setOpened(viewed[to]!.key)}
-          onClose={() => setOpened(undefined)}
-        />
-      )}
+      {viewer}
     </>
   );
 }

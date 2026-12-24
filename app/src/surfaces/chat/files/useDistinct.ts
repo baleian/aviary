@@ -21,8 +21,12 @@ export const pictureQuery = (file: Shown) =>
 
 // The pictures without those that are the same as one before: an agent can
 // get a picture, and then read it from where it was saved. One that is as
-// large as one before is left out until it is known to be another.
-export function useDistinct(files: Place[]): Place[] {
+// large as one before is left out until it is known to be another, and unsure
+// tells that there is such a one.
+export function useDistinct(files: Place[]): {
+  distinct: Place[];
+  unsure: boolean;
+} {
   const client = useQueryClient();
   const alike = useMemo(() => {
     const read = files.filter(isRead);
@@ -41,14 +45,16 @@ export function useDistinct(files: Place[]): Place[] {
       gcTime: file.liveImage ? 0 : 60_000,
       retry: false,
     })),
-    combine: (all) => all.map(({ data, isError }) => data ?? !isError),
+    combine: (all) =>
+      all.map(({ data, isError }) => data ?? (isError ? false : undefined)),
   });
-  return useMemo(() => {
+  const distinct = useMemo(() => {
     const again = new Set<Place>(
-      alike.flatMap(({ file }, at) => (repeated[at] ? file : [])),
+      alike.flatMap(({ file }, at) => (repeated[at] === false ? [] : file)),
     );
     return again.size > 0 ? files.filter((file) => !again.has(file)) : files;
   }, [files, alike, repeated]);
+  return { distinct, unsure: repeated.includes(undefined) };
 }
 
 // Whether the picture is the same as one of the others.

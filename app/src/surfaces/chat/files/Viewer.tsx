@@ -20,23 +20,30 @@ import styles from "./Viewer.module.css";
 // How much of a file that is text is read and shown, in bytes.
 const first = 1024 * 1024;
 
-// A file over the window: a picture, the pages of a PDF, or a text. Its
-// arrows go through the files, of which the one at shows. saves tells that
-// the file can be saved on the device.
+// A file over the window: a picture, the pages of a PDF, or a text. among
+// tells which it is of how many. Its arrows, and those of the keyboard, go
+// to the one before and the one after, if there are any, and going tells the
+// way of one that is still read. saves tells that the file can be saved on
+// the device.
 export function Viewer({
-  files,
-  at,
-  saves = false,
-  onMove,
+  file,
+  among: [nth, many],
+  saves,
+  before,
+  after,
+  going,
+  onGo,
   onClose,
 }: {
-  files: Shown[];
-  at: number;
-  saves?: boolean;
-  onMove: (at: number) => void;
+  file: Shown;
+  among: [number, number];
+  saves: boolean;
+  before: boolean;
+  after: boolean;
+  going?: -1 | 1;
+  onGo: (by: -1 | 1) => void;
   onClose: () => void;
 }) {
-  const file = files[at]!;
   const text = file.kind.view === "text";
   const read = useQuery({
     queryKey: ["file", file.key, text],
@@ -60,10 +67,10 @@ export function Viewer({
   const [broken, setBroken] = useState<string>();
   const [unsaved, setUnsaved] = useState<string>();
   const size = read.data?.size ?? file.size;
-  const many = files.length > 1;
-  const move = (by: number) => {
+  const go = (by: -1 | 1) => {
+    if (!(by < 0 ? before : after)) return;
     setUnsaved(undefined);
-    onMove((at + by + files.length) % files.length);
+    onGo(by);
   };
   // The file itself is what opens, not the first of the controls.
   const popup = useRef<HTMLDivElement>(null);
@@ -78,9 +85,8 @@ export function Viewer({
           data-theme="dark"
           aria-label={file.name}
           onKeyDown={(event) => {
-            if (!many) return;
-            if (event.key === "ArrowLeft") move(-1);
-            if (event.key === "ArrowRight") move(1);
+            if (event.key === "ArrowLeft") go(-1);
+            if (event.key === "ArrowRight") go(1);
           }}
         >
           <header className={styles.head}>
@@ -99,9 +105,9 @@ export function Viewer({
                 </small>
               )}
             </div>
-            {many && (
+            {many > 1 && (
               <span className={styles.count}>
-                {at + 1} / {files.length}
+                {nth} / {many}
               </span>
             )}
             {saves && (
@@ -173,27 +179,28 @@ export function Viewer({
               />
             )}
           </div>
-          {many && (
-            <>
-              <button
-                type="button"
-                className={styles.go}
-                aria-label="Previous"
-                onClick={() => move(-1)}
-              >
-                <Icon glyph={ChevronLeft} />
-              </button>
-              <button
-                type="button"
-                className={styles.go}
-                data-next
-                aria-label="Next"
-                onClick={() => move(1)}
-              >
-                <Icon glyph={ChevronRight} />
-              </button>
-            </>
-          )}
+          {(before || after) &&
+            ([-1, 1] as const).map((by) => {
+              const leads = by < 0 ? before : after;
+              return (
+                <button
+                  key={by}
+                  type="button"
+                  className={styles.go}
+                  data-next={by > 0 || undefined}
+                  aria-label={by < 0 ? "Previous" : "Next"}
+                  // One that has come to an end keeps the focus, which the
+                  // keys need.
+                  aria-disabled={!leads || undefined}
+                  tabIndex={leads ? undefined : -1}
+                  aria-busy={going === by || undefined}
+                  onClick={() => go(by)}
+                >
+                  <Icon glyph={by < 0 ? ChevronLeft : ChevronRight} />
+                  {going === by && <Dot state="running" silent />}
+                </button>
+              );
+            })}
         </Dialog.Popup>
       </Dialog.Portal>
     </Dialog.Root>

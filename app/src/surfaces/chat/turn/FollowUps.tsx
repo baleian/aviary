@@ -18,6 +18,7 @@ import {
   useWorkEvents,
 } from "../background.ts";
 import { Earlier } from "../Earlier.tsx";
+import { Unread } from "../files/Pictured.tsx";
 import { useNear } from "../files/shown.ts";
 import { useKeptPurposes } from "../purposes.ts";
 import { WorkState } from "../WorkState.tsx";
@@ -109,7 +110,11 @@ function Before({
       earlier: !!read.earlier,
     });
   };
-  return earlier && <Earlier what="follow-ups" onRead={readEarlier} />;
+  return (
+    earlier && (
+      <Earlier what="follow-ups" from={works[0]!.id} onRead={readEarlier} />
+    )
+  );
 }
 
 // How many events of a follow-up are read without the person asking, which
@@ -131,7 +136,7 @@ const FollowUp = memo(function FollowUp({
   const me = useMe();
   // What the turns had no room for is read as the person comes to it: a few
   // screens before, so that it does not come between what they read.
-  const [seen, near] = useNear(3000);
+  const [seen, near, come] = useNear(3000);
   const { read, error, retry, earlier, whole } = useWorkEvents(
     session,
     work,
@@ -165,6 +170,7 @@ const FollowUp = memo(function FollowUp({
           {work.ended_at && answer && <CopyAnswer answer={answer} />}
         </p>
       )}
+      {!read && !error && <Unread read={come} />}
       {read?.earlier && (near || long) && (
         <Earlier
           // Each page is read once the one after it was.

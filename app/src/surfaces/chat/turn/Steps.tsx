@@ -25,8 +25,8 @@ import { useApi } from "../../../shell/queries.ts";
 import { Dot } from "../../../ui/Dot.tsx";
 import { Icon } from "../../../ui/Icon.tsx";
 import { Carried } from "../files/Carried.tsx";
-import { Gallery } from "../files/Gallery.tsx";
 import { NotKept } from "../files/NotKept.tsx";
+import { Unread } from "../files/Pictured.tsx";
 import { Pictures } from "../files/Pictures.tsx";
 import {
   given,
@@ -35,7 +35,7 @@ import {
   type Place,
   type Shown,
 } from "../files/shown.ts";
-import { useViewer } from "../files/useViewer.tsx";
+import { useDistinct } from "../files/useDistinct.ts";
 import { changeOf, shownBy } from "./change.ts";
 import { Expand } from "./Details.tsx";
 import { Counts, Diff } from "./Diff.tsx";
@@ -103,7 +103,6 @@ export function Work({
       ),
     [api, items, of],
   );
-  const [open, viewer] = useViewer(pictures);
   // One that is still read has its place among them, but for one that another
   // call got too.
   const got = new Set(
@@ -124,6 +123,7 @@ export function Work({
         return [{ key: `coming ${file}`, coming: true }];
       })
     : pictures;
+  const { distinct, unsure } = useDistinct(places);
   const [only] = items;
   if (items.length === 1 && only?.type === "thought") {
     return (
@@ -243,8 +243,8 @@ export function Work({
                   <>
                     <Pictures
                       files={filesOf(api, item, of?.(item.content)).pictures}
+                      distinct={distinct}
                       className={styles.drawn}
-                      onOpen={open}
                     />
                     <NotKept
                       files={filesOf(api, item, of?.(item.content)).lost}
@@ -263,7 +263,7 @@ export function Work({
       </details>
       {!shown && !rolling && (
         <>
-          {places.length > 0 && <Gallery files={places} />}
+          <Pictures files={distinct} />
           <NotKept
             files={calls.flatMap(
               (call) => filesOf(api, call, of?.(call.content)).lost,
@@ -272,7 +272,7 @@ export function Work({
           />
         </>
       )}
-      {viewer}
+      {unsure && <Unread />}
     </>
   );
 }

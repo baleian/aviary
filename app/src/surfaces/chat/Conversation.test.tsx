@@ -1137,7 +1137,10 @@ test("attaches files to a message, and shows them in the conversation", async ()
       "2 / 2",
     ),
   ).toBeTruthy();
+  // There is none after the last.
   await user.keyboard("{ArrowRight}");
+  expect(screen.getByRole("dialog", { name: "dot.png" })).toBeTruthy();
+  await user.keyboard("{ArrowLeft}");
   expect(
     await screen.findByRole("dialog", { name: "numbers.csv" }),
   ).toBeTruthy();

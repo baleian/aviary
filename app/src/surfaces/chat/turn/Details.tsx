@@ -9,6 +9,7 @@ import type {
 } from "../../../client/api.ts";
 import { useApi } from "../../../shell/queries.ts";
 import { Icon } from "../../../ui/Icon.tsx";
+import { Unread } from "../files/Pictured.tsx";
 import styles from "./TurnView.module.css";
 
 const chunk = 64 * 1024;
@@ -175,7 +176,10 @@ export function Details({
               Retry
             </button>
           ) : (
-            "Loading…"
+            <>
+              Loading…
+              {source.format === "blocks" && <Unread />}
+            </>
           )}
         </div>
       ) : expandable ? (

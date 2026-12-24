@@ -75,6 +75,7 @@ import { CalledBy, CallerMark } from "./Caller.tsx";
 import { Composer } from "./Composer.tsx";
 import styles from "./Conversation.module.css";
 import { useReadying, useSessionEvents } from "./events.ts";
+import { Pictured, Unread } from "./files/Pictured.tsx";
 import {
   farTurnQuery,
   requestQuery,
@@ -258,18 +259,20 @@ export function Conversation() {
   // and how many pages of turns there were then.
   const asked = useRef<{ fromEnd: number; pages: number } | null>(null);
   const pages = turns.data.pages.length;
-  const earlier = () => {
+  const readEarlier = () => {
     const scrolled = thread.current!;
     asked.current = {
       fromEnd: scrolled.scrollHeight - scrolled.scrollTop,
       pages,
     };
-    void turns.fetchNextPage();
+    return turns.fetchNextPage();
   };
+  const earlier = () => void readEarlier();
   // The thread reads on when its beginning comes into view, but not while a
   // turn is shown above the gap: what is read would push it out of view.
+  const gap = missing || far;
   const reached = useSeen(() => {
-    if (!missing && !far && !turns.isFetchingNextPage) earlier();
+    if (!gap && !turns.isFetchingNextPage) earlier();
   });
   useLayoutEffect(() => {
     atEnd.current = true;
@@ -656,7 +659,7 @@ export function Conversation() {
             track(scrolled);
           }}
         >
-          <div className={styles.column}>
+          <Pictured key={id} className={styles.column}>
             {above.map((turn) => (
               <Fragment key={turn.id}>
                 {callers.has(turn.id) && (
@@ -676,17 +679,28 @@ export function Conversation() {
               </button>
             )}
             {turns.hasNextPage && (
-              <button
-                // Seen anew after each page, in case it is still in view.
-                key={pages}
-                ref={reached}
-                type="button"
-                className={styles.earlier}
-                disabled={turns.isFetchingNextPage}
-                onClick={earlier}
-              >
-                Earlier turns
-              </button>
+              // Seen anew after each page, in case it is still in view.
+              <Fragment key={pages}>
+                {!gap && (
+                  <Unread
+                    read={async () => {
+                      const { data } = await readEarlier();
+                      // It failed, or gave way to another read of the turns.
+                      if (data?.pages.length === pages)
+                        throw new Error("no earlier turns were read");
+                    }}
+                  />
+                )}
+                <button
+                  ref={reached}
+                  type="button"
+                  className={styles.earlier}
+                  disabled={turns.isFetchingNextPage}
+                  onClick={earlier}
+                >
+                  Earlier turns
+                </button>
+              </Fragment>
             )}
             {shown.map((turn, index) => (
               <Fragment key={turn.id}>
@@ -742,7 +756,7 @@ export function Conversation() {
                 ))}
               </div>
             )}
-          </div>
+          </Pictured>
         </div>
         {away === `asks ${id}` ? (
           <button type="button" className={styles.latest} onClick={toAsk}>

@@ -535,6 +535,90 @@ test("show and save replacement images during a stream and after refresh", async
   expect(live.reads).toEqual([]);
 });
 
+test("an open image stays as its turn goes on and ends, and leads to the others", async () => {
+  const user = userEvent.setup();
+  const live = liveTurn();
+  await user.click(
+    (await screen.findAllByRole("button", { name: "Save name" }))[0]!,
+  );
+  await waitFor(() => expect(live.presses).toHaveLength(1));
+  live.accept();
+  const drew = (name: string) => ({
+    id: name,
+    status: "completed",
+    content: [picture(name)],
+  });
+  live.tell("tool.call", drew("A"));
+  await user.click(await screen.findByRole("button", { name: "Open A.svg" }));
+  const viewer = await screen.findByRole("dialog", { name: "A.svg" });
+  live.tell("tool.call", drew("B"));
+  await within(viewer).findByRole("button", { name: "Next" });
+  await live.finish(
+    ["A", "B"].map((name): Item => ({ type: "tool_call", ...drew(name) })),
+  );
+  expect(viewer.isConnected).toBe(true);
+  expect(viewer.getAttribute("aria-label")).toBe("A.svg");
+  await user.keyboard("{ArrowRight}");
+  expect(viewer.getAttribute("aria-label")).toBe("B.svg");
+  await user.keyboard("{ArrowRight}{ArrowLeft}");
+  expect(viewer.getAttribute("aria-label")).toBe("A.svg");
+});
+
+test("an open image keeps its place as another takes it", async () => {
+  const user = userEvent.setup();
+  const live = liveTurn();
+  await user.click(
+    (await screen.findAllByRole("button", { name: "Save name" }))[0]!,
+  );
+  await waitFor(() => expect(live.presses).toHaveLength(1));
+  live.accept();
+  const draw = (id: string, name: string) =>
+    live.tell("tool.call", {
+      id,
+      status: "completed",
+      content: [picture(name)],
+    });
+  const viewer = () => screen.getByRole("dialog").getAttribute("aria-label");
+  const next = async (key: "Left" | "Right", name: string) => {
+    await user.keyboard(`{Arrow${key}}`);
+    expect(viewer()).toBe(name + ".svg");
+  };
+  // The agent gets an image and reads it from where it was saved. Folded,
+  // the calls show it once.
+  draw("get", "A");
+  draw("read", "A");
+  draw("other", "B");
+  await screen.findByRole("button", { name: "Open B.svg" });
+  // It leads on to the other one, and not to the same once more.
+  await user.click(screen.getAllByRole("button", { name: "Open A.svg" })[0]!);
+  await screen.findByRole("dialog", { name: "A.svg" });
+  await screen.findByText("1 / 2");
+  await next("Right", "B");
+  await next("Left", "A");
+  await user.keyboard("{Escape}");
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  await user.click(screen.getAllByRole("button", { name: "Open A.svg" })[1]!);
+  await screen.findByRole("dialog", { name: "A.svg" });
+  live.tell("message.delta", { text: "Both are there." });
+  await waitFor(() =>
+    expect(document.querySelectorAll("[aria-label='Open A.svg']")).toHaveLength(
+      1,
+    ),
+  );
+  await next("Right", "B");
+  await next("Left", "A");
+  await next("Left", "A");
+  // The call has another image in place of the one that is open.
+  live.tell("tool.update", { id: "get", content: [picture("C")] });
+  live.tell("tool.update", { id: "read", content: [picture("C")] });
+  await waitFor(() =>
+    expect(document.querySelector("[aria-label='Open A.svg']")).toBeNull(),
+  );
+  expect(viewer()).toBe("A.svg");
+  await next("Right", "B");
+  await next("Left", "C");
+});
+
 test("later tools and text flow while a replaced image is still loading", async () => {
   const user = userEvent.setup();
   const inspect = inspectImages(user);

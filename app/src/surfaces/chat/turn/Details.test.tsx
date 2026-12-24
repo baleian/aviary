@@ -20,6 +20,7 @@ import {
   type Turn,
 } from "../../../client/api.ts";
 import { TurnView } from "./TurnView.tsx";
+import { Pictured } from "../files/Pictured.tsx";
 import { TurnIndex } from "../TurnIndex.tsx";
 import { Ask } from "./Ask.tsx";
 import { Step } from "./Steps.tsx";
@@ -49,12 +50,14 @@ const turn: Turn = {
   excerpts: [ref],
 };
 
-// A turn is drawn with the queries of its window.
+// A turn is drawn with the queries of its window, where its pictures open.
 const render = (ui: ReactElement, options?: RenderOptions) => {
   const client = new QueryClient();
   return draw(ui, {
     wrapper: ({ children }) => (
-      <QueryClientProvider client={client}>{children}</QueryClientProvider>
+      <QueryClientProvider client={client}>
+        <Pictured>{children}</Pictured>
+      </QueryClientProvider>
     ),
     ...options,
   });
@@ -429,22 +432,20 @@ test("shows a picture that two calls got once, until each call shows its own", a
     content: [image(letter)],
   });
   render(
-    <QueryClientProvider client={new QueryClient()}>
-      <TurnView
-        {...props}
-        turn={{
-          ...turn,
-          excerpts: [],
-          items: [
-            call("get", "a.svg", "A"),
-            call("read", "copy.svg", "A"),
-            // As large as the others, and not the same.
-            call("draw", "b.svg", "B"),
-            { type: "message", text: "Two pictures." },
-          ],
-        }}
-      />
-    </QueryClientProvider>,
+    <TurnView
+      {...props}
+      turn={{
+        ...turn,
+        excerpts: [],
+        items: [
+          call("get", "a.svg", "A"),
+          call("read", "copy.svg", "A"),
+          // As large as the others, and not the same.
+          call("draw", "b.svg", "B"),
+          { type: "message", text: "Two pictures." },
+        ],
+      }}
+    />,
   );
   const names = (list: HTMLElement) =>
     within(list)
