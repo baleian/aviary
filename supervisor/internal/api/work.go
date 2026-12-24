@@ -382,7 +382,7 @@ func (a *api) workEvent(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(pageTimeout))
-	respond(w, http.StatusOK, v1.WorkEvent{Seq: event.Seq, Type: event.Name, At: event.At, Data: event.Data})
+	respond(w, http.StatusOK, v1.WorkEvent{Seq: event.Seq, Type: event.Name, At: event.At, Data: event.Data, Dropped: event.Dropped})
 	return nil
 }
 
@@ -481,7 +481,7 @@ func eventsShown(events []store.WorkEvent, more bool) (v1.WorkEvents, error) {
 		return err
 	}
 	for _, e := range events {
-		shown := v1.WorkEvent{Seq: e.Seq, Type: e.Name, At: e.At, Data: e.Data, Omitted: e.Omitted}
+		shown := v1.WorkEvent{Seq: e.Seq, Type: e.Name, At: e.At, Data: e.Data, Omitted: e.Omitted, Dropped: e.Dropped}
 		switch e.Name {
 		case "parent.running", "parent.idle":
 			continue

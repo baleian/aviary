@@ -236,8 +236,9 @@ type WorkEvent struct {
 	Name string
 	At   time.Time
 	Data json.RawMessage
-	// Omitted has the sizes of the fields that a list leaves out.
-	Omitted map[string]int
+	// Omitted has the sizes of the fields that a list leaves out, and Dropped
+	// of those that were not kept.
+	Omitted, Dropped map[string]int
 }
 
 // listed sets the event's data from what a list read: the event's brief, or
@@ -248,9 +249,9 @@ func (e *WorkEvent) listed(body []byte) error {
 		return err
 	}
 	if shown.Omitted == nil {
-		shown.shorten(e.Name)
+		shown.shorten(e.Name, false)
 	}
-	e.Data, e.Omitted = json.RawMessage(shown.Data), shown.Omitted
+	e.Data, e.Omitted, e.Dropped = json.RawMessage(shown.Data), shown.Omitted, shown.Dropped
 	return nil
 }
 
@@ -316,11 +317,18 @@ func (s *Store) WorkEvent(ctx context.Context, id ActivityID, seq int64, admit f
 	const from = ` from session_events where session_id = $1 and stream_id = $2 and work = $3 and seq = $4`
 	e := WorkEvent{Seq: seq}
 	var size int
-	err := s.pool.QueryRow(ctx, "select octet_length(body)"+from, id.Session, id.Stream, id.Seq, seq).Scan(&size)
+	var shown, body []byte
+	err := s.pool.QueryRow(ctx, "select octet_length(body), coalesce(brief, '{}')"+from, id.Session, id.Stream, id.Seq, seq).Scan(&size, &shown)
+	var listed, whole brief
 	if err == nil {
+		err = json.Unmarshal(shown, &listed)
+	}
+	if err == nil {
+		for _, f := range listed.Folds {
+			size += f.Len
+		}
 		err = admit(size)
 	}
-	var body []byte
 	if err == nil {
 		err = s.pool.QueryRow(ctx, "select name, received_at, body"+from, id.Session, id.Stream, id.Seq, seq).Scan(&e.Name, &e.At, &body)
 	}
@@ -328,8 +336,9 @@ func (s *Store) WorkEvent(ctx context.Context, id ActivityID, seq int64, admit f
 		return WorkEvent{}, ErrNotFound
 	}
 	if err == nil {
-		e.Data, err = eventData(body)
+		err = json.Unmarshal(unfolded(body, listed.Folds), &whole)
 	}
+	e.Data, e.Dropped = json.RawMessage(whole.Data), whole.Dropped
 	return e, err
 }
 

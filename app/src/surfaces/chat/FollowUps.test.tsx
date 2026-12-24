@@ -279,6 +279,90 @@ test("shows the pictures that a follow-up got before what it says, whether its s
   expect(pictures().map(named)).toEqual([names]);
 });
 
+test("tells what of a follow-up there was no room to keep", async () => {
+  const user = userEvent.setup();
+  const { session, respond } = lunch();
+  const response = respond(new Date().toISOString());
+  const image = { type: "image", mimeType: "image/png" };
+  // The agent gets each picture, and then reads it from where it was saved.
+  const got = (name: string, size: number, dropped: [boolean, boolean]) => {
+    const how = [
+      { input: { filename: name } },
+      { kind: "read", locations: [{ path: `/home/workspace/${name}` }] },
+    ];
+    for (const [at, call] of how.entries()) {
+      const file = dropped[at]
+        ? { size, dropped: true }
+        : { data: btoa("a".repeat(size)) };
+      add(response, "tool.update", {
+        ...call,
+        id: `${name} ${at}`,
+        title: "get_image",
+        status: "completed",
+        content: [{ ...image, ...file }],
+      });
+      if (dropped[at]) response.events.at(-1)!.dropped = { output: size };
+    }
+  };
+  got("dawn.png", 100, [false, false]);
+  got("tide.png", 200, [false, true]);
+  got("forest.png", 300, [true, true]);
+  // It is as large as another.
+  got("night.png", 100, [true, true]);
+  const long = (title: string, dropped: Record<string, number>) => {
+    add(response, "tool.update", { id: title, title });
+    response.events.at(-1)!.dropped = dropped;
+  };
+  long("build log", { content: 90_000, output: 90_000 });
+  long("raw log", { output: 90_000 });
+  add(response, "message.delta", {
+    content: { type: "audio", mimeType: "audio/wav", size: 9, dropped: true },
+  });
+  listed(session.id, turns.get(session.id)!);
+  const read: string[] = [];
+  open(`/s/default/chat/${session.id}`, {
+    send: (input, init) => {
+      const { pathname } = new URL(String(input));
+      if (pathname.includes("/work/")) read.push(pathname);
+      return exampleFetch(input, init);
+    },
+  });
+  const followUp = within(
+    await screen.findByRole("article", { name: "Follow-up" }),
+  );
+  const drawn = followUp.getByRole("list", { name: "Pictures" });
+  await waitFor(() =>
+    expect(within(drawn).getAllByRole("listitem")).toHaveLength(2),
+  );
+  // What is folded does not show.
+  const told = () =>
+    followUp
+      .queryAllByText(/^There was no room to keep/)
+      .filter((note) => !note.closest("details:not([open])"))
+      .map((note) =>
+        note.textContent!.replace(/^There was no room to keep /, ""),
+      );
+  const audio = "audio.wav. Ask the agent for it again.";
+  expect(told()).toEqual([
+    "forest.png and 1 more. Ask the agent for them again.",
+    audio,
+  ]);
+  // Nor does it show by what it is.
+  expect(followUp.queryByText("audio")).toBeNull();
+
+  // Each step tells what it is without.
+  await user.click(followUp.getByText(/read 4 files/));
+  const lost = ["tide", "forest", "forest", "night", "night"].map(
+    (name) => `${name}.png. Ask the agent for it again.`,
+  );
+  expect(told()).toEqual([...lost, audio]);
+  await user.click(followUp.getByText("build log"));
+  await user.click(followUp.getByText("raw log"));
+  expect(told()).toEqual([...lost, "the result", "the output", audio]);
+  expect(followUp.queryByRole("button", { name: /^Show full/ })).toBeNull();
+  expect(read).toEqual([]);
+});
+
 test("reads all of a follow-up without being asked, but for a very long one", async () => {
   const user = userEvent.setup();
   const { session, respond } = lunch();

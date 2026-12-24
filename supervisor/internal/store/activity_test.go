@@ -1,9 +1,11 @@
 package store_test
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"strings"
 	"testing"
 	"time"
@@ -1112,5 +1114,73 @@ func TestParentFollowUpWithdrawal(t *testing.T) {
 	}
 	if until, err := other.BeginSandboxSleep(ctx, session, first.SandboxUID, time.Minute); err != nil || until.IsZero() {
 		t.Fatal("sleep blocked", until, err)
+	}
+}
+
+// Long results that have no room are gone, but not that there were some. What
+// else the work tells is stored, and so is a result that is short.
+func TestResultsLeaveRoomForTheRest(t *testing.T) {
+	t.Parallel()
+	s := open(t)
+	session := s.session()
+	pos := store.SessionPosition{ID: uuid.New(), Harness: uuid.New()}
+	turn := s.startActivity(session, pos)
+	r := s.saveActivity(s.claimActivity(session), activity(pos, 1, 1, turn.ID, "subagent.update", `{"sessionId":"child","state":{"state":"running"}}`))
+	if err := s.finishActivity(turn, r.SessionPosition); err != nil {
+		t.Fatal(err)
+	}
+	const used = store.MaxTurnBytes*3/4 - 100_000
+	storetest.Exec(t, s.database, "update session_generation set bytes = $1", used)
+	storetest.Exec(t, s.database, "delete from session_events")
+	image := func(letter string, size int) string {
+		return `{"type":"image","mimeType":"image/png","data":"` + strings.Repeat(letter+"AAA", size/3) + `"}`
+	}
+	gone := func(size int) string {
+		return fmt.Sprintf(`{"type":"image","mimeType":"image/png","size":%d,"dropped":true}`, size)
+	}
+	log := strings.Repeat("a line\\n", 20_000)
+	tests := []struct {
+		name, data, want string
+		dropped          []string
+	}{
+		// It is in the event twice, and takes the room of one.
+		{"tool.update", `{"id":"fits","output":` + image("B", 45_000) + `,"content":[` + image("B", 45_000) + `]}`, "", nil},
+		{"tool.update", `{"id":"image","output":` + image("C", 60_000) + `,"content":[{"type":"text","text":"Saved"},` + image("C", 60_000) + `]}`,
+			`{"id":"image","content":[{"type":"text","text":"Saved"},` + gone(60_000) + `]}`, []string{"output"}},
+		{"tool.update", `{"id":"log","status":"completed","content":[{"type":"text","text":"` + log + `"}]}`, `{"id":"log","status":"completed"}`, []string{"content"}},
+		{"message.delta", `{"content":` + image("D", 60_000) + `}`, `{"content":` + gone(60_000) + `}`, nil},
+		{"tool.update", `{"id":"short","content":[` + image("E", 30) + `]}`, "", nil},
+		{"message.delta", `{"text":"` + strings.Repeat("a", 20_000) + `"}`, "", nil},
+		{"approval.requested", `{"id":"8","options":[{"id":"once"}]}`, "", nil},
+		{"subagent.update", `{"sessionId":"child","state":{"state":"idle"}}`, "", nil},
+	}
+	var events []store.ActivityEvent
+	for n, test := range tests {
+		events = append(events, activity(pos, int64(n+2), 1, turn.ID, test.name, test.data))
+	}
+	if r = s.saveActivity(r, events...); r.Through != int64(len(tests)+1) {
+		t.Fatal(r)
+	}
+	for n, test := range tests {
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal([]byte(test.data), &fields); err != nil {
+			t.Fatal(err)
+		}
+		dropped := map[string]int{}
+		for _, field := range test.dropped {
+			dropped[field] = len(fields[field])
+		}
+		e, err := s.WorkEvent(ctx, store.ActivityID{Session: session, Stream: pos.ID, Seq: 1}, int64(n+2), anySize)
+		if err != nil || !sameJSON(e.Data, json.RawMessage(cmp.Or(test.want, test.data))) || !maps.Equal(e.Dropped, dropped) {
+			t.Errorf("event %d is %.200s without %v, want %.200s without %v: %v", n+2, e.Data, e.Dropped, cmp.Or(test.want, test.data), dropped, err)
+		}
+		listed, _, err := s.WorkEvents(ctx, store.ActivityID{Session: session, Stream: pos.ID, Seq: 1}, int64(n+1), false, 1, anySize)
+		if err != nil || len(listed) != 1 || !maps.Equal(listed[0].Dropped, dropped) || test.want != "" && len(listed[0].Omitted) != 0 {
+			t.Errorf("event %d is listed as %+v: %v", n+2, listed, err)
+		}
+	}
+	// The work is charged for what is stored of it.
+	if got := rows(t, s.database, `select (select bytes from session_generation) - sum(octet_length(name) + octet_length(body) + coalesce(octet_length(brief), 0)) from session_events`); got[0] != fmt.Sprint(used) {
+		t.Errorf("before these events %s bytes were used, want %d", got[0], used)
 	}
 }

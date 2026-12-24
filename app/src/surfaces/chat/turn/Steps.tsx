@@ -26,8 +26,15 @@ import { Dot } from "../../../ui/Dot.tsx";
 import { Icon } from "../../../ui/Icon.tsx";
 import { Carried } from "../files/Carried.tsx";
 import { Gallery } from "../files/Gallery.tsx";
+import { NotKept } from "../files/NotKept.tsx";
 import { Pictures } from "../files/Pictures.tsx";
-import { given, type Place, type Shown } from "../files/shown.ts";
+import {
+  given,
+  type Lost,
+  lostIn,
+  type Place,
+  type Shown,
+} from "../files/shown.ts";
 import { useViewer } from "../files/useViewer.tsx";
 import { changeOf, shownBy } from "./change.ts";
 import { Expand } from "./Details.tsx";
@@ -231,11 +238,17 @@ export function Work({
                   refused={refused.has(item.id)}
                 />
                 {(shown || rolling) && (
-                  <Pictures
-                    files={filesOf(api, item, of?.(item.content)).pictures}
-                    className={styles.drawn}
-                    onOpen={open}
-                  />
+                  <>
+                    <Pictures
+                      files={filesOf(api, item, of?.(item.content)).pictures}
+                      className={styles.drawn}
+                      onOpen={open}
+                    />
+                    <NotKept
+                      files={filesOf(api, item, of?.(item.content)).lost}
+                      className={styles.drawn}
+                    />
+                  </>
                 )}
               </div>
             ) : item.type === "approval" ? (
@@ -246,7 +259,17 @@ export function Work({
           )}
         </div>
       </details>
-      {!shown && !rolling && places.length > 0 && <Gallery files={places} />}
+      {!shown && !rolling && (
+        <>
+          {places.length > 0 && <Gallery files={places} />}
+          <NotKept
+            files={calls.flatMap(
+              (call) => filesOf(api, call, of?.(call.content)).lost,
+            )}
+            shown={pictures}
+          />
+        </>
+      )}
       {viewer}
     </>
   );
@@ -267,9 +290,9 @@ function refusedIn(items: readonly Item[]): ReadonlySet<string> {
 // file key even at the same position in a stream without a revision.
 const read = new WeakMap<
   Block[],
-  { of?: string; pictures: Shown[]; others: Shown[] }
+  { of?: string; pictures: Shown[]; others: Shown[]; lost: Lost[] }
 >();
-const empty = { pictures: [], others: [] };
+const empty = { pictures: [], others: [], lost: [] };
 let next = 0;
 
 function filesOf(api: Api, call: ToolCall, of?: string) {
@@ -278,7 +301,8 @@ function filesOf(api: Api, call: ToolCall, of?: string) {
   let files = read.get(content);
   if (!files || files.of !== of) {
     const key = of ?? `live:${++next}`;
-    const how = { live: of === undefined, named: pictureOf(call) };
+    const named = pictureOf(call);
+    const how = { live: of === undefined, named };
     const all = content.flatMap(
       (piece, index) => given(api, piece, `${key}:${index}`, how) ?? [],
     );
@@ -286,6 +310,7 @@ function filesOf(api: Api, call: ToolCall, of?: string) {
       of,
       pictures: all.filter((file) => file.kind.view === "image"),
       others: all.filter((file) => file.kind.view !== "image"),
+      lost: lostIn(content, named),
     };
     read.set(content, files);
   }

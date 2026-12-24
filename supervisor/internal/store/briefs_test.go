@@ -1,6 +1,7 @@
 package store
 
 import (
+	"bytes"
 	"encoding/json"
 	"strings"
 	"testing"
@@ -21,12 +22,15 @@ func TestBriefLimits(t *testing.T) {
 		{"an image with a long name", `{"id":"1","content":[{"type":"image","data":"AAAA","uri":"` + large + `"}]}`, `{"id":"1"}`},
 		{"text that HTML would escape", `{"id":"1","title":"` + large[:9000] + `","output":"` + large + `"}`, `{"id":"1","title":"` + large[:9000] + `"}`},
 		{"a long field that lists show", `{"id":"1","title":"` + large + `","output":"` + large + `"}`, ""},
+		{"an output with a text too many times", `{"output":[` + list(`"`+large[:9000]+`",`, 2000) + `],"content":[{"type":"text","text":"` + large[:9000] + `"}]}`, ""},
 	} {
+		body := json.RawMessage(`{"data":` + test.data + `}`)
+		var stored json.RawMessage
 		var kept []byte
-		allocated := testing.AllocsPerRun(1, func() { kept = briefOf("tool.update", json.RawMessage(test.data)) })
+		allocated := testing.AllocsPerRun(1, func() { stored, kept = briefOf("tool.update", body, json.RawMessage(test.data)) })
 		if test.want == "" {
-			if kept != nil {
-				t.Errorf("%s: stores %d bytes beside the event", test.name, len(kept))
+			if kept != nil || !bytes.Equal(stored, body) {
+				t.Errorf("%s: stores %d bytes beside %d of %d", test.name, len(kept), len(stored), len(body))
 			}
 			continue
 		}

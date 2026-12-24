@@ -72,13 +72,7 @@ export function given(
             : undefined;
   if (!bytes && !url) return undefined;
   const type = bytes?.type || (block.mimeType ?? resource?.mimeType ?? "");
-  // Named as it is, or by the end of where it is, or by what it is.
-  const name =
-    block.name ||
-    (block.uri ?? resource?.uri)?.split(/[\\/]/).at(-1) ||
-    (named
-      ? suited(named, type)
-      : `${block.type === "resource" ? "file" : block.type}${extensionOf(type)}`);
+  const name = nameOf(block, type, named);
   const kind = kindOf(name, type);
   return {
     key: url ?? key,
@@ -89,6 +83,31 @@ export function given(
       : { size: block.size, read: (first) => api.read(url!, first) }),
     ...(live && bytes && kind.view === "image" && { liveImage: bytes }),
   };
+}
+
+// A file that the server had no room to keep.
+export type Lost = Pick<Shown, "name" | "size">;
+
+// Those among the pieces. named is as for the ones that can be read.
+export function lostIn(pieces: Block[], named?: string): Lost[] {
+  return pieces
+    .filter(({ dropped }) => dropped)
+    .map((piece) => {
+      const type = piece.mimeType ?? piece.resource?.mimeType ?? "";
+      return { name: nameOf(piece, type, named), size: piece.size };
+    });
+}
+
+// What the file of a piece is called: as it is named, or by the end of where
+// it is, or by what it is.
+function nameOf(block: Block, type: string, named?: string): string {
+  return (
+    block.name ||
+    (block.uri ?? block.resource?.uri)?.split(/[\\/]/).at(-1) ||
+    (named
+      ? suited(named, type)
+      : `${block.type === "resource" ? "file" : block.type}${extensionOf(type)}`)
+  );
 }
 
 // The name with the extension of files of the media type: a tool can send a

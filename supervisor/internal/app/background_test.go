@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math/rand/v2"
 	"net/http"
 	"slices"
 	"strconv"
@@ -465,6 +466,97 @@ func TestFollowUpMedia(t *testing.T) {
 			t.Errorf("read %s: %s", path, response.Status)
 		}
 	}
+}
+
+// A response can get more pictures than there is room for. Those that do not
+// fit are told of without their bytes, and nothing else is lost.
+func TestFollowUpWithManyPictures(t *testing.T) {
+	t.Parallel()
+	i := install(t)
+	b := i.background()
+	s := i.supervisor()
+	turn := tell(t, s.remote(s.agent(), a2a.TransportProtocolJSONRPC), saying("", "draw many"))
+	runner := i.service.TurnWith(t, string(turn.ID))
+	runner.Tell("started", b.started())
+	b.tell(0, turn.ID, "terminal.update", `{"terminalId":"server","command":"npm run dev"}`)
+	runner.Tell("finished", b.finished())
+	response := b.tell(0, "", "parent.running", "{}")
+	const pictures = 60
+	var drawn []int64
+	for n := range pictures {
+		// As a harness gives it: as what the call returned, and as what it shows.
+		data := picture(n, 350<<10)
+		drawn = append(drawn, b.tell(response, "", "tool.update", fmt.Sprintf(
+			`{"id":"%d","status":"completed","output":[{"type":"image","source":{"type":"base64","media_type":"image/png","data":%q}}],"content":[{"type":"image","mimeType":"image/png","data":%q}]}`,
+			n, data, data)))
+	}
+	b.tell(response, "", "message.delta", `{"text":"Here they are."}`)
+	b.tell(response, "", "parent.idle", `{"stopReason":"end_turn"}`)
+
+	at := "/v1/sessions/" + turn.ContextID
+	var turns v1.Turns
+	eventually(t, "the response ends", func() bool {
+		turns = v1.Turns{}
+		s.request(http.MethodGet, at+"/turns", "", &turns)
+		listed := turns.Turns[0].FollowUps
+		return len(listed) == 1 && listed[0].EndedAt != nil
+	})
+	work := turns.Turns[0].FollowUps[0]
+	if work.State != v1.WorkEnded || work.StopReason != "end_turn" {
+		t.Fatalf("the response is %q, stopped for %q", work.State, work.StopReason)
+	}
+	var background v1.SessionWork
+	if s.request(http.MethodGet, at+"/work", "", &background); len(background.Work) != 1 || background.Work[0].State != v1.WorkRunning {
+		t.Errorf("the other command is %+v", background.Work)
+	}
+	events := work.Events.Events
+	if len(events) != pictures+1 || !strings.Contains(string(events[pictures].Data), "Here they are.") {
+		t.Fatalf("listed with %d events, the last of which is %s", len(events), events[len(events)-1].Data)
+	}
+	kept := 0
+	for n, event := range events[:pictures] {
+		var shown struct {
+			Content []struct {
+				Size    int
+				Dropped bool
+			}
+		}
+		if err := json.Unmarshal(event.Data, &shown); err != nil || len(shown.Content) != 1 || shown.Content[0].Size != 350<<10 {
+			t.Fatalf("picture %d is listed as %s: %v", n, event.Data, err)
+		}
+		dropped := shown.Content[0].Dropped
+		if !dropped {
+			kept++
+		}
+		if n != kept-1 && !dropped {
+			t.Errorf("picture %d is kept after one that is not", n)
+		}
+		// A list tells what can still be read apart from what is gone.
+		if (event.Omitted["output"] > 0) == dropped || (event.Dropped["output"] > 0) != dropped {
+			t.Errorf("picture %d, dropped %v, is without %v and %v", n, dropped, event.Omitted, event.Dropped)
+		}
+		status := s.request(http.MethodGet, fmt.Sprintf("%s/work/%s/events/%d/media/1", at, work.ID, drawn[n]), "", nil)
+		if want := map[bool]int{false: http.StatusOK, true: http.StatusNotFound}[dropped]; status != want {
+			t.Errorf("reading picture %d, dropped %v: %d", n, dropped, status)
+		}
+	}
+	if kept < 45 || kept == pictures {
+		t.Errorf("kept %d of %d pictures", kept, pictures)
+	}
+	// What is stored once is whole when it is read.
+	var whole v1.WorkEvent
+	s.request(http.MethodGet, fmt.Sprintf("%s/work/%s/events/%d", at, work.ID, drawn[0]), "", &whole)
+	if count := strings.Count(string(whole.Data), picture(0, 350<<10)); count != 2 {
+		t.Errorf("the first picture is in its event %d times", count)
+	}
+}
+
+// picture returns bytes that look like those of no other, in base64.
+func picture(n, size int) string {
+	random := rand.NewChaCha8([32]byte{byte(n)})
+	bytes := make([]byte, size)
+	_, _ = random.Read(bytes)
+	return base64.StdEncoding.EncodeToString(bytes)
 }
 
 // Only the owner answers what background work asks. Others can read the

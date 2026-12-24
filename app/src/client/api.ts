@@ -341,6 +341,8 @@ export interface Excerpt extends Source {
   no_diff?: boolean;
   preview?: string;
   media?: boolean;
+  // There is nothing to read: the server had no room to keep it.
+  dropped?: boolean;
 }
 export interface ItemPage {
   surface_requests?: SurfaceRequest[];
@@ -409,14 +411,16 @@ export interface Work {
 }
 
 // An event of work, as those of a turn are. omitted has the size of each
-// field of a tool call that a list leaves out. A file in a long content has
-// its size there in place of its bytes.
+// field of a tool call that a list leaves out, and dropped that of each that
+// the server had no room to keep. A file in a long content has its size there
+// in place of its bytes.
 export interface WorkEvent {
   seq: number;
   type: string;
   at: string;
   data: Record<string, unknown>;
   omitted?: Record<string, number>;
+  dropped?: Record<string, number>;
 }
 
 // Events of work, in order, the positions that they cover, and whether
@@ -667,9 +671,11 @@ export interface ToolCall {
 export interface Block {
   bytes?: Blob;
   // How large the block's file is, in bytes, and where the file is read, if
-  // the block may have come without it.
+  // the block may have come without it. The server had no room to keep one
+  // that was dropped.
   size?: number;
   url?: string;
+  dropped?: boolean;
   // image, audio, resource_link, or resource.
   type: string;
   data?: string;

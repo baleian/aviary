@@ -487,6 +487,9 @@ type WorkEvent struct {
 	// Omitted has the size in bytes of each field of a tool call that a list
 	// leaves out. The event itself has them.
 	Omitted map[string]int `json:"omitted,omitempty"`
+	// Dropped has the size in bytes of each field of a tool call that was not
+	// kept, for lack of room. A file that was not kept says so itself.
+	Dropped map[string]int `json:"dropped,omitempty"`
 }
 
 // WorkEvents is the response that lists events of work, in order.

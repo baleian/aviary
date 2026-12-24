@@ -57,13 +57,25 @@ const Piece = memo(function Piece({
 }) {
   const { said, keys, fields, waiting } = useMemo(() => {
     const fields = new Map<Item, Map<string, ReactNode>>();
-    for (const { item, field, generation, end } of turn.excerpts ?? []) {
+    for (const { item, field, generation, end, dropped } of turn.excerpts ??
+      []) {
       const call = turn.items?.[item - 1];
       if (call?.type !== "tool_call" || field === "meta") continue;
       const parts = fields.get(call) ?? new Map<string, ReactNode>();
+      // The output is what the call shows, which is told of before it.
+      if (
+        dropped &&
+        field === "output" &&
+        (call.content?.length || parts.has("content"))
+      )
+        continue;
       parts.set(
         field,
-        end > 0 ? (
+        dropped ? (
+          <p key={field} className={styles.state}>
+            There was no room to keep the {named(field)}
+          </p>
+        ) : end > 0 ? (
           <LeftOut
             key={field}
             field={field}
@@ -154,6 +166,9 @@ function keysOf(
   });
 }
 
+// What a person calls a field of a call.
+const named = (field: string) => (field === "content" ? "result" : field);
+
 function textOf(value: unknown): string {
   return typeof value === "string" ? value : JSON.stringify(value, null, 2);
 }
@@ -175,7 +190,7 @@ function LeftOut({
       <Expand
         full={false}
         busy={busy}
-        label={`Show full ${field === "content" ? "result" : field}`}
+        label={`Show full ${named(field)}`}
         overlay={false}
         bytes={bytes}
         onClick={() => {

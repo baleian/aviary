@@ -42,8 +42,9 @@ export function addressed(event: WorkEvent, work: string): WorkEvent {
   };
 }
 
-// Whether the block has a file, or in a list the size of one.
+// Whether the block has a file that can be read, or in a list the size of one.
 function isFile(block?: Block | null): block is Block {
+  if (block?.dropped) return false;
   if (block?.type === "image" || block?.type === "audio") {
     return !!block.data || block.size !== undefined;
   }
@@ -137,18 +138,22 @@ function callAt(turn: Turn, id: unknown): number {
   );
 }
 
-// What the list left out of a call, as a turn has it: the event with the
-// whole field is the generation.
-function left(turn: Turn, { seq, data, omitted }: WorkEvent): Excerpt[] {
+// What a call is told without, as a turn has it: the event with the whole
+// field, if that was kept, is the generation.
+function left(
+  turn: Turn,
+  { seq, data, omitted, dropped }: WorkEvent,
+): Excerpt[] {
   const at = callAt(turn, data.id);
   const item = (at < 0 ? (turn.items?.length ?? 0) : at) + 1;
-  return Object.entries(omitted ?? {}).map(([field, size]) => ({
+  return Object.entries({ ...omitted, ...dropped }).map(([field, size]) => ({
     turn_id: turn.id,
     item,
     field,
     generation: seq,
     end: size,
     format: "json",
+    dropped: dropped !== undefined && field in dropped,
   }));
 }
 

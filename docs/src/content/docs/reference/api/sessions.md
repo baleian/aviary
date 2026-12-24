@@ -498,6 +498,11 @@ its `size` in bytes in place of its data:
 `GET …/work/{work}/events/{seq}/media/{n}` sends the bytes of the nth of
 them, counted from 1.
 
+Once there is no more [room](../configuration.md#turn-output), long fields
+and the data of files are not kept and cannot be read. The event then has
+the sizes of the fields in `dropped`, and each file has `"dropped": true`
+with its `size`.
+
 Other events have the data of the harness's ACP message:
 
 | Event | Data |

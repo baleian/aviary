@@ -110,6 +110,8 @@ test("gives each file of an event the address that it is read from", () => {
       id: "draw",
       content: [
         { type: "text", text: "Saved" },
+        // There is nothing to read of what was not kept.
+        { ...image, size: 200_000, dropped: true },
         { ...image, size: 300_000 },
         // This one is only where another file is.
         { type: "resource_link", uri: "file:///a", size: 9 },
@@ -124,6 +126,7 @@ test("gives each file of an event the address that it is read from", () => {
   const media = (seq: number, nth: number) =>
     `/work/events/${seq}/media/${nth}`;
   expect(urls).toEqual([
+    undefined,
     undefined,
     media(events[0]!.seq, 1),
     undefined,

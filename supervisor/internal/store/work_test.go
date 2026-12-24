@@ -634,8 +634,12 @@ func TestFollowUpMedia(t *testing.T) {
 	check("the list of events", page, read)
 
 	whole, err := s.WorkEvent(ctx, response, 3, admit)
-	if err != nil || !sameJSON(whole.Data, dataOf(t, events[2])) || read < len(events[2].Body) {
+	if err != nil || !sameJSON(whole.Data, dataOf(t, events[2])) || read != len(events[2].Body) {
 		t.Errorf("event 3 has %d bytes with room for %d: %v", len(whole.Data), read, err)
+	}
+	// It is in the event twice.
+	if stored := rows(t, s.database, "select octet_length(body) < 420 * 1024 from session_events where seq = 3"); stored[0] != "true" {
+		t.Error("the picture of event 3 is stored twice")
 	}
 	if media, ok := whole.Media(1); !ok || media.Type != "image/png" || !bytes.Equal(media.Data, bytes.Repeat([]byte{1}, 300<<10)) {
 		t.Errorf("the picture of event 3 is %q of %d bytes", media.Type, len(media.Data))

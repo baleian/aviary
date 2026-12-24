@@ -29,28 +29,35 @@ var lenient = jsonv2.JoinOptions(jsontext.AllowInvalidUTF8(true), jsontext.Allow
 // its brief, so that a list only reads and counts what it shows.
 type brief struct {
 	Data jsontext.Value `json:"data"`
-	// Omitted has the sizes of the fields that the data is without.
+	// Omitted has the sizes of the fields that the data is without, or Dropped
+	// if the event was stored without them.
 	Omitted map[string]int `json:"omitted,omitempty"`
+	Dropped map[string]int `json:"dropped,omitempty"`
+	// Folds are those of the event's body.
+	Folds []fold `json:"folds,omitempty"`
 }
 
-// briefOf returns the brief of the event with the data, or nil if lists show
-// all of it.
-func briefOf(name string, data json.RawMessage) []byte {
-	event := brief{Data: data}
-	if !event.shorten(name) {
-		return nil
+// briefOf returns what to store of the body of an event and its brief, or the
+// body alone if lists show all of its data.
+func briefOf(name string, body, data json.RawMessage) (json.RawMessage, []byte) {
+	event := brief{Data: jsontext.Value(data)}
+	if !event.shorten(name, false) {
+		return body, nil
 	}
-	kept, err := jsonv2.Marshal(event, lenient)
-	if err != nil || len(kept) > maxBriefBytes {
-		return nil
+	kept, folds := folded(body)
+	event.Folds = folds
+	shown, err := jsonv2.Marshal(event, lenient)
+	if err != nil || len(shown) > maxBriefBytes {
+		return body, nil
 	}
-	return kept
+	return kept, shown
 }
 
 // shorten leaves out what lists do not show, and reports whether there was
 // any: the bytes of media, which has its size in their place, and the fields
-// of a tool call that are still long.
-func (b *brief) shorten(name string) bool {
+// of a tool call that are still long. With drop, the media says that its bytes
+// are nowhere else.
+func (b *brief) shorten(name string, drop bool) bool {
 	message := name == "message.delta" || name == "thought.delta"
 	call := name == "tool.call" || name == "tool.update"
 	if len(b.Data) <= BriefBytes || !message && !call {
@@ -60,7 +67,7 @@ func (b *brief) shorten(name string) bool {
 	data, ok := edited(b.Data, func(field string, value jsontext.Value) jsontext.Value {
 		switch {
 		case message && field == "content":
-			if piece, ok := sized(value); ok {
+			if piece, ok := sized(value, drop); ok {
 				short = true
 				return piece
 			}
@@ -69,7 +76,7 @@ func (b *brief) shorten(name string) bool {
 			var shown jsontext.Value
 			whole := false
 			if field == "content" {
-				shown, whole = briefContent(value)
+				shown, whole = briefContent(value, drop)
 			}
 			if !whole {
 				omitted[field] = len(value)
@@ -88,10 +95,10 @@ func (b *brief) shorten(name string) bool {
 // briefContent returns what lists show of the content of a tool call, and
 // whether only the bytes of its media are missing. If its other blocks are
 // long, it has the media alone, and nothing if there is too much of that.
-func briefContent(content jsontext.Value) (jsontext.Value, bool) {
+func briefContent(content jsontext.Value, drop bool) (jsontext.Value, bool) {
 	all, media, whole := []byte{'['}, []byte{'['}, content.Kind() == '['
 	for n, block := range blocksOf(content) {
-		short, ok := sized(block)
+		short, ok := sized(block, drop)
 		if ok {
 			media = append(append(media, short...), ',')
 		} else {
@@ -136,15 +143,15 @@ func blocksOf(content jsontext.Value) iter.Seq2[int, jsontext.Value] {
 }
 
 // sized returns the block with the size of the file that it holds in place
-// of the file's bytes.
-func sized(block jsontext.Value) (jsontext.Value, bool) {
+// of the file's bytes, and with drop, that they were not kept.
+func sized(block jsontext.Value, drop bool) (jsontext.Value, bool) {
 	media, ok := turnrecord.MediaOf(json.RawMessage(block))
 	if !ok {
 		return nil, false
 	}
 	short, ok := edited(block, func(field string, value jsontext.Value) jsontext.Value {
 		switch field {
-		case "data", "size":
+		case "data", "size", "dropped":
 			return nil
 		case "resource":
 			resource, _ := edited(value, func(field string, value jsontext.Value) jsontext.Value {
@@ -160,7 +167,38 @@ func sized(block jsontext.Value) (jsontext.Value, bool) {
 	if !ok {
 		return nil, false
 	}
-	return fmt.Appendf(short[:len(short)-1], `,"size":%d}`, len(media.Data)), true
+	short = fmt.Appendf(short[:len(short)-1], `,"size":%d`, len(media.Data))
+	if drop {
+		short = append(short, `,"dropped":true`...)
+	}
+	return append(short, '}'), true
+}
+
+// shortened returns the body of an event with what lists show of its data,
+// and the sizes of the long fields that are gone, or nil if it has nothing to
+// leave out.
+func shortened(name string, body json.RawMessage) json.RawMessage {
+	var event brief
+	kept, ok := edited(jsontext.Value(body), func(field string, value jsontext.Value) jsontext.Value {
+		if field == "data" {
+			event.Data = value
+			event.shorten(name, true)
+			return event.Data
+		}
+		return value
+	})
+	if !ok || event.Omitted == nil {
+		return nil
+	}
+	if len(event.Omitted) == 0 {
+		return json.RawMessage(kept)
+	}
+	sizes, err := json.Marshal(event.Omitted)
+	if err != nil {
+		return nil
+	}
+	kept = append(append(kept[:len(kept)-1], `,"dropped":`...), sizes...)
+	return json.RawMessage(append(kept, '}'))
 }
 
 // edited returns the object with what edit returns for the value of each of

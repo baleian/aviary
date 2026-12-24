@@ -100,7 +100,9 @@ func (s *Store) SaveActivity(ctx context.Context, r Receiver, events []ActivityE
 		if err != nil {
 			return r, err
 		}
-		body, cut := event.Body, false
+		var body json.RawMessage
+		var brief []byte
+		cut := false
 		if work != nil && (event.Name == "terminal.output" || event.Name == "terminal.update") {
 			had, known := truncated[*work]
 			if !known {
@@ -114,9 +116,10 @@ func (s *Store) SaveActivity(ctx context.Context, r Receiver, events []ActivityE
 				return r, err
 			}
 			cut = truncated[*work] && !had
+		} else {
+			body, brief = keptResult(event, e.Data, g)
 		}
 		if body != nil {
-			brief := briefOf(event.Name, e.Data)
 			rows = append(rows, []any{r.Session, r.ID, event.Seq, e.Harness, work, event.Name, []byte(body), brief})
 			g.added.Events++
 			g.added.Bytes += int64(len(event.Name) + len(body) + len(brief))
@@ -213,16 +216,37 @@ func grantOf(ctx context.Context, tx pgx.Tx, grants map[uuid.UUID]*grant, turn, 
 	return g, nil
 }
 
+// hasRoom reports whether the bytes are within three quarters of the grant,
+// which is as much as output and long results get. The rest is for what the
+// work says, asks and does next, and for how it ends.
+func (g *grant) hasRoom(bytes int) bool {
+	return 4*(g.stored.Bytes+g.added.Bytes+int64(bytes)) <= 3*MaxTurnBytes
+}
+
+// keptResult returns what to store of any other event, and its brief. A
+// message or a tool call that has no room is stored as lists show it: the
+// files and the long fields that it had are gone, but not that it had them.
+func keptResult(event ActivityEvent, data json.RawMessage, g *grant) (json.RawMessage, []byte) {
+	if len(data) <= BriefBytes {
+		return event.Body, nil
+	}
+	body, brief := briefOf(event.Name, event.Body, data)
+	if g.hasRoom(len(event.Name) + len(body) + len(brief)) {
+		return body, brief
+	}
+	if short := shortened(event.Name, event.Body); short != nil {
+		return short, nil
+	}
+	return body, brief
+}
+
 // keptOutput returns what to store of an event of a command, or nil for
 // nothing, and whether output of the command is left out by now, as it was
-// before if truncated. A command can print for as long as it runs, so output
-// gets three quarters of the grant: the rest is for the end of the command and
-// for what else the work of the turn tells. After the first output that does
-// not fit, only the end of the command is stored, so that its output has no
-// gap.
+// before if truncated. A command can print for as long as it runs. After the
+// first output that has no room, only the end of the command is stored, so
+// that its output has no gap.
 func keptOutput(event ActivityEvent, first, truncated bool, g *grant) (json.RawMessage, bool, error) {
-	if !truncated && 4*(g.stored.Events+g.added.Events+1) <= 3*MaxTurnEvents &&
-		4*(g.stored.Bytes+g.added.Bytes+int64(len(event.Name)+len(event.Body))) <= 3*MaxTurnBytes {
+	if !truncated && 4*(g.stored.Events+g.added.Events+1) <= 3*MaxTurnEvents && g.hasRoom(len(event.Name)+len(event.Body)) {
 		return event.Body, false, nil
 	}
 	if event.Name == "terminal.output" {
