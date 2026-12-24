@@ -9,6 +9,7 @@ import (
 	"io"
 	"math/rand/v2"
 	"net/http"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -604,7 +605,8 @@ func TestBackgroundApprovals(t *testing.T) {
 		return sessions.Sessions
 	}
 	if sessions := waiting(alice); len(sessions) != 1 || sessions[0].Background == nil || sessions[0].Background.Waiting != 1 ||
-		sessions[0].WaitingTurnID != "" || sessions[0].WaitingSince == nil {
+		sessions[0].WaitingTurnID != "" || sessions[0].WaitingSince == nil ||
+		!reflect.DeepEqual(sessions[0].WaitingFor, &v1.WaitingFor{Kind: v1.WaitingForApproval, Title: "rm -r build"}) {
 		t.Errorf("sessions that wait: %+v", sessions)
 	}
 	answer := func(token, option string) (int, string) {

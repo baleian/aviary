@@ -840,8 +840,9 @@ where r.turn_id = @turn_id and r.resolved_seq is null and r.answered_at is null
 order by r.request_seq limit 1;
 
 -- name: CreateTurnRequest :execrows
-insert into turn_requests (turn_id, request_id, request_seq, item_seq, surface_id, request)
-values (@turn_id, @request_id, @request_seq, @item_seq, nullif(@surface_id::text, ''), sqlc.narg(request)::json)
+insert into turn_requests (turn_id, request_id, request_seq, item_seq, surface_id, request, tool_kind, title)
+values (@turn_id, @request_id, @request_seq, @item_seq, nullif(@surface_id::text, ''), sqlc.narg(request)::json,
+        nullif(left(@tool_kind::text, 200), ''), nullif(left(@title::text, 200), ''))
 on conflict (turn_id, request_id) do nothing;
 
 -- name: ResolveTurnRequest :execrows
@@ -993,8 +994,8 @@ where session_id = @session_id and seq < @before
 order by seq desc limit @count;
 
 -- name: ListTurnCards :many
--- Session lists need only the latest state, the waiting turn ID and since
--- when the session waits.
+-- Session lists need only the latest state, the waiting turn ID, what that
+-- turn asks first and since when the session waits.
 -- History uses the same projection, with the input and display names.
 select t.id, t.session_id, t.seq, t.state, t.created_at, t.status_changed_at, t.dispatched_at,
        t.started_at, t.cancel_requested_at, t.ended_at, t.waiting_since, t.stop_reason, t.failure_reason,
@@ -1008,6 +1009,8 @@ select t.id, t.session_id, t.seq, t.state, t.created_at, t.status_changed_at, t.
        t.forgotten_at, t.forgotten_after, t.control_deadline, t.execution_id, t.outcome_unknown,
        t.record_revision, t.last_output_seq, t.recorded_seq, t.generated_bytes, t.parent_turn_id, t.root_turn_id,
        waiting.id as waiting_turn_id, st.waiting_since as session_waits_since, now()::timestamptz as observed_at,
+       (asked.request_seq is not null)::boolean as asks, (asked.surface_id is not null)::boolean as asks_surface,
+       coalesce(asked.tool_kind, '')::text as asks_tool_kind, coalesce(asked.title, '')::text as asks_title,
        case when @history and (t.ended_at is not null or sqlc.arg(tasks)::boolean) then coalesce((
            select i.seq from turn_items i where i.turn_id=t.id and i.item::text = '{"type":"message"}'
            order by i.seq desc limit 1
@@ -1040,6 +1043,9 @@ from (
 left join turns waiting on not @history and @task_ids::uuid[] is null and waiting.session_id = t.session_id and waiting.ended_at is null
     and waiting.state <> 'queued' and waiting.waiting_since is not null
     and waiting.cancel_requested_at is null and waiting.failure_reason is null
+left join lateral (select r.request_seq, r.surface_id, r.tool_kind, r.title from turn_requests r
+                   where r.turn_id = waiting.id and r.resolved_seq is null and r.answered_at is null
+                   order by r.request_seq limit 1) asked on true
 left join session_status st on not @history and @task_ids::uuid[] is null and st.session_id = t.session_id
 left join turn_messages m on @history and not @omit_input::boolean and m.turn_id = t.id
 left join turns parent on @history and parent.id = t.parent_turn_id

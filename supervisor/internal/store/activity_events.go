@@ -369,8 +369,10 @@ func projectActivity(ctx context.Context, tx pgx.Tx, r Receiver, event ActivityE
 			if err != nil {
 				return err
 			}
-			_, err = tx.Exec(ctx, `insert into session_questions(session_id, stream_id, request_seq, id, work) values ($1, $2, $3, $4, $5)`,
-				r.Session, r.ID, seq, id, work)
+			kind, title := asksFor(e.Data)
+			_, err = tx.Exec(ctx, `insert into session_questions(session_id, stream_id, request_seq, id, work, tool_kind, title)
+				values ($1, $2, $3, $4, $5, nullif(left($6::text, 200), ''), nullif(left($7::text, 200), ''))`,
+				r.Session, r.ID, seq, id, work, kind, title)
 			return err
 		}
 		tag, err := tx.Exec(ctx, `update session_questions set outcome = $4

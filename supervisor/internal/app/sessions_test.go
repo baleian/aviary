@@ -131,6 +131,53 @@ func TestLongestWaitingSessions(t *testing.T) {
 	}
 }
 
+// A session tells what it waits for wherever it is read, and those who follow
+// it are told of the next request once the first has an answer: those of its
+// turn, and then those of its background work.
+func TestWhatASessionWaitsFor(t *testing.T) {
+	t.Parallel()
+	i, issuer := signingIn(t)
+	b := i.background()
+	s := i.supervisor()
+	alice := issuer.TokenWith(t, map[string]any{"sub": "alice", "groups": []string{"aviary-admins"}})
+	agent, _ := s.delegationAgents(alice)
+	turn, err := s.sendAs(alice, agent, saying("", "clean up"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	events := s.watchSession(alice, turn.ContextID)
+	asks := func(want *v1.WaitingFor) {
+		t.Helper()
+		until(t, events, "session", func(told v1.Session) bool { return reflect.DeepEqual(told.WaitingFor, want) })
+		var page v1.Sessions
+		s.requestAs(alice, http.MethodGet, "/v1/agents/"+agent+"/sessions", "", &page)
+		if len(page.Sessions) != 1 || !reflect.DeepEqual(page.Sessions[0].WaitingFor, want) {
+			t.Errorf("the list has %+v, want %+v", page.Sessions, want)
+		}
+	}
+	asks(nil)
+	given := i.service.TurnWith(t, string(turn.ID))
+	given.Tell("started", b.started())
+	child := b.tell(0, turn.ID, "subagent.update", `{"sessionId":"child","state":{"state":"running"}}`)
+	b.tell(child, turn.ID, "approval.requested", `{"id":"2","tool_call":{"id":"c","kind":"fetch","title":"Fetch the docs"},"options":[{"id":"once"}]}`)
+	beside := &v1.WaitingFor{Kind: v1.WaitingForApproval, ToolKind: "fetch", Title: "Fetch the docs"}
+	asks(beside)
+	for id, call := range []string{`{"id":"a","kind":"execute","title":"rm -r build"}`, `{"id":"b","kind":"edit","title":"Edit notes.md"}`} {
+		given.Tell("approval.requested", json.RawMessage(fmt.Sprintf(`{"id":"%d","tool_call":%s,"options":[{"id":"once","kind":"allow_once"}]}`, id+1, call)))
+	}
+	asks(&v1.WaitingFor{Kind: v1.WaitingForApproval, ToolKind: "execute", Title: "rm -r build"})
+	eventually(t, "the turn asks for both", func() bool {
+		var turns v1.Turns
+		s.requestAs(alice, http.MethodGet, "/v1/sessions/"+turn.ContextID+"/turns", "", &turns)
+		return len(turns.Turns) == 1 && len(turns.Turns[0].Items) == 2
+	})
+	remote := s.remoteAs(agent, alice)
+	tell(t, remote, answering(t, task(t, remote, turn.ID), "1", "once"))
+	asks(&v1.WaitingFor{Kind: v1.WaitingForApproval, ToolKind: "edit", Title: "Edit notes.md"})
+	tell(t, remote, answering(t, task(t, remote, turn.ID), "2", "once"))
+	asks(beside)
+}
+
 // The preview is limited separately for each selected agent.
 func TestRecentSessionsPerAgent(t *testing.T) {
 	t.Parallel()

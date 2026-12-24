@@ -303,6 +303,8 @@ func (s *Store) Turns(ctx context.Context, sessionID uuid.UUID, before, limit in
 type LastTurn struct {
 	Turn
 	WaitingTurnID *uuid.UUID
+	// Asked is what the waiting turn asks first.
+	Asked *Asked
 	// SessionWaitsSince is when the session began to wait for an answer that
 	// a turn or background work asked for. It is nil unless the session waits.
 	SessionWaitsSince *time.Time
@@ -316,9 +318,13 @@ func (s *Store) LastTurns(ctx context.Context, sessionIDs []uuid.UUID) (map[uuid
 	}
 	turns := make(map[uuid.UUID]LastTurn, len(rows))
 	for _, row := range rows {
-		turns[row.SessionID] = LastTurn{
+		last := LastTurn{
 			Turn: turnFromAt(cardTurn(row), row.ObservedAt), WaitingTurnID: row.WaitingTurnID, SessionWaitsSince: row.SessionWaitsSince,
 		}
+		if row.Asks {
+			last.Asked = &Asked{Surface: row.AsksSurface, ToolKind: row.AsksToolKind, Title: row.AsksTitle}
+		}
+		turns[row.SessionID] = last
 	}
 	return turns, nil
 }

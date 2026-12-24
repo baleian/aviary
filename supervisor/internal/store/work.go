@@ -158,22 +158,25 @@ func (s *Store) TracksWork(ctx context.Context, session uuid.UUID) (*bool, error
 type Background struct {
 	// Running counts commands and subagents.
 	Running int
-	// Waiting counts the approval requests that have no answer.
+	// Waiting counts the approval requests that have no answer, of which
+	// Asked is the first.
 	Waiting int
+	Asked   Asked
 	// Responding reports a response that the agent began by itself.
 	Responding bool
 }
 
 // Background returns the counts of the sessions that have any.
 func (s *Store) Background(ctx context.Context, sessions []uuid.UUID) (map[uuid.UUID]Background, error) {
-	rows, err := s.pool.Query(ctx, `select listed.id, open.running, asked.waiting, open.responding
+	rows, err := s.pool.Query(ctx, `select listed.id, open.running, asked.waiting, asked.tool_kind, asked.title, open.responding
 		from unnest($1::uuid[]) as listed(id)
 		cross join lateral (
 			select count(*) filter (where parent is null) as running, coalesce(bool_or(parent is not null), false) as responding
 			from session_work where session_id = listed.id and ended_at is null) open
 		cross join lateral (
-			select count(*) as waiting from session_questions
-			where session_id = listed.id and outcome is null and option_id is null) asked
+			select count(*) as waiting, coalesce((array_agg(tool_kind order by id))[1], '') as tool_kind,
+				coalesce((array_agg(title order by id))[1], '') as title
+			from session_questions where session_id = listed.id and outcome is null and option_id is null) asked
 		where open.running > 0 or open.responding or asked.waiting > 0`, sessions)
 	if err != nil {
 		return nil, err
@@ -181,7 +184,7 @@ func (s *Store) Background(ctx context.Context, sessions []uuid.UUID) (map[uuid.
 	found := map[uuid.UUID]Background{}
 	var id uuid.UUID
 	var b Background
-	_, err = pgx.ForEachRow(rows, []any{&id, &b.Running, &b.Waiting, &b.Responding}, func() error {
+	_, err = pgx.ForEachRow(rows, []any{&id, &b.Running, &b.Waiting, &b.Asked.ToolKind, &b.Asked.Title, &b.Responding}, func() error {
 		found[id] = b
 		return nil
 	})

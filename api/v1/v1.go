@@ -338,6 +338,9 @@ type Session struct {
 	// turn or background work asked for. Further requests leave it
 	// unchanged. It is nil unless the session waits.
 	WaitingSince *time.Time `json:"waiting_since,omitempty"`
+	// WaitingFor is what the session asks first. It is nil unless the session
+	// waits.
+	WaitingFor *WaitingFor `json:"waiting_for,omitempty"`
 	// Background is what goes on in the session beside its turns, if
 	// anything does.
 	Background *Background `json:"background,omitempty"`
@@ -349,6 +352,26 @@ type Session struct {
 	// session's turns and responses that have ended. ThoughtTokens,
 	// CachedReadTokens and CachedWriteTokens are set once one reported them.
 	Usage Usage `json:"usage,omitzero"`
+}
+
+// The kinds of WaitingFor.
+const (
+	// WaitingForApproval is leave to call a tool.
+	WaitingForApproval = "approval"
+	// WaitingForSurface is an answer on a surface, such as a form.
+	WaitingForSurface = "surface"
+)
+
+// WaitingFor is what a session asks its owner, in short: enough to tell the
+// requests of a list apart, not to answer one.
+type WaitingFor struct {
+	// Kind is one of the kinds of WaitingFor.
+	Kind string `json:"kind"`
+	// ToolKind is the kind of the tool, such as "execute" or "edit", and Title
+	// what the harness calls the call, such as the command. Both are cut to
+	// 200 characters, and absent if the harness did not tell them.
+	ToolKind string `json:"tool_kind,omitempty"`
+	Title    string `json:"title,omitempty"`
 }
 
 // Background counts what goes on in a session beside its turns.

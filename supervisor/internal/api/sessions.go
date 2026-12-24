@@ -134,14 +134,33 @@ func (a *api) sessionsShown(ctx context.Context, sessions ...store.Session) ([]v
 				return nil, err
 			}
 		}
-		if goes, ok := background[session.ID]; ok {
-			shown[i].Background = new(v1.Background(goes))
+		goes, ok := background[session.ID]
+		if ok {
+			shown[i].Background = &v1.Background{Running: goes.Running, Waiting: goes.Waiting, Responding: goes.Responding}
 		}
+		// What a turn asks comes before what its background work does, as in
+		// the conversation.
+		asked := found.Asked
+		if asked == nil && goes.Waiting > 0 {
+			asked = &goes.Asked
+		}
+		shown[i].WaitingFor = waitingForShown(asked)
 		for _, server := range on[session.ID] {
 			shown[i].McpServers = append(shown[i].McpServers, v1.SessionMcpServer{ID: server.ID.String(), Name: server.Name})
 		}
 	}
 	return shown, nil
+}
+
+// waitingForShown returns what a session asks as a response shows it.
+func waitingForShown(asked *store.Asked) *v1.WaitingFor {
+	switch {
+	case asked == nil:
+		return nil
+	case asked.Surface:
+		return &v1.WaitingFor{Kind: v1.WaitingForSurface}
+	}
+	return &v1.WaitingFor{Kind: v1.WaitingForApproval, ToolKind: asked.ToolKind, Title: asked.Title}
 }
 
 // personShown returns the person as a response shows the sender of a turn or

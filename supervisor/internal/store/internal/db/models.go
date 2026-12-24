@@ -178,4 +178,6 @@ type TurnRequest struct {
 	Reply           []byte
 	ResolvedSeq     *int64
 	Cancelled       bool
+	ToolKind        *string
+	Title           *string
 }

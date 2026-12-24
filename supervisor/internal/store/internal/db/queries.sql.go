@@ -1096,8 +1096,9 @@ func (q *Queries) CreateTurn(ctx context.Context, arg CreateTurnParams) (CreateT
 }
 
 const createTurnRequest = `-- name: CreateTurnRequest :execrows
-insert into turn_requests (turn_id, request_id, request_seq, item_seq, surface_id, request)
-values ($1, $2, $3, $4, nullif($5::text, ''), $6::json)
+insert into turn_requests (turn_id, request_id, request_seq, item_seq, surface_id, request, tool_kind, title)
+values ($1, $2, $3, $4, nullif($5::text, ''), $6::json,
+        nullif(left($7::text, 200), ''), nullif(left($8::text, 200), ''))
 on conflict (turn_id, request_id) do nothing
 `
 
@@ -1108,6 +1109,8 @@ type CreateTurnRequestParams struct {
 	ItemSeq    int32
 	SurfaceID  string
 	Request    []byte
+	ToolKind   string
+	Title      string
 }
 
 func (q *Queries) CreateTurnRequest(ctx context.Context, arg CreateTurnRequestParams) (int64, error) {
@@ -1118,6 +1121,8 @@ func (q *Queries) CreateTurnRequest(ctx context.Context, arg CreateTurnRequestPa
 		arg.ItemSeq,
 		arg.SurfaceID,
 		arg.Request,
+		arg.ToolKind,
+		arg.Title,
 	)
 	if err != nil {
 		return 0, err
@@ -2987,7 +2992,7 @@ func (q *Queries) ListCalls(ctx context.Context, arg ListCallsParams) ([]ListCal
 }
 
 const listCheckpointRequests = `-- name: ListCheckpointRequests :many
-select turn_id, request_id, request_seq, item_seq, surface_id, request, answered_at, answered_by, answer_message_id, answer_hash, message, option_id, reply, resolved_seq, cancelled from turn_requests where turn_id = $1 order by request_seq
+select turn_id, request_id, request_seq, item_seq, surface_id, request, answered_at, answered_by, answer_message_id, answer_hash, message, option_id, reply, resolved_seq, cancelled, tool_kind, title from turn_requests where turn_id = $1 order by request_seq
 `
 
 func (q *Queries) ListCheckpointRequests(ctx context.Context, turnID uuid.UUID) ([]TurnRequest, error) {
@@ -3015,6 +3020,8 @@ func (q *Queries) ListCheckpointRequests(ctx context.Context, turnID uuid.UUID) 
 			&i.Reply,
 			&i.ResolvedSeq,
 			&i.Cancelled,
+			&i.ToolKind,
+			&i.Title,
 		); err != nil {
 			return nil, err
 		}
@@ -3154,7 +3161,7 @@ func (q *Queries) ListEndedSessions(ctx context.Context, arg ListEndedSessionsPa
 }
 
 const listHistoryRequests = `-- name: ListHistoryRequests :many
-select turn_id, request_id, request_seq, item_seq, surface_id, request, answered_at, answered_by, answer_message_id, answer_hash, message, option_id, reply, resolved_seq, cancelled from turn_requests
+select turn_id, request_id, request_seq, item_seq, surface_id, request, answered_at, answered_by, answer_message_id, answer_hash, message, option_id, reply, resolved_seq, cancelled, tool_kind, title from turn_requests
 where turn_id = any($1::uuid[])
 order by turn_id, request_seq
 `
@@ -3184,6 +3191,8 @@ func (q *Queries) ListHistoryRequests(ctx context.Context, ids []uuid.UUID) ([]T
 			&i.Reply,
 			&i.ResolvedSeq,
 			&i.Cancelled,
+			&i.ToolKind,
+			&i.Title,
 		); err != nil {
 			return nil, err
 		}
@@ -3381,7 +3390,7 @@ func (q *Queries) ListOpenSessions(ctx context.Context, arg ListOpenSessionsPara
 }
 
 const listOpenTurnRequests = `-- name: ListOpenTurnRequests :many
-select r.turn_id, r.request_id, r.request_seq, r.item_seq, r.surface_id, r.request, r.answered_at, r.answered_by, r.answer_message_id, r.answer_hash, r.message, r.option_id, r.reply, r.resolved_seq, r.cancelled from turn_requests r join turns t on t.id = r.turn_id
+select r.turn_id, r.request_id, r.request_seq, r.item_seq, r.surface_id, r.request, r.answered_at, r.answered_by, r.answer_message_id, r.answer_hash, r.message, r.option_id, r.reply, r.resolved_seq, r.cancelled, r.tool_kind, r.title from turn_requests r join turns t on t.id = r.turn_id
 where r.turn_id = $1 and r.resolved_seq is null
   and t.state = 'running' and t.ended_at is null and t.cancel_requested_at is null and t.failure_reason is null
 order by r.request_seq
@@ -3412,6 +3421,8 @@ func (q *Queries) ListOpenTurnRequests(ctx context.Context, turnID uuid.UUID) ([
 			&i.Reply,
 			&i.ResolvedSeq,
 			&i.Cancelled,
+			&i.ToolKind,
+			&i.Title,
 		); err != nil {
 			return nil, err
 		}
@@ -3995,6 +4006,8 @@ select t.id, t.session_id, t.seq, t.state, t.created_at, t.status_changed_at, t.
        t.forgotten_at, t.forgotten_after, t.control_deadline, t.execution_id, t.outcome_unknown,
        t.record_revision, t.last_output_seq, t.recorded_seq, t.generated_bytes, t.parent_turn_id, t.root_turn_id,
        waiting.id as waiting_turn_id, st.waiting_since as session_waits_since, now()::timestamptz as observed_at,
+       (asked.request_seq is not null)::boolean as asks, (asked.surface_id is not null)::boolean as asks_surface,
+       coalesce(asked.tool_kind, '')::text as asks_tool_kind, coalesce(asked.title, '')::text as asks_title,
        case when $1 and (t.ended_at is not null or $3::boolean) then coalesce((
            select i.seq from turn_items i where i.turn_id=t.id and i.item::text = '{"type":"message"}'
            order by i.seq desc limit 1
@@ -4027,6 +4040,9 @@ from (
 left join turns waiting on not $1 and $9::uuid[] is null and waiting.session_id = t.session_id and waiting.ended_at is null
     and waiting.state <> 'queued' and waiting.waiting_since is not null
     and waiting.cancel_requested_at is null and waiting.failure_reason is null
+left join lateral (select r.request_seq, r.surface_id, r.tool_kind, r.title from turn_requests r
+                   where r.turn_id = waiting.id and r.resolved_seq is null and r.answered_at is null
+                   order by r.request_seq limit 1) asked on true
 left join session_status st on not $1 and $9::uuid[] is null and st.session_id = t.session_id
 left join turn_messages m on $1 and not $10::boolean and m.turn_id = t.id
 left join turns parent on $1 and parent.id = t.parent_turn_id
@@ -4092,6 +4108,10 @@ type ListTurnCardsRow struct {
 	WaitingTurnID      *uuid.UUID
 	SessionWaitsSince  *time.Time
 	ObservedAt         time.Time
+	Asks               bool
+	AsksSurface        bool
+	AsksToolKind       string
+	AsksTitle          string
 	LastMessageItem    int32
 	ResultSurfaces     []int32
 	Message            []byte
@@ -4106,8 +4126,8 @@ type ListTurnCardsRow struct {
 	ParentSessionID    *uuid.UUID
 }
 
-// Session lists need only the latest state, the waiting turn ID and since
-// when the session waits.
+// Session lists need only the latest state, the waiting turn ID, what that
+// turn asks first and since when the session waits.
 // History uses the same projection, with the input and display names.
 func (q *Queries) ListTurnCards(ctx context.Context, arg ListTurnCardsParams) ([]ListTurnCardsRow, error) {
 	rows, err := q.db.Query(ctx, listTurnCards,
@@ -4172,6 +4192,10 @@ func (q *Queries) ListTurnCards(ctx context.Context, arg ListTurnCardsParams) ([
 			&i.WaitingTurnID,
 			&i.SessionWaitsSince,
 			&i.ObservedAt,
+			&i.Asks,
+			&i.AsksSurface,
+			&i.AsksToolKind,
+			&i.AsksTitle,
 			&i.LastMessageItem,
 			&i.ResultSurfaces,
 			&i.Message,
