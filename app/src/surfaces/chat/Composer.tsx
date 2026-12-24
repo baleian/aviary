@@ -23,7 +23,8 @@ function fit(area: HTMLTextAreaElement) {
 
 // Enter sends, Shift+Enter starts a line. The draft is restored if the
 // send cannot be confirmed. hint is what the field says while it is empty,
-// if not whom the message is for.
+// if not whom the message is for, and offers are messages under it that
+// fill it as they are pressed.
 export function Composer({
   agent,
   hint = `Message ${agent}`,
@@ -34,6 +35,7 @@ export function Composer({
   onAttachedChange,
   lead,
   rows = 1,
+  offers = [],
   draft,
 }: {
   agent: string;
@@ -45,6 +47,7 @@ export function Composer({
   onAttachedChange?: (attached: boolean) => void;
   lead?: ReactNode;
   rows?: number;
+  offers?: readonly string[];
   draft: Draft;
 }) {
   const {
@@ -94,7 +97,7 @@ export function Composer({
     if (pressed.contains(document.activeElement)) field.current?.focus();
   };
 
-  return (
+  const form = (
     <form
       className={styles.composer}
       data-over={over || undefined}
@@ -192,5 +195,33 @@ export function Composer({
         )}
       </div>
     </form>
+  );
+  if (offers.length === 0) return form;
+  return (
+    <>
+      {form}
+      {/* They keep their room while something is written, so that what is
+          under them stays where it is. */}
+      <ul
+        className={styles.offers}
+        aria-label="Examples"
+        data-away={text.trim() !== "" || undefined}
+      >
+        {offers.map((offer) => (
+          <li key={offer}>
+            <button
+              type="button"
+              title={offer}
+              onClick={() => {
+                field.current?.focus();
+                write(offer);
+              }}
+            >
+              {offer}
+            </button>
+          </li>
+        ))}
+      </ul>
+    </>
   );
 }

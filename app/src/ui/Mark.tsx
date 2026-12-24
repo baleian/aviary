@@ -6,15 +6,19 @@ import { shown, usePlumage } from "./plumage.ts";
 // while it works. Without a name they are in the ink of what is around them.
 export function Mark({
   name,
+  look,
   size = 16,
   busy = false,
 }: {
   name?: string;
+  // What to draw in place of what the agent of the name is.
+  look?: string;
   size?: number;
   busy?: boolean;
 }) {
-  const { species, turned } = usePlumage(name);
-  const [upper, lower] = name === undefined ? [] : species.tones;
+  const { species, turned } = usePlumage(name, look);
+  const [upper, lower] =
+    name === undefined && look === undefined ? [] : species.tones;
   return (
     <svg
       className={styles.mark}

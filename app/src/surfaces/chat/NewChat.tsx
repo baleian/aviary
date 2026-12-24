@@ -44,8 +44,8 @@ import { StatusLabel } from "./SessionState.tsx";
 
 // A new chat: the person chooses an agent of the space and writes to it,
 // and the message opens a session, which is named after it. It begins with
-// the agent that the person talked to last, and has their newest sessions
-// with the agent to go back to.
+// the agent that the person talked to last, offers what to ask of it, and
+// has their newest sessions with the agent to go back to.
 export function NewChat() {
   const { space } = useParams({ from: "/window/s/$space/chat/new" });
   const api = useApi();
@@ -153,7 +153,13 @@ function Start({
   const choose = (next: Agent) => {
     if (next.id === chosen) return;
     if (attached) request(next);
-    else fly(() => setChosen(next.id));
+    else fly(() => turnTo(next));
+  };
+  // What the person wrote goes with them. An example goes with its agent.
+  const turnTo = (next: Agent) => {
+    if (agent.examples?.includes(draft.read().text))
+      draft.update((now) => ({ ...now, text: "" }));
+    setChosen(next.id);
   };
   const send = async (message: Sent) => {
     const opening = Symbol();
@@ -240,6 +246,7 @@ function Start({
           onAttachedChange={setAttached}
           onAttach={(file) => api.upload(agent.id, file)}
           lead={<Environment agent={agent} space={space} />}
+          offers={agent.examples}
         />
         <Recent space={space} agent={agent} mine={mine} />
         <Confirm
@@ -249,7 +256,7 @@ function Start({
           action="Switch agent"
           failed="Could not switch agents"
           onConfirm={async () => {
-            if (pending) setChosen(pending.id);
+            if (pending) turnTo(pending);
           }}
         >
           Files are uploaded for {agent.name}. Your text will stay, but you'll

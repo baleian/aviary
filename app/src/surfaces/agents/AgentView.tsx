@@ -159,6 +159,16 @@ export function AgentView() {
                 <dd>{dayAndTime(agent.updated_at)}</dd>
               </dl>
             </section>
+            {!!agent.examples?.length && (
+              <section aria-label="Examples">
+                <h2>Examples</h2>
+                <ul className={styles.asks}>
+                  {agent.examples.map((example) => (
+                    <li key={example}>{example}</li>
+                  ))}
+                </ul>
+              </section>
+            )}
             {agent.instructions && (
               <section aria-label="Instructions">
                 <header>

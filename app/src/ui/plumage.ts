@@ -77,14 +77,45 @@ const canary: Species = {
   ground: ["#fff3d3", "#3d300f"],
 };
 
-// What an agent is drawn as. Once every species is taken in a space, those
-// after wear the next one's shape in turned hues.
+// What an agent is drawn as: a bird, in its own colors or with their hues
+// turned by some steps. look names both, as "robin" or "robin/2", which is
+// what the server keeps of it.
 export interface Plumage {
+  look: string;
+  bird: string;
   species: Species;
   turned: number;
 }
 
-const flock = Object.values(birds);
+// The birds, by their names.
+export const species = Object.keys(birds);
+
+const names: Record<string, string> = {
+  beeeater: "Bee-eater",
+  bluetit: "Blue tit",
+  zebrafinch: "Zebra finch",
+};
+
+// What people call the bird.
+export const called = (bird: string) =>
+  names[bird] ?? bird.charAt(0).toUpperCase() + bird.slice(1);
+
+// How many colors a bird is offered in.
+export const colors = 5;
+
+const plumage = (bird: string, turned: number): Plumage => ({
+  look: turned > 0 ? `${bird}/${turned}` : bird,
+  bird,
+  species: birds[bird]!,
+  turned,
+});
+
+// The plumage of a look, if it names one.
+export function plumageOf(look = ""): Plumage | undefined {
+  const [, bird = "", turned = "0"] =
+    /^([a-z]+)(?:\/(\d\d?))?$/.exec(look) ?? [];
+  return Object.hasOwn(birds, bird) ? plumage(bird, Number(turned)) : undefined;
+}
 
 function hash(name: string): number {
   let sum = 7;
@@ -95,23 +126,35 @@ function hash(name: string): number {
   return (sum ^ (sum >>> 13)) >>> 0;
 }
 
-// The plumage of each agent of a space, by its name. The name decides it,
-// unless an agent that was registered before has it already: so no two look
-// alike while there are birds left, and one keeps its own as others come.
+// The plumage that the name gives to an agent: the first that none of the
+// looks is, from where the name leads. Once every bird is taken, it is one
+// in turned hues.
+export function plumageFor(name: string, looks: ReadonlySet<string>): Plumage {
+  const first = hash(name);
+  for (let turned = 0; ; turned++)
+    for (let step = 0; step < species.length; step++) {
+      const bird = species[(first + step) % species.length]!;
+      const free = plumage(bird, turned);
+      if (!looks.has(free.look)) return free;
+    }
+}
+
+// The plumage of each agent of a space, by its name. It is the one that was
+// picked for the agent. One without has the one that its name gives it, as
+// if every agent registered before had its own that way: so it keeps that as
+// others come, or have another picked.
 export function plumages(
-  agents: readonly { name: string; created_at: string }[],
+  agents: readonly { name: string; created_at: string; look?: string }[],
 ): Map<string, Plumage> {
   const worn = new Map<string, Plumage>();
-  const taken = new Map<number, number>();
-  for (const { name } of agents.toSorted((a, b) =>
+  const given = new Set<string>();
+  for (const { name, look } of agents.toSorted((a, b) =>
     a.created_at < b.created_at ? -1 : a.created_at > b.created_at ? 1 : 0,
   )) {
     if (worn.has(name)) continue;
-    const turned = Math.floor(worn.size / flock.length);
-    let at = hash(name) % flock.length;
-    while ((taken.get(at) ?? 0) > turned) at = (at + 1) % flock.length;
-    taken.set(at, turned + 1);
-    worn.set(name, { species: flock[at]!, turned });
+    const own = plumageFor(name, given);
+    given.add(own.look);
+    worn.set(name, plumageOf(look) ?? own);
   }
   return worn;
 }
@@ -120,14 +163,16 @@ export const PlumageContext = createContext<ReadonlyMap<string, Plumage>>(
   new Map(),
 );
 
-// The plumage of the agent of the name, which is the name's own for one that
-// is not of the open space. Without a name it is the canary's.
-export function usePlumage(name?: string): Plumage {
+// The plumage of the look, or else of the agent of the name, which is the
+// name's own for one that is not of the open space. Without either it is the
+// canary's.
+export function usePlumage(name?: string, look?: string): Plumage {
   const worn = useContext(PlumageContext);
-  if (name === undefined) return { species: canary, turned: 0 };
-  return (
-    worn.get(name) ?? { species: flock[hash(name) % flock.length]!, turned: 0 }
-  );
+  const picked = plumageOf(look);
+  if (picked) return picked;
+  if (name === undefined)
+    return { look: "", bird: "canary", species: canary, turned: 0 };
+  return worn.get(name) ?? plumageFor(name, new Set());
 }
 
 // The color in turned hues: as light as it was, and no more vivid than

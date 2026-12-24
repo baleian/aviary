@@ -119,6 +119,10 @@ export interface Agent {
   // Whether the agent draws surfaces, such as charts and forms, for the
   // clients that show them.
   a2ui?: boolean;
+  // Messages with which a person may begin.
+  examples?: string[];
+  // What it is drawn as, if one was picked.
+  look?: string;
   // How many of the agent's sessions have not ended, if any.
   open_sessions?: number;
   // What its sessions used, summed, where the agent is read alone.
@@ -138,6 +142,8 @@ export type AgentDraft = Pick<
   | "model"
   | "mcp_servers"
   | "a2ui"
+  | "examples"
+  | "look"
 > & { space?: string; harness?: string };
 
 // An MCP server that a space registered for its agents: a server at a URL,

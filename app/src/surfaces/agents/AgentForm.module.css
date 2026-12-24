@@ -136,15 +136,6 @@
   }
 }
 
-.preview {
-  & h3 > span {
-    color: var(--ink-4);
-  }
-
-  & > p {
-    margin: 14px 4px 0;
-    color: var(--ink-3);
-    font: var(--text-row);
-    text-wrap: pretty;
-  }
+.preview h3 > span {
+  color: var(--ink-4);
 }

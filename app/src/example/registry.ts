@@ -150,6 +150,14 @@ kinds.agents = {
     if (used.includes(undefined)) {
       return invalid("an MCP server is not one of the agent's space");
     }
+    const { examples = [], look = "" } = draft;
+    if (
+      examples.length > 6 ||
+      examples.some((one) => !one.trim() || one.length > 500)
+    ) {
+      return invalid("an agent has at most 6 examples of 500 characters");
+    }
+    if (look.length > 64) return invalid("look must have at most 64 bytes");
     return {
       name: draft.name.trim(),
       ...(draft.description && { description: draft.description }),
@@ -162,6 +170,8 @@ kinds.agents = {
         mcp_server_names: used.map((server) => server!.name),
       }),
       ...(draft.a2ui && { a2ui: true }),
+      ...(examples.length > 0 && { examples }),
+      ...(look && { look }),
     };
   },
   // Its sessions end with it, unless a turn of one goes on.

@@ -1,0 +1,88 @@
+.picker {
+  display: grid;
+  gap: 10px;
+}
+
+/* What is picked is on the ground of its plumage. */
+.birds {
+  display: grid;
+  grid-template-columns: repeat(12, minmax(0, 1fr));
+  gap: 4px;
+
+  @container page (width < 620px) {
+    grid-template-columns: repeat(8, minmax(0, 1fr));
+  }
+
+  & > label {
+    display: grid;
+    place-items: end center;
+    height: 48px;
+    padding-bottom: 5px;
+    border-radius: 11px;
+    transition: background var(--fast) var(--ease);
+
+    & > svg {
+      transition: translate var(--slow) var(--spring);
+    }
+
+    &:hover {
+      background: var(--fill);
+
+      & > svg {
+        translate: 0 -3px;
+      }
+    }
+
+    &:has(:checked) {
+      background: var(--ground);
+    }
+  }
+}
+
+.colors {
+  display: flex;
+  gap: 6px;
+
+  & > label {
+    display: grid;
+    place-items: center;
+    width: 34px;
+    height: 34px;
+    border-radius: 50%;
+    box-shadow: inset 0 0 0 1px var(--line-2);
+
+    &:hover {
+      background: var(--fill);
+    }
+
+    /* Another agent has them. */
+    &[data-worn] > svg {
+      opacity: 0.35;
+    }
+  }
+}
+
+.birds,
+.colors {
+  & > label {
+    position: relative;
+    cursor: pointer;
+
+    &:has(:checked) {
+      box-shadow: inset 0 0 0 1.75px var(--ink-1);
+    }
+
+    &:has(:focus-visible) {
+      outline: 2px solid var(--focus);
+      outline-offset: 2px;
+    }
+  }
+
+  & input {
+    position: absolute;
+    margin: 0;
+    opacity: 0;
+    cursor: inherit;
+    inset: 0;
+  }
+}

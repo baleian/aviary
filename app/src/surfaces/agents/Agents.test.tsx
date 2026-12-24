@@ -2,8 +2,10 @@ import { screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { expect, test } from "vitest";
 import { exampleFetch } from "../../example/fetch.ts";
+import { agents } from "../../example/installation.ts";
 import { sessions } from "../../example/sessions.ts";
 import type { Fetch } from "../../platform/platform.ts";
+import { called, plumages } from "../../ui/plumage.ts";
 import { cells, device, hold, open, rows, sidebar } from "../../testing.tsx";
 
 // The names of the agents in the table of the page, in order.
@@ -258,6 +260,27 @@ test("registers an agent with a model of a provider of its space, changes it and
     within(form).getByRole("textbox", { name: "Description" }),
     "Answers questions about disputes",
   );
+  // Its name gives it a bird, in place of which another is picked.
+  const birds = within(form).getByRole("radiogroup", { name: "Bird" });
+  const given = await within(birds).findByRole("radio", { checked: true });
+  const other = within(birds)
+    .getAllByRole("radio")
+    .find((bird) => bird !== given)!;
+  await user.click(other);
+  expect(within(birds).getAllByRole("radio", { checked: true })).toEqual([
+    other,
+  ]);
+  await user.click(within(form).getByRole("radio", { name: "Colors 3" }));
+  const example = (nth: number) =>
+    within(form).getByRole("textbox", { name: `Example ${nth}` });
+  // A line follows the last until there are as many as an agent has.
+  await user.type(example(1), "Which disputes are open?{Enter}");
+  expect(document.activeElement).toBe(example(2));
+  await user.type(example(2), "답장 초안을 써줘");
+  await user.type(example(3), "Nothing");
+  await user.click(
+    within(form).getAllByRole("button", { name: "Remove the example" })[2]!,
+  );
   // Its harness, among the installation's, and its provider, among the
   // space's, whose models are offered.
   await user.click(within(form).getByRole("combobox", { name: "Harness" }));
@@ -298,9 +321,17 @@ test("registers an agent with a model of a provider of its space, changes it and
     "On",
   );
   expect(within(agent).getByText("Be brief.")).toBeTruthy();
+  expect(within(agent).getByText("답장 초안을 써줘")).toBeTruthy();
   expect(
     await within(list).findByRole("link", { name: /^dispute-helper/ }),
   ).toBeTruthy();
+  const kept = () => agents.find((one) => one.id === id)!;
+  const { look } = kept();
+  expect(look).toMatch(/^[a-z]+\/2$/);
+  expect(kept().examples).toEqual([
+    "Which disputes are open?",
+    "답장 초안을 써줘",
+  ]);
 
   // Its harness does not change, and the rest does.
   await user.click(within(agent).getByRole("link", { name: "Edit" }));
@@ -336,6 +367,12 @@ test("registers an agent with a model of a provider of its space, changes it and
       within(list).getByRole("link", { name: /^dispute-helper-2/ }),
     ).toBeTruthy(),
   );
+  // It is the same bird by its new name, and nothing else of it is lost.
+  expect(kept()).toMatchObject({
+    name: "dispute-helper-2",
+    look,
+    examples: ["Which disputes are open?", "답장 초안을 써줘"],
+  });
 
   await user.click(within(changed).getByRole("button", { name: "Delete" }));
   const sure = await screen.findByRole("alertdialog");
@@ -348,6 +385,57 @@ test("registers an agent with a model of a provider of its space, changes it and
     expect(within(list).queryByText("dispute-helper-2")).toBeNull(),
   );
   expect(history.location.pathname).toBe("/s/payments/agents");
+});
+
+test("keeps the bird that an agent had by its name when the name changes", async () => {
+  const user = userEvent.setup();
+  const at = agents.findIndex(({ name }) => name === "fraud-analyst");
+  const before = agents[at]!;
+  const birds = plumages(agents.filter(({ space }) => space === "payments"));
+  const its = birds.get("fraud-analyst")!;
+  const { close } = open(`/s/payments/agents/${before.id}/edit`);
+  try {
+    const form = (name: string) => screen.findByRole("region", { name });
+    const picked = (form: HTMLElement) =>
+      within(within(form).getByRole("radiogroup", { name: "Bird" })).getByRole(
+        "radio",
+        { checked: true },
+      );
+    const opened = await form("fraud-analyst");
+    expect(picked(opened).getAttribute("aria-label")).toBe(called(its.bird));
+    // Nothing is changed by opening it.
+    const save = within(opened).getByRole("button", { name: "Save" });
+    expect(save).toHaveProperty("disabled", true);
+    await user.type(
+      within(opened).getByRole("textbox", { name: "Name" }),
+      "-2",
+    );
+    await user.click(save);
+    const saved = await form("fraud-analyst-2");
+    expect(picked(saved).getAttribute("aria-label")).toBe(called(its.bird));
+    expect(agents[at]).toMatchObject({
+      name: "fraud-analyst-2",
+      look: its.look,
+    });
+
+    // A bird that another agent is comes in colors that none has.
+    const { bird } = birds.get("ledger-auditor")!;
+    await user.click(within(saved).getByRole("radio", { name: called(bird) }));
+    expect(
+      within(saved).getByRole("radio", { name: "Colors 2", checked: true }),
+    ).toBeTruthy();
+    await user.click(
+      within(saved).getByRole("radio", {
+        name: "Its own colors, worn by ledger-auditor",
+      }),
+    );
+    expect(
+      within(saved).getByText(/^ledger-auditor looks the same/),
+    ).toBeTruthy();
+  } finally {
+    close();
+    agents[at] = before;
+  }
 });
 
 test("orders and narrows agents, and starts a chat from the table", async () => {

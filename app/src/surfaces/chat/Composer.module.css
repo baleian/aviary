@@ -44,6 +44,52 @@
   }
 }
 
+/* Messages to begin with, each a line at most. */
+.offers {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 14px 0 0;
+  padding: 0;
+  list-style: none;
+  transition:
+    opacity var(--fast) var(--ease),
+    visibility var(--fast);
+
+  &[data-away] {
+    visibility: hidden;
+    opacity: 0;
+  }
+
+  & > li {
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  & button {
+    max-width: 100%;
+    height: 34px;
+    padding: 0 13px;
+    overflow: hidden;
+    border: 0;
+    border-radius: 11px;
+    background: none;
+    box-shadow: inset 0 0 0 1px var(--line-2);
+    color: var(--ink-2);
+    font: var(--text-row);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    transition:
+      background var(--fast) var(--ease),
+      color var(--fast) var(--ease);
+
+    &:hover {
+      background: var(--fill);
+      color: var(--ink-1);
+    }
+  }
+}
+
 .refused {
   margin: 0 0 8px;
   color: var(--red-ink);

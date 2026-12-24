@@ -4,13 +4,19 @@ import {
   useSuspenseQuery,
 } from "@tanstack/react-query";
 import { Link, useNavigate, useParams } from "@tanstack/react-router";
-import { useId, useMemo, useState } from "react";
+import { useId, useState } from "react";
 import type { Agent, AgentDraft, Versioned } from "../../client/api.ts";
 import { Notice } from "../../shell/Notice.tsx";
 import { useApi, useSpace } from "../../shell/queries.ts";
 import { Field, TextArea, TextInput } from "../../ui/Field.tsx";
 import { byName, few, finds } from "../../ui/lists.ts";
-import { PlumageContext, plumages } from "../../ui/plumage.ts";
+import {
+  called,
+  type Plumage,
+  plumageFor,
+  plumageOf,
+  plumages,
+} from "../../ui/plumage.ts";
 import { Select } from "../../ui/Select.tsx";
 import { useSettled } from "../../ui/settled.ts";
 import { Switch } from "../../ui/Switch.tsx";
@@ -19,6 +25,8 @@ import { Form } from "../space/Form.tsx";
 import { providersQuery, serversQuery } from "../space/queries.ts";
 import { AgentCard } from "./AgentCard.tsx";
 import styles from "./AgentForm.module.css";
+import { BirdPicker } from "./BirdPicker.tsx";
+import { Examples } from "./Examples.tsx";
 import { agentQuery, agentsQuery, harnessesQuery } from "./queries.ts";
 
 // An agent that is not registered yet, for an editor to fill in.
@@ -36,11 +44,12 @@ export function EditAgent() {
   return <AgentForm key={`${agent}:${read.version}`} read={read} />;
 }
 
-// The form of an agent: what it is called and does, what runs it, the
-// model that it uses, the MCP servers that it has, whether it draws
-// surfaces, and what it is told before every turn. An agent's model is one
-// of a provider of its space, and its harness does not change. Beside the
-// form is the agent's card, as the space will have it.
+// The form of an agent: what it is called and does, which bird it is, what
+// runs it, the model that it uses, the MCP servers that it has, whether it
+// draws surfaces, what it is told before every turn, and what to ask of it
+// for example. An agent's model is one of a provider of its space, and its
+// harness does not change. Beside the form is the agent's card, as the space
+// will have it.
 function AgentForm({ read }: { read?: Versioned<Agent> }) {
   // The route found the space.
   const space = useSpace()!;
@@ -51,6 +60,7 @@ function AgentForm({ read }: { read?: Versioned<Agent> }) {
   const providers = useSuspenseQuery(providersQuery(api, space.name)).data;
   const servers = useSuspenseQuery(serversQuery(api, space.name)).data;
   const harnesses = useSuspenseQuery(harnessesQuery(api)).data;
+  const agents = useSuspenseQuery(agentsQuery(api, space.name)).data;
 
   const [name, setName] = useState(was?.name ?? "");
   const [description, setDescription] = useState(was?.description ?? "");
@@ -62,6 +72,24 @@ function AgentForm({ read }: { read?: Versioned<Agent> }) {
   const [used, setUsed] = useState(was?.mcp_servers ?? []);
   const [a2ui, setA2ui] = useState(was?.a2ui ?? false);
   const [instructions, setInstructions] = useState(was?.instructions ?? "");
+  const [examples, setExamples] = useState(was?.examples ?? []);
+  // What the agent was as the form opened, and what each of the others is.
+  const [{ own, worn }] = useState(() => {
+    const birds = plumages(agents);
+    const others = agents.filter(({ id }) => id !== was?.id);
+    return {
+      own: was && (plumageOf(was.look) ?? birds.get(was.name)),
+      worn: new Map(others.map(({ name }) => [birds.get(name)!.look, name])),
+    };
+  });
+  const [picked, pick] = useState<string>();
+  // Until one is picked, the name of a new agent gives it its bird.
+  const birdOf = (name: string) =>
+    plumageOf(picked) ??
+    own ??
+    (name ? plumageFor(name, new Set(worn.keys())) : undefined);
+  const settled = useSettled(name.trim(), 280);
+  const bird = birdOf(settled);
   const [sought, setSought] = useState("");
   // The models that the provider lists are offered for the agent's.
   const chosen = providers.find((other) => other.id === provider);
@@ -119,6 +147,10 @@ function AgentForm({ read }: { read?: Versioned<Agent> }) {
     model: model.trim(),
     mcp_servers: used,
     a2ui,
+    examples: examples.map((example) => example.trim()).filter(Boolean),
+    // One that another client gave it stays until another is picked. The
+    // agent keeps its bird when its name changes.
+    look: (picked ?? was?.look) || birdOf(name.trim())?.look,
   };
   const wrong = {
     name: name.trim() ? undefined : "Give a name",
@@ -167,7 +199,7 @@ function AgentForm({ read }: { read?: Versioned<Agent> }) {
         title: was ? "Edit agent" : "New agent",
         aside: (
           <Preview
-            was={was}
+            bird={bird}
             name={name}
             description={description}
             model={model}
@@ -229,6 +261,21 @@ function AgentForm({ read }: { read?: Versioned<Agent> }) {
                 setDescription(currentTarget.value)
               }
             />
+          </Field>
+          <Field
+            name="Bird"
+            group
+            note={
+              !bird
+                ? "Its name gives it one, or pick it here"
+                : worn.has(bird.look)
+                  ? `${worn.get(bird.look)} looks the same. Other colors tell them apart.`
+                  : picked || own
+                    ? called(bird.bird)
+                    : `${called(bird.bird)}, by its name`
+            }
+          >
+            <BirdPicker picked={bird} worn={worn} onPick={pick} />
           </Field>
           <h2 className={styles.group}>Runtime</h2>
           <div className={styles.runtime}>
@@ -382,54 +429,35 @@ function AgentForm({ read }: { read?: Versioned<Agent> }) {
               }
             />
           </Field>
+          <Examples value={examples} onChange={setExamples} />
         </>
       )}
     </Form>
   );
 }
 
-// The card of the agent as it is written, with the bird that its name gives
-// it among the others of the space. A name that is still being written
-// gives none yet.
+// The card of the agent as it is written, with its bird. One that is still
+// being named has none yet.
 function Preview({
-  was,
+  bird,
   name,
   description,
   model,
 }: {
-  was?: Agent;
+  bird?: Plumage;
   name: string;
   description: string;
   model: string;
 }) {
-  const space = useSpace()!;
-  const agents = useQuery(agentsQuery(useApi(), space.name)).data;
-  const named = useSettled(name.trim(), 280) || undefined;
-  const worn = useMemo(
-    () =>
-      plumages([
-        ...(agents ?? []).filter(({ id }) => id !== was?.id),
-        // A new one comes after all others.
-        { name: named ?? "", created_at: was?.created_at ?? "9" },
-      ]),
-    [agents, named, was],
-  );
   return (
-    <PlumageContext value={worn}>
-      <div className={styles.preview} aria-hidden>
-        <AgentCard
-          bird={named}
-          name={name.trim() || <span>Your agent</span>}
-          description={description.trim()}
-          model={model.trim()}
-          state="awake"
-        />
-        <p>
-          {named
-            ? "Its name gives it its bird."
-            : "Every agent is a bird of its own. A name shows which."}
-        </p>
-      </div>
-    </PlumageContext>
+    <div className={styles.preview} aria-hidden>
+      <AgentCard
+        look={bird?.look}
+        name={name.trim() || <span>Your agent</span>}
+        description={description.trim()}
+        model={model.trim()}
+        state="awake"
+      />
+    </div>
   );
 }

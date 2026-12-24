@@ -130,6 +130,18 @@ const more = [
 // The agents that draw surfaces, such as charts and forms.
 const drawing = new Set(["analyst", "data-analyst", "reply-drafter"]);
 
+// What to ask of the agents for whom someone wrote it.
+// prettier-ignore
+const asks: Record<string, string[]> = {
+  coder: ["Write a script that renames the photos in a folder by date", "이 폴더의 테스트를 돌리고 실패한 것만 고쳐줘"],
+  reviewer: ["Review the open pull request", "What could break in this change?", "main에 합치기 전에 빠진 테스트가 있는지 봐줘"],
+  "backend-engineer": ["결제 웹훅이 왜 두 번 처리되는지 찾아줘", "Add an index for the slowest query of last week", "정산 배치에 재시도와 백오프를 넣어줘"],
+  "incident-scribe": ["Write the timeline of last night's incident", "Summarize the alerts of the last 24 hours, and say which ones belong together and which of them nobody has looked at yet"],
+  "docs-writer": ["이번 달 릴리스 노트 초안을 써줘", "Which API pages are out of date?"],
+  "data-analyst": ["How did sign-ups go this month?", "지난주 매출이 떨어진 요일과 이유를 찾아줘", "Compare p95 latency before and after the release"],
+  analyst: ["How did sign-ups go this month? Show me by plan.", "Draft the renewal email to Northwind"],
+};
+
 // Which of a space's providers has the model: the first has OpenAI's, the
 // second Anthropic's, and the third those that run nearby.
 function providerOf(model: string): number {
@@ -166,6 +178,7 @@ export const agents: Agent[] = Object.entries(registered).flatMap(
             mcp_server_names: tools,
           }),
           ...(drawing.has(name) && { a2ui: true }),
+          ...(asks[name] && { examples: asks[name] }),
           created_at: `2026-12-01T09:${minute}:00Z`,
           updated_at: `2026-12-01T09:${minute}:00Z`,
         };

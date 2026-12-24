@@ -118,16 +118,19 @@ function Pattern({ of, color }: { of: Species; color: string }) {
 // it do not.
 export const Bird = memo(function Bird({
   name,
+  look,
   size,
   state = "awake",
   className = "",
 }: {
   name?: string;
+  // What to draw in place of what the agent of the name is.
+  look?: string;
   size: number;
   state?: "awake" | "asleep" | "busy";
   className?: string;
 }) {
-  const { species: of, turned } = usePlumage(name);
+  const { species: of, turned } = usePlumage(name, look);
   const id = useId().replaceAll(":", "");
   const ringed = of.ring || of.mask || (of.cap && !of.cheek && !of.face);
   const patch = (d: string, color?: string, by = turned) =>

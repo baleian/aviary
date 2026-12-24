@@ -10,6 +10,7 @@ import styles from "./AgentCard.module.css";
 export function AgentCard({
   name,
   bird,
+  look,
   description,
   model,
   aside,
@@ -19,8 +20,9 @@ export function AgentCard({
 }: {
   // The name, or what leads to the agent by it.
   name: ReactNode;
-  // Whose bird it is.
+  // Whose bird it is, or the look of another to show in its place.
   bird?: string;
+  look?: string;
   description?: string;
   model?: string;
   aside?: ReactNode;
@@ -28,14 +30,20 @@ export function AgentCard({
   badge?: ReactNode;
   acts?: ReactNode;
 }) {
-  const ground = groundOf(usePlumage(bird));
+  const ground = groundOf(usePlumage(bird, look));
   return (
     <div className={styles.card}>
       <div
         className={styles.sky}
         style={{ "--ground": ground } as CSSProperties}
       >
-        <Bird key={bird} name={bird} size={84} state={state} />
+        <Bird
+          key={look ?? bird}
+          name={bird}
+          look={look}
+          size={84}
+          state={state}
+        />
         {badge && <span className={styles.badge}>{badge}</span>}
         {acts}
       </div>

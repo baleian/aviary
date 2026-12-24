@@ -375,6 +375,47 @@ test.each(["edit", "clear", "attach", "remove", "send"])(
   },
 );
 
+test("offers what to ask of an agent, which fills the field and is not sent", async () => {
+  const user = userEvent.setup();
+  let sent = 0;
+  open("/s/platform/chat/new", {
+    send: (input, init) => {
+      if (/\/message:(stream|send)$/.test(new URL(String(input)).pathname))
+        sent++;
+      return exampleFetch(input, init);
+    },
+  });
+  await chooseAgent(user, "reviewer");
+  const field = () =>
+    screen.getByRole<HTMLTextAreaElement>("textbox", { name: /^Message / });
+  const offers = () => screen.getByRole("list", { name: "Examples" });
+  await user.click(
+    within(offers()).getByRole("button", {
+      name: "Review the open pull request",
+    }),
+  );
+  expect(field().value).toBe("Review the open pull request");
+  expect(document.activeElement).toBe(field());
+  // They are away while something is written, and back once it is not.
+  expect(offers().dataset.away).toBe("true");
+  await user.clear(field());
+  expect(offers().dataset.away).toBeUndefined();
+
+  // An example goes with its agent. What the person wrote stays.
+  await user.click(within(offers()).getAllByRole("button")[1]!);
+  await chooseAgent(user, "docs-writer");
+  expect(field().value).toBe("");
+  expect(
+    within(offers()).getByRole("button", { name: /release|릴리스/ }),
+  ).toBeTruthy();
+  await user.type(field(), "Mine");
+  await chooseAgent(user, "sql-helper");
+  expect(field().value).toBe("Mine");
+  // One without examples offers none.
+  expect(screen.queryByRole("list", { name: "Examples" })).toBeNull();
+  expect(sent).toBe(0);
+});
+
 test("a new chat's pending send stays with its recipient", async () => {
   const user = userEvent.setup();
   const { send, replies } = failedSends("busy");
