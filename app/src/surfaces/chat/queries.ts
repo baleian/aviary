@@ -1,6 +1,7 @@
 import {
   type InfiniteData,
   infiniteQueryOptions,
+  type Query,
   type QueryClient,
   queryOptions,
   useQuery,
@@ -232,6 +233,18 @@ export const turnsQuery = (api: Api, session: string) =>
     },
   });
 
+// Changes what was read as the server tells. A read that is on its way may
+// bring what there was before, which is then changed the same.
+function change<T>(
+  queryClient: QueryClient,
+  { queryKey, promise }: Query,
+  to: (read: T | undefined) => T | undefined,
+) {
+  const write = () => void queryClient.setQueryData<T>(queryKey, to);
+  write();
+  void promise?.then(write, () => {});
+}
+
 // Keeps a session of the space as the server tells that it is now: in
 // what was read of it, and in the lists that were read, where it belongs
 // in each.
@@ -241,14 +254,12 @@ export function keepSession(
   me: Me,
   session: Session,
 ) {
-  if (queryClient.getQueryState(["session", session.id])) {
-    queryClient.setQueryData(["session", session.id], session);
-  }
+  const cache = queryClient.getQueryCache();
+  const read = cache.find({ queryKey: ["session", session.id] });
+  if (read) change(queryClient, read, () => session);
   const own = owns(me, session);
-  for (const { queryKey } of queryClient
-    .getQueryCache()
-    .findAll({ queryKey: ["sessions"] })) {
-    const of = queryKey[1] as {
+  for (const query of cache.findAll({ queryKey: ["sessions"] })) {
+    const of = query.queryKey[1] as {
       space?: string;
       agent?: string;
       agents?: string[];
@@ -266,16 +277,13 @@ export function keepSession(
       (!of.mine || own) &&
       (of.which === "both" ||
         (of.which === "ended") === (session.ended_at !== undefined));
-    queryClient.setQueryData<InfiniteData<Page> | Session[]>(
-      queryKey,
-      (read) => {
-        if (!read) return read;
-        if (Array.isArray(read)) {
-          return among(read, session, listed, false).slice(0, pageSize.recent);
-        }
-        return { ...read, pages: paged(read.pages, session, listed) };
-      },
-    );
+    change<InfiniteData<Page> | Session[]>(queryClient, query, (read) => {
+      if (!read) return read;
+      if (Array.isArray(read)) {
+        return among(read, session, listed, false).slice(0, pageSize.recent);
+      }
+      return { ...read, pages: paged(read.pages, session, listed) };
+    });
   }
 }
 
@@ -318,12 +326,13 @@ export function refreshFilters(
 // Forgets a session whose record is deleted: in the lists that were read,
 // and what was read of it.
 export function dropSession(queryClient: QueryClient, id: string) {
-  queryClient.setQueriesData<InfiniteData<Page> | Session[]>(
-    { queryKey: ["sessions"] },
-    (read) => {
+  const without = (sessions: Session[]) =>
+    sessions.filter((session) => session.id !== id);
+  for (const query of queryClient
+    .getQueryCache()
+    .findAll({ queryKey: ["sessions"] })) {
+    change<InfiniteData<Page> | Session[]>(queryClient, query, (read) => {
       if (!read) return read;
-      const without = (sessions: Session[]) =>
-        sessions.filter((session) => session.id !== id);
       if (Array.isArray(read)) return without(read);
       return {
         ...read,
@@ -332,8 +341,8 @@ export function dropSession(queryClient: QueryClient, id: string) {
           sessions: without(page.sessions),
         })),
       };
-    },
-  );
+    });
+  }
   for (const read of [
     "session",
     "turns",

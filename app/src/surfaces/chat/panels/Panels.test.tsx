@@ -1,11 +1,12 @@
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, test, vi } from "vitest";
+import type { Session } from "../../../client/api.ts";
 import { happened } from "../../../example/events.ts";
 import { exampleFetch } from "../../../example/fetch.ts";
 import { sessions } from "../../../example/sessions.ts";
 import styles from "../../../shell/workspace/Workspace.module.css";
-import { device, open, sidebar } from "../../../testing.tsx";
+import { device, hold, open, sidebar } from "../../../testing.tsx";
 import { screens } from "./__mocks__/screen.ts";
 
 // No terminal draws in a test: its screen is one that a test reads and
@@ -332,6 +333,50 @@ test("narrows the list and diffs by path, then opens the current workspace file"
   expect(
     await file.findByRole("heading", { name: "webhooks/verify" }),
   ).toBeTruthy();
+});
+
+test("shows that a sandbox is awake when an answer from before it woke comes last", async () => {
+  const user = userEvent.setup();
+  const answer = hold();
+  let asleep = 0;
+  open("/s/platform/chat/new", {
+    send: async (input, init) => {
+      const response = await exampleFetch(input, init);
+      const { pathname } = new URL(String(input));
+      if (!vi.isFakeTimers() || !/^\/v1\/sessions\/[^/]+$/.test(pathname)) {
+        return response;
+      }
+      const session = (await response.json()) as Session;
+      if (session.sandbox === "asleep") asleep++;
+      await answer.pending;
+      return Response.json(session);
+    },
+  });
+  await user.click(
+    await screen.findByRole("link", { name: /API 문서의 예제 코드/ }),
+  );
+  await user.click(await screen.findByRole("button", { name: /^Changes/ }));
+  const changes = within(
+    await screen.findByRole("region", { name: "Changes" }),
+  );
+  const session = within(screen.getByRole("region", { name: "Session" }));
+  expect(session.getByText("Asleep")).toBeTruthy();
+  // A second after it was read, a session is read again as a file opens,
+  // which wakes the sandbox.
+  vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + 1500 });
+  try {
+    await user.click(
+      changes.getAllByRole("button", { name: /^Open .* in workspace/ })[0]!,
+    );
+    expect(await session.findByText("Awake")).toBeTruthy();
+    expect(asleep).toBeGreaterThan(0);
+    answer.release();
+    await expect(
+      session.findByText("Asleep", undefined, { timeout: 200 }),
+    ).rejects.toThrow();
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 test("opens a terminal in the session's sandbox under the conversation, and again once its shell has ended", async () => {

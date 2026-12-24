@@ -1,11 +1,16 @@
 // @vitest-environment node
-import { type InfiniteData, QueryClient } from "@tanstack/react-query";
+import {
+  type InfiniteData,
+  InfiniteQueryObserver,
+  QueryClient,
+} from "@tanstack/react-query";
 import { expect, test } from "vitest";
 import type { Api, Me, Session } from "../../client/api.ts";
 import {
   dropSession,
   keepSession,
   refreshFilters,
+  sessionQuery,
   sessionsQuery,
   turnsQuery,
 } from "./queries.ts";
@@ -242,6 +247,119 @@ test("keys searches by normalized criteria and lets the server decide membership
   expect(client.getQueryState(requests)?.isInvalidated).toBe(false);
   refreshFilters(client, "platform", new Map([["e", session("e", 50)]]));
   expect(client.getQueryState(requests)?.isInvalidated).toBe(true);
+});
+
+// Has the server tell of something while a read is on its way that ends with
+// what there was before: ahead of its answer, and at each moment as the
+// answer is taken in.
+async function meanwhile(
+  begin: (api: Api) => {
+    reading: Promise<unknown>;
+    tell: () => void;
+    check: () => void;
+  },
+) {
+  for (let moment = -1; moment < 12; moment++) {
+    let answer!: (read: unknown) => void;
+    const asked = () => new Promise((resolve) => (answer = resolve));
+    const { reading, tell, check } = begin({
+      session: async () => asked().then(() => session("d", 40)),
+      sessions: async (_: string, { before }: { before?: Session }) =>
+        asked().then(() =>
+          before
+            ? [session("c", 30), session("b", 20)]
+            : [session("e", 50), session("d", 40)],
+        ),
+    } as unknown as Api);
+    if (moment < 0) tell();
+    answer(undefined);
+    for (let passed = 0; passed < moment; passed++) await undefined;
+    if (moment >= 0) tell();
+    await reading;
+    await new Promise((resolve) => setTimeout(resolve));
+    check();
+  }
+}
+
+test.each([
+  ["a session that is read again", session("d", 40)],
+  ["a session that is read first", undefined],
+])("keeps what the server tells of %s meanwhile", async (_, had) => {
+  await meanwhile((api) => {
+    const client = new QueryClient();
+    if (had) client.setQueryData(["session", "d"], had);
+    return {
+      reading: client.fetchQuery(sessionQuery(api, "d")),
+      tell: () =>
+        keepSession(
+          client,
+          "platform",
+          me,
+          session("d", 40, { sandbox: "awake" }),
+        ),
+      check: () =>
+        expect(client.getQueryData(["session", "d"])).toMatchObject({
+          sandbox: "awake",
+        }),
+    };
+  });
+});
+
+const list = sessionsQuery({} as Api, "platform", false).queryKey;
+const over = { ended_at: "2026-12-01T09:59:00Z" };
+
+test.each([
+  ["again", false, [["f", "e"]]],
+  [
+    "further",
+    true,
+    [
+      ["f", "e"],
+      ["c", "b"],
+    ],
+  ],
+])(
+  "keeps what the server tells while a list is read %s",
+  async (_, further, after) => {
+    await meanwhile((api) => {
+      const client = new QueryClient();
+      client.setQueryData(list, {
+        pages: [
+          { sessions: [session("e", 50), session("d", 40)], more: further },
+        ],
+        pageParams: [undefined],
+      });
+      const query = sessionsQuery(api, "platform", false);
+      return {
+        reading: further
+          ? new InfiniteQueryObserver(client, query).fetchNextPage()
+          : client.fetchInfiniteQuery(query),
+        tell: () => {
+          keepSession(client, "platform", me, session("f", 55));
+          keepSession(client, "platform", me, session("e", 50, { title: "E" }));
+          keepSession(client, "platform", me, session("d", 40, over));
+        },
+        check: () => {
+          expect(pages(client, list[1])).toEqual(after);
+          expect(
+            client.getQueryData<InfiniteData<{ sessions: Session[] }>>(list)!
+              .pages[0]!.sessions[1],
+          ).toMatchObject({ title: "E" });
+        },
+      };
+    });
+  },
+);
+
+test("does not bring back a session that is deleted while a list is read", async () => {
+  await meanwhile((api) => {
+    const client = new QueryClient();
+    return {
+      reading: client.fetchInfiniteQuery(sessionsQuery(api, "platform", false)),
+      tell: () => dropSession(client, "d"),
+      check: () => expect(pages(client, list[1])).toEqual([["e"]]),
+    };
+  });
 });
 
 test("follows short turn pages through the first turn", async () => {
