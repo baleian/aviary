@@ -7,7 +7,6 @@ import {
 import { useParams } from "@tanstack/react-router";
 import {
   Download,
-  FolderTree,
   FoldVertical,
   LocateFixed,
   Plus,
@@ -348,7 +347,6 @@ export function FilesPanel() {
       <Panel
         name="files"
         title="Files"
-        glyph={FolderTree}
         tools={
           !none && (
             <span className={styles.tools}>

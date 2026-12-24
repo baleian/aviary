@@ -71,13 +71,13 @@ interface Seen {
   boxes: Record<string, Box>;
 }
 
-// The panels of a surface on the desk, as the person arranged them: side by
-// side in a row, and one under another in a column, any of them panels
-// arranged the other way. The main panel is always there, and takes the
-// room that the others leave. The gaps between panels resize them, and a
-// panel is dragged by its grip to the side of another, which it shares the
-// room of, or between panels or to an edge of the desk, where it pushes
-// the others aside. The device keeps the arrangement and the sizes.
+// The panels of a surface, as the person arranged them: side by side in a
+// row, and one under another in a column, any of them panels arranged the
+// other way. The main panel is always there, and takes the room that the
+// others leave. The gaps between panels resize them, and a panel is dragged
+// by its head to the side of another, which it shares the room of, or
+// between panels or to an edge of the window, where it pushes the others
+// aside. The device keeps the arrangement and the sizes.
 export function Workspace({
   main,
   panels,
@@ -274,13 +274,12 @@ export function Workspace({
     | { name: string; seen: Seen; x: number; y: number; pointerId: number }
     | undefined
   >();
-  // A panel is dragged once the pointer that pressed its grip has gone a
+  // A panel is dragged once the pointer that pressed its head has gone a
   // little way.
   const drag = (name: string, press: PointerEvent<HTMLElement>) => {
     if (press.button !== 0 || compact || maximized || names.length < 2) return;
-    press.preventDefault();
-    const grip = press.currentTarget;
-    grip.setPointerCapture(press.pointerId);
+    const head = press.currentTarget;
+    head.setPointerCapture(press.pointerId);
     const moved = ({ clientX: x, clientY: y }: globalThis.PointerEvent) => {
       if (Math.hypot(x - press.clientX, y - press.clientY) < 4) return;
       done();
@@ -288,13 +287,13 @@ export function Workspace({
       if (seen) setDragged({ name, seen, x, y, pointerId: press.pointerId });
     };
     const done = () => {
-      grip.removeEventListener("pointermove", moved);
-      grip.removeEventListener("pointerup", done);
-      grip.removeEventListener("pointercancel", done);
+      head.removeEventListener("pointermove", moved);
+      head.removeEventListener("pointerup", done);
+      head.removeEventListener("pointercancel", done);
     };
-    grip.addEventListener("pointermove", moved);
-    grip.addEventListener("pointerup", done);
-    grip.addEventListener("pointercancel", done);
+    head.addEventListener("pointermove", moved);
+    head.addEventListener("pointerup", done);
+    head.addEventListener("pointercancel", done);
   };
   const forecast = ({ at, side, shares }: Target) => {
     if (!dragged) return;
@@ -507,6 +506,7 @@ export function Workspace({
         icons,
         visible: visibleNames,
         compact,
+        narrow: width > 0 && width < 480,
         maximized,
         maximize,
         focusPanel,

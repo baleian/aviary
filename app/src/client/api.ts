@@ -239,6 +239,8 @@ export interface Session {
   created_at: string;
   // When the newest message to it came.
   active_at: string;
+  // The session whose agent opened this one over A2A, if one did.
+  parent_session?: string;
   owner?: Person;
   ended_at?: string;
   end_reason?: string;
@@ -304,6 +306,15 @@ export interface TurnState {
   stop_reason?: string;
   failure?: { reason: string; message?: string };
   usage?: Usage;
+  // The turn whose agent sent the message over A2A, if one did.
+  parent_turn?: string;
+}
+
+// What the agent of a session asked of another over A2A: the turn that its
+// message began, and the session of that turn.
+export interface Call {
+  turn: TurnState;
+  session: Session;
 }
 
 export interface Source {
@@ -331,6 +342,8 @@ export interface ItemPage {
 
 // A turn, with the message that began it and what the agent said and did.
 export interface Turn extends TurnState, ItemPage {
+  // The session of the parent turn, while it is kept.
+  parent_session?: string;
   sender?: Person;
   // Who stopped a turn that was cancelled, where callers sign in.
   cancelled_by?: Person;
@@ -685,6 +698,7 @@ export const pageSize = {
   sessions: 50,
   turns: 20,
   recent: 5,
+  calls: 50,
   entries: 200,
   work: 50,
 };
@@ -798,21 +812,22 @@ export class Api {
     return result.sessions;
   }
 
-  // How many open sessions in this scope the caller can answer.
-  async responseCount(
+  // How many open sessions in this scope are in each state, and how many of
+  // them the caller can answer.
+  async sessionCounts(
     space: string,
     mine: boolean,
     agents: readonly string[],
     signal?: AbortSignal,
-  ): Promise<number> {
+  ): Promise<SessionCounts> {
     const query = new URLSearchParams();
     if (mine) query.set("mine", "true");
     for (const agent of agents) query.append("agent", agent);
-    const stats = await this.#get<{ total: { needs_response: number } }>(
+    const stats = await this.#get<{ total: SessionCounts }>(
       `/v1/spaces/${encodeURIComponent(space)}/sessions/stats${query.size ? "?" + query : ""}`,
       signal,
     );
-    return stats.total.needs_response;
+    return stats.total;
   }
 
   // A page of the sessions of the space's agents, those that got a message
@@ -888,6 +903,18 @@ export class Api {
       signal,
     );
     return listed.turns;
+  }
+
+  // A page of what the session's agent asked of others, newest first: what
+  // began before the turn with the ID.
+  async calls(session: string, before?: string, signal?: AbortSignal) {
+    const query = new URLSearchParams({ limit: String(pageSize.calls) });
+    if (before !== undefined) query.set("before", before);
+    const listed = await this.#get<{ calls: Call[] }>(
+      `/v1/sessions/${encodeURIComponent(session)}/calls?${query}`,
+      signal,
+    );
+    return listed.calls;
   }
 
   // One turn of the session, which may be far before those that were read.

@@ -12,7 +12,6 @@ import type {
   ProviderDraft,
   Versioned,
 } from "../../client/api.ts";
-import { among } from "../../shell/among.ts";
 import { useApi, useMe, useSpace } from "../../shell/queries.ts";
 import { editsIn } from "../../shell/roles.ts";
 import { Field, TextInput } from "../../ui/Field.tsx";
@@ -59,7 +58,6 @@ export function Providers() {
           ? linkOptions({
               to: "/s/$space/manage/providers/new",
               params: { space },
-              ...among,
             })
           : undefined
       }
@@ -67,12 +65,11 @@ export function Providers() {
         to: linkOptions({
           to: "/s/$space/manage/providers/$provider",
           params: { space, provider: provider.id },
-          ...among,
         }),
         what: (
           <>
-            <code>{provider.url}</code> ·{" "}
-            {brief(provider.api_key, provider.auth)}
+            <code>{provider.url}</code>{" "}
+            <small>· {brief(provider.api_key, provider.auth)}</small>
           </>
         ),
         users: usersOf(provider, agents),
@@ -126,7 +123,6 @@ function ProviderView({ provider }: { provider: Provider }) {
         void navigate({
           to: "/s/$space/manage/providers",
           params: { space: provider.space },
-          ...among,
         })
       }
       users={usersOf(provider, agents)}
@@ -221,14 +217,12 @@ function ProviderForm({ read }: { read?: Versioned<Provider> }) {
         navigate({
           to: "/s/$space/manage/providers",
           params: { space: space.name },
-          ...among,
         })
       }
       toOne={(id) =>
         navigate({
           to: "/s/$space/manage/providers/$provider",
           params: { space: space.name, provider: id },
-          ...among,
         })
       }
       users={users}

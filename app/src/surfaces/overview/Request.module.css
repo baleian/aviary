@@ -1,0 +1,20 @@
+.asks {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+}
+
+.wait {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 0;
+  color: var(--ink-3);
+  font: var(--text-row);
+
+  & a {
+    color: var(--sky-ink);
+  }
+}

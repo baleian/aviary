@@ -15,7 +15,8 @@ import type {
 import { after, ended, type TurnEvent, unanswered } from "../client/turn.ts";
 import { changed, happened, inUse } from "./events.ts";
 import { agents, id, me, sequence } from "./installation.ts";
-import { sessions, turns } from "./sessions.ts";
+import { serversOf, sessions, turns } from "./sessions.ts";
+import { work } from "./work.ts";
 
 const ACTIVITY =
   "https://github.com/baleian/aviary/blob/main/docs/src/content/docs/reference/extensions/activity/v1.md";
@@ -252,6 +253,7 @@ function begin(
       created_at: now(),
       active_at: now(),
       owner: sender,
+      ...serversOf(agents.find((other) => other.id === agent)!),
     };
     sessions.push(session);
     turns.set(session.id, []);
@@ -513,8 +515,13 @@ async function run(turn: string, said: string, before?: Promise<void>) {
       `You ${said}. This is the example installation, so that is all that I do.`,
     ),
   ];
-  for (const [type, data] of steps) {
-    await pause(pacing.ms);
+  const played: [number, ...(typeof steps)[number]][] = /show your work/i.test(
+    said,
+  )
+    ? work()
+    : steps.map((step) => [1, ...step]);
+  for (const [beats, type, data] of played) {
+    await pause(pacing.ms * beats);
     if (stopped.has(turn)) break;
     happen(turn, type, data);
   }

@@ -11,9 +11,8 @@
     margin-left: -6px;
     padding: 0 6px;
     border-radius: var(--r-chip);
-    color: var(--ink-2);
-    font: var(--text-small);
-    font-weight: 600;
+    color: var(--ink-3);
+    font: var(--text-row);
     list-style: none;
     cursor: pointer;
     user-select: none;
@@ -25,6 +24,10 @@
       display: none;
     }
 
+    &[hidden] {
+      display: none;
+    }
+
     &:hover {
       background: var(--fill);
       color: var(--ink-1);
@@ -32,12 +35,12 @@
 
     & svg {
       flex: none;
-      color: var(--ink-3);
+      color: var(--ink-4);
       transition: rotate var(--fast) var(--ease);
     }
   }
 
-  &[open] > summary svg {
+  &[open]:not([data-rolling]) > summary svg {
     rotate: 90deg;
   }
 }
@@ -45,14 +48,13 @@
 .detail {
   overflow: hidden;
   text-overflow: ellipsis;
-  font-weight: 400;
-  color: var(--ink-3);
-  &::before {
-    content: "·";
-    margin-right: 8px;
-  }
-  &[data-live] {
-    color: var(--sky-deep);
+
+  /* After how many there are. */
+  :not(:first-child)& {
+    &::before {
+      content: "·";
+      margin-right: 4px;
+    }
   }
 }
 
@@ -62,27 +64,23 @@
   flex: none;
   width: 14px;
 }
+/* How many wait or failed, after what they are among. */
+.work > summary > :is(.waiting, .result)::before {
+  content: "·";
+  margin-right: 4px;
+  color: var(--ink-3);
+}
+/* The dots of the line are as close as those in what it tells. */
+.work > summary > :is(.detail, .waiting, .result):not(:first-child) {
+  margin-left: -4px;
+}
 .waiting {
   flex: none;
-  font: var(--text-small);
-  font-weight: 550;
   color: var(--canary-ink);
 }
 
-.work > summary > :is(.waiting, .result) {
-  padding: 1px 6px;
-  border-radius: var(--r-chip);
-  font-weight: 550;
-}
-.work > summary > .result {
-  background: var(--red-wash);
-}
-.work > summary > .waiting {
-  background: var(--canary-wash);
-}
-
 /* A long run can be folded from any step as it scrolls past. */
-.work[open]:has(.step) > summary {
+.work[open]:not([data-rolling]):has(.step) > summary {
   position: sticky;
   top: 0;
   z-index: 1;
@@ -115,7 +113,7 @@
 
   & b {
     flex: none;
-    font-size: 13px;
+    font: var(--text-row);
     font-weight: 500;
   }
 
@@ -176,7 +174,11 @@ summary.step {
 .result {
   flex: none;
   color: var(--red-ink);
-  font: var(--text-small);
+  font: var(--text-row);
+
+  &[data-past] {
+    color: inherit;
+  }
 }
 
 /* What a request was answered, at the end of its line. */
@@ -187,15 +189,21 @@ summary.step {
   font: var(--text-small);
 }
 
-/* How a call went: the marks are in boxes of one size. */
-/* The mark of a thought, in a box of the marks' size. */
+/* The mark of a thought, in a box of the size of how a call went. */
 .thinks {
+  display: grid;
   flex: none;
+  place-items: center;
   width: 14px;
-  color: var(--ink-3);
-  font: var(--text-small);
-  font-style: normal;
-  text-align: center;
+  height: 14px;
+
+  &::before {
+    width: 5px;
+    height: 5px;
+    border-radius: 50%;
+    background: var(--ink-4);
+    content: "";
+  }
 }
 
 /* A thought, open under its line: a rule comes down from its mark, and its
@@ -203,10 +211,11 @@ summary.step {
 .thought,
 .tail {
   margin: 2px 0 8px 6px;
-  padding: 0 0 0 16.5px;
-  border-left: 1.5px solid var(--line-2);
+  padding: 0 0 0 17px;
+  border-left: 1px solid var(--line-2);
   color: var(--ink-2);
-  font: var(--text-prose);
+  font: var(--text);
+  line-height: 22px;
   overflow-wrap: anywhere;
   white-space: pre-wrap;
 
@@ -223,7 +232,7 @@ summary.step {
   display: flex;
   flex-direction: column;
   justify-content: flex-end;
-  max-height: 72px;
+  max-height: 66px;
   overflow: hidden;
 }
 
@@ -247,6 +256,21 @@ summary.step {
   color: var(--ink-2);
   font: var(--text-code);
   letter-spacing: 0;
+}
+
+/* All of a command of many lines, over what it printed. */
+.command {
+  max-height: 240px;
+  margin: 0 0 6px;
+  padding: 8px 12px;
+  overflow: auto;
+  border-radius: var(--r-control);
+  box-shadow: inset 0 0 0 1px var(--line);
+  color: var(--ink-1);
+  font: var(--text-code);
+  letter-spacing: 0;
+  white-space: pre;
+  tab-size: 4;
 }
 
 .shown {

@@ -1,0 +1,184 @@
+/* The space at the sides of the page is a column at each end, so that a row
+   reaches from edge to edge. */
+.table {
+  --gap: 20px;
+
+  display: grid;
+  grid-template-columns:
+    max(0px, var(--gutter) - var(--gap)) var(--columns)
+    max(0px, var(--gutter) - var(--gap));
+  column-gap: var(--gap);
+  align-content: start;
+  min-width: 0;
+  font: var(--text-row);
+}
+
+.names,
+.row {
+  display: grid;
+  grid-column: 1 / -1;
+  grid-template-columns: subgrid;
+  align-items: center;
+  border-bottom: 1px solid var(--line);
+
+  &::before {
+    content: "";
+  }
+}
+
+.names {
+  position: sticky;
+  z-index: 2;
+  top: 0;
+  height: 34px;
+  background: var(--sheet);
+  color: var(--ink-3);
+  font: var(--text-small);
+  white-space: nowrap;
+
+  & button {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    height: 24px;
+    margin: 0 -6px;
+    padding: 0 6px;
+    border: 0;
+    border-radius: var(--r-chip);
+    background: none;
+    color: inherit;
+    font: inherit;
+    letter-spacing: inherit;
+
+    & svg {
+      display: none;
+    }
+
+    &:hover {
+      background: var(--fill);
+      color: var(--ink-1);
+    }
+  }
+
+  & [aria-sort] button {
+    color: var(--ink-1);
+    font-weight: 500;
+
+    & svg {
+      display: block;
+    }
+  }
+}
+
+.row {
+  position: relative;
+  min-height: 44px;
+  transition: background var(--fast) var(--ease);
+
+  &:hover,
+  &:focus-within {
+    background: var(--fill);
+  }
+
+  & > * {
+    min-width: 0;
+  }
+
+  /* The one that is open beside the table. */
+  &:has([aria-current]) {
+    background: var(--fill-2);
+  }
+}
+
+/* The link of a row reaches over all of it. What else is pressed in the
+   row is over the link. */
+.link {
+  overflow: hidden;
+  color: inherit;
+  font-weight: 500;
+  text-decoration: none;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+
+  &::after {
+    position: absolute;
+    content: "";
+    inset: 0;
+  }
+
+  &:focus-visible {
+    outline: 0;
+
+    &::after {
+      outline: 2px solid var(--ring);
+      outline-offset: -2px;
+    }
+  }
+}
+
+.over {
+  position: relative;
+  z-index: 1;
+}
+
+/* What a row is of: a mark and a name, on one line. */
+.name {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+/* A name over a line on it. */
+.lines {
+  display: grid;
+  min-width: 0;
+
+  & small {
+    overflow: hidden;
+    color: var(--ink-3);
+    font: var(--text-small);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+}
+
+.cell {
+  overflow: hidden;
+  color: var(--ink-2);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+
+  &[data-none] {
+    color: var(--ink-4);
+  }
+}
+
+.number,
+.names [data-number] {
+  text-align: right;
+}
+
+.number {
+  color: var(--ink-2);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+
+  &[data-none] {
+    color: var(--ink-4);
+  }
+
+  &[data-failed] {
+    color: var(--red-ink);
+  }
+}
+
+/* What a table says when it has nothing to list, or has more. */
+.note {
+  display: flex;
+  grid-column: 1 / -1;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  padding: 0 var(--gutter);
+  color: var(--ink-3);
+}

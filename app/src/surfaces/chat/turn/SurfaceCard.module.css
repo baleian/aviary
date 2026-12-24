@@ -6,14 +6,11 @@
   padding: 16px;
   border-radius: var(--r-card);
   background: var(--raised);
-  box-shadow: var(--shadow-card);
+  box-shadow: 0 0 0 1px var(--line);
 
-  /* A surface that waits for a person says so at its edge, in the canary
-     that marks what waits for a person. */
+  /* A surface that waits for a person has the edge of what asks one. */
   &[data-waiting] {
-    box-shadow:
-      var(--shadow-card),
-      inset 3px 0 0 var(--canary);
+    box-shadow: 0 0 0 1px color-mix(in srgb, var(--canary) 62%, var(--line-2));
   }
 }
 

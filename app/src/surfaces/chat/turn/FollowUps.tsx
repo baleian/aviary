@@ -3,7 +3,6 @@ import { memo, useMemo } from "react";
 import type { Work } from "../../../client/api.ts";
 import { useApi, useMe } from "../../../shell/queries.ts";
 import { isMe } from "../../../shell/roles.ts";
-import { Dot } from "../../../ui/Dot.tsx";
 import { dayAndTime, lasted, when } from "../../../ui/when.ts";
 import {
   type FollowUps as Kept,
@@ -17,6 +16,7 @@ import { blocks, lastSaid } from "./blocks.ts";
 import { CopyAnswer } from "./CopyAnswer.tsx";
 import styles from "./FollowUps.module.css";
 import { Transcript } from "./Transcript.tsx";
+import { Working } from "./Working.tsx";
 import turnStyles from "./TurnView.module.css";
 
 // The responses that the agent began by itself after the turn, such as when
@@ -77,6 +77,10 @@ const FollowUp = memo(function FollowUp({
         <time dateTime={work.started_at} title={dayAndTime(work.started_at)}>
           {when(work.started_at)}
         </time>
+        {work.ended_at && work.state !== "unknown" && (
+          <span>{lasted(work.started_at, work.ended_at)}</span>
+        )}
+        {work.ended_at && answer && <CopyAnswer answer={answer} />}
       </p>
       {read?.earlier && <Earlier what="steps" onRead={earlier} />}
       {read && (
@@ -96,10 +100,7 @@ const FollowUp = memo(function FollowUp({
             {work.cancel ? (
               <WorkState work={work} />
             ) : (
-              <>
-                <Dot state="running" />
-                Working
-              </>
+              <Working from={work.started_at} />
             )}
           </p>
         ) : work.stop_reason === "cancelled" ? (
@@ -114,12 +115,7 @@ const FollowUp = memo(function FollowUp({
               Loading…
             </p>
           )
-        ) : (
-          <p className={turnStyles.foot}>
-            {lasted(work.started_at, work.ended_at)}
-            {answer && <CopyAnswer answer={answer} />}
-          </p>
-        )}
+        ) : null}
       </div>
     </article>
   );

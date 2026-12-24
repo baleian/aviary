@@ -54,7 +54,17 @@ export function useSessionEvents(space: string, session: Session) {
           const history = queryClient.getQueryData(queryKey);
           const waitingInHistory = (turn: Turn) =>
             waits(turn) && !live.some((other) => other.id === turn.id);
+          // Only the history tells from which session an agent called, not
+          // the stream of the turn that its message began.
+          const newest = event.session.last_turn;
+          const called =
+            !!newest?.parent_turn &&
+            !!history &&
+            !history.pages.some((page) =>
+              page.some((turn) => turn.id === newest.id),
+            );
           if (
+            called ||
             live.some(waits) ||
             history?.pages.some((page) => page.some(waitingInHistory))
           ) {

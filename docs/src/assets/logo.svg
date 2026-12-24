@@ -1,19 +1,13 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48">
-  <!-- The icon of Aviary, as web/public/favicon.svg has it. -->
-  <defs>
-    <linearGradient id="sky" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#2E90FA"/>
-      <stop offset="1" stop-color="#0A5FD6"/>
-    </linearGradient>
-    <mask id="cut" maskUnits="userSpaceOnUse" x="0" y="0" width="48" height="48">
-      <rect width="48" height="48" fill="#fff"/>
-      <path d="M9 39Q18 25 44 22.5Q33 39.5 9 39Z" fill="#000" stroke="#000" stroke-width="3.4" stroke-linejoin="round"/>
-    </mask>
-  </defs>
-  <rect width="48" height="48" rx="13" fill="url(#sky)"/>
-  <svg x="8.5" y="8" width="30" height="30" viewBox="0 0 48 48">
-    <path d="M24 9 40 40" fill="none" stroke="#fff" stroke-width="8" stroke-linecap="round" mask="url(#cut)"/>
-    <path d="M9 39Q18 25 44 22.5Q33 39.5 9 39Z" fill="#FFC53D"/>
-    <path d="M8 40 24 9" fill="none" stroke="#fff" stroke-width="8" stroke-linecap="round"/>
-  </svg>
+  <!-- The icon of Aviary: the A of its name, and the wing that crosses it. -->
+  <mask id="cut" maskUnits="userSpaceOnUse" x="-2" y="30" width="110" height="112">
+    <rect x="-2" y="30" width="110" height="112" fill="#fff"/>
+    <path d="M12.6 127.4Q34.9 92.7 99.3 86.4Q72.1 128.5 12.6 127.4Z" fill="#000" stroke="#000" stroke-width="9.6" stroke-linejoin="round"/>
+  </mask>
+  <rect width="48" height="48" rx="11" fill="#0D1B2E"/>
+  <g transform="translate(24 24.6) scale(.3) translate(-52.6 -90)" fill="none" stroke="#fff" stroke-width="21" stroke-linecap="round">
+    <path d="M51.3 50 92.6 130" mask="url(#cut)"/>
+    <path d="M12.6 127.4Q34.9 92.7 99.3 86.4Q72.1 128.5 12.6 127.4Z" fill="#FFC53D" stroke="none"/>
+    <path d="M10 130 51.3 50"/>
+  </g>
 </svg>

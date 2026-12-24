@@ -12,7 +12,6 @@ import type {
   McpServerDraft,
   Versioned,
 } from "../../client/api.ts";
-import { among } from "../../shell/among.ts";
 import { useApi, useMe, useSpace } from "../../shell/queries.ts";
 import { editsIn } from "../../shell/roles.ts";
 import { Field, TextArea, TextInput } from "../../ui/Field.tsx";
@@ -69,7 +68,6 @@ export function McpServers() {
           ? linkOptions({
               to: "/s/$space/manage/mcp-servers/new",
               params: { space },
-              ...among,
             })
           : undefined
       }
@@ -77,14 +75,13 @@ export function McpServers() {
         to: linkOptions({
           to: "/s/$space/manage/mcp-servers/$server",
           params: { space, server: server.id },
-          ...among,
         }),
         what:
           server.transport === "stdio" ? (
             <code>{[server.command, ...(server.args ?? [])].join(" ")}</code>
           ) : (
             <>
-              <code>{server.url}</code> · {carried(server)}
+              <code>{server.url}</code> <small>· {carried(server)}</small>
             </>
           ),
         users: usersOf(server, agents),
@@ -152,7 +149,6 @@ function ServerView({ server }: { server: McpServer }) {
         void navigate({
           to: "/s/$space/manage/mcp-servers",
           params: { space: server.space },
-          ...among,
         })
       }
       users={usersOf(server, agents)}
@@ -357,14 +353,12 @@ function ServerForm({ read }: { read?: Versioned<McpServer> }) {
         navigate({
           to: "/s/$space/manage/mcp-servers",
           params: { space: space.name },
-          ...among,
         })
       }
       toOne={(id) =>
         navigate({
           to: "/s/$space/manage/mcp-servers/$server",
           params: { space: space.name, server: id },
-          ...among,
         })
       }
       users={users}

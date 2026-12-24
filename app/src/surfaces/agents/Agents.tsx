@@ -5,59 +5,64 @@ import {
   linkOptions,
   useParams,
 } from "@tanstack/react-router";
-import {
-  Bird,
-  Cpu,
-  LayoutGrid,
-  List,
-  MessageSquarePlus,
-  MessagesSquare,
-  Plug,
-} from "lucide-react";
+import { MessageSquarePlus } from "lucide-react";
 import { useState } from "react";
 import type { Agent, SessionCounts } from "../../client/api.ts";
 import { Notice } from "../../shell/Notice.tsx";
 import { Failure } from "../../shell/notices.tsx";
-import { useSettings } from "../../shell/settings.ts";
-import { Select } from "../../ui/Select.tsx";
-import { IconButton } from "../../ui/IconButton.tsx";
-import { Directory } from "../space/Directory.tsx";
+import page from "../../shell/Page.module.css";
 import { useApi, useMe, useSpace } from "../../shell/queries.ts";
 import { editsIn } from "../../shell/roles.ts";
 import { Find } from "../../ui/Find.tsx";
 import { Icon } from "../../ui/Icon.tsx";
 import { byName, finds } from "../../ui/lists.ts";
-import { dayAndTime } from "../../ui/when.ts";
 import { Mark } from "../../ui/Mark.tsx";
+import { Select } from "../../ui/Select.tsx";
+import { type Column, Table } from "../../ui/Table.tsx";
+import table from "../../ui/Table.module.css";
+import { Tooltip } from "../../ui/Tooltip.tsx";
+import { amount, dayAndTime } from "../../ui/when.ts";
+import { ago } from "../overview/counts.ts";
+import { Directory } from "../space/Directory.tsx";
 import styles from "./Agents.module.css";
 import { agentsQuery } from "./queries.ts";
-import { useWorkload, sortValue, workloadOrders } from "./workload.ts";
-import {
-  PeriodPicker,
-  WorkloadError,
-  WorkloadSummary,
-} from "./WorkloadSummary.tsx";
+import { sortValue, tokenDetails, useWorkload } from "./workload.ts";
+import { PeriodPicker, WorkloadError } from "./WorkloadSummary.tsx";
 
-const orders = [
-  { value: "name", name: "Name A–Z" },
-  ...workloadOrders,
-  { value: "open", name: "Most open sessions" },
-  { value: "updated", name: "Last updated" },
-] as const;
+type Order = "name" | "open" | "requests" | "failed" | "tokens" | "recent";
 
+const columns: Column<Order>[] = [
+  { name: "Agent", order: "name" },
+  { name: "Model" },
+  { name: "MCP servers" },
+  { name: "Open", number: true, order: "open" },
+  { name: "Requests", number: true, order: "requests" },
+  { name: "Failed", number: true, order: "failed" },
+  { name: "Tokens", number: true, order: "tokens" },
+  { name: "Last active", number: true, order: "recent" },
+  { name: "" },
+];
+
+// The agents of the space, in a table: what each is and runs on, and how
+// much it is used.
 export function Agents() {
   const { space } = useParams({ from: "/window/s/$space/agents" });
-  const { agent: chosen } = useParams({ strict: false });
   const agents = useSuspenseQuery(agentsQuery(useApi(), space)).data;
   const workload = useWorkload(space);
   const found = useSpace();
   const me = useMe();
   const edits = found && editsIn(me, found);
-  const [settings, change] = useSettings();
   const [sought, setSought] = useState("");
   const [harness, setHarness] = useState("");
-  const [order, setOrder] = useState<(typeof orders)[number]["value"]>("name");
+  const [order, setOrder] = useState<Order>("name");
   const harnesses = [...new Set(agents.map((a) => a.harness))].sort();
+  const statsOf = (agent: Agent) => workload.byAgent.get(agent.id);
+  const by = (agent: Agent) =>
+    order === "name"
+      ? 0
+      : order === "open"
+        ? opened(agent, statsOf(agent))
+        : sortValue(statsOf(agent), order);
   const shown = agents
     .filter(
       (a) =>
@@ -70,34 +75,15 @@ export function Agents() {
           ...(a.mcp_server_names ?? []),
         ]),
     )
-    .toSorted((a, b) => {
-      if (order === "name") return byName(a, b);
-      if (order === "updated")
-        return (
-          Date.parse(b.updated_at) - Date.parse(a.updated_at) || byName(a, b)
-        );
-      const first = workload.byAgent.get(a.id);
-      const second = workload.byAgent.get(b.id);
-      if (order === "open")
-        return (
-          (second?.open ?? b.open_sessions ?? 0) -
-            (first?.open ?? a.open_sessions ?? 0) || byName(a, b)
-        );
-      return sortValue(second, order) - sortValue(first, order) || byName(a, b);
-    });
+    .toSorted((a, b) => by(b) - by(a) || byName(a, b));
   return (
     <Directory
       title="Agents"
+      kind="agent"
+      none="No agents"
       count={agents.length}
       shown={shown.length}
-      glyph={Bird}
-      none="No agents"
-      kind="agent"
-      subtitle={
-        workload.interval
-          ? `Requests, failures and reported tokens · ${workload.interval}`
-          : "Compare request volume, failures and reported token usage across agents."
-      }
+      pages
       adds={
         edits
           ? linkOptions({ to: "/s/$space/agents/new", params: { space } })
@@ -111,129 +97,120 @@ export function Agents() {
         <>
           <Find
             label="Find an agent"
-            placeholder="Search agents…"
+            placeholder="Name, model or MCP server"
             value={sought}
             onChange={setSought}
           />
-          <PeriodPicker workload={workload} />
-          <Select
-            label="Filter by harness"
-            value={harness}
-            choices={[
-              { value: "", name: "All harnesses" },
-              ...harnesses.map((value) => ({ value, name: value })),
-            ]}
-            onChange={setHarness}
-          />
-          <Select
-            label="Sort agents"
-            value={order}
-            choices={orders}
-            onChange={setOrder}
-          />
-          <div className={styles.layout}>
-            <IconButton
-              label="Card view"
-              glyph={LayoutGrid}
-              pressed={settings.directory === "cards"}
-              onClick={() => change({ directory: "cards" })}
+          {harnesses.length > 1 && (
+            <Select
+              label="Filter by harness"
+              value={harness}
+              choices={[
+                { value: "", name: "All harnesses" },
+                ...harnesses.map((value) => ({ value, name: value })),
+              ]}
+              onChange={setHarness}
             />
-            <IconButton
-              label="List view"
-              glyph={List}
-              pressed={settings.directory === "list"}
-              onClick={() => change({ directory: "list" })}
-            />
-          </div>
+          )}
+          <span className={page.end}>
+            <WorkloadError workload={workload} />
+            <PeriodPicker workload={workload} />
+          </span>
         </>
       }
     >
-      <WorkloadError workload={workload} />
-      <ul className={styles.agents} data-view={settings.directory}>
+      <Table
+        label="Agents"
+        columns={columns}
+        order={order}
+        onOrder={(order) => setOrder(order ?? "name")}
+        className={styles.agents}
+      >
         {shown.map((agent) => (
-          <Row
-            key={agent.id}
-            agent={agent}
-            stats={workload.byAgent.get(agent.id)}
-            showActivity={order === "recent"}
-            chosen={chosen === agent.id}
-          />
+          <Row key={agent.id} agent={agent} stats={statsOf(agent)} />
         ))}
-      </ul>
+      </Table>
     </Directory>
   );
 }
 
-function Row({
-  agent,
-  stats,
-  showActivity,
-  chosen,
-}: {
-  agent: Agent;
-  stats?: SessionCounts;
-  showActivity: boolean;
-  chosen: boolean;
-}) {
-  const open = stats?.open ?? agent.open_sessions ?? 0;
-  const servers = agent.mcp_servers?.length ?? 0;
+const opened = (agent: Agent, stats?: SessionCounts) =>
+  stats?.open ?? agent.open_sessions ?? 0;
+
+function Row({ agent, stats }: { agent: Agent; stats?: SessionCounts }) {
+  const servers = agent.mcp_server_names ?? [];
+  const period = stats?.period;
+  const tokens = period?.usage?.total_tokens;
+  const active = stats?.last_active_at;
+  const open = opened(agent, stats);
+  const number = (count?: number) => ({
+    role: "cell",
+    className: table.number,
+    "data-none": !count || undefined,
+  });
   return (
-    <li className={styles.row} data-chosen={chosen || undefined}>
-      <Link
-        className={styles.detail}
-        to="/s/$space/agents/$agent"
-        params={{ space: agent.space, agent: agent.id }}
-        aria-current={chosen ? "true" : undefined}
-      >
-        <Mark name={agent.name} large />
-        <div className={styles.identity}>
-          <b title={agent.name}>{agent.name}</b>
-          <span
-            className={styles.model}
-            title={agent.harness + " · " + agent.model}
+    <div role="row" className={table.row}>
+      <span role="cell" className={table.name}>
+        <Mark name={agent.name} />
+        <span className={table.lines}>
+          <Link
+            className={table.link}
+            to="/s/$space/agents/$agent"
+            params={{ space: agent.space, agent: agent.id }}
           >
-            <Icon glyph={Cpu} size={13} />
-            {agent.harness} · {agent.model}
-          </span>
-          {showActivity && (
-            <small>
-              Last active ·{" "}
-              {stats?.last_active_at ? dayAndTime(stats.last_active_at) : "—"}
-            </small>
-          )}
-        </div>
-        <span className={styles.description}>
-          {agent.description || "No description"}
-        </span>
-        <WorkloadSummary compact period={stats?.period} />
-        <span className={styles.meta}>
-          <span>
-            <Icon glyph={MessagesSquare} size={14} />
-            {open === 0
-              ? "0 open"
-              : open === 1
-                ? "1 open session"
-                : open + " open sessions"}
-          </span>
-          {servers > 0 && (
-            <span title={agent.mcp_server_names?.join(", ")}>
-              <Icon glyph={Plug} size={14} />
-              {servers} MCP
-            </span>
+            {agent.name}
+          </Link>
+          {agent.description && (
+            <small title={agent.description}>{agent.description}</small>
           )}
         </span>
-      </Link>
-      <Link
-        className={styles.chat}
-        aria-label={`Chat with ${agent.name}`}
-        to="/s/$space/chat/new"
-        params={{ space: agent.space }}
-        state={{ agent: agent.id }}
+      </span>
+      <span role="cell" className={table.lines}>
+        <span className={table.cell} title={agent.model}>
+          {agent.model}
+        </span>
+        <small>{agent.harness}</small>
+      </span>
+      <span
+        role="cell"
+        className={table.cell}
+        data-none={servers.length === 0 || undefined}
+        title={servers.join(", ")}
       >
-        <Icon glyph={MessageSquarePlus} size={15} />
-        <span>Chat</span>
-      </Link>
-    </li>
+        {servers.join(", ") || "—"}
+      </span>
+      <span {...number(open)} aria-label={`${open} open sessions`}>
+        {open}
+      </span>
+      <span {...number(period?.requests)}>
+        {period?.requests.toLocaleString("en-US") ?? "—"}
+      </span>
+      <span
+        {...number(period?.failed_requests)}
+        data-failed={!!period?.failed_requests || undefined}
+      >
+        {period?.failed_requests.toLocaleString("en-US") ?? "—"}
+      </span>
+      <span {...number(tokens)} title={tokenDetails(period)}>
+        {tokens === undefined ? "—" : amount(tokens)}
+      </span>
+      <span {...number(active ? 1 : 0)} title={active && dayAndTime(active)}>
+        {active ? ago(active) : "—"}
+      </span>
+      <span role="cell" className={table.over}>
+        <Tooltip label="New chat">
+          <Link
+            className={styles.chat}
+            aria-label={`Chat with ${agent.name}`}
+            to="/s/$space/chat/new"
+            params={{ space: agent.space }}
+            state={{ agent: agent.id }}
+          >
+            <Icon glyph={MessageSquarePlus} />
+          </Link>
+        </Tooltip>
+      </span>
+    </div>
   );
 }
 

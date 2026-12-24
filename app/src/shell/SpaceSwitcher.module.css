@@ -2,31 +2,33 @@
   display: flex;
   align-items: center;
   gap: 10px;
-  flex: 1;
+  width: 100%;
   min-width: 0;
   height: 32px;
-  padding: 0 6px 0 7px;
+  padding: 0 6px 0 8px;
+  color: var(--ink-1);
+  font: var(--text);
   font-weight: 500;
+  letter-spacing: inherit;
+
+  & > svg {
+    color: var(--ink-3);
+  }
 }
 
 .collapsed {
   display: grid;
-  flex: none;
   place-items: center;
   width: 32px;
   height: 32px;
-  margin: auto;
   padding: 0;
+  color: var(--ink-2);
 }
 
 .trigger {
   border: 0;
   border-radius: var(--r-control);
   background: none;
-  color: var(--ink-1);
-  font: var(--text);
-  font-weight: 570;
-  letter-spacing: inherit;
   transition: background var(--fast) var(--ease);
 
   &:hover,
@@ -42,9 +44,16 @@
   white-space: nowrap;
 }
 
-.caret {
-  margin-left: auto;
+/* The one that shows. */
+.here {
   display: grid;
   flex: none;
+  color: var(--sky-ink);
+}
+
+.caret {
+  display: grid;
+  flex: none;
+  margin-left: auto;
   color: var(--ink-3);
 }

@@ -1,23 +1,23 @@
 import { Link, linkOptions, type LinkOptions } from "@tanstack/react-router";
 import {
   Bird,
+  ChartNoAxesColumn,
   CircleUser,
   Cpu,
-  Info,
-  LayoutDashboard,
+  KeyRound,
   type LucideIcon,
-  MessageSquare,
+  MessagesSquare,
   Palette,
   Plug,
-  Plus,
+  SlidersHorizontal,
 } from "lucide-react";
-import type { Me } from "../client/api.ts";
+import type { Me, Space } from "../client/api.ts";
 import { Icon } from "../ui/Icon.tsx";
 import { Tooltip } from "../ui/Tooltip.tsx";
 import { among } from "./among.ts";
 import styles from "./Nav.module.css";
+import { useArea } from "./places.ts";
 import { useMe, useSpace } from "./queries.ts";
-import { useArea } from "./settings.ts";
 
 // A place that the sidebar leads to: its name, its icon, and where it is.
 interface Place {
@@ -26,162 +26,145 @@ interface Place {
   to: LinkOptions;
 }
 
-// What the space of the address has.
-function inSpace(space: string): Place[] {
-  return [
-    {
-      name: "Overview",
-      glyph: LayoutDashboard,
-      to: linkOptions({ to: "/s/$space/overview", params: { space } }),
-    },
-    {
-      name: "Agents",
-      glyph: Bird,
-      to: linkOptions({ to: "/s/$space/agents", params: { space } }),
-    },
-    {
-      name: "Chat",
-      glyph: MessageSquare,
-      to: linkOptions({ to: "/s/$space/chat", params: { space } }),
-    },
-    ...connections(space, { state: { fromApp: true } }),
-  ];
+// Places that belong together, under what they are where that is not
+// plain.
+interface Group {
+  name?: string;
+  places: Place[];
 }
 
-// The kinds of the settings of the space.
-function inManage(space: string): Place[] {
+// The pages of the console of a space: what goes on in it, what its agents
+// connect to, and what the space is. Not every space declares a secret
+// store.
+function inConsole(space: Space): Group[] {
+  const params = { space: space.name };
   return [
     {
-      name: "Overview",
-      glyph: Info,
-      to: linkOptions({
-        to: "/s/$space/manage",
-        params: { space },
-        activeOptions: { exact: true },
-        ...among,
-      }),
-    },
-    ...connections(space, among),
-  ];
-}
-
-function connections(
-  space: string,
-  options: Pick<LinkOptions, "state" | "replace">,
-): Place[] {
-  return [
-    {
-      name: "Model providers",
-      glyph: Cpu,
-      to: linkOptions({
-        to: "/s/$space/manage/providers",
-        params: { space },
-        ...options,
-      }),
+      places: [
+        {
+          name: "Overview",
+          glyph: ChartNoAxesColumn,
+          to: linkOptions({ to: "/s/$space/overview", params }),
+        },
+        {
+          name: "Sessions",
+          glyph: MessagesSquare,
+          to: linkOptions({ to: "/s/$space/sessions", params }),
+        },
+        {
+          name: "Agents",
+          glyph: Bird,
+          to: linkOptions({ to: "/s/$space/agents", params }),
+        },
+      ],
     },
     {
-      name: "MCP servers",
-      glyph: Plug,
-      to: linkOptions({
-        to: "/s/$space/manage/mcp-servers",
-        params: { space },
-        ...options,
-      }),
+      name: "Connections",
+      places: [
+        {
+          name: "Model providers",
+          glyph: Cpu,
+          to: linkOptions({ to: "/s/$space/manage/providers", params }),
+        },
+        {
+          name: "MCP servers",
+          glyph: Plug,
+          to: linkOptions({ to: "/s/$space/manage/mcp-servers", params }),
+        },
+        ...(space.secret_provider
+          ? [
+              {
+                name: "Secret store",
+                glyph: KeyRound,
+                to: linkOptions({
+                  to: "/s/$space/manage/secret-store",
+                  params,
+                }),
+              },
+            ]
+          : []),
+      ],
+    },
+    {
+      name: "Space",
+      places: [
+        {
+          name: "Space settings",
+          glyph: SlidersHorizontal,
+          to: linkOptions({
+            to: "/s/$space/manage",
+            params,
+            activeOptions: { exact: true },
+          }),
+        },
+      ],
     },
   ];
 }
 
 // The kinds of the app's settings. Where callers do not sign in, there is
 // no account.
-function inSettings(me: Me): Place[] {
+function inSettings(me: Me): Group[] {
   return [
     {
-      name: "Appearance",
-      glyph: Palette,
-      to: linkOptions({ to: "/settings/appearance", ...among }),
+      places: [
+        {
+          name: "Appearance",
+          glyph: Palette,
+          to: linkOptions({ to: "/settings/appearance", ...among }),
+        },
+        ...(me.kind === "person"
+          ? [
+              {
+                name: "Account",
+                glyph: CircleUser,
+                to: linkOptions({ to: "/settings/account", ...among }),
+              },
+            ]
+          : []),
+      ],
     },
-    ...(me.kind === "person"
-      ? [
-          {
-            name: "Account",
-            glyph: CircleUser,
-            to: linkOptions({ to: "/settings/account", ...among }),
-          },
-        ]
-      : []),
   ];
 }
 
-// Leads to what the space of the address has, or in settings to each kind
-// of them: the app's, or the space's. Collapsed, it shows the icons alone.
+// Leads to the pages of the console of the space of the address, or to the
+// kinds of the app's settings. Collapsed, it shows the icons alone.
 export function Nav({ collapsed = false }: { collapsed?: boolean }) {
   const space = useSpace();
   const me = useMe();
   const area = useArea();
-  const places =
+  const groups =
     area === "settings"
       ? inSettings(me)
-      : !space
-        ? []
-        : area === "space"
-          ? inManage(space.name)
-          : inSpace(space.name);
-  if (places.length === 0) return null;
+      : area === "console" && space
+        ? inConsole(space)
+        : [];
+  if (groups.length === 0) return null;
   return (
     <nav
       className={styles.nav}
       data-collapsed={collapsed || undefined}
-      aria-label={area === "app" ? "Main" : "Settings"}
+      aria-label={area === "settings" ? "Settings" : "Console"}
     >
-      {!collapsed && (
-        <span className={styles.label}>
-          {area === "app"
-            ? "Workspace"
-            : area === "space"
-              ? "Space settings"
-              : "Preferences"}
-        </span>
-      )}
-      {places.map(({ name, glyph, to }) =>
-        collapsed ? (
-          <Tooltip key={name} label={name} side="right">
-            <Link {...to}>
-              <Icon glyph={glyph} />
-            </Link>
-          </Tooltip>
-        ) : (
-          <Link key={name} {...to}>
-            <Icon glyph={glyph} />
-            {name}
-          </Link>
-        ),
-      )}
-      {space && area === "app" && (
-        <Compose space={space.name} collapsed={collapsed} />
-      )}
+      {groups.map((group) => (
+        <div key={group.places[0]!.name}>
+          {!collapsed && group.name && <span>{group.name}</span>}
+          {group.places.map(({ name, glyph, to }) =>
+            collapsed ? (
+              <Tooltip key={name} label={name} side="right">
+                <Link {...to}>
+                  <Icon glyph={glyph} />
+                </Link>
+              </Tooltip>
+            ) : (
+              <Link key={name} {...to}>
+                <Icon glyph={glyph} />
+                {name}
+              </Link>
+            ),
+          )}
+        </div>
+      ))}
     </nav>
-  );
-}
-
-// Begins a new chat with an agent of the space.
-function Compose({ space, collapsed }: { space: string; collapsed: boolean }) {
-  const link = (
-    <Link
-      to="/s/$space/chat/new"
-      params={{ space }}
-      className={styles.compose}
-      // A session is not a new chat, though its address is beside it.
-      activeOptions={{ exact: true }}
-    >
-      <Icon glyph={Plus} />
-      {!collapsed && "New chat"}
-    </Link>
-  );
-  return collapsed ? (
-    <Tooltip label="New chat" side="right">
-      {link}
-    </Tooltip>
-  ) : (
-    link
   );
 }

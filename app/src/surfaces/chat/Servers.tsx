@@ -1,11 +1,12 @@
 import { Popover } from "@base-ui/react/popover";
 import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ChevronDown, Plug, Search, SlidersHorizontal } from "lucide-react";
+import { ChevronDown, Plug, Search } from "lucide-react";
 import { useRef, useState } from "react";
 import type { Agent, McpServer, Session } from "../../client/api.ts";
 import { useApi, useMe, useSpace } from "../../shell/queries.ts";
 import { actsIn } from "../../shell/roles.ts";
 import { Icon } from "../../ui/Icon.tsx";
+import { byName } from "../../ui/lists.ts";
 import menu from "../../ui/menu.module.css";
 import { Switch } from "../../ui/Switch.tsx";
 import { Tooltip } from "../../ui/Tooltip.tsx";
@@ -75,14 +76,16 @@ export function Servers({
     ]),
   );
   const sought = find.trim().toLowerCase();
-  const named = (servers.data ?? []).filter(
-    (server) =>
-      server.name.toLowerCase().includes(sought) ||
-      (sought !== "" &&
-        tools
-          .get(server.id)
-          ?.some((tool) => tool.toLowerCase().includes(sought))),
-  );
+  const named = (servers.data ?? [])
+    .filter(
+      (server) =>
+        server.name.toLowerCase().includes(sought) ||
+        (sought !== "" &&
+          tools
+            .get(server.id)
+            ?.some((tool) => tool.toLowerCase().includes(sought))),
+    )
+    .toSorted(byName);
   const groups: [string, McpServer[]][] = [
     ["On", named.filter((server) => first.includes(server.id))],
     ["Off", named.filter((server) => !first.includes(server.id))],
@@ -111,7 +114,7 @@ export function Servers({
           className={styles.manage}
           aria-label="Manage MCP servers"
         >
-          <Icon glyph={SlidersHorizontal} size={13} /> Manage
+          Manage
         </Popover.Trigger>
       ) : (
         <Tooltip label="MCP servers">

@@ -5,7 +5,12 @@ import { expect, onTestFinished, test, vi } from "vitest";
 import type { A2A } from "../../../client/a2a.ts";
 import { after } from "../../../client/turn.ts";
 import { Talk } from "../../../client/talk.ts";
-import { Api, type Excerpt, type Turn } from "../../../client/api.ts";
+import {
+  Api,
+  type Excerpt,
+  type Item,
+  type Turn,
+} from "../../../client/api.ts";
 import { TurnView } from "./TurnView.tsx";
 import { TurnIndex } from "../TurnIndex.tsx";
 import { Ask } from "./Ask.tsx";
@@ -324,7 +329,7 @@ test.each([false, true])(
       if (page) page.rerender(full);
       expect(send).toHaveBeenCalledTimes(64);
       expect(screen.getByText("Introduction")).toBeTruthy();
-      expect(screen.getByText("2047 steps")).toBeTruthy();
+      expect(screen.getByText("2047 tool calls")).toBeTruthy();
       expect(screen.getAllByText(/^Final reply/)).toHaveLength(1);
       expect(screen.queryByText("Next items")).toBeNull();
       if (long) {
@@ -385,12 +390,13 @@ function toolPictures() {
     );
     page.rerender(view());
   };
-  return { files, replace, unmount: page.unmount };
+  const steps = () => page.container.querySelector("details > summary")!;
+  return { files, replace, steps, unmount: page.unmount };
 }
 
 test("release replaced tool pictures and viewer data while keeping the current image", async () => {
   const user = userEvent.setup();
-  const { files, replace, unmount } = toolPictures();
+  const { files, replace, unmount, steps } = toolPictures();
   const open = async (name: string) => {
     await user.click(
       await screen.findByRole("button", { name: "Open " + name + ".svg" }),
@@ -404,7 +410,7 @@ test("release replaced tool pictures and viewer data while keeping the current i
     replace(name);
     await screen.findByRole("button", { name: "Open " + name + ".svg" });
   }
-  const step = screen.getByText("1 step");
+  const step = steps();
   for (let i = 0; i < 2; i++) {
     fireEvent.click(step);
     expect(screen.getByRole("button", { name: "Open C.svg" })).toBeTruthy();
@@ -533,6 +539,130 @@ test("while watching a snapshot read only the growing text suffix, then start wi
   expect(screen.getByText("first")).toBeTruthy();
 });
 
+test("shows the latest steps of what goes on, and folds them as the agent speaks", () => {
+  const read = (name: string): Item => ({
+    type: "tool_call",
+    id: name,
+    kind: "read",
+    title: `Read ${name}`,
+    status: "completed",
+    locations: [{ path: name }],
+  });
+  const files = ["a.go", "b.go", "c.go", "d.go", "e.go", "f.go"];
+  const at = (state: Turn["state"], ...items: Item[]) => (
+    <TurnView {...props} turn={{ ...turn, state, items, excerpts: [] }} />
+  );
+  const seen = () => files.filter((name) => screen.queryByText(name));
+  const drawn = render(at("running", ...files.slice(0, 4).map(read)));
+  expect(seen()).toEqual(["a.go", "b.go", "c.go", "d.go"]);
+  expect(document.querySelector("article summary")).toHaveProperty(
+    "hidden",
+    true,
+  );
+  drawn.rerender(at("running", ...files.map(read)));
+  expect(seen()).toEqual(["d.go", "e.go", "f.go"]);
+
+  // The line that tells all of it opens all of it, which then stays open.
+  // happy-dom toggles on a mouse's click that a handler prevents.
+  fireEvent(
+    screen.getByText("6 reads"),
+    new Event("click", { bubbles: true, cancelable: true }),
+  );
+  expect(seen()).toEqual(files);
+  const said: Item = { type: "message", text: "All read" };
+  drawn.rerender(at("completed", ...files.map(read), said));
+  expect(screen.getByText("a.go").closest("details")!.open).toBe(true);
+  drawn.unmount();
+
+  // Where they did not, it is one line from when the agent speaks.
+  render(at("running", ...files.map(read), said));
+  expect(screen.getByText("6 reads").closest("details")!.open).toBe(false);
+});
+
+test("a step that failed is what the work is about only if it is the last", () => {
+  const run = (id: string, status: "failed" | "completed"): Item => ({
+    type: "tool_call",
+    id,
+    kind: "execute",
+    title: "go test",
+    status,
+    input: { command: "go test" },
+  });
+  const worked = (...items: Item[]) =>
+    render(<TurnView {...props} turn={{ ...turn, items, excerpts: [] }} />);
+  const passed = worked(run("1", "failed"), run("2", "completed"));
+  expect(screen.getByText("2 commands")).toBeTruthy();
+  expect(screen.getByText("1 failed").dataset.past).toBeDefined();
+  passed.unmount();
+  worked(run("1", "completed"), run("2", "failed"));
+  expect(screen.getByText("Run go test")).toBeTruthy();
+  expect(screen.getByText("1 failed").dataset.past).toBeUndefined();
+});
+
+test("a plan does not part the work that it is of", () => {
+  const call: Item = {
+    type: "tool_call",
+    id: "1",
+    kind: "read",
+    title: "Read a.go",
+    status: "completed",
+  };
+  render(
+    <TurnView
+      {...props}
+      turn={{
+        ...turn,
+        items: [
+          { type: "thought", text: "First" },
+          { type: "plan", entries: [{ content: "Read", status: "completed" }] },
+          call,
+          { ...call, id: "2" },
+        ],
+        excerpts: [],
+      }}
+    />,
+  );
+  const [plan, work] = document.querySelectorAll("article details");
+  expect(plan!.textContent).toContain("1 of 1");
+  expect(work!.querySelector("summary")!.textContent).toContain("2 reads");
+  expect(work!.textContent).toContain("Thought");
+});
+
+test("a long plan that goes on shows what is done now with what is next to it", async () => {
+  const user = userEvent.setup();
+  const entries = Array.from({ length: 20 }, (_, at) => ({
+    content: `Step ${at + 1}`,
+    status: (["completed", "in_progress", "pending"] as const)[
+      Math.sign(at - 9) + 1
+    ],
+  }));
+  const shown = (state: Turn["state"], ended_at?: string) => {
+    const { unmount } = render(
+      <TurnView
+        {...props}
+        turn={{
+          ...turn,
+          state,
+          ended_at,
+          items: [{ type: "plan", entries }],
+          excerpts: [],
+        }}
+      />,
+    );
+    return unmount;
+  };
+  const steps = () =>
+    screen.getAllByRole("listitem").map((entry) => entry.textContent);
+  const unmount = shown("running");
+  expect(screen.getByText("9 of 20")).toBeTruthy();
+  expect(steps()).toEqual([9, 10, 11, 12, 13, 14].map((at) => `Step ${at}`));
+  await user.click(screen.getByRole("button", { name: "Show all 20" }));
+  expect(steps()).toHaveLength(20);
+  unmount();
+  shown("completed", new Date().toISOString());
+  expect(document.querySelectorAll("article li")).toHaveLength(20);
+});
+
 test("a live tool result can expand independently of the text that follows it", async () => {
   const user = userEvent.setup();
   const text = "Tool start " + "a".repeat(5200) + " Tool end";
@@ -552,7 +682,10 @@ test("a live tool result can expand independently of the text that follows it", 
       turn={{ ...turn, state: "running", items, excerpts: [] }}
     />,
   );
-  await user.click(screen.getByText("Long log"));
+  // The work folds into its line once the agent speaks.
+  const [folded, step] = screen.getAllByText("Long log");
+  await user.click(folded!);
+  await user.click(step!);
   expect(screen.getByText(/truncated.*bytes/)).toBeTruthy();
   expect(screen.queryByText(/Tool end/)).toBeNull();
   expect(screen.getByText(/ complete$/)).toBeTruthy();
@@ -650,4 +783,45 @@ test("shows v2 paths and patch lines on the tool and a patchless operation for a
   expect(screen.getAllByText("/app.ts").length).toBeGreaterThan(0);
   expect(screen.getByText("Modified · Line changes unavailable")).toBeTruthy();
   expect(screen.queryByText("alpha")).toBeNull();
+});
+
+test("tells a command by what the agent says that it is for, and shows all of it inside", async () => {
+  const user = userEvent.setup();
+  const command = "cat > sum.py <<'EOF'\nprint(1 + 1)\nEOF\npython sum.py";
+  const run = (input: object): Turn => ({
+    ...turn,
+    excerpts: [],
+    items: [
+      {
+        type: "tool_call",
+        id: "run",
+        kind: "execute",
+        title: command,
+        status: "completed",
+        input,
+      },
+    ],
+  });
+  const view = (current: Turn) => (
+    <QueryClientProvider client={new QueryClient()}>
+      <TurnView {...props} turn={current} />
+    </QueryClientProvider>
+  );
+  const { container, rerender } = render(
+    view(run({ command, description: "Add two numbers" })),
+  );
+  const [work] = container.querySelectorAll("details");
+  const line = () => work!.querySelector("summary")!.textContent;
+  // One step is told, not counted.
+  expect(line()).toBe("Add two numbers");
+  // A command that no one described goes by its first line.
+  rerender(view(run({ command })));
+  expect(line()).toBe("Run cat > sum.py <<'EOF' …");
+
+  await user.click(work!.querySelector("summary")!);
+  const step = work!.querySelector("details")!;
+  expect(step.querySelector("summary")!.textContent).toBe(
+    "Runcat > sum.py <<'EOF' …",
+  );
+  expect(step.querySelector("pre")!.textContent).toBe(command);
 });

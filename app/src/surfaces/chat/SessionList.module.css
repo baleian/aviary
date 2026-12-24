@@ -1,50 +1,59 @@
 /* The marks are on the line of the sidebar's icons, and the titles where
-   the names of its menu are. */
+   the names beside them are. */
 .list {
+  display: flex;
   flex: 1;
-  margin-top: 10px;
+  flex-direction: column;
   min-height: 132px;
-  margin-inline: -4px;
-  padding: 0 4px 12px;
-  overflow-y: auto;
+  margin-top: 12px;
 
-  & section + section,
-  & .head + section {
-    margin-top: 12px;
+  & section + section {
+    margin-top: 14px;
   }
 
   & h2,
   & .head {
     display: flex;
     align-items: center;
-    justify-content: space-between;
     height: 28px;
     margin: 0;
     padding: 0 2px 0 8px;
     color: var(--ink-3);
     font: var(--text-small);
-    font-weight: 510;
   }
+}
 
-  & .head + section {
-    margin-top: 0;
-  }
+.head {
+  flex: none;
+  justify-content: space-between;
+}
+
+.scroll {
+  flex: 1;
+  min-height: 0;
+  margin: 0 -10px;
+  padding: 0 10px 12px;
+  overflow-y: auto;
 }
 
 /* What the list has: of which agents, and whose. */
 .filters {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 2px;
+
+  & > [role="radiogroup"] {
+    margin-left: 4px;
+  }
 }
 
 /* What turns the list to the sessions that have ended, and back. */
 .archived {
   display: grid;
+  place-items: center;
   width: 24px;
   height: 24px;
   padding: 0;
-  place-items: center;
   border: 0;
   border-radius: var(--r-chip);
   background: none;
@@ -59,8 +68,8 @@
   }
 
   &[aria-pressed="true"] {
-    background: var(--sky-wash);
-    color: var(--sky-deep);
+    background: var(--fill-2);
+    color: var(--ink-1);
   }
 }
 
@@ -71,22 +80,18 @@
 
 .act {
   position: absolute;
-  top: 50%;
-  translate: 0 -50%;
+  top: 4px;
   right: 4px;
   display: grid;
+  place-items: center;
   width: 24px;
   height: 24px;
   padding: 0;
-  place-items: center;
   border: 0;
   border-radius: var(--r-chip);
   background: none;
-  color: var(--ink-2);
+  color: var(--ink-3);
   opacity: 0;
-  transition:
-    background var(--fast) var(--ease),
-    color var(--fast) var(--ease);
 
   .line:hover &,
   &:focus-visible,
@@ -101,23 +106,34 @@
   }
 }
 
-/* When the newest message came makes room for it. */
-.line:hover:has(.act) .row > :last-child,
-.line:has(.act:focus-visible) .row > :last-child,
-.line:has(.act[data-popup-open]) .row > :last-child {
-  visibility: hidden;
+/* What the menu is over makes room for it: how the session is, or the end
+   of the title. */
+.line:is(:hover, :has(.act:focus-visible), :has(.act[data-popup-open])):has(
+    .act
+  ) {
+  & .row > i {
+    visibility: hidden;
+  }
+
+  & .title:last-child {
+    mask-image: linear-gradient(
+      90deg,
+      #000 calc(100% - 44px),
+      transparent calc(100% - 22px)
+    );
+  }
 }
 
 .row {
   display: flex;
   align-items: center;
   gap: 8px;
-  min-height: 34px;
-  scroll-margin-top: 30px;
-  font-size: 13px;
-  padding: 5px 8px;
+  height: 32px;
+  padding: 0 8px 0 6px;
+  scroll-margin: 30px 0 4px;
   border-radius: var(--r-control);
-  color: inherit;
+  color: var(--ink-1);
+  font: var(--text-row);
   text-decoration: none;
   transition: background var(--fast) var(--ease);
 
@@ -127,39 +143,83 @@
 
   /* The session that the window shows. */
   &[aria-current="page"] {
-    background: var(--sky-wash);
-    color: var(--sky-deep);
-    font-weight: 560;
+    background: var(--fill-2);
+    font-weight: 500;
   }
 
-  /* A session that has ended. */
-  &[data-ended] .title {
+  /* The name of the agent gives way to what tells the session apart. */
+  &[data-untitled] .title {
+    display: flex;
+    color: var(--ink-2);
+
+    & > span:first-child {
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    & > span:last-child {
+      flex: none;
+      white-space: pre;
+    }
+  }
+
+  /* Another agent called this one: it belongs to that one's work. */
+  & > .called {
+    display: grid;
+    flex: none;
+    margin-right: -3px;
     color: var(--ink-3);
   }
+
+  /* A dot stands where the end of a time would. */
+  & > i {
+    margin: 0 4px;
+  }
 }
 
-.words {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: 1px;
-  min-width: 0;
-  flex: 1;
-}
-.row > .title {
-  flex: 1;
-}
 .title {
-  display: block;
+  flex: 1;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
+/* The sessions that wait for the person, over the others. */
+.list section[data-needs] {
+  & h2 {
+    gap: 6px;
+    color: var(--canary-ink);
+    font-weight: 500;
+  }
+}
+
+.total {
+  font-variant-numeric: tabular-nums;
+}
+
+.moreRequests {
+  margin-left: auto;
+  padding: 3px 7px;
+  border: 0;
+  border-radius: var(--r-chip);
+  background: none;
+  color: var(--ink-2);
+  font: var(--text-small);
+  font-variant-numeric: tabular-nums;
+
+  &:hover,
+  &:focus-visible {
+    background: var(--fill);
+    color: var(--ink-1);
+  }
+}
+
 .note {
   margin: 0;
   padding: 6px 8px;
   color: var(--ink-3);
+  font: var(--text-row);
 
   & button {
     padding: 0;
@@ -199,88 +259,21 @@
     opacity: 0;
   }
 }
-.head {
-  position: sticky;
-  top: 0;
-  z-index: 1;
-  background: var(--desk);
-}
+
 @media (pointer: coarse) {
-  .line:has(.act) .row > :last-child {
-    margin-right: 26px;
+  .line:has(.act) .row {
+    padding-right: 34px;
   }
+
   .act {
     opacity: 1;
   }
-}
-.list section[data-needs] {
-  & h2 {
-    justify-content: flex-start;
-    gap: 6px;
-    color: var(--canary-ink);
-    font-weight: 590;
+
+  .line .row:is(a) > i {
+    visibility: visible !important;
   }
-  & .line {
-    border-radius: var(--r-control);
-    background: color-mix(in srgb, var(--canary-wash) 48%, transparent);
+
+  .line .title:last-child {
+    mask-image: none !important;
   }
-  & .line + .line {
-    margin-top: 3px;
-  }
-}
-.total {
-  font-variant-numeric: tabular-nums;
-  background: var(--canary-wash);
-  padding: 0 5px;
-  border-radius: 5px;
-}
-.moreRequests {
-  margin-left: auto;
-  padding: 3px 7px;
-  border: none;
-  border-radius: var(--r-chip);
-  background: transparent;
-  color: var(--canary-ink);
-  font: var(--text-small);
-  font-weight: 550;
-  font-variant-numeric: tabular-nums;
-  &:hover,
-  &:focus-visible {
-    background: var(--canary-wash);
-  }
-}
-.detail {
-  display: flex;
-  gap: 6px;
-  align-items: baseline;
-  font: var(--text-small);
-  color: var(--ink-3);
-  & span:first-child {
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-  & > :nth-child(2) {
-    margin-left: auto;
-    white-space: nowrap;
-    font-variant-numeric: tabular-nums;
-  }
-  [data-state="failed"] & span:nth-child(2) {
-    color: var(--red-ink);
-  }
-  [data-state="running"] & span:nth-child(2) {
-    color: var(--sky-deep);
-  }
-  [data-state="background"] & span:nth-child(2) {
-    color: var(--green-ink);
-  }
-}
-.row:has(.detail) {
-  padding-block: 6px;
-  & > :first-child {
-    align-self: flex-start;
-  }
-}
-.line:has(.act) .row > i {
-  margin: 0 4px;
 }

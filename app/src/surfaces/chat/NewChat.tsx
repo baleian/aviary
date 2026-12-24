@@ -11,15 +11,7 @@ import {
   useRouterState,
 } from "@tanstack/react-router";
 import { Popover } from "@base-ui/react/popover";
-import {
-  ArrowUpRight,
-  Bird,
-  ChevronDown,
-  Cpu,
-  MessageSquarePlus,
-  Plug,
-  TerminalSquare,
-} from "lucide-react";
+import { ChevronDown } from "lucide-react";
 import { useLayoutEffect, useRef, useState } from "react";
 import type { Sent } from "../../client/a2a.ts";
 import { type Agent, titleOf } from "../../client/api.ts";
@@ -35,6 +27,7 @@ import {
 } from "../../shell/queries.ts";
 import { useSettings } from "../../shell/settings.ts";
 import { byName } from "../../ui/lists.ts";
+import { Perched } from "../../ui/Birds.tsx";
 import { Confirm } from "../../ui/Confirm.tsx";
 import { Icon } from "../../ui/Icon.tsx";
 import { dayAndTime } from "../../ui/when.ts";
@@ -68,7 +61,7 @@ export function NewChat() {
   });
   if (agents.length === 0)
     return (
-      <Notice title="No agents">
+      <Notice title="No agents" empty>
         {found && editsIn(me, found) ? (
           <Link to="/s/$space/agents/new" params={{ space }}>
             Create the first agent
@@ -171,30 +164,18 @@ function Start({
   };
 
   return (
-    <Panel
-      title="New chat"
-      glyph={MessageSquarePlus}
-      tools={
-        <Link
-          className={styles.browse}
-          to="/s/$space/agents"
-          params={{ space }}
-        >
-          <Icon glyph={Bird} />
-          Browse agents
-        </Link>
-      }
-    >
+    <Panel title="New chat">
       <div className={styles.new}>
         <div className={styles.agent}>
           <AgentPicker agents={agents} agent={agent} onChange={choose} />
+          <Perched className={styles.birds} />
         </div>
         <Composer
           key={agent.id}
           draft={draft}
           recipient={agent.id}
           agent={agent.name}
-          rows={4}
+          rows={3}
           onSend={send}
           onAttachedChange={setAttached}
           onAttach={(file) => api.upload(agent.id, file)}
@@ -219,7 +200,7 @@ function Start({
   );
 }
 
-// The first message uses the agent's configured runtime and tools.
+// What the first message runs on, as the agent is configured.
 function Environment({ agent, space }: { agent: Agent; space: string }) {
   const servers = agent.mcp_server_names ?? [];
   return (
@@ -228,16 +209,9 @@ function Environment({ agent, space }: { agent: Agent; space: string }) {
         className={styles.environment}
         aria-label="Agent configuration"
       >
-        <Icon glyph={Cpu} size={15} />
         <span>
           {agent.harness} · {agent.model}
         </span>
-        {servers.length > 0 && (
-          <span className={styles.count}>
-            <Icon glyph={Plug} size={14} />
-            {servers.length} MCP
-          </span>
-        )}
         <Icon glyph={ChevronDown} size={14} />
       </Popover.Trigger>
       <Popover.Portal>
@@ -245,27 +219,18 @@ function Environment({ agent, space }: { agent: Agent; space: string }) {
           <Popover.Popup className={styles.config}>
             <Popover.Title>{agent.name}</Popover.Title>
             <dl>
-              <dt>
-                <Icon glyph={TerminalSquare} size={14} />
-                Harness
-              </dt>
+              <dt>Harness</dt>
               <dd>{agent.harness}</dd>
-              <dt>
-                <Icon glyph={Cpu} size={14} />
-                Model
-              </dt>
+              <dt>Model</dt>
               <dd>{agent.model}</dd>
-              <dt>
-                <Icon glyph={Plug} size={14} />
-                MCP servers
-              </dt>
+              <dt>MCP servers</dt>
               <dd>{servers.join(", ") || "None"}</dd>
             </dl>
             <Link
               to="/s/$space/agents/$agent"
               params={{ space, agent: agent.id }}
             >
-              Agent details <Icon glyph={ArrowUpRight} size={14} />
+              View agent
             </Link>
           </Popover.Popup>
         </Popover.Positioner>
@@ -300,7 +265,7 @@ function Recent({
   if (!sessions.length) return null;
   return (
     <section className={styles.recent} aria-label={`Recent with ${agent.name}`}>
-      <h2>Recent with {agent.name}</h2>
+      <h2>Recent</h2>
       {sessions.map((session) => (
         <Link
           key={session.id}
@@ -314,10 +279,6 @@ function Recent({
             )}
           </span>
           <StatusLabel state={stateOf(session, actsIn(me, session))} />
-          <span className={styles.turns}>
-            {session.last_turn?.seq ?? 0}{" "}
-            {session.last_turn?.seq === 1 ? "turn" : "turns"}
-          </span>
           <time dateTime={session.active_at}>
             {dayAndTime(session.active_at)}
           </time>

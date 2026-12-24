@@ -2,29 +2,31 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 6px;
   width: 100%;
   min-width: 0;
-  height: 36px;
+  height: 34px;
   padding: 0 8px 0 10px;
-  border: 1px solid var(--line-2);
-  & > span:first-child {
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
+  border: 0;
   border-radius: var(--r-control);
   background: var(--sheet);
+  box-shadow: inset 0 0 0 1px var(--line-2);
   color: var(--ink-1);
   font: var(--text);
   letter-spacing: inherit;
   text-align: left;
   white-space: nowrap;
-  transition: background var(--fast) var(--ease);
+  transition: box-shadow var(--fast) var(--ease);
+
+  & > span:first-child {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
 
   &:hover,
   &[data-popup-open] {
-    background: var(--fill);
+    box-shadow: inset 0 0 0 1px var(--ink-4);
   }
 
   &[data-disabled] {
@@ -40,5 +42,5 @@
 
 /* As wide as what opens it, at least. */
 .popup {
-  min-width: max(220px, var(--anchor-width));
+  min-width: max(200px, var(--anchor-width));
 }

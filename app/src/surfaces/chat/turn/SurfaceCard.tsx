@@ -94,6 +94,7 @@ export function SurfaceCard({
       style={pending ? { display: "none" } : undefined}
       inert={pending}
       data-waiting={waiting || undefined}
+      data-asks={(waiting && onReply && true) || undefined}
       aria-label={waiting ? "Waits for your answer" : undefined}
     >
       <Suspense fallback={<div className={styles.reading} />}>

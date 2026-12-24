@@ -31,9 +31,13 @@ export const stateLabels: Record<State, string> = {
   ended: "Ended",
 };
 
-// A2A callers often leave titles empty. The suffix distinguishes their sessions.
-export function sessionTitle(session: Pick<Session, "id" | "title">) {
-  return session.title?.trim() || `Session · ${session.id.slice(-8)}`;
+// A2A callers often leave titles empty. The end of the ID tells such
+// sessions apart, after the agent's name where nothing beside it has that.
+export function sessionTitle(
+  session: Pick<Session, "id" | "title">,
+  agent = "Session",
+) {
+  return session.title?.trim() || `${agent} · ${session.id.slice(-8)}`;
 }
 
 // acts tells whether the person acts in the session: its answers are

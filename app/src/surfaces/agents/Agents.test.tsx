@@ -3,14 +3,17 @@ import userEvent from "@testing-library/user-event";
 import { expect, test } from "vitest";
 import { exampleFetch } from "../../example/fetch.ts";
 import type { Fetch } from "../../platform/platform.ts";
-import { hold, open, sidebar } from "../../testing.tsx";
+import { cells, hold, open, rows, sidebar } from "../../testing.tsx";
+
+// The names of the agents that the page lists, in order.
+const named = (page: HTMLElement) =>
+  rows(page).map((row) => within(row).getAllByRole("link")[0]!.textContent);
 
 test("lists the agents of the space by their names", async () => {
   open("/s/payments/agents");
-  const agents = within(await screen.findByRole("list")).getAllByRole(
-    "listitem",
-  );
-  expect(agents.map((agent) => agent.querySelector("b")?.textContent)).toEqual([
+  const page = await screen.findByRole("region", { name: "Agents" });
+  const agents = rows(page);
+  expect(named(page)).toEqual([
     "chargeback-writer",
     "fraud-analyst",
     "invoice-checker",
@@ -22,9 +25,11 @@ test("lists the agents of the space by their names", async () => {
   expect(
     auditor.getByText("Checks the ledger against the processor's reports"),
   ).toBeTruthy();
-  expect(auditor.getByText("codex · gpt-5.2")).toBeTruthy();
-  expect(auditor.getByText("1 open session")).toBeTruthy();
-  expect(within(agents[0]!).queryByText(/open session/)).toBeNull();
+  expect(cells(agents[3]!)[1]).toBe("gpt-5.2codex");
+  await waitFor(() =>
+    expect(auditor.getByLabelText("1 open sessions").textContent).toBe("1"),
+  );
+  expect(within(agents[0]!).getByLabelText("0 open sessions")).toBeTruthy();
   const link = screen.getByRole("link", { name: "Agents" });
   expect(link.getAttribute("aria-current")).toBe("page");
 });
@@ -33,10 +38,7 @@ test("finds an agent of a space with many by its name, by what it does, or by wh
   const user = userEvent.setup();
   open("/s/platform/agents");
   const list = await screen.findByRole("region", { name: "Agents" });
-  const names = () =>
-    within(list)
-      .queryAllByRole("listitem")
-      .map((row) => row.querySelector("b")!.textContent);
+  const names = () => named(list);
   expect(names()).toHaveLength(28);
   const find = within(list).getByRole("textbox", { name: "Find an agent" });
   await user.type(find, "TRANSLAT");
@@ -50,8 +52,10 @@ test("finds an agent of a space with many by its name, by what it does, or by wh
   ]);
   await user.clear(find);
   await user.type(find, "no such agent");
-  expect(names()).toEqual([]);
+  expect(within(list).queryByRole("table")).toBeNull();
   expect(within(list).getByText("None found")).toBeTruthy();
+  await user.click(within(list).getByRole("button", { name: "Clear filters" }));
+  expect(names()).toHaveLength(28);
 });
 
 test("says that the space has no agents", async () => {
@@ -78,7 +82,7 @@ test("says that the agents were not read, and tries again", async () => {
   expect(await screen.findByText("researcher")).toBeTruthy();
 });
 
-test("shows an agent beside the list: what runs it, and how to call it over A2A", async () => {
+test("shows an agent: how much it is used, what runs it, and how to call it over A2A", async () => {
   const user = userEvent.setup();
   const providers = hold();
   const { history } = open("/s/platform/agents", {
@@ -102,28 +106,30 @@ test("shows an agent beside the list: what runs it, and how to call it over A2A"
   expect(fact("Model")).toBe("gpt-5.2 · openai");
   expect(fact("MCP servers")).toBe("github, search");
   expect(fact("A2UI")).toBe("Off");
-  expect(fact("Sessions")).toBe("5 open");
+  // How many of its sessions are how, each of which leads to them.
+  const now = within(
+    within(agent).getByRole("region", { name: "Sessions now" }),
+  );
+  expect(now.getByText("Open").closest("div")!.textContent).toBe("Open5");
+  expect(now.getByRole("link", { name: "Open" }).getAttribute("href")).toBe(
+    `/s/platform/sessions?agent=${encodeURIComponent(JSON.stringify([id]))}`,
+  );
   // Its address, and a command and a program that call it, with the
   // person's token where callers sign in.
   const address = `http://example.invalid/a2a/agents/${id}`;
-  expect(
-    within(
-      within(agent).getByRole("region", { name: "A2A address" }),
-    ).getByText(address),
-  ).toBeTruthy();
-  const curl = within(agent).getByRole("region", { name: "curl" });
-  expect(curl.textContent).toContain(`curl -X POST ${address}/message:send`);
+  const curl = within(agent).getByRole("region", { name: "Connect over A2A" });
+  expect(within(curl).getByText(address)).toBeTruthy();
+  expect(curl.textContent).toContain(`curl ${address}/message:send`);
   expect(curl.textContent).toContain('"Authorization: Bearer $TOKEN"');
-  const copy = within(curl).getByRole("button", { name: "Copy the curl" });
+  const copy = within(curl).getByRole("button", { name: "Copy the example" });
   const command = curl.querySelector("pre")!.textContent;
   expect(command).toMatch(/"messageId": "[0-9a-f-]{36}"/);
   for (let i = 0; i < 2; i++) {
     await user.click(copy);
     expect(await navigator.clipboard.readText()).toBe(command);
   }
-  expect(
-    within(agent).getByRole("region", { name: "Python" }).textContent,
-  ).toContain(`create_client("${address}", config)`);
+  await user.click(within(curl).getByRole("radio", { name: "Python" }));
+  expect(curl.textContent).toContain(`create_client("${address}", config)`);
 
   // A chat begins with the agent that the person came from.
   await user.click(within(agent).getByRole("link", { name: "New chat" }));
@@ -139,7 +145,7 @@ test("lets only the editors of a space register and change its agents", async ()
   expect(within(list).queryByRole("link", { name: "New agent" })).toBeNull();
   await user.click(within(list).getByRole("link", { name: /^assistant/ }));
   const agent = await screen.findByRole("region", { name: "assistant" });
-  expect(within(agent).queryByRole("button", { name: "Change" })).toBeNull();
+  expect(within(agent).queryByRole("link", { name: "Edit" })).toBeNull();
   // Without the person's token where no one signs in.
   history.push("/s/default/agents/new");
   await waitFor(() =>
@@ -209,7 +215,7 @@ test("registers an agent with a model of a provider of its space, changes it and
   ).toBeTruthy();
 
   // Its harness does not change, and the rest does.
-  await user.click(within(agent).getByRole("button", { name: "Change" }));
+  await user.click(within(agent).getByRole("link", { name: "Edit" }));
   const changing = await screen.findByRole("region", {
     name: "dispute-helper",
   });
@@ -222,6 +228,13 @@ test("registers an agent with a model of a provider of its space, changes it and
       .getByRole("switch", { name: "A2UI" })
       .getAttribute("aria-checked"),
   ).toBe("true");
+  // The servers that it has come first, and the others by their names.
+  const [had, ...others] = within(changing)
+    .getAllByRole("checkbox")
+    .map((box) => box.closest("label")!.querySelector("span")!.textContent!);
+  expect(had).toBe("stripe");
+  expect(others.length).toBeGreaterThan(1);
+  expect(others).toEqual(others.toSorted());
   await user.type(
     within(changing).getByRole("textbox", { name: "Name" }),
     "-2",
@@ -249,17 +262,19 @@ test("registers an agent with a model of a provider of its space, changes it and
   expect(history.location.pathname).toBe("/s/payments/agents");
 });
 
-test("narrows agents by harness and tool, switches views and starts a chat from the list", async () => {
+test("orders and narrows agents, and starts a chat from the list", async () => {
   const user = userEvent.setup();
   open("/s/platform/agents");
-  const list = within(await screen.findByRole("region", { name: "Agents" }));
-  await user.click(list.getByRole("combobox", { name: "Sort agents" }));
-  await user.click(
-    await screen.findByRole("option", { name: "Most open sessions" }),
-  );
-  expect(
-    within(list.getAllByRole("listitem")[0]!).getByText("qa-runner"),
-  ).toBeTruthy();
+  const page = await screen.findByRole("region", { name: "Agents" });
+  const list = within(page);
+  // The name of a column orders by it, and pressed again takes that back.
+  const column = list.getByRole("columnheader", { name: "Open" });
+  await user.click(within(column).getByRole("button"));
+  expect(column.getAttribute("aria-sort")).toBe("descending");
+  expect(named(page)[0]).toBe("qa-runner");
+  await user.click(within(column).getByRole("button"));
+  expect(column.getAttribute("aria-sort")).toBeNull();
+  expect(named(page)[0]).toBe("api-designer");
   await user.click(list.getByRole("combobox", { name: "Filter by harness" }));
   await user.click(await screen.findByRole("option", { name: "codex" }));
   await user.type(
@@ -268,9 +283,6 @@ test("narrows agents by harness and tool, switches views and starts a chat from 
   );
   expect(list.queryByText("sql-helper")).toBeNull();
   expect(list.queryByText("qa-runner")).toBeNull();
-  const view = list.getByRole("button", { name: "List view" });
-  await user.click(view);
-  expect(view.getAttribute("aria-pressed")).toBe("true");
   await user.click(
     list.getByRole("link", { name: "Chat with backend-engineer" }),
   );
@@ -382,31 +394,24 @@ test("shares one period and one workload snapshot between the directory, detail 
       return exampleFetch(input, init);
     },
   });
-  const directory = within(
-    await screen.findByRole("region", { name: "Agents" }),
-  );
-  await user.click(directory.getByRole("combobox", { name: "Sort agents" }));
-  await user.click(
-    await screen.findByRole("option", { name: "Most requests" }),
-  );
-  await waitFor(() =>
-    expect(
-      directory.getAllByRole("listitem")[0]!.querySelector("b")?.textContent,
-    ).toBe("incident-scribe"),
-  );
-  const qa = () => directory.getByRole("link", { name: /^qa-runner/ });
+  const page = await screen.findByRole("region", { name: "Agents" });
+  const directory = within(page);
+  await user.click(directory.getByRole("button", { name: "Requests" }));
+  await waitFor(() => expect(named(page)[0]).toBe("incident-scribe"));
+  const qa = () => directory.getByRole("link", { name: "qa-runner" });
+  const listed = () => Number(cells(qa().closest('[role="row"]')!)[4]);
   const requests = (node: HTMLElement) =>
     Number(within(node).getByText("Requests").nextElementSibling!.textContent);
-  expect(requests(qa())).toBe(2);
+  expect(listed()).toBe(2);
   await user.click(qa());
   const detail = within(
     await screen.findByRole("region", { name: "qa-runner" }),
   );
-  const workload = detail.getByRole("region", { name: "Agent workload" });
+  const workload = detail.getByRole("region", { name: "Workload" });
   expect(requests(workload)).toBe(2);
   await user.click(within(workload).getByRole("radio", { name: "30 days" }));
   await waitFor(() => expect(requests(workload)).toBeGreaterThan(20));
-  expect(requests(qa())).toBe(requests(workload));
+  expect(listed()).toBe(requests(workload));
   expect(
     directory.getByRole("radio", { name: "30 days", checked: true }),
   ).toBeTruthy();

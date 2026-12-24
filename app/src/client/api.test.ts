@@ -112,7 +112,10 @@ test("counts actionable sessions in the same space, ownership and agent scope", 
     Response.json({ total: { waiting: 81, needs_response: 58 } }),
   );
   const api = new Api("http://api.test", send);
-  expect(await api.responseCount("team a", true, ["review", "docs"])).toBe(58);
+  expect(
+    (await api.sessionCounts("team a", true, ["review", "docs"]))
+      .needs_response,
+  ).toBe(58);
   const url = new URL(requests[0]!.url);
   expect(url.pathname).toBe("/v1/spaces/team%20a/sessions/stats");
   expect(url.searchParams.getAll("agent")).toEqual(["review", "docs"]);

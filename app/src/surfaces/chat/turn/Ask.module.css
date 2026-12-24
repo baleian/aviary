@@ -1,22 +1,50 @@
-/* What waits for the person stands out from the sheet: a card. */
+/* What waits for the person stands out from what is around it: a card in
+   the color of what waits. */
 .ask {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 10px;
-  padding: 12px 14px 14px;
+  min-width: 0;
+  padding: 14px;
+  border: 1px solid color-mix(in srgb, var(--canary) 62%, var(--line-2));
   border-radius: var(--r-card);
   background: var(--raised);
-  box-shadow: var(--shadow-card);
 
   & pre {
+    max-height: 320px;
     margin: 0;
     padding: 8px 12px;
+    overflow: auto;
     border-radius: var(--r-control);
     background: var(--fill);
-    font: 400 12px/20px var(--mono);
+    color: var(--ink-2);
+    font: var(--text-code);
     letter-spacing: 0;
     overflow-wrap: anywhere;
     white-space: pre-wrap;
   }
+
+  & summary {
+    width: fit-content;
+    color: var(--ink-3);
+    font: var(--text-small);
+
+    &:hover {
+      color: var(--ink-1);
+    }
+  }
+
+  & details[open] summary {
+    margin-bottom: 6px;
+  }
+}
+
+/* The whole of what is asked. */
+.whole {
+  display: grid;
+  grid-auto-rows: max-content;
+  grid-template-columns: minmax(0, 1fr);
+  gap: inherit;
 }
 
 .question {
@@ -24,14 +52,18 @@
   align-items: center;
   gap: 9px;
   margin: 0;
-  font-weight: 500;
+  font-weight: 600;
+}
+
+.ask .about {
+  color: var(--ink-1);
 }
 
 .options {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
   margin-top: 2px;
 }
 
@@ -40,7 +72,7 @@
   min-width: 0;
   margin-left: auto;
   overflow: hidden;
-  color: var(--ink-2);
+  color: var(--ink-3);
   font: var(--text-small);
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -57,18 +89,44 @@
   color: var(--red-ink);
 }
 
-.ask:not([data-card]) {
-  min-width: 0;
-  grid-template-columns: minmax(0, 1fr);
-  border: 1px solid color-mix(in srgb, var(--canary) 55%, var(--line));
-  background: color-mix(in srgb, var(--canary-wash) 58%, var(--sheet));
-  box-shadow: none;
-  & pre {
-    background: var(--sheet);
-    box-shadow: var(--shadow-sheet);
+/* Under a line that names the session, it needs no edge of its own. The
+   answers are at its foot, however high it is made. */
+.ask[data-card] {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 8px;
+  padding: 0;
+  border: 0;
+  background: none;
+
+  & > * {
+    flex: none;
   }
+
+  /* It scrolls as one, so that the answers stay in sight. */
+  & .whole {
+    --diff: none;
+
+    max-height: var(--asked, 420px);
+    overflow-y: auto;
+    border-radius: var(--r-control);
+  }
+
+  & pre {
+    max-height: none;
+  }
+
   & .question {
-    font-weight: 600;
-    color: var(--canary-ink);
+    font: var(--text-row);
+
+    & > i {
+      display: none;
+    }
+  }
+
+  & .options {
+    margin-top: auto;
+    padding-top: 2px;
   }
 }

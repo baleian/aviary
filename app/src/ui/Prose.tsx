@@ -16,6 +16,7 @@ const components: Components = {
     </a>
   ),
   pre: ({ children }) => <Code>{children}</Code>,
+  table: ({ children }) => <Wide>{children}</Wide>,
 };
 
 // What an agent said, which is Markdown. Its links open apart from the app.
@@ -54,15 +55,24 @@ function Code({ children }: { children?: ReactNode }) {
     ? /language-(\S+)/.exec(children.props.className ?? "")?.[1]
     : undefined;
   return (
-    <div className={styles.code}>
+    <div className={styles.code} data-named={language ? true : undefined}>
       <div className={styles.named}>
-        <span>{language}</span>
+        {language && <span>{language}</span>}
         <CopyButton
           text={() => code.current?.textContent?.replace(/\n$/, "") ?? ""}
           what="code"
         />
       </div>
       <pre ref={code}>{children}</pre>
+    </div>
+  );
+}
+
+// A table that is wider than what it is said in moves on its own.
+function Wide({ children }: { children?: ReactNode }) {
+  return (
+    <div className={styles.wide}>
+      <table>{children}</table>
     </div>
   );
 }

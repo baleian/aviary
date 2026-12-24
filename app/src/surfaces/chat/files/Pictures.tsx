@@ -5,7 +5,7 @@ import styles from "./Pictures.module.css";
 import type { Shown } from "./shown.ts";
 
 // Pictures one under another, each as large as it is, up to as wide as
-// where they are. A picture is pressed to open it, and onOpen is told
+// where they are and to a height that leaves room beside it. A picture is pressed to open it, and onOpen is told
 // which by its key. One that cannot be drawn is a card.
 export const Pictures = memo(function Pictures({
   files,
@@ -32,6 +32,9 @@ export const Pictures = memo(function Pictures({
     </ul>
   );
 });
+
+// How tall a picture is drawn at most, as the styles have it.
+const tallest = 480;
 
 // Keep a picture's place when folding a step, for the life of the file.
 const sizes = new WeakMap<Shown, { width: number; height: number }>();
@@ -86,9 +89,10 @@ const Drawing = memo(function Drawing({
         height={size?.height}
         onLoad={({ currentTarget: image }) => {
           if (image.naturalWidth > 0 && image.naturalHeight > 0) {
+            const scale = Math.min(1, tallest / image.naturalHeight);
             sizes.set(file, {
-              width: image.naturalWidth,
-              height: image.naturalHeight,
+              width: Math.round(image.naturalWidth * scale),
+              height: Math.round(image.naturalHeight * scale),
             });
           }
         }}

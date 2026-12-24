@@ -155,7 +155,7 @@ test("does not go on with a follow-up that ended unseen, many turns ago", async 
   const { work } = respond();
   open(`/s/default/chat/${session.id}`);
   expect(await screen.findByRole("button", { name: "Stop" })).toBeTruthy();
-  expect(screen.getByRole("button", { name: "Running" })).toBeTruthy();
+  expect(screen.getByText("Working")).toBeTruthy();
 
   // While the stream is cut, it ends, and more turns come than a page has.
   Object.assign(work, { state: "ended", ended_at: new Date().toISOString() });
@@ -170,7 +170,7 @@ test("does not go on with a follow-up that ended unseen, many turns ago", async 
   );
   expect(document.querySelector(`[data-turn="${turn.id}"]`)).toBeNull();
   expect(screen.queryByRole("button", { name: "Stop" })).toBeNull();
-  expect(screen.queryByRole("button", { name: "Running" })).toBeNull();
+  expect(screen.queryByText("Working")).toBeNull();
 });
 
 test("reads the earlier of many that follow one turn", async () => {

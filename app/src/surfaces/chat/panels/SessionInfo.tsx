@@ -1,31 +1,25 @@
 import { useSuspenseQuery } from "@tanstack/react-query";
 import { Link, useParams } from "@tanstack/react-router";
-import {
-  ArrowDownLeft,
-  ArrowUpRight,
-  Box,
-  ChartNoAxesColumn,
-  ChevronRight,
-  Info,
-  PanelRight,
-  Plug,
-} from "lucide-react";
+import { ChevronRight } from "lucide-react";
+import { Fragment } from "react";
 import type { Context, Resources, Usage } from "../../../client/api.ts";
 import { Panel } from "../../../shell/Panel.tsx";
 import { useApi } from "../../../shell/queries.ts";
 import { Section } from "../../../shell/Section.tsx";
-import { Avatar } from "../../../ui/Avatar.tsx";
 import { CopyButton } from "../../../ui/CopyButton.tsx";
 import { Icon } from "../../../ui/Icon.tsx";
 import { Mark } from "../../../ui/Mark.tsx";
 import { amount, dayAndTime } from "../../../ui/when.ts";
 import { agentsQuery } from "../../agents/queries.ts";
+import { useCaller } from "../called.ts";
 import { useContext, useReadying, useResources } from "../events.ts";
 import { sessionQuery } from "../queries.ts";
 import { SandboxState } from "../SandboxState.tsx";
 import { Servers } from "../Servers.tsx";
 import styles from "./SessionInfo.module.css";
 
+// What the session is and what it takes: its agent, its sandbox, its
+// tokens, the MCP servers of its next turns, and whose it is.
 export function SessionInfo() {
   const { space, session: id } = useParams({
     from: "/window/s/$space/chat/$session",
@@ -40,44 +34,32 @@ export function SessionInfo() {
   const readying = useReadying(id);
   const resources = useResources(id);
   const total = usage?.total_tokens;
+  const caller = useCaller(session.parent_session);
   return (
-    <Panel name="session" title="Session" glyph={PanelRight}>
+    <Panel name="session" title="Session">
       <div className={styles.sections}>
+        {agent && (
+          <Link
+            className={styles.agent}
+            to="/s/$space/agents/$agent"
+            params={{ space, agent: agent.id }}
+          >
+            <Mark name={agent.name} />
+            <span>
+              <strong>{agent.name}</strong>
+              <small>
+                {agent.harness} · {agent.model}
+              </small>
+            </span>
+            <Icon glyph={ChevronRight} size={14} />
+          </Link>
+        )}
         <div className={styles.columns}>
           <Section
             name="session:sandbox"
             title="Sandbox"
-            glyph={Box}
-            summary={
-              <span
-                className={styles.status}
-                data-state={readying?.state ?? session.sandbox}
-              >
-                <SandboxState session={session} readying={readying} />
-              </span>
-            }
+            summary={<SandboxState session={session} readying={readying} />}
           >
-            {agent ? (
-              <Link
-                className={styles.agent}
-                to="/s/$space/agents/$agent"
-                params={{ space, agent: agent.id }}
-                title="View agent and sessions"
-              >
-                <Mark name={agent.name} />
-                <span>
-                  <strong>{agent.name}</strong>
-                  <small>
-                    {agent.harness} · {agent.model}
-                  </small>
-                </span>
-                <Icon glyph={ChevronRight} size={14} />
-              </Link>
-            ) : (
-              <dl className={styles.facts}>
-                <Identifier label="Agent ID" id={session.agent_id} />
-              </dl>
-            )}
             {resources &&
               session.sandbox === "awake" &&
               !readying &&
@@ -102,7 +84,6 @@ export function SessionInfo() {
             <Section
               name="session:usage"
               title="Usage"
-              glyph={ChartNoAxesColumn}
               summary={
                 total !== undefined && (
                   <span title={total.toLocaleString() + " tokens"}>
@@ -111,8 +92,10 @@ export function SessionInfo() {
                 )
               }
             >
-              {context && <WindowUsage context={context} />}
-              {usage && <Tokens usage={usage} />}
+              <dl className={styles.facts}>
+                {context && <WindowUsage context={context} />}
+                {usage && <Tokens usage={usage} />}
+              </dl>
             </Section>
           )}
           {(servers.length > 0 ||
@@ -120,16 +103,13 @@ export function SessionInfo() {
             <Section
               name="session:servers"
               title="MCP servers"
-              glyph={Plug}
-              summary={servers.length + " enabled"}
+              summary={servers.length ? servers.length + " enabled" : "None"}
             >
               <div className={styles.servers}>
                 {servers.length > 0 && (
                   <ul>
                     {servers.map((server) => (
-                      <li key={server.id} title={server.name}>
-                        {server.name}
-                      </li>
+                      <li key={server.id}>{server.name}</li>
                     ))}
                   </ul>
                 )}
@@ -148,7 +128,6 @@ export function SessionInfo() {
           <Section
             name="session:details"
             title="Details"
-            glyph={Info}
             summary={
               last && (
                 <span>
@@ -161,9 +140,22 @@ export function SessionInfo() {
               {owner && (
                 <>
                   <dt>Owner</dt>
+                  <dd>{owner.name ?? owner.subject}</dd>
+                </>
+              )}
+              {caller && (
+                <>
+                  <dt>Called by</dt>
                   <dd>
-                    <Avatar name={owner.name ?? owner.subject} />
-                    <span>{owner.name ?? owner.subject}</span>
+                    <Link
+                      to="/s/$space/chat/$session"
+                      params={{
+                        space: caller.agent.space,
+                        session: caller.session.id,
+                      }}
+                    >
+                      {caller.agent.name}
+                    </Link>
                   </dd>
                 </>
               )}
@@ -181,6 +173,7 @@ export function SessionInfo() {
                   <dd>{dayAndTime(session.ended_at)}</dd>
                 </>
               )}
+              {!agent && <Identifier label="Agent ID" id={session.agent_id} />}
               <Identifier label="Session ID" id={id} />
             </dl>
           </Section>
@@ -208,68 +201,41 @@ function Identifier({ label, id }: { label: string; id: string }) {
 // processed across the session. Only show capacity when the harness reports it.
 function WindowUsage({ context: { used, size } }: { context: Context }) {
   const known = size !== undefined && size > 0;
-  const percent = known ? Math.round((100 * used) / size) : undefined;
   return (
-    <div className={styles.context}>
-      <div className={styles.row}>
-        <span>Context</span>
-        <b title={used.toLocaleString() + " tokens"}>
-          {amount(used)}
-          {known ? " / " + amount(size) : ""}
-        </b>
-      </div>
-      {known && (
-        <>
-          <Meter label="Context used" used={used} limit={size} />
-          <div className={styles.remaining}>
-            <span>{percent}% used</span>
-            <span>{amount(Math.max(0, size - used))} left</span>
-          </div>
-        </>
-      )}
-    </div>
+    <>
+      <dt>Context</dt>
+      <dd title={used.toLocaleString() + " tokens"}>
+        {amount(used)}
+        {known && (
+          <>
+            {" / " + amount(size)}
+            <small>{Math.round((100 * used) / size)}%</small>
+          </>
+        )}
+      </dd>
+      {known && <Meter label="Context used" used={used} limit={size} />}
+    </>
   );
 }
 
 function Tokens({ usage }: { usage: Usage }) {
-  const { input_tokens: input, output_tokens: output } = usage;
   return (
     <>
-      {(input !== undefined || output !== undefined) && (
-        <div className={styles.tokens}>
-          {input !== undefined && (
-            <div>
-              <span>
-                <Icon glyph={ArrowDownLeft} size={14} />
-                Tokens in
-              </span>
-              <b title={input.toLocaleString()}>{amount(input)}</b>
-            </div>
-          )}
-          {output !== undefined && (
-            <div>
-              <span>
-                <Icon glyph={ArrowUpRight} size={14} />
-                Tokens out
-              </span>
-              <b title={output.toLocaleString()}>{amount(output)}</b>
-            </div>
-          )}
-        </div>
-      )}
       {(
         [
+          ["Tokens in", usage.input_tokens],
+          ["Tokens out", usage.output_tokens],
           ["Thought", usage.thought_tokens],
           ["Read from cache", usage.cached_read_tokens],
           ["Written to cache", usage.cached_write_tokens],
         ] as const
       ).map(
         ([label, value]) =>
-          value !== undefined && (
-            <div key={label} className={styles.row}>
-              <span>{label}</span>
-              <b title={value.toLocaleString()}>{amount(value)}</b>
-            </div>
+          !!value && (
+            <Fragment key={label}>
+              <dt>{label}</dt>
+              <dd title={value.toLocaleString()}>{amount(value)}</dd>
+            </Fragment>
           ),
       )}
     </>
@@ -324,27 +290,23 @@ function InUse({
       : (["MiB", gibibyte / 1024, 0] as const);
   return (
     <div className={styles.resources} aria-label="Resources" role="group">
-      <div className={styles.row}>Resources</div>
-      <div className={styles.resource}>
-        <span>CPU</span>
-        {running ? (
-          <Meter label="CPU used" used={cpu.used} limit={cpu.limit} />
-        ) : (
-          <div className={styles.meter} />
-        )}
-        <b>
+      <h3>Resources</h3>
+      <dl className={styles.facts}>
+        <dt>CPU</dt>
+        <dd>
           {running ? cpu.used.toFixed(2) : "—"} / {short(cpu.limit, 2)}{" "}
           {cpu.limit === 1 ? "core" : "cores"}
-        </b>
-      </div>
-      <div className={styles.resource}>
-        <span>Memory</span>
-        <Meter label="Memory used" used={memory.used} limit={memory.limit} />
-        <b>
+        </dd>
+        {running && (
+          <Meter label="CPU used" used={cpu.used} limit={cpu.limit} />
+        )}
+        <dt>Memory</dt>
+        <dd>
           {(memory.used / size).toFixed(digits)} /{" "}
           {short(memory.limit / size, digits)} {unit}
-        </b>
-      </div>
+        </dd>
+        <Meter label="Memory used" used={memory.used} limit={memory.limit} />
+      </dl>
     </div>
   );
 }

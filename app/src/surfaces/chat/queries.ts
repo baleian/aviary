@@ -83,6 +83,19 @@ export const sessionsQuery = (
   });
 };
 
+// How many open sessions of a scope are in each state.
+export const countsQuery = (
+  api: Api,
+  space: string,
+  mine: boolean,
+  agents: readonly string[] = [],
+) =>
+  queryOptions({
+    queryKey: ["response-count", space, mine, agents.toSorted()],
+    queryFn: ({ signal }) => api.sessionCounts(space, mine, agents, signal),
+    retry: false,
+  });
+
 // A short last page already gives the exact count. Only ask for a total
 // when a full page may hide more. An unavailable or inconsistent count
 // leaves the action usable without suggesting how many requests remain.
@@ -95,19 +108,11 @@ export function useResponseCount(
   more: boolean,
 ) {
   const stats = useQuery({
-    queryKey: ["response-count", space, mine, agents.toSorted()],
-    queryFn: ({ signal }) => api.responseCount(space, mine, agents, signal),
+    ...countsQuery(api, space, mine, agents),
     enabled: more,
-    retry: false,
   });
-  if (
-    more &&
-    !stats.isError &&
-    stats.data !== undefined &&
-    stats.data >= loaded
-  )
-    return stats.data;
-  return undefined;
+  const count = stats.isError ? undefined : stats.data?.needs_response;
+  return more && count !== undefined && count >= loaded ? count : undefined;
 }
 
 // A session can move while the next page is in flight. Keep its newest entry.

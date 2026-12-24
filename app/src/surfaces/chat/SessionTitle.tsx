@@ -9,6 +9,7 @@ import { sessionTitle } from "../overview/counts.ts";
 import { Ending } from "./Ending.tsx";
 import { keepSession } from "./queries.ts";
 import styles from "./SessionTitle.module.css";
+import { usePin } from "./usePin.ts";
 
 export function SessionTitle({
   session,
@@ -28,6 +29,7 @@ export function SessionTitle({
   const [ending, setEnding] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [refused, setRefused] = useState<string>();
+  const pin = usePin(space, session.id);
   const title = sessionTitle(session);
   const keep = (changed: Session) =>
     keepSession(queryClient, space, me, changed);
@@ -64,16 +66,19 @@ export function SessionTitle({
         className={styles.more}
         triggerRef={button}
         groups={[
-          mine
-            ? [
-                {
-                  name: "Rename",
-                  glyph: Pencil,
-                  key: "R",
-                  run: () => setRenaming(true),
-                },
-              ]
-            : [],
+          [
+            pin,
+            ...(mine
+              ? [
+                  {
+                    name: "Rename",
+                    glyph: Pencil,
+                    key: "R",
+                    run: () => setRenaming(true),
+                  },
+                ]
+              : []),
+          ],
           !manages(me, session)
             ? []
             : session.ended_at

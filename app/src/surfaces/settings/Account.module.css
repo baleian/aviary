@@ -1,0 +1,59 @@
+.person {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+
+  & > div {
+    display: grid;
+    flex: 1;
+    min-width: 0;
+  }
+
+  & b {
+    font: var(--subheading);
+  }
+
+  & div > span {
+    color: var(--ink-3);
+    font: var(--text-row);
+  }
+}
+
+.spaces {
+  margin: 0;
+  padding: 0;
+  border-bottom: 1px solid var(--line);
+  list-style: none;
+
+  & li {
+    position: relative;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    min-height: 44px;
+    border-top: 1px solid var(--line);
+
+    & > span {
+      color: var(--ink-3);
+      font: var(--text-row);
+    }
+
+    &:hover a {
+      text-decoration: underline;
+      text-underline-offset: 3px;
+    }
+  }
+
+  & a {
+    color: var(--ink-1);
+    font-weight: 500;
+    text-decoration: none;
+
+    &::after {
+      position: absolute;
+      content: "";
+      inset: 0;
+    }
+  }
+}

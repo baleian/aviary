@@ -1,26 +1,41 @@
-import { type ReactNode } from "react";
+import type { ReactNode } from "react";
 import { Heading } from "./Heading.tsx";
-import sheet from "../ui/sheet.module.css";
 import styles from "./Page.module.css";
 
-// A page of settings: a column of them on a sheet, under its name.
+// A page of settings: groups of them in a column, under the page's name.
 export function Page({
   title,
-  subtitle,
+  tools,
   children,
 }: {
   title: string;
-  subtitle?: string;
+  tools?: ReactNode;
   children: ReactNode;
 }) {
   return (
-    <section className={`${sheet.sheet} ${styles.page}`} aria-label={title}>
+    <section className={styles.page} aria-label={title}>
+      <Heading title={title} tools={tools} />
       <div className={styles.scroll}>
-        <div className={styles.column}>
-          <Heading title={title} subtitle={subtitle} />
-          {children}
-        </div>
+        <div className={styles.column}>{children}</div>
       </div>
+    </section>
+  );
+}
+
+// Settings that belong together, under what they are.
+export function Group({
+  title,
+  label,
+  children,
+}: {
+  title?: ReactNode;
+  label?: string;
+  children: ReactNode;
+}) {
+  return (
+    <section className={styles.group} aria-label={label}>
+      {title && <h2>{title}</h2>}
+      {children}
     </section>
   );
 }

@@ -76,6 +76,16 @@ export function open(
 // The sidebar, which names who is signed in.
 export const sidebar = () => within(screen.getByRole("complementary"));
 
+// The rows of the table of a page, without the names of its columns.
+export const rows = (page: HTMLElement) =>
+  within(within(page).getByRole("table")).getAllByRole("row").slice(1);
+
+// What the cells of a row have, one after another.
+export const cells = (row: HTMLElement) =>
+  within(row)
+    .getAllByRole("cell")
+    .map((cell) => cell.textContent);
+
 // The example installation, as one whose callers do not sign in.
 export const openToAnyone: Fetch = async (input, init) => {
   const { pathname } = new URL(String(input));

@@ -2,27 +2,34 @@
   display: flex;
   flex-direction: column;
   min-width: 0;
-  margin-top: 24px;
+  gap: 10px;
+  margin-top: 28px;
 }
 
-/* No message began it: a line stands where one would, with the time. */
+/* No message began it: what it is stands where one would, with when it was
+   and how long it took. What copies it shows as the person comes to it. */
 .head {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
+  min-height: 22px;
   margin: 0;
   color: var(--ink-3);
   font: var(--text-small);
   font-variant-numeric: tabular-nums;
 
-  &::after {
-    order: 1;
-    flex: 1;
-    height: 1px;
-    background: var(--line);
-    content: "";
-  }
-  & time {
-    order: 2;
+  & button {
+    margin-left: -2px;
+    opacity: 0;
+    transition: opacity var(--fast) var(--ease);
+
+    .followUp:hover &,
+    &:focus-visible {
+      opacity: 1;
+    }
+
+    @media (pointer: coarse) {
+      opacity: 1;
+    }
   }
 }

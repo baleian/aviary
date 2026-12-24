@@ -3,7 +3,7 @@ import type { Item, Work as Beside } from "../../../client/api.ts";
 import { unanswered } from "../../../client/turn.ts";
 import type { Stretch } from "../../../client/work.ts";
 import { Prose } from "../../../ui/Prose.tsx";
-import { blocks } from "./blocks.ts";
+import { atWork, blocks } from "./blocks.ts";
 import { Expand } from "./Details.tsx";
 import { Given } from "./Given.tsx";
 import { Plan } from "./Plan.tsx";
@@ -92,13 +92,11 @@ const Piece = memo(function Piece({
   return (
     <>
       {message && !bare && (
-        <div className={styles.request}>
-          <div className={styles.sent} data-out={message.sent || undefined}>
-            {message.sent && (
-              <span className={styles.from}>To another agent</span>
-            )}
-            <div className={styles.bubble}>{message.text}</div>
-          </div>
+        <div className={styles.sent} data-out={message.sent || undefined}>
+          {message.sent && (
+            <span className={styles.from}>To another agent</span>
+          )}
+          <div className={styles.bubble}>{message.text}</div>
         </div>
       )}
       {said.length > 0 && (
@@ -110,7 +108,7 @@ const Piece = memo(function Piece({
                 items={block}
                 fields={fields}
                 waiting={waiting}
-                open={going && index === said.findLastIndex(Array.isArray)}
+                active={going && index === atWork(said)}
                 live={going && index === said.length - 1}
                 over={over}
               />

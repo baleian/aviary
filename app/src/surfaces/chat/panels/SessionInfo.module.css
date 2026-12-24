@@ -1,9 +1,7 @@
 .sections {
   container: session / inline-size;
-  padding: 0 16px 12px;
-  font: var(--text-small);
-  font-size: 13px;
-  line-height: 18px;
+  padding: 0 16px 16px;
+  font: var(--text-row);
   font-variant-numeric: tabular-nums;
 }
 
@@ -12,36 +10,19 @@
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
     align-items: start;
-    column-gap: 28px;
+    column-gap: 40px;
+
     & > details:nth-child(2) {
       border-top: 0;
     }
   }
+
   @container session (min-width: 1160px) {
     grid-template-columns: repeat(4, minmax(0, 1fr));
-    & > details + details {
+
+    & > details:nth-child(n) {
       border-top: 0;
     }
-  }
-}
-.status {
-  display: flex;
-  padding: 2px 7px;
-  border-radius: 12px;
-  font-weight: 550;
-  background: var(--fill);
-  &[data-state="awake"] {
-    color: var(--green-ink);
-    background: var(--green-wash);
-  }
-  &[data-state="lost"] {
-    color: var(--red-ink);
-    background: var(--red-wash);
-  }
-  &[data-state="starting"],
-  &[data-state="waking"] {
-    color: var(--sky-deep);
-    background: var(--sky-wash);
   }
 }
 
@@ -49,194 +30,152 @@
   display: flex;
   align-items: center;
   gap: 10px;
-  min-height: 50px;
-  padding: 6px 8px;
-  margin: 0 -2px;
-  border-radius: var(--r-control);
+  margin: 0 -16px;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--line);
   color: var(--ink-1);
-  background: var(--fill);
   text-decoration: none;
+
   & > span:nth-child(2) {
-    min-width: 0;
     flex: 1;
+    min-width: 0;
     overflow-wrap: anywhere;
   }
+
   & strong {
     display: block;
     font-weight: 600;
   }
+
   & small {
     display: block;
     color: var(--ink-3);
     font: var(--text-small);
-    margin-top: 2px;
   }
+
   & > svg {
     flex: none;
-    color: var(--ink-3);
+    color: var(--ink-4);
   }
+
   &:hover {
-    background: var(--sky-wash);
-    color: var(--sky-deep);
+    background: var(--fill);
+
+    & > svg {
+      color: var(--ink-1);
+    }
   }
 }
 
 .note {
+  margin: 0;
+  padding: 2px 0 4px;
   color: var(--ink-3);
-  font: var(--text-small);
-  margin: 9px 0 0;
 }
-.row,
-.remaining,
-.resource {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  color: var(--ink-2);
-}
-.row {
-  min-height: 24px;
-}
-.row b,
-.resource b {
-  font-weight: 500;
-  color: var(--ink-1);
-}
-.meter {
-  flex: 1;
-  height: 6px;
-  background: var(--fill-2);
-  border-radius: 3px;
-  overflow: hidden;
-  & span {
-    display: block;
-    height: 100%;
-    border-radius: inherit;
-    background: var(--sky);
-    transition: width var(--medium) var(--ease);
-  }
-  &[data-high] span {
-    background: var(--canary);
-  }
-}
-.context .meter {
-  margin: 5px 0;
-}
-.remaining {
-  color: var(--ink-3);
-  font: var(--text-small);
-}
-.tokens {
-  display: flex;
-  gap: 12px;
-  padding: 4px 0;
-  & > div {
-    flex: 1;
-    display: grid;
-    gap: 4px;
-  }
-  & > div + div {
-    border-left: 1px solid var(--line);
-    padding-left: 14px;
-  }
-  & span {
-    display: flex;
-    align-items: center;
-    gap: 4px;
-    color: var(--ink-3);
-    font: var(--text-small);
-  }
-  & svg {
-    color: var(--sky-deep);
-  }
-  & > div + div svg {
-    color: var(--green-ink);
-  }
-  & b {
-    font: var(--text);
-    font-size: 17px;
-    font-weight: 600;
-    font-variant-numeric: tabular-nums;
-  }
-}
-.context + .tokens {
-  margin-top: 10px;
-}
-.resources {
-  margin-top: 10px;
-  display: grid;
-  gap: 4px;
-  font: var(--text-small);
-  & .row {
-    min-height: 18px;
-    font-weight: 500;
-  }
-  & .meter {
-    height: 4px;
-  }
-}
-.resource {
-  display: grid;
-  grid-template-columns: 46px 1fr minmax(85px, auto);
-  min-height: 18px;
-  & b {
-    text-align: right;
-    font-variant-numeric: tabular-nums;
-  }
-}
-.servers {
-  display: flex;
-  gap: 5px;
-  align-items: center;
-  flex-wrap: wrap;
-  & ul {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 5px;
-    padding: 0;
-    margin: 0;
-    min-width: 0;
-    list-style: none;
-  }
-  & li {
-    padding: 5px 8px;
-    max-width: 100%;
-    background: var(--fill);
-    border-radius: var(--r-chip);
-    color: var(--ink-2);
-    font: var(--text-small);
-    font-weight: 500;
-    overflow-wrap: anywhere;
-  }
-}
+
+/* Each fact on a line, and under one that has a limit how near it is. */
 .facts {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr);
-  column-gap: 10px;
+  column-gap: 16px;
   align-items: center;
   margin: 0;
+
   & dt {
     color: var(--ink-3);
   }
+
   & dd {
     display: flex;
     align-items: center;
     justify-content: flex-end;
-    gap: 6px;
-    min-height: 27px;
+    gap: 8px;
+    min-height: 26px;
     margin: 0;
     text-align: right;
     overflow-wrap: anywhere;
+
     & > button {
-      margin-right: -5px;
+      margin-right: -7px;
+    }
+
+    & > a {
+      color: inherit;
+      text-decoration-color: var(--ink-4);
+      text-underline-offset: 3px;
+
+      &:hover {
+        text-decoration-color: currentcolor;
+      }
     }
   }
+
+  & small {
+    min-width: 30px;
+    color: var(--ink-3);
+    font: inherit;
+  }
 }
+
+.meter {
+  grid-column: 1 / -1;
+  height: 4px;
+  margin: 1px 0 6px;
+  overflow: hidden;
+  border-radius: 2px;
+  background: var(--fill-2);
+
+  & span {
+    display: block;
+    height: 100%;
+    border-radius: inherit;
+    background: var(--ink-3);
+    transition: width var(--medium) var(--ease);
+  }
+
+  &[data-high] span {
+    background: var(--red);
+  }
+}
+
+.resources h3 {
+  margin: 0;
+  padding: 2px 0;
+  color: var(--ink-3);
+  font: var(--text-small);
+}
+
+.servers {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+
+  & > :last-child:not(ul) {
+    margin-left: auto;
+  }
+
+  & ul {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 2px 14px;
+    min-width: 0;
+    margin: 0;
+    padding: 4px 0;
+    list-style: none;
+  }
+
+  & li {
+    max-width: 100%;
+    color: var(--ink-2);
+    overflow-wrap: anywhere;
+  }
+}
+
 .id {
+  overflow: hidden;
   font: var(--text-code);
   letter-spacing: 0;
-  white-space: nowrap;
-  overflow: hidden;
   text-overflow: ellipsis;
+  white-space: nowrap;
 }

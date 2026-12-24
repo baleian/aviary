@@ -20,7 +20,7 @@ const keyKinds: { value: Kind; name: string }[] = [
   { value: "none", name: "No key" },
   { value: "plain", name: "Plain text" },
   { value: "secret", name: "Secret" },
-  { value: "stored", name: "The stored secret, as it is" },
+  { value: "stored", name: "Keep the stored secret" },
   { value: "key", name: "Key of the secret store" },
   { value: "sender", name: "Token of each turn's sender" },
 ];
@@ -200,7 +200,7 @@ export function Headers({
           })}
         </ul>
       )}
-      <div>
+      <div className={styles.add}>
         <Button
           tone="quiet"
           onClick={() =>

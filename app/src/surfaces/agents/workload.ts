@@ -61,21 +61,19 @@ export function tokenDetails(period: SessionPeriod | undefined) {
   const tokens = period.usage?.total_tokens;
   if (tokens === undefined)
     return period.requests ? "No token usage reported" : "No requests";
-  return `${tokens.toLocaleString("en-US")} tokens reported for ${period.reported_requests} of ${period.requests} requests`;
+  const { input_tokens: input, output_tokens: output } = period.usage!;
+  const parts = [
+    input !== undefined && `${input.toLocaleString("en-US")} in`,
+    output !== undefined && `${output.toLocaleString("en-US")} out`,
+  ].filter(Boolean);
+  return `${parts.join(", ") || `${tokens.toLocaleString("en-US")} tokens`}, reported for ${period.reported_requests} of ${period.requests} requests`;
 }
 
 export type Workload = ReturnType<typeof useWorkload>;
 
-export const workloadOrders = [
-  { value: "requests", name: "Most requests" },
-  { value: "failed", name: "Most failed requests" },
-  { value: "tokens", name: "Most tokens" },
-  { value: "recent", name: "Last active" },
-] as const;
-
 export function sortValue(
   stats: SessionCounts | undefined,
-  order: (typeof workloadOrders)[number]["value"],
+  order: "requests" | "failed" | "tokens" | "recent",
 ) {
   if (!stats) return -1;
   switch (order) {

@@ -1,47 +1,24 @@
 .turn {
   display: flex;
   flex-direction: column;
-  margin-top: 24px;
-  &:focus {
-    outline: none;
-    & .seq {
-      background: var(--sky-wash);
-      color: var(--sky-deep);
-    }
-    & .bubble {
-      box-shadow: 0 0 0 1.5px var(--sky);
-    }
-  }
+  margin-top: 36px;
 
   &:first-of-type {
     margin-top: 12px;
   }
-}
 
-.request {
-  display: flex;
-  align-items: flex-start;
-  gap: 10px;
-  &:has(.seq)::before {
-    content: "";
-    order: 1;
-    height: 1px;
-    flex: 1;
-    margin-top: 18px;
-    background: var(--line);
-  }
-  & .sent {
-    order: 2;
-  }
-}
+  /* The turn that something elsewhere named. */
+  &:focus {
+    outline: none;
 
-.seq {
-  flex: none;
-  margin: 7px 0 0 -5px;
-  color: var(--ink-3);
-  font: var(--text-code);
-  padding: 2px 5px;
-  border-radius: var(--r-chip);
+    & > .sent .bubble {
+      box-shadow: 0 0 0 1.5px var(--sky);
+    }
+
+    & > .sent .meta {
+      opacity: 1;
+    }
+  }
 }
 
 .state.failed {
@@ -54,6 +31,10 @@
     flex: 1 1 180px;
     min-width: 0;
     overflow-wrap: anywhere;
+    /* What a server says begins in lower case. */
+    &::first-letter {
+      text-transform: uppercase;
+    }
   }
   & button {
     margin-left: auto;
@@ -67,8 +48,8 @@
   align-items: flex-end;
   margin-left: auto;
   min-width: 0;
-  gap: 6px;
-  max-width: 80%;
+  gap: 4px;
+  max-width: 82%;
 
   &[data-queued] .bubble {
     background: none;
@@ -81,9 +62,36 @@
 .sent[data-out] {
   align-items: flex-start;
   margin-left: 0;
-  & .bubble {
-    border-radius: 15px 15px 15px 4px;
-    background: var(--fill);
+}
+
+/* Which turn it is, when it was sent, and what copies it: there once the
+   pointer or the keyboard comes to the message. */
+.meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 20px;
+  margin: 0 2px 4px 0;
+  color: var(--ink-3);
+  font: var(--text-small);
+  font-variant-numeric: tabular-nums;
+  opacity: 0;
+  transition: opacity var(--fast) var(--ease);
+
+  .sent:hover &,
+  .sent:focus-within & {
+    opacity: 1;
+  }
+
+  & > button {
+    margin-right: -6px;
+  }
+}
+
+@media (hover: none) {
+  .meta {
+    margin-bottom: 12px;
+    opacity: 1;
   }
 }
 
@@ -151,8 +159,8 @@
 }
 
 .bubble {
-  padding: 7px 14px;
-  border-radius: 15px 15px 4px 15px;
+  padding: 8px 14px;
+  border-radius: 14px;
   background: var(--sky-wash);
   font: var(--text-prose);
   overflow-wrap: anywhere;
@@ -162,9 +170,14 @@
 .answer {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 12px;
   min-width: 0;
-  margin-top: 14px;
+  margin-top: 0;
+
+  /* Lines that something is folded into, one under another. */
+  & > details:not([open]) + details:not([open]) {
+    margin-top: -12px;
+  }
 }
 
 .state,
@@ -177,12 +190,39 @@
 }
 
 .foot {
+  gap: 6px;
+  margin-top: -4px;
   color: var(--ink-3);
   font: var(--text-small);
   font-variant-numeric: tabular-nums;
+
+  & > button {
+    margin-left: -6px;
+  }
 }
 
-/* What is done with the turn, after what it took: fainter than what it
+.working {
+  animation: breathe 1.8s ease-in-out infinite;
+}
+
+@keyframes breathe {
+  50% {
+    opacity: 0.45;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .working {
+    animation: none;
+  }
+}
+
+.elapsed {
+  color: var(--ink-3);
+  font-variant-numeric: tabular-nums;
+}
+
+/* What is done with the turn, before what it took: fainter than what it
    took, until the pointer or the keyboard comes to it. */
 .act {
   display: grid;
@@ -205,17 +245,11 @@
   }
 }
 
-/* The things done with a turn sit closer to one another than to what it
-   took. */
-.act + .act {
-  margin-left: -4px;
-}
-
 /* Where something that the agent names is, as what it says has its links. */
 .state a {
-  color: var(--sky-deep);
+  color: var(--sky-ink);
   text-decoration: underline;
-  text-decoration-color: color-mix(in srgb, var(--sky-deep) 40%, transparent);
+  text-decoration-color: color-mix(in srgb, var(--sky-ink) 40%, transparent);
   text-underline-offset: 3px;
 }
 
@@ -253,7 +287,7 @@
   padding: 12px;
   border-radius: var(--r-chip);
   background: var(--fill);
-  font-size: 13px;
+  font: var(--text-code);
 }
 
 .sample {
@@ -316,7 +350,7 @@
       box-shadow var(--fast) var(--ease);
 
     &:hover:enabled {
-      color: var(--sky-deep);
+      color: var(--sky-ink);
       box-shadow: var(--shadow-popover);
     }
 
@@ -326,7 +360,7 @@
   }
 
   & span {
-    font-size: 12px;
+    font: var(--text-small);
     font-variant-numeric: tabular-nums;
   }
 }

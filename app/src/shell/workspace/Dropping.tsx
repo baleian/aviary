@@ -1,7 +1,5 @@
-import { GripVertical, PanelsTopLeft } from "lucide-react";
 import { useLayoutEffect, useState } from "react";
 import { createPortal } from "react-dom";
-import { Icon } from "../../ui/Icon.tsx";
 import { type Target, targetAt } from "./drop.ts";
 import styles from "./Dropping.module.css";
 import type { Box, Layout } from "./layout.ts";
@@ -73,15 +71,7 @@ export function Dropping({
           key={`${found.at.join(".")} ${found.side}`}
           className={styles.place}
           style={preview.box}
-        >
-          <span>
-            {preview.stacked && <Icon glyph={PanelsTopLeft} />}
-            {preview.stacked ? "Group as tabs" : title}
-            <small>
-              {Math.round(preview.box.width)} × {Math.round(preview.box.height)}
-            </small>
-          </span>
-        </div>
+        />
       )}
       <div
         className={styles.dragged}
@@ -90,12 +80,11 @@ export function Dropping({
           translate: `min(${at.x + 12}px, 100vw - 100% - 8px) min(${at.y + 12}px, 100vh - 100% - 8px)`,
         }}
       >
-        <Icon glyph={GripVertical} />
         {title}
         {found && preview && (
           <span>
             {preview.stacked
-              ? "Tab"
+              ? "Group as tabs"
               : { left: "Left", right: "Right", top: "Above", bottom: "Below" }[
                   found.side
                 ]}

@@ -2,6 +2,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useEffect } from "react";
 import type { Session } from "../client/api.ts";
 import { follow } from "../client/events.ts";
+import { refreshCalls } from "../surfaces/chat/called.ts";
 import {
   dropSession,
   keepSession,
@@ -67,6 +68,7 @@ export function useSpaceEvents() {
       filters = setTimeout(() => {
         filters = undefined;
         refreshFilters(queryClient, space, changes);
+        refreshCalls(queryClient, changes);
         read(["response-count", space]);
         changes.clear();
       }, 250);
@@ -80,6 +82,7 @@ export function useSpaceEvents() {
           ["sessions"],
           ["session"],
           ["waiting"],
+          ["calls"],
           ["workload", space],
           ["recent-sessions", space],
           ["agents", space],

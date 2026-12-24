@@ -19,6 +19,15 @@ const questions: Record<string, string> = {
   search: "Search for this?",
 };
 
+// What the tool is given besides what the request shows already. All else
+// is shown: the person answers for the whole of it.
+function besides(input: unknown, shown: string): unknown {
+  if (input == null || input === shown) return undefined;
+  if (typeof input !== "object" || Array.isArray(input)) return input;
+  const rest = Object.entries(input).filter(([, value]) => value !== shown);
+  return rest.length > 0 ? Object.fromEntries(rest) : undefined;
+}
+
 // A request of the agent's harness that waits for a person: what it means
 // to do, and the answers that it takes. onAnswer answers with one of them,
 // for those who may: others see what is asked. from names what asks, if it
@@ -42,6 +51,8 @@ export function Ask({
   const [refused, setRefused] = useState<string>();
   const call = request.tool_call ?? { id: "" };
   const changes = shownBy(call);
+  const what = about(call);
+  const rest = besides(call.input, what);
   const answer = async (option: string) => {
     setAnswering(true);
     setRefused(undefined);
@@ -62,29 +73,41 @@ export function Ask({
       role="group"
       aria-label="Waits for an answer"
       data-card={card || undefined}
+      data-asks={(onAnswer && !request.option_id) || undefined}
     >
       <p className={styles.question}>
         <Dot state="waiting" silent />
         {questions[call.kind ?? ""] ?? "Allow this?"}
         {from && <span className={styles.from}>{from}</span>}
       </p>
-      <pre>{about(call)}</pre>
-      {request.tool_call_json ? (
-        <pre>{request.tool_call_json}</pre>
-      ) : (
-        call.input != null && <pre>{JSON.stringify(call.input, null, 2)}</pre>
-      )}
-      {changes.map(({ content, line }, index) => (
-        <div key={index}>
-          {content.operation && <pre>{content.path}</pre>}
-          <Diff {...changeOf(content, line)} />
-        </div>
-      ))}
+      <div className={styles.whole}>
+        <pre className={styles.about}>{what}</pre>
+        {request.tool_call_json ? (
+          <pre>{request.tool_call_json}</pre>
+        ) : (
+          rest !== undefined &&
+          (changes.length > 0 ? (
+            <details>
+              <summary>Request</summary>
+              <pre>{JSON.stringify(rest, null, 2)}</pre>
+            </details>
+          ) : (
+            <pre>{JSON.stringify(rest, null, 2)}</pre>
+          ))
+        )}
+        {changes.map(({ content, line }, index) => (
+          <div key={index}>
+            {content.operation && <pre>{content.path}</pre>}
+            <Diff {...changeOf(content, line)} />
+          </div>
+        ))}
+      </div>
       {onAnswer && (
         <div className={styles.options}>
           {options.map((option) => (
             <Button
               key={option.id}
+              small={card}
               tone={
                 option === likely
                   ? "primary"

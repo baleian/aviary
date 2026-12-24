@@ -3,9 +3,11 @@ import { Outlet, useRouter } from "@tanstack/react-router";
 import { Menu } from "lucide-react";
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { Icon } from "../ui/Icon.tsx";
-import { Logo } from "../ui/Logo.tsx";
+import { Wordmark } from "../ui/Logo.tsx";
 import { useSpaceEvents } from "./events.ts";
+import { PlacesProvider, useVisited } from "./places.ts";
 import { useSpace } from "./queries.ts";
+import { useSettings } from "./settings.ts";
 import { Sidebar } from "./Sidebar.tsx";
 import styles from "./Window.module.css";
 
@@ -20,17 +22,20 @@ export function Window() {
   useSpaceEvents();
   const mobile = useSyncExternalStore(subscribe, () => narrow.matches);
   return (
-    <div className={styles.window} data-mobile={mobile || undefined}>
-      {mobile ? <MobileMenu /> : <Sidebar />}
-      <main className={styles.work}>
-        <Outlet />
-      </main>
-    </div>
+    <PlacesProvider value={useVisited()}>
+      <div className={styles.window} data-mobile={mobile || undefined}>
+        {mobile ? <MobileMenu /> : <Sidebar />}
+        <main className={styles.work}>
+          <Outlet />
+        </main>
+      </div>
+    </PlacesProvider>
   );
 }
 
 function MobileMenu() {
   const [open, setOpen] = useState(false);
+  const [{ air }] = useSettings();
   const router = useRouter();
   useEffect(
     () => router.subscribe("onResolved", () => setOpen(false)),
@@ -39,11 +44,14 @@ function MobileMenu() {
   const space = useSpace();
   return (
     <Dialog.Root open={open} onOpenChange={setOpen}>
-      <header className={styles.bar}>
+      <header
+        className={styles.bar}
+        data-theme={air === "night" ? "dark" : undefined}
+      >
         <Dialog.Trigger aria-label="Open navigation">
-          <Icon glyph={Menu} size={20} />
+          <Icon glyph={Menu} size={18} />
         </Dialog.Trigger>
-        <Logo size={25} /> Aviary
+        <Wordmark height={21} />
         {space && <span>{space.name}</span>}
       </header>
       <Dialog.Portal>

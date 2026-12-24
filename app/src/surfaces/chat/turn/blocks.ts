@@ -46,6 +46,9 @@ export function blocks(
       (item.type === "thought" && (!item.text || item.content))
     ) {
       all.push({ type: "message", item });
+    } else if (item.type === "plan" && Array.isArray(last)) {
+      // The plan is of what is done around it, which it does not part.
+      all.splice(-1, 0, item);
     } else if (item.type === "plan" || item.type === "mcp_unsupported") {
       all.push(item);
     } else if (accepts && unanswered(item)) {
@@ -57,6 +60,16 @@ export function blocks(
     }
   }
   return all;
+}
+
+// Where the agent is at work, among the blocks of a turn that goes on: the
+// last run of what it did, unless it has begun to say something since.
+export function atWork(said: Said[]): number {
+  const last = said.findLastIndex(Array.isArray);
+  const speaks = said
+    .slice(last + 1)
+    .some((block) => !Array.isArray(block) && block.type === "message");
+  return speaks ? -1 : last;
 }
 
 // trailsOf splits the items of a turn into those shown on their own and the

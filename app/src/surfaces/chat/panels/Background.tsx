@@ -43,6 +43,7 @@ import {
   useWorkEvents,
 } from "../background.ts";
 import earlierStyles from "../Earlier.module.css";
+import { usePointed } from "../pointed.ts";
 import { sessionQuery } from "../queries.ts";
 import { Asking } from "../turn/Asking.tsx";
 import { Transcript } from "../turn/Transcript.tsx";
@@ -87,19 +88,16 @@ function SessionBackground({ id }: { id: string }) {
 
   // What the person chose, or until they do, the first where there is room
   // for it: it stays as others begin and end.
-  const [chosen, choose] = useState<string>();
+  const [chosen, choose] = usePointed(id, "background");
   const [first, setFirst] = useState<string>();
-  const sought = chosen ?? (wide ? first : undefined);
-  const found = all.find((work) => work.id === sought);
   // A work that has just ended is between the lists while one is read.
   const [last, setLast] = useState<Work>();
-  if (found && found !== last) setLast(found);
-  const shown =
-    found ?? (last?.id === sought && read.isFetching ? last : undefined);
-  if (wide && !shown && all[0]) {
-    choose(undefined);
-    setFirst(all[0].id);
-  }
+  const found = (id?: string) =>
+    all.find((work) => work.id === id) ??
+    (last?.id === id && read.isFetching ? last : undefined);
+  const shown = found(chosen) ?? (wide ? found(first) : undefined);
+  if (shown && shown !== last) setLast(shown);
+  if (wide && !shown && all[0]) setFirst(all[0].id);
   const list = useRef<HTMLDivElement>(null);
   const back = () => {
     const from = chosen;
@@ -144,13 +142,7 @@ function SessionBackground({ id }: { id: string }) {
   const open = told.filter((work) => !work.ended_at).length;
 
   return (
-    <Panel
-      name="background"
-      title="Background"
-      glyph={Activity}
-      count={open || undefined}
-      flat
-    >
+    <Panel name="background" title="Background" count={open || undefined} flat>
       <div ref={sized} className={styles.background} data-wide={wide}>
         {all.length === 0 ? (
           <Nothing

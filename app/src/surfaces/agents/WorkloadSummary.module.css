@@ -1,83 +1,45 @@
 .metrics {
-  display: grid;
-  grid-template-columns: repeat(6, minmax(0, 1fr));
+  display: flex;
   margin: 0;
-  padding-block: 13px;
-  background: var(--desk);
-  border-radius: var(--r-control);
-  font-variant-numeric: tabular-nums;
-  div {
+
+  & > div {
+    flex: 1;
     min-width: 0;
-    padding-inline: clamp(12px, 1.6cqw, 24px);
-    & + div {
-      border-left: 1px solid var(--line);
-    }
   }
-  dt {
+
+  & dt {
+    color: var(--ink-3);
     font: var(--text-small);
-    color: var(--ink-2);
+    white-space: nowrap;
   }
-  dd {
-    margin: 2px 0 0;
-    font: 600 19px/24px var(--sans);
+
+  & dd {
+    margin: 4px 0 0;
+    font: var(--text-number);
+    font-variant-numeric: tabular-nums;
     letter-spacing: -0.02em;
-    overflow-wrap: anywhere;
   }
-  [data-failed] {
+
+  & [data-none] {
+    color: var(--ink-3);
+  }
+
+  & [data-failed] {
     color: var(--red-ink);
   }
-  &[data-compact] {
-    grid-template-columns: 1fr 0.85fr 1fr;
-    background: none;
-    padding: 0;
-    div {
-      padding-inline: 14px 4px;
-    }
-    div:first-child {
-      padding-left: 0;
-    }
-    dt {
-      color: var(--ink-3);
-    }
-    dd {
-      font: 570 15px/20px var(--sans);
-    }
-  }
 }
+
 .error {
+  margin: 0;
   color: var(--red-ink);
-  margin: 0 0 12px;
-  button {
+
+  & button {
+    padding: 0;
     border: 0;
-    color: var(--sky-deep);
     background: none;
+    color: var(--ink-1);
     font: inherit;
-    font-weight: 560;
-  }
-}
-@container (min-width: 461px) and (max-width: 824px) {
-  .metrics:not([data-compact]) {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-    row-gap: 12px;
-    div:nth-child(4) {
-      border-left: 0;
-    }
-    dd {
-      font-size: 17px;
-      line-height: 20px;
-    }
-  }
-}
-@container (max-width: 460px) {
-  .metrics:not([data-compact]) {
-    grid-template-columns: 1fr 1fr;
-    row-gap: 12px;
-    div:nth-child(odd) {
-      border: 0;
-    }
-    dd {
-      font-size: 17px;
-      line-height: 20px;
-    }
+    text-decoration: underline;
+    text-underline-offset: 3px;
   }
 }

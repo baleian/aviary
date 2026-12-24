@@ -1,0 +1,115 @@
+/* The figures: how the sessions are now, and what was asked of the agents
+   in the period. */
+.figures {
+  display: grid;
+  grid-template-columns: 5fr 4fr;
+  gap: 24px 40px;
+  padding: 18px var(--gutter) 22px;
+  border-bottom: 1px solid var(--line);
+
+  & > section + section {
+    padding-left: 40px;
+    border-left: 1px solid var(--line);
+  }
+
+  & h2 {
+    display: flex;
+    align-items: center;
+    height: 24px;
+    margin: 0 0 10px;
+    font: var(--text-row);
+    font-weight: 600;
+  }
+
+  & dl {
+    display: flex;
+    margin: 0;
+  }
+
+  & dl > div {
+    position: relative;
+    flex: 1;
+    min-width: 0;
+  }
+
+  & dt {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    color: var(--ink-3);
+    font: var(--text-small);
+    white-space: nowrap;
+  }
+
+  /* The link of a figure reaches over the figure. */
+  & a {
+    color: inherit;
+    text-decoration: none;
+
+    &::after {
+      position: absolute;
+      content: "";
+      inset: 0;
+    }
+
+    div:hover > dt > & {
+      color: var(--ink-1);
+      text-decoration: underline;
+      text-underline-offset: 3px;
+    }
+  }
+
+  & dd {
+    margin: 4px 0 0;
+    font: var(--text-number);
+    font-variant-numeric: tabular-nums;
+    letter-spacing: -0.02em;
+
+    &[data-none] {
+      color: var(--ink-3);
+    }
+
+    &[data-failed] {
+      color: var(--red-ink);
+    }
+  }
+}
+
+@container page (width < 1000px) {
+  .figures {
+    grid-template-columns: minmax(0, 1fr);
+
+    & > section + section {
+      padding-top: 18px;
+      padding-left: 0;
+      border-top: 1px solid var(--line);
+      border-left: 0;
+    }
+  }
+}
+
+/* On a phone each row of figures is one line, as wide as its names need. */
+@container page (width < 520px) {
+  .figures {
+    gap: 14px;
+    padding-block: 12px 14px;
+
+    & > section + section {
+      padding-top: 14px;
+    }
+
+    & h2 {
+      margin-bottom: 6px;
+    }
+
+    & dl {
+      flex-wrap: wrap;
+      justify-content: space-between;
+      gap: 10px 12px;
+    }
+
+    & dl > div {
+      flex: none;
+    }
+  }
+}

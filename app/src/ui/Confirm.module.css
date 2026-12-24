@@ -1,7 +1,7 @@
 .backdrop {
   position: fixed;
   inset: 0;
-  background: rgb(9 13 22 / 32%);
+  background: light-dark(rgb(13 27 46 / 28%), rgb(0 0 0 / 52%));
   transition: opacity var(--medium) var(--ease);
 
   &[data-starting-style],
@@ -14,12 +14,12 @@
   position: fixed;
   top: 50%;
   left: 50%;
-  width: min(400px, 100vw - 32px);
+  width: min(420px, 100vw - 32px);
   padding: 20px;
   border-radius: var(--r-sheet);
+  outline: 0;
   background: var(--raised);
   box-shadow: var(--shadow-popover);
-  outline: 0;
   translate: -50% -50%;
   transition:
     opacity var(--medium) var(--ease),
@@ -34,8 +34,8 @@
 
 .title {
   margin: 0;
-  font: var(--text);
-  font-weight: 500;
+  font: var(--heading);
+  overflow-wrap: anywhere;
 }
 
 .says {

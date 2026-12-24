@@ -22,6 +22,11 @@
   }
 }
 
+/* Its name stands under the names of the fields. */
+.add {
+  margin-left: -10px;
+}
+
 .wrong {
   grid-column: 1 / -1;
   color: var(--red-ink);
@@ -34,8 +39,8 @@
   .headers li {
     grid-template-columns: minmax(0, 1fr) 28px;
     padding: 12px;
-    border-radius: 10px;
-    background: var(--desk);
+    border-radius: var(--r-control);
+    background: var(--fill);
     > input,
     > button[role="combobox"] {
       grid-column: 1;

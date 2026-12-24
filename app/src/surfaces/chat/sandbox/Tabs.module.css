@@ -16,7 +16,7 @@
   flex: none;
   align-items: center;
   max-width: min(235px, 100%);
-  height: 32px;
+  height: 28px;
   border-radius: var(--r-control);
   color: var(--ink-2);
   transition: background var(--fast) var(--ease);
@@ -27,10 +27,10 @@
 
   /* The file that shows. */
   &[data-shows] {
-    background: var(--sky-wash);
-    color: var(--sky-deep);
+    background: var(--fill-2);
+    color: var(--ink-1);
     & [role="tab"] {
-      font-weight: 550;
+      font-weight: 500;
     }
   }
 
@@ -44,7 +44,7 @@
     border: 0;
     background: none;
     color: inherit;
-    font: var(--text);
+    font: var(--text-row);
     white-space: nowrap;
 
     & span {

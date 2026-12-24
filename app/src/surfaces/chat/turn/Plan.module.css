@@ -1,52 +1,69 @@
 .plan {
-  --active: var(--sky-deep);
-  &[data-waiting] {
-    --active: var(--canary-ink);
-  }
-  &[open] {
-    padding: 8px 14px 10px;
-    border: 1px solid var(--line);
-    border-radius: var(--r-card);
-    background: color-mix(in srgb, var(--desk) 65%, var(--sheet));
-    & .current {
-      display: none;
-    }
-  }
-  & > summary {
-    display: flex;
-    width: calc(100% + 12px);
-    white-space: nowrap;
-    align-items: center;
-    gap: 10px;
-    height: 28px;
-    margin-left: -6px;
-    padding: 0 6px;
-    border-radius: var(--r-chip);
-    color: var(--ink-2);
-    font: var(--text-small);
-    font-weight: 600;
-    font-variant-numeric: tabular-nums;
-    list-style: none;
-    cursor: pointer;
-    user-select: none;
-    transition:
-      background var(--fast) var(--ease),
-      color var(--fast) var(--ease);
+  /* A plan that is over is a line as the work that it was for. */
+  &:not([open]) > summary {
+    width: fit-content;
+    max-width: calc(100% + 12px);
+    gap: 8px;
+    color: var(--ink-3);
+    font-weight: 400;
 
-    &::-webkit-details-marker {
-      display: none;
+    & small {
+      margin-left: 2px;
     }
 
     &:hover {
       background: var(--fill);
       color: var(--ink-1);
     }
+  }
+
+  &[open] {
+    padding: 6px 14px 10px;
+    border: 1px solid var(--line);
+    border-radius: var(--r-card);
+
+    & .current {
+      display: none;
+    }
+  }
+
+  & > summary {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    width: calc(100% + 12px);
+    height: 28px;
+    margin-left: -6px;
+    padding: 0 6px;
+    border-radius: var(--r-chip);
+    font: var(--text-row);
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+    list-style: none;
+    cursor: pointer;
+    user-select: none;
+
+    &::-webkit-details-marker {
+      display: none;
+    }
+
+    & small {
+      margin-left: 4px;
+      color: var(--ink-3);
+      font: inherit;
+      font-weight: 400;
+    }
 
     & svg {
-      margin-left: auto;
       flex: none;
-      color: var(--ink-3);
+      margin-left: auto;
+      color: var(--ink-4);
       transition: rotate var(--fast) var(--ease);
+    }
+
+    &:hover svg {
+      color: var(--ink-1);
     }
   }
 
@@ -54,39 +71,47 @@
     rotate: 90deg;
   }
 
-  &:not([data-over]) li[data-status="in_progress"] {
-    color: var(--active);
-    font-weight: 600;
-  }
   & ol {
-    margin: 4px 0 2px;
+    margin: 2px 0 0;
     padding: 0;
     list-style: none;
   }
 
   & li {
-    position: relative;
     display: flex;
     align-items: flex-start;
     gap: 10px;
-    padding: 3px 0;
-    overflow-wrap: anywhere;
+    padding: 4px 0;
     color: var(--ink-2);
-
-    /* A line from each mark to the next. */
-    &:not(:last-child)::after {
-      position: absolute;
-      top: 20px;
-      bottom: -4px;
-      left: 6.5px;
-      width: 1px;
-      background: var(--line-2);
-      content: "";
-    }
+    overflow-wrap: anywhere;
 
     &[data-status="pending"] {
       color: var(--ink-3);
     }
+  }
+
+  &:not([data-over]) li[data-status="in_progress"] {
+    color: var(--ink-1);
+    font-weight: 500;
+  }
+
+  &[data-waiting] li[data-status="in_progress"] .mark svg {
+    color: var(--canary-ink);
+  }
+}
+
+/* Under the texts, past the marks. */
+.whole {
+  margin: 4px 0 2px 24px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--ink-3);
+  font: var(--text-small);
+  letter-spacing: inherit;
+
+  &:hover {
+    color: var(--ink-1);
   }
 }
 
@@ -99,23 +124,10 @@
   height: 14px;
   margin-top: 3px;
 }
-.progress {
-  width: 76px;
-  height: 4px;
-  flex: none;
-  overflow: hidden;
-  border-radius: 3px;
-  background: var(--fill-3);
-  & span {
-    display: block;
-    height: 100%;
-    background: var(--sky);
-    border-radius: inherit;
-    transition: width var(--fast) var(--ease);
-  }
-}
+
 .current {
   overflow: hidden;
+  color: var(--ink-3);
+  font-weight: 400;
   text-overflow: ellipsis;
-  color: var(--active);
 }

@@ -3,7 +3,6 @@ import { X } from "lucide-react";
 import type { ReactNode } from "react";
 import type { Agent, Header, Value } from "../../client/api.ts";
 import { IconButton } from "../../ui/IconButton.tsx";
-import sheet from "../../ui/sheet.module.css";
 import { dayAndTime } from "../../ui/when.ts";
 import styles from "./Registry.module.css";
 import { filledOf } from "./values.ts";
@@ -29,7 +28,7 @@ export function View({
   children: ReactNode;
 }) {
   return (
-    <section className={`${sheet.sheet} ${styles.one}`} aria-label={title}>
+    <section className={styles.one} aria-label={title}>
       <header className={styles.head}>
         <h2>{title}</h2>
         <span className={styles.tools}>
@@ -63,24 +62,27 @@ function Known({ users, id, at }: { users: Agent[]; id: string; at: string }) {
     <>
       <dt>Used by</dt>
       <dd>
-        {users.length === 0
-          ? "No agents"
-          : users.map((agent) => (
+        {users.length === 0 ? (
+          "No agents"
+        ) : (
+          <span className={styles.users}>
+            {users.map((agent) => (
               <Link
                 key={agent.id}
-                className={styles.user}
                 to="/s/$space/agents/$agent"
                 params={{ space: agent.space, agent: agent.id }}
               >
                 {agent.name}
               </Link>
             ))}
+          </span>
+        )}
       </dd>
       <dt>ID</dt>
       <dd>
         <code>{id}</code>
       </dd>
-      <dt>Changed</dt>
+      <dt>Updated</dt>
       <dd>{dayAndTime(at)}</dd>
     </>
   );

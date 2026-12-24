@@ -12,16 +12,27 @@ import { changeOf, shownBy } from "./change.ts";
 import { Expand } from "./Details.tsx";
 import { Counts, Diff } from "./Diff.tsx";
 import styles from "./Steps.module.css";
-import { about, type Call, textOf, verbOf } from "./tool.ts";
+import {
+  about,
+  shortly,
+  type Call,
+  firstLine,
+  inShort,
+  textOf,
+  verbOf,
+} from "./tool.ts";
 import { detailNodes, type FieldDetails } from "./useDetails.tsx";
+
+// How many lines the work takes while the agent is at it.
+const room = 4;
 
 // What the agent thought and did between two things that it said, folded
 // into a line that tells how much it was: under it, a line for each thing
-// that it thought, called or asked. A thought alone is its own line. The
-// pictures that the calls showed are drawn whether anything is folded or
+// that it thought, called or asked. A thought alone is its own line. While
+// the agent is at it, active, the latest lines show under that line, which
+// is there once they are more than there is room for. The pictures that the calls showed are drawn whether anything is folded or
 // not: each under the line of its call, or all under the line that the
-// work is folded into. open tells whether the work shows open, until the
-// person opens or folds it, live that the last of the items is what the
+// work is folded into. live tells that the last of the items is what the
 // turn tells now, and over that the turn has ended. of tells the calls
 // from those of other turns.
 export function Work({
@@ -29,7 +40,7 @@ export function Work({
   fields,
   waiting,
   of,
-  open,
+  active,
   live,
   over,
 }: {
@@ -37,16 +48,14 @@ export function Work({
   fields?: ReadonlyMap<Item, FieldDetails>;
   waiting: ReadonlyMap<string, Call>;
   of?: (pieces?: Block[]) => string;
-  open: boolean;
+  active: boolean;
   live: boolean;
   over: boolean;
 }) {
-  const [shown, setShown] = useState(open);
-  const [was, setWas] = useState(open);
-  if (was !== open) {
-    setWas(open);
-    setShown(open);
-  }
+  // Whether all of the work shows, which the person chooses. What they
+  // opened while the agent was at it stays open.
+  const [shown, setShown] = useState(false);
+  const rolling = active && !shown;
   // The pictures of the calls, and the one that is open over the window,
   // by its key.
   const pictures = useMemo(
@@ -75,7 +84,9 @@ export function Work({
   const steps = calls.length;
   const failed = calls.filter((call) => call.status === "failed").length;
   const pending = calls.filter((call) => waiting.has(call.id)).length;
-  const active =
+  // A failure that the agent went on from is told, and no alarm.
+  const broke = calls.at(-1)?.status === "failed";
+  const now =
     !over &&
     calls.findLast(
       (call) => call.status === "in_progress" && !waiting.has(call.id),
@@ -83,39 +94,49 @@ export function Work({
   // A single target or a failure is more useful than a count on its own.
   const focus =
     !shown &&
-    (active ||
-      calls.find((call) => call.status === "failed") ||
-      (steps === 1 && !pending && calls[0]));
-  const detail =
-    focus && about(focus)
-      ? verbOf(focus) + " " + about(focus)
-      : breakdown(calls);
+    !rolling &&
+    (now || (broke && calls.at(-1)) || (steps === 1 && !pending && calls[0]));
+  const detail = focus && about(focus) ? inShort(focus) : breakdown(calls);
+  // What only the line tells: all but the latest, and what is there to see.
+  const before = new Set(
+    rolling && items.length > room
+      ? items
+          .slice(0, 1 - room)
+          .filter(
+            (item) =>
+              item.type !== "tool_call" ||
+              (!waiting.has(item.id) &&
+                !filesOf(item, of?.(item.content)).pictures.length),
+          )
+      : [],
+  );
   return (
     <>
       <details
         className={styles.work}
-        open={shown}
-        onToggle={({ currentTarget }) => setShown(currentTarget.open)}
+        data-rolling={rolling || undefined}
+        open={shown || rolling}
+        onToggle={({ currentTarget }) => {
+          // Finding in the page opens it too.
+          if (!rolling) setShown(currentTarget.open);
+        }}
       >
         {/* The pictures move as the line opens or folds, not after. */}
         <summary
+          hidden={rolling && before.size === 0}
           onClick={(event) => {
             event.preventDefault();
             setShown(!shown);
           }}
         >
-          <span>
-            {steps === 0
-              ? "Thought"
-              : steps === 1
-                ? "1 step"
-                : `${steps} steps`}
-          </span>
+          {/* They are counted by what they did, or beside the one told. */}
+          {steps === 0 && <span>Thought</span>}
+          {steps > 1 && focus && <span>{steps} steps</span>}
           {detail && (
             <span
               className={styles.detail}
               title={detail}
-              data-live={(!!active && !shown) || undefined}
+              data-live={(!!now && !shown && !rolling) || undefined}
             >
               {detail}
             </span>
@@ -123,11 +144,15 @@ export function Work({
           {pending > 0 && (
             <span className={styles.waiting}>{pending} pending</span>
           )}
-          {failed > 0 && <span className={styles.result}>{failed} failed</span>}
+          {failed > 0 && (
+            <span className={styles.result} data-past={!broke || undefined}>
+              {steps === 1 ? "Failed" : `${failed} failed`}
+            </span>
+          )}
           <Icon glyph={ChevronRight} size={14} />
         </summary>
         {items.map((item, index) =>
-          item.type === "thought" ? (
+          before.has(item) ? null : item.type === "thought" ? (
             <Thought
               key={index}
               text={item.text ?? ""}
@@ -143,7 +168,7 @@ export function Work({
                 over={over}
                 waiting={waiting.get(item.id)}
               />
-              {shown && (
+              {(shown || rolling) && (
                 <Pictures
                   files={filesOf(item, of?.(item.content)).pictures}
                   className={styles.drawn}
@@ -156,7 +181,7 @@ export function Work({
           ) : null,
         )}
       </details>
-      {!shown && <Pictures files={pictures} onOpen={setViewed} />}
+      {!shown && !rolling && <Pictures files={pictures} onOpen={setViewed} />}
       {at >= 0 && (
         <Viewer
           files={pictures}
@@ -264,9 +289,7 @@ const Thought = memo(function Thought({
             {live ? (
               <Tick state="running" silent />
             ) : (
-              <i className={styles.thinks} aria-hidden>
-                ∴
-              </i>
+              <i className={styles.thinks} aria-hidden />
             )}
             <b>{live ? "Thinking" : "Thought"}</b>
             {!live && !open && (
@@ -333,7 +356,7 @@ export const Step = memo(function Step({
       })),
     [call],
   );
-  const description = about(call);
+  const description = shortly(call);
   // The approval just below already shows the command. Keep a separate
   // line if it would show anything else, including output or a file.
   if (
@@ -342,9 +365,15 @@ export const Step = memo(function Step({
     !shown &&
     !call.content?.length &&
     description &&
-    description === about(waiting)
+    description === shortly(waiting)
   )
     return null;
+  // A command of many lines is told by its first, and is whole inside.
+  const command =
+    call.kind === "execute" && description.trim().includes("\n")
+      ? description
+      : undefined;
+  const verb = verbOf(call);
   const line = (
     <>
       {waiting ? (
@@ -354,10 +383,12 @@ export const Step = memo(function Step({
       ) : (
         <State status={call.status} over={over} />
       )}
-      <b>{verbOf(call)}</b>
-      <span className={styles.what} title={description}>
-        {description}
-      </span>
+      <b>{verb || description}</b>
+      {verb && (
+        <span className={styles.what} title={description}>
+          {command ? firstLine(command) : description}
+        </span>
+      )}
       {changes.length > 0 && !changes.some((change) => change.incomplete) && (
         <Counts
           added={changes.reduce((sum, change) => sum + change.added, 0)}
@@ -369,7 +400,13 @@ export const Step = memo(function Step({
       )}
     </>
   );
-  if (!details && !shown && changes.length === 0 && files.length === 0) {
+  if (
+    !details &&
+    !shown &&
+    !command &&
+    changes.length === 0 &&
+    files.length === 0
+  ) {
     return <div className={styles.step}>{line}</div>;
   }
   return (
@@ -379,6 +416,7 @@ export const Step = memo(function Step({
         <Icon glyph={ChevronRight} size={14} />
       </summary>
       <div className={styles.under}>
+        {command && <pre className={styles.command}>{command}</pre>}
         {changes.map(({ path, ...change }, index) => (
           <div key={index}>
             {/* The line names the file of a call that changed one. */}
@@ -461,7 +499,7 @@ export function Asked({ request }: { request: Approval }) {
       />
       <b>Asked</b>
       <span className={styles.what}>
-        {about(request.tool_call ?? { id: "" })}
+        {shortly(request.tool_call ?? { id: "" })}
       </span>
       <span className={styles.answered}>
         {request.outcome === "cancelled"

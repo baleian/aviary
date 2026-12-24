@@ -13,6 +13,13 @@ export interface Told {
   sized: (columns: number, rows: number) => void;
 }
 
+// The size of code, which the text on a screen has too.
+function textSize(): number {
+  const { documentElement: root } = document;
+  const font = getComputedStyle(root).getPropertyValue("--text-code");
+  return Number.parseInt(/(\d+)px/.exec(font)?.[1] ?? "12", 10);
+}
+
 // The colors of a screen, each by the name that the styles around the
 // screen give it.
 const colors = {
@@ -78,7 +85,7 @@ export class Screen {
       convertEol: !told,
       cursorInactiveStyle: told ? "outline" : "none",
       disableStdin: !told,
-      fontSize: 12,
+      fontSize: textSize(),
       fontWeight: 400,
       fontWeightBold: 500,
       // What a program colors stays readable on either theme.
@@ -112,10 +119,11 @@ export class Screen {
       });
     });
     this.#sized.observe(host);
-    // The colors follow the theme, the person's or the device's.
+    // The colors follow the theme, the person's or the device's, and the
+    // text the size that the person chose.
     this.#themed = new MutationObserver(this.#restyle);
     this.#themed.observe(document.documentElement, {
-      attributeFilter: ["data-theme"],
+      attributeFilter: ["data-theme", "data-size"],
     });
     this.#scheme.addEventListener("change", this.#restyle);
   }
@@ -274,6 +282,11 @@ export class Screen {
     const now = this.#terminal.options.theme as Record<string, string>;
     if (Object.entries(theme).some(([part, color]) => now?.[part] !== color)) {
       this.#terminal.options.theme = theme;
+    }
+    const size = textSize();
+    if (this.#terminal.options.fontSize !== size) {
+      this.#terminal.options.fontSize = size;
+      this.#fit.fit();
     }
   };
 

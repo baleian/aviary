@@ -135,12 +135,12 @@ test("begins each period at local midnight, including today", () => {
 test("distinguishes missing, partial and zero token usage", () => {
   expect(tokenDetails(undefined)).toBeUndefined();
   expect(tokenDetails(stats.period)).toBe(
-    "500 tokens reported for 5 of 102 requests",
+    "500 tokens, reported for 5 of 102 requests",
   );
   expect(tokenDetails({ ...stats.period, usage: undefined })).toBe(
     "No token usage reported",
   );
   expect(tokenDetails({ ...stats.period, usage: { total_tokens: 0 } })).toBe(
-    "0 tokens reported for 5 of 102 requests",
+    "0 tokens, reported for 5 of 102 requests",
   );
 });

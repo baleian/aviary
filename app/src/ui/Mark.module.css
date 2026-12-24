@@ -1,26 +1,31 @@
-.mark,
-.small {
+.mark {
   display: grid;
   flex: none;
   place-items: center;
-  background: color-mix(in srgb, var(--body) 14%, var(--sheet));
-}
-.mark {
-  width: 34px;
-  height: 34px;
-  border-radius: 10px;
-  &[data-large] {
-    width: 46px;
-    height: 46px;
-    border-radius: 13px;
-  }
-}
-.small {
-  width: 20px;
-  height: 20px;
-  border-radius: 6px;
-  color: light-dark(var(--wing), color-mix(in srgb, var(--body), white 45%));
-  font: 650 11px/1 var(--sans);
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  background: light-dark(
+    oklch(0.93 0.035 var(--hue)),
+    oklch(0.33 0.05 var(--hue))
+  );
+  color: light-dark(oklch(0.42 0.11 var(--hue)), oklch(0.87 0.07 var(--hue)));
+  font: 600 11px/1 var(--sans);
   letter-spacing: 0;
   text-transform: uppercase;
+  user-select: none;
+
+  &[data-size="small"] {
+    width: 20px;
+    height: 20px;
+    border-radius: 6px;
+    font-size: 9px;
+  }
+
+  &[data-size="large"] {
+    width: 40px;
+    height: 40px;
+    border-radius: 11px;
+    font-size: 15px;
+  }
 }

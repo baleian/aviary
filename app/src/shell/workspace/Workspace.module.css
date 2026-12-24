@@ -1,5 +1,5 @@
 .workspace {
-  --panel-head-height: 56px;
+  --panel-head-height: 52px;
   display: flex;
   position: relative;
   flex: 1;
@@ -36,12 +36,20 @@
     outline-offset: -2px;
   }
 }
+/* A pane is a sheet, and what it shows is not another one on it. */
 .group {
   container: pane / inline-size;
+  overflow: hidden;
+  border-radius: var(--r-sheet);
   background: var(--sheet);
+  box-shadow: var(--shadow-sheet);
+}
+.slot {
+  --r-sheet: 0;
+  --shadow-sheet: none;
 }
 .group:has(> .tabs) {
-  --panel-head-height: 46px;
+  --panel-head-height: 44px;
 }
 /* The panel that is dragged, where it was. */
 .slot[data-moving] {
@@ -60,11 +68,11 @@
   pointer-events: none;
 }
 
-/* The gap between two panels, which resizes them. */
+/* The gap between two panels, which resizes them. A grip shows in it as the
+   pointer comes to it. */
 .gap {
-  background: var(--desk);
-  box-shadow: inset 0 0 0 1px var(--line);
   position: relative;
+  z-index: 3;
   flex: none;
   outline: 0;
 
@@ -76,27 +84,6 @@
     height: 8px;
   }
 
-  &::before {
-    content: "";
-    position: absolute;
-    top: 50%;
-    left: 50%;
-    translate: -50% -50%;
-    background: var(--line-2);
-    border-radius: 99px;
-    width: 3px;
-    height: 26px;
-  }
-  &[aria-orientation="horizontal"]::before {
-    width: 26px;
-    height: 3px;
-  }
-  &:hover::before,
-  &:focus-visible::before,
-  &[data-separator="active"]::before {
-    background: var(--sky);
-  }
-  /* A line in the gap while the pointer or the keyboard is on it. */
   &::after {
     position: absolute;
     border-radius: 2px;
@@ -107,17 +94,17 @@
   }
 
   &[aria-orientation="vertical"]::after {
-    inset: 14px 3px;
+    inset: 12px 2.5px;
   }
 
   &[aria-orientation="horizontal"]::after {
-    inset: 3px 14px;
+    inset: 2.5px 12px;
   }
 
   &:hover::after,
   &:focus-visible::after,
   &[data-separator="active"]::after {
-    opacity: 0.75;
+    opacity: 1;
   }
 }
 
@@ -138,7 +125,7 @@
   flex: none;
   overflow-x: auto;
   scrollbar-width: none;
-  background: var(--sheet);
+  background: var(--head);
   border-bottom: 1px solid var(--line);
   button {
     display: inline-flex;
@@ -150,14 +137,15 @@
     padding: 0 9px;
     border-radius: var(--r-control);
     background: none;
-    font: 540 13px/18px var(--sans);
+    font: var(--text-row);
     color: var(--ink-2);
     &:hover {
       background: var(--fill);
     }
     &[aria-pressed="true"] {
-      color: var(--sky-deep);
-      background: var(--sky-wash);
+      color: var(--ink-1);
+      font-weight: 600;
+      background: var(--fill-2);
     }
   }
 }

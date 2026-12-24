@@ -20,6 +20,7 @@ export function AgentPicker({
 }) {
   return (
     <Combobox.Root
+      autoHighlight
       items={agents}
       filter={(item, text) =>
         finds(text, [
@@ -45,7 +46,7 @@ export function AgentPicker({
         <span className={styles.identity}>
           <span>
             <span className={styles.name}>{agent.name}</span>
-            <Icon glyph={ChevronDown} size={18} />
+            <Icon glyph={ChevronDown} />
           </span>
           {agent.description && (
             <span className={styles.purpose}>{agent.description}</span>

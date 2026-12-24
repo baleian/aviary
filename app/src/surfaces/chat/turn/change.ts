@@ -12,7 +12,7 @@ import type {
 // A line of a change: taken out, put in, or beside what changed. It has
 // its number in the file that has it where the place of the change in the
 // file is known.
-interface Line {
+export interface Line {
   sign: "+" | "-" | " " | "\\";
   number?: number;
   text: string;
@@ -27,6 +27,40 @@ export interface Change {
   parts: { at?: number; lines: Line[] }[];
   added: number;
   removed: number;
+}
+
+// The lines of the parts of a file in two columns: what was, and what is. The
+// lines that a change takes out are beside those that it puts in for them,
+// and a line that stays is in both, with its number in each.
+export function sides(parts: Line[][]): [Line?, Line?][][] {
+  // How many more lines the file has after the changes so far.
+  let more = 0;
+  return parts.map((lines) => {
+    const rows: [Line?, Line?][] = [];
+    // The first of the rows whose line that is taken out has none beside it.
+    let next = 0;
+    let side = " ";
+    for (const line of lines) {
+      // The mark of a last line that does not end is of the line before it.
+      if (line.sign !== "\\") side = line.sign;
+      if (side === "-") {
+        rows.push([line]);
+      } else if (side === "+") {
+        if (next < rows.length) rows[next]![1] = line;
+        else rows.push([undefined, line]);
+        next++;
+      } else {
+        rows.push([
+          { ...line, number: line.number && line.number - more },
+          line,
+        ]);
+        next = rows.length;
+      }
+      if (line.sign === "-") more--;
+      if (line.sign === "+") more++;
+    }
+    return rows;
+  });
 }
 
 // A piece of a file that changed: its lines before and after, and the line

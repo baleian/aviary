@@ -1,68 +1,78 @@
+/* The name of what fields have in common. */
 .group {
-  font: var(--subheading);
-  margin: 6px 0 -4px;
-  padding-top: 22px;
+  margin: 12px 0 -4px;
+  padding-top: 28px;
   border-top: 1px solid var(--line);
-  letter-spacing: -0.02em;
+  font: var(--subheading);
+
   &:first-child {
-    border: 0;
     margin-top: 0;
     padding-top: 0;
+    border: 0;
   }
 }
+
 .runtime {
   display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 14px;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
+  gap: 16px;
   align-items: start;
 }
+
+/* The models that the provider lists, if they are a few. */
 .models {
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
   margin-top: -10px;
-  button {
-    padding: 4px 8px;
-    border: 1px solid var(--line);
-    border-radius: 7px;
-    background: var(--raised);
-    font: var(--text-small);
+
+  & button {
+    padding: 3px 9px;
+    border: 0;
+    border-radius: var(--r-chip);
+    background: var(--fill);
     color: var(--ink-2);
+    font: var(--text-small);
     overflow-wrap: anywhere;
-    &:hover,
+
+    &:hover {
+      background: var(--fill-2);
+      color: var(--ink-1);
+    }
+
     &[aria-pressed="true"] {
-      background: var(--sky-wash);
-      color: var(--sky-deep);
-      border-color: var(--ring);
+      background: var(--strong);
+      color: var(--on-strong);
     }
   }
 }
+
 .none {
+  padding: 10px 12px;
   color: var(--ink-3);
-  padding: 10px;
 }
+
 /* The servers to choose among, a line each, as many as seven at once. */
 .servers {
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  max-height: 210px;
+  max-height: 252px;
   margin: 0;
   padding: 0;
   overflow-y: auto;
+  border-radius: var(--r-control);
+  box-shadow: inset 0 0 0 1px var(--line-2);
   list-style: none;
+
+  & li + li {
+    border-top: 1px solid var(--line);
+  }
 
   & label {
     display: flex;
     align-items: center;
     gap: 10px;
-    height: 38px;
+    height: 36px;
+    padding: 0 12px;
     cursor: pointer;
-    padding: 0 8px;
-    &:has(input:checked) {
-      background: var(--sky-wash);
-      color: var(--sky-deep);
-    }
-    transition: background var(--fast) var(--ease);
 
     &:hover {
       background: var(--fill);
@@ -74,19 +84,20 @@
     width: 14px;
     height: 14px;
     margin: 0;
-    accent-color: var(--accent);
+    accent-color: var(--strong);
   }
 
   & span {
-    overflow: hidden;
-    white-space: nowrap;
-    text-overflow: ellipsis;
     flex: none;
     max-width: 55%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   & code {
     min-width: 0;
+    margin-left: auto;
     overflow: hidden;
     color: var(--ink-3);
     font: var(--text-code);

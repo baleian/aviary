@@ -9,7 +9,7 @@ import type { Agent, AgentDraft, Versioned } from "../../client/api.ts";
 import { Notice } from "../../shell/Notice.tsx";
 import { useApi, useSpace } from "../../shell/queries.ts";
 import { Field, TextArea, TextInput } from "../../ui/Field.tsx";
-import { few, finds } from "../../ui/lists.ts";
+import { byName, few, finds } from "../../ui/lists.ts";
 import { Select } from "../../ui/Select.tsx";
 import { Switch } from "../../ui/Switch.tsx";
 import { providerCheckQuery } from "../space/checks.ts";
@@ -99,7 +99,6 @@ function AgentForm({ read }: { read?: Versioned<Agent> }) {
         <Link
           to="/s/$space/manage/providers/new"
           params={{ space: space.name }}
-          state={{ fromApp: true }}
         >
           Register a model provider
         </Link>
@@ -122,7 +121,12 @@ function AgentForm({ read }: { read?: Versioned<Agent> }) {
     model: model.trim() ? undefined : "Give a model",
   };
   const open = was?.open_sessions ?? 0;
-  const found = servers.filter((server) => finds(sought, [server.name]));
+  // Those that the agent has come first, where they stay as they are
+  // turned on and off.
+  const had = (id: string) => (was?.mcp_servers?.includes(id) ? 0 : 1);
+  const found = servers
+    .filter((server) => finds(sought, [server.name]))
+    .toSorted((a, b) => had(a.id) - had(b.id) || byName(a, b));
   return (
     <Form
       kind="agent"
@@ -155,6 +159,29 @@ function AgentForm({ read }: { read?: Versioned<Agent> }) {
       }
       toList={toList}
       toOne={toOne}
+      under={{
+        title: was ? "Edit" : "New agent",
+        links: [
+          <Link
+            key="agents"
+            to="/s/$space/agents"
+            params={{ space: space.name }}
+          >
+            Agents
+          </Link>,
+          ...(was
+            ? [
+                <Link
+                  key="agent"
+                  to="/s/$space/agents/$agent"
+                  params={{ space: space.name, agent: was.id }}
+                >
+                  {was.name}
+                </Link>,
+              ]
+            : []),
+        ],
+      }}
       // From the form of an agent that is kept, back to the agent.
       close={was && (() => toOne(was.id))}
       users={[]}
@@ -169,7 +196,7 @@ function AgentForm({ read }: { read?: Versioned<Agent> }) {
     >
       {(tried) => (
         <>
-          <h3 className={styles.group}>Identity</h3>
+          <h2 className={styles.group}>Identity</h2>
           <Field name="Name" wrong={tried ? wrong.name : undefined}>
             <TextInput
               aria-invalid={(tried && !!wrong.name) || undefined}
@@ -180,9 +207,10 @@ function AgentForm({ read }: { read?: Versioned<Agent> }) {
           </Field>
           <Field
             name="Description"
-            note="Shown in the directory and on the A2A card."
+            note="Shown to people here, and to A2A clients on the agent's card"
           >
-            <TextInput
+            <TextArea
+              rows={2}
               placeholder="What does this agent do?"
               value={description}
               onChange={({ currentTarget }) =>
@@ -190,7 +218,7 @@ function AgentForm({ read }: { read?: Versioned<Agent> }) {
               }
             />
           </Field>
-          <h3 className={styles.group}>Runtime</h3>
+          <h2 className={styles.group}>Runtime</h2>
           <div className={styles.runtime}>
             <Field
               name="Harness"
@@ -255,7 +283,7 @@ function AgentForm({ read }: { read?: Versioned<Agent> }) {
               ))}
             </div>
           )}
-          <h3 className={styles.group}>Capabilities</h3>
+          <h2 className={styles.group}>Capabilities</h2>
           {servers.length > 0 && (
             <Field
               name={

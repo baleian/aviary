@@ -4,44 +4,46 @@
   gap: 12px;
   min-width: 0;
   max-width: 100%;
-  padding: 6px 10px 6px 6px;
-  margin: -6px 0 -6px -6px;
-  border: none;
+  margin: 0 0 0 -8px;
+  padding: 6px 12px 6px 8px;
+  border: 0;
   border-radius: var(--r-card);
-  color: var(--ink-1);
   background: none;
-  font: 650 24px/30px var(--sans);
-  letter-spacing: -0.035em;
+  color: var(--ink-1);
   text-align: left;
   transition: background var(--fast) var(--ease);
+
   & svg {
+    flex: none;
     color: var(--ink-3);
   }
+
   &:hover,
   &[data-popup-open] {
     background: var(--fill);
-    & svg {
-      color: var(--sky-deep);
-    }
   }
 }
+
 .identity {
   display: grid;
-  gap: 3px;
   min-width: 0;
+
   & > span:first-child {
     display: flex;
     align-items: center;
-    gap: 8px;
+    gap: 6px;
     min-width: 0;
+    font: 600 17px/24px var(--sans);
+    letter-spacing: -0.015em;
   }
 }
+
 .purpose {
-  font: var(--text);
-  letter-spacing: -0.006em;
-  color: var(--ink-2);
+  color: var(--ink-3);
+  font: var(--text-row);
   overflow-wrap: anywhere;
 }
+
 .popup.popup {
   display: flex;
   flex-direction: column;
@@ -85,16 +87,13 @@
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 9px 10px;
-  min-height: 58px;
+  padding: 6px 10px;
+  min-height: 50px;
   border-radius: var(--r-control);
   outline: 0;
   user-select: none;
   &[data-highlighted] {
     background: var(--fill);
-  }
-  &[data-selected] .name {
-    color: var(--sky-deep);
   }
 }
 .about {
@@ -118,7 +117,7 @@
   white-space: nowrap;
 }
 .name {
-  font-weight: 610;
+  font-weight: 500;
   white-space: normal;
   overflow-wrap: anywhere;
 }
@@ -139,7 +138,7 @@
   width: 16px;
   display: grid;
   place-items: center;
-  color: var(--sky-deep);
+  color: var(--ink-1);
 }
 .none {
   padding: 18px;
@@ -150,10 +149,6 @@
   }
 }
 @media (max-width: 490px) {
-  .trigger {
-    font-size: 20px;
-    gap: 8px;
-  }
   .summary {
     display: grid;
     gap: 1px;

@@ -1,0 +1,138 @@
+/* The columns are as the room is for the list, not for its page. */
+.room {
+  container: queue / inline-size;
+}
+
+.queue {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+
+  & > li {
+    position: relative;
+    border-bottom: 1px solid var(--line);
+    transition: background var(--fast) var(--ease);
+
+    &:not([data-open]):hover {
+      background: var(--fill);
+    }
+  }
+}
+
+.line {
+  display: grid;
+  grid-template-columns:
+    auto minmax(180px, 1.4fr) minmax(120px, 0.7fr) minmax(0, 2.4fr)
+    minmax(40px, auto) 14px;
+  align-items: center;
+  column-gap: 10px;
+  min-height: 44px;
+  padding: 0 var(--gutter);
+  font: var(--text-row);
+
+  & > * {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  & time {
+    color: var(--ink-3);
+    font: var(--text-small);
+    font-variant-numeric: tabular-nums;
+    text-align: right;
+  }
+
+  & > svg {
+    color: var(--ink-4);
+  }
+}
+
+.title {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--ink-1);
+  font: inherit;
+  font-weight: 500;
+  letter-spacing: inherit;
+  text-align: left;
+  text-decoration: none;
+
+  &:is(a):hover {
+    text-decoration: underline;
+    text-underline-offset: 3px;
+  }
+
+  /* All of the line opens it. */
+  &:is(button)::after {
+    position: absolute;
+    content: "";
+    inset: 0;
+  }
+
+  &:is(button):focus-visible {
+    outline: 0;
+
+    &::after {
+      outline: 2px solid var(--ring);
+      outline-offset: -2px;
+    }
+  }
+}
+
+.agent,
+.asks {
+  color: var(--ink-3);
+}
+
+/* What is asked, under the title of what asks it and as wide as it reads
+   well. */
+.request {
+  max-width: 900px;
+  padding: 0 var(--gutter) 18px calc(var(--gutter) + 28px);
+}
+
+.end {
+  composes: end from "./SessionTable.module.css";
+  top: 8px;
+}
+
+.menu {
+  composes: menu from "./SessionTable.module.css";
+
+  li:hover > span > & {
+    opacity: 1;
+  }
+}
+
+@container queue (width < 820px) {
+  .line {
+    grid-template-columns: auto minmax(0, 1fr) auto 14px;
+    padding-block: 8px;
+  }
+
+  .agent {
+    display: none;
+  }
+
+  .asks {
+    grid-row: 2;
+    grid-column: 2 / -1;
+
+    &:empty {
+      display: none;
+    }
+  }
+
+  .request {
+    padding-left: var(--gutter);
+  }
+}
+
+@media (pointer: coarse) {
+  .line {
+    padding-right: calc(var(--gutter) + 28px);
+  }
+}

@@ -1,11 +1,16 @@
 import { ChevronRight, Pause } from "lucide-react";
+import { useState } from "react";
 import type { PlanEntry } from "../../../client/api.ts";
 import { Icon } from "../../../ui/Icon.tsx";
 import { Tick } from "../../../ui/Tick.tsx";
 import styles from "./Plan.module.css";
 
+// How much of a long plan shows around what is done now.
+const room = 6;
+
 // The plan of a turn: what the agent means to do, in order, and how far
-// it is. It folds into a line that tells how much of it is done. over
+// it is. It folds into a line that tells how much of it is done. While a
+// long one goes on, what is done now shows with what is next to it. over
 // tells that the turn has ended, when nothing of the plan is going on.
 export function Plan({
   entries,
@@ -21,6 +26,17 @@ export function Plan({
   const done = entries.filter((entry) => entry.status === "completed").length;
   const current =
     !over && entries.find((entry) => entry.status === "in_progress");
+  const [whole, setWhole] = useState(false);
+  const long = !over && entries.length > room + 2;
+  const next = entries.findIndex((entry) => entry.status !== "completed");
+  const from =
+    !long || whole
+      ? 0
+      : Math.min(
+          Math.max(0, (next < 0 ? entries.length : next) - 1),
+          entries.length - room,
+        );
+  const shown = entries.slice(from, long && !whole ? from + room : undefined);
   return (
     <details
       className={styles.plan}
@@ -30,19 +46,17 @@ export function Plan({
     >
       <summary>
         <span>
-          Plan · {done} of {entries.length}
+          Plan{" "}
+          <small>
+            {done} of {entries.length}
+          </small>
         </span>
-        {entries.length > 0 && (
-          <span aria-hidden className={styles.progress}>
-            <span style={{ width: (done / entries.length) * 100 + "%" }} />
-          </span>
-        )}
         {current && <span className={styles.current}>{current.content}</span>}
         <Icon glyph={ChevronRight} size={14} />
       </summary>
       <ol>
-        {entries.map(({ content, status }, index) => (
-          <li key={index} data-status={status ?? "pending"}>
+        {shown.map(({ content, status }, index) => (
+          <li key={from + index} data-status={status ?? "pending"}>
             <span className={styles.mark}>
               {status === "in_progress" && waiting && !over ? (
                 <Icon glyph={Pause} size={13} />
@@ -52,7 +66,7 @@ export function Plan({
                     status === "completed"
                       ? "done"
                       : status === "in_progress" && !over
-                        ? "running"
+                        ? "now"
                         : "left"
                   }
                 />
@@ -62,6 +76,15 @@ export function Plan({
           </li>
         ))}
       </ol>
+      {long && (
+        <button
+          type="button"
+          className={styles.whole}
+          onClick={() => setWhole(!whole)}
+        >
+          {whole ? "Show less" : `Show all ${entries.length}`}
+        </button>
+      )}
     </details>
   );
 }

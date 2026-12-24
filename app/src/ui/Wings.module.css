@@ -1,0 +1,45 @@
+.wings {
+  overflow: visible;
+  color: var(--sky);
+
+  & g {
+    animation: rise 0.52s ease-in-out infinite alternate;
+  }
+
+  & path {
+    transform-origin: 12px 13.5px;
+    animation: left 0.52s ease-in-out infinite alternate;
+  }
+
+  & path + path {
+    animation-name: right;
+  }
+}
+
+@keyframes left {
+  from {
+    rotate: 10deg;
+  }
+  to {
+    rotate: -52deg;
+  }
+}
+
+@keyframes right {
+  from {
+    rotate: -10deg;
+  }
+  to {
+    rotate: 52deg;
+  }
+}
+
+/* The body goes up as the wings go down. */
+@keyframes rise {
+  from {
+    translate: 0 1.6px;
+  }
+  to {
+    translate: 0 -2.4px;
+  }
+}

@@ -5,15 +5,17 @@
   max-width: calc(var(--column, 784px) - 64px);
   margin: 0 auto 16px;
   padding: 10px 10px 8px 14px;
-  border-radius: 17px;
+  border-radius: 14px;
   background: var(--raised);
   box-shadow:
     0 0 0 1px var(--line-2),
-    0 5px 18px rgb(28 23 71 / 7%);
+    0 4px 16px -6px light-dark(rgb(18 30 56 / 12%), transparent);
+  transition: box-shadow var(--fast) var(--ease);
+
   &:focus-within {
     box-shadow:
-      0 0 0 1px var(--ring),
-      0 6px 22px rgb(62 44 154 / 9%);
+      0 0 0 1px color-mix(in srgb, var(--ink-4) 70%, var(--line-2)),
+      0 4px 16px -6px light-dark(rgb(18 30 56 / 16%), transparent);
   }
 
   & textarea {
@@ -77,20 +79,23 @@
   }
 
   &:hover {
-    background: color-mix(in srgb, var(--raised), var(--ink-1) 5%);
+    background: var(--fill-2);
   }
 }
 
-.send {
-  background: var(--accent-button);
-  color: white;
+.send,
+.stop[data-alone] {
+  background: var(--strong);
+  box-shadow: none;
+  color: var(--on-strong);
 
   &:hover {
-    background: color-mix(in srgb, var(--accent-button), black 14%);
+    background: color-mix(in srgb, var(--strong), var(--sheet) 16%);
   }
 
   &:disabled {
-    opacity: 0.3;
+    background: var(--fill-2);
+    color: var(--ink-4);
   }
 }
 @container work (max-width:620px) {
@@ -101,7 +106,7 @@
   }
 }
 /* The conversation may be narrow even on a wide desk with several panels. */
-@container conversation (max-width:620px) {
+@container conversation (width < 680px) {
   .composer {
     width: calc(100% - 32px);
     max-width: none;

@@ -1,0 +1,158 @@
+/* The columns are as the room is for the table, not for its page. */
+.room {
+  container: sessions / inline-size;
+}
+
+/* A column that does not show has no width. */
+.sessions {
+  --session: minmax(200px, 2.4fr);
+  --agent: minmax(130px, 1.3fr);
+  --owner: minmax(110px, 1fr);
+  --status: minmax(116px, 0.8fr);
+  --turns: minmax(48px, 0.35fr);
+  --tokens: minmax(56px, 0.4fr);
+  --opened: minmax(56px, 0.4fr);
+  --active: minmax(72px, 0.45fr);
+  --menu: ;
+  --columns: var(--session) var(--agent) var(--owner) var(--status) var(--turns)
+    var(--tokens) var(--opened) var(--active) var(--menu);
+}
+
+/* The title, and under it why the last turn failed. */
+.what {
+  display: grid;
+
+  & small {
+    overflow: hidden;
+    color: var(--red-ink);
+    font: var(--text-small);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  & .called {
+    margin-right: 5px;
+    position: relative;
+    top: 2px;
+    color: var(--ink-3);
+  }
+
+  & [data-untitled] {
+    color: var(--ink-2);
+    font-weight: 400;
+  }
+}
+
+/* At the end of a row, in the space at the side of the page. */
+.end {
+  position: absolute;
+  z-index: 1;
+  right: max(0px, (var(--gutter) - 24px) / 2);
+}
+
+.menu {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--r-control);
+  background: none;
+  color: var(--ink-3);
+  opacity: 0;
+
+  [role="row"]:hover &,
+  &:focus-visible,
+  &[data-popup-open] {
+    opacity: 1;
+  }
+
+  &:hover,
+  &[data-popup-open] {
+    background: var(--fill-2);
+    color: var(--ink-1);
+  }
+
+  @media (pointer: coarse) {
+    opacity: 1;
+  }
+}
+
+/* Without a pointer to show it, the menu has a column. */
+@media (pointer: coarse) {
+  .sessions {
+    --menu: 28px;
+  }
+
+  .end {
+    position: relative;
+    right: auto;
+  }
+}
+
+/* What tells the sessions apart least goes first where there is less
+   room: when each was opened, its turns, its tokens and its owner. */
+@container sessions (width < 1020px) {
+  .sessions {
+    --session: minmax(180px, 3fr);
+    --agent: minmax(120px, 1.3fr);
+    --owner: minmax(100px, 1fr);
+    --status: minmax(110px, 0.8fr);
+    --turns: ;
+    --opened: ;
+
+    & > [role="row"] > :nth-child(5),
+    & > [role="row"] > :nth-child(7) {
+      display: none;
+    }
+  }
+}
+
+@container sessions (width < 780px) {
+  .sessions {
+    --gap: 14px;
+    --session: minmax(150px, 2fr);
+    --agent: minmax(110px, 1fr);
+    --owner: ;
+    --status: max-content;
+    --tokens: ;
+    --active: max-content;
+
+    & > [role="row"] > :nth-child(3),
+    & > [role="row"] > :nth-child(6) {
+      display: none;
+    }
+  }
+}
+
+@container sessions (width < 560px) {
+  .sessions {
+    --session: minmax(0, 1fr);
+    --agent: ;
+    --menu: ;
+
+    & > [role="row"] > :nth-child(2),
+    & > [role="row"] > :nth-child(9) {
+      display: none;
+    }
+  }
+}
+
+/* Of one agent, which is not told in every row. */
+.ofOne {
+  --agent: ;
+
+  & > [role="row"] > :nth-child(2) {
+    display: none;
+  }
+}
+
+/* Where callers do not sign in, no session has an owner. */
+[data-anyone] > .sessions {
+  --owner: ;
+
+  & > [role="row"] > :nth-child(3) {
+    display: none;
+  }
+}

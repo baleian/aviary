@@ -75,9 +75,9 @@ export function MoreMenu({
                     <Icon glyph={action.glyph} />
                     {action.name}
                     {action.key && (
-                      <span className={styles.aside} aria-hidden>
+                      <kbd className={styles.aside} aria-hidden>
                         {action.key}
-                      </span>
+                      </kbd>
                     )}
                   </Menu.Item>
                 ))}

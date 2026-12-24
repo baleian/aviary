@@ -1,6 +1,7 @@
 // The sessions of the example installation, and what was said in them.
 // Their times are counted back from now, so that some are of today.
 import {
+  type Agent,
   type Item,
   type Person,
   type Session,
@@ -469,19 +470,45 @@ const opened: Record<string, Opened[]> = {
     ["analyst", "Renewal email to Northwind", 24, ada, [["Draft the renewal email to Kim at Northwind.", draft, "running", { waiting: true, surface_requests: [{ id: "mail", request: "1" }] }]]],
     ["analyst", "Blue Harbor discount", 52, ada, [["Blue Harbor wants a discount to renew. Ask me what to offer.", discount]]],
     ["analyst", "API latency this week", 97, ada, [["How did the API do this week?", latency], ["Is the release rolling out?", rollout]]],
+    ["analyst", "검색 논문 두 편 비교", 40, ada, [["검색 논문 두 편을 비교해서 우리 지표에 맞는 쪽을 골라줘.", [...work("논문은 paper-reader가 더 잘 읽는다.", "node call-agent.mjs paper-reader late-interaction.pdf", "node call-agent.mjs paper-reader dense-retrieval.pdf"), { type: "message", text: "**Late interaction** 쪽이 맞습니다. 재현율이 4% 높고, 색인은 1.6배 커지지만 지금 예산 안입니다." }]]]],
+    ["paper-reader", "", 39.9, ada, [said("late-interaction.pdf를 세 문장으로 요약해줘.", "질의와 문서의 토큰을 따로 비교해 재현율을 4% 올렸다. 색인은 1.6배 커진다. 지연은 거의 같다.")]],
+    ["paper-reader", "", 39.8, ada, [said("dense-retrieval.pdf를 세 문장으로 요약해줘.", "문서마다 벡터 하나를 쓴다. 색인이 작고 빠르다. 드문 낱말이 든 질의에서 재현율이 떨어진다.")]],
   ],
   support: [
     ["ticket-triager", "Sort this morning's tickets", 8, ada, [said("Sort this morning's tickets.", "Sorted 64 tickets: 40 billing, 15 login, 9 other.")]],
+    ["reply-drafter", "Reply to Northwind about the login loop", 34, ada, [["Reply to Northwind about their login loop. Check that it is ours first.", [{ type: "message", text: "I asked bug-reproducer to try it." }, { ...run("node call-agent.mjs bug-reproducer login-loop"), status: "in_progress" }], "running"]]],
+    ["bug-reproducer", "", 33.9, ada, [["Reproduce this: after SSO on Safari, the login page loads again and again.", [{ type: "message", text: "A clean profile first." }, { ...run("npx playwright test login --browser=webkit"), status: "in_progress" }], "running"]]],
   ],
+};
+
+// The sessions that an agent of the space opened with another over A2A, and
+// from which session, by their places.
+const callers: Record<string, Record<number, number>> = {
+  research: { 6: 5, 7: 5 },
+  support: { 2: 1 },
 };
 
 // The turns of each session, by its ID, oldest first.
 export const turns = new Map<string, Turn[]>();
 
+// A session uses its agent's MCP servers, until it turns others on or some
+// of those off, while it has not ended.
+export function serversOf(agent: Agent): Pick<Session, "mcp_servers"> {
+  return agent.mcp_servers
+    ? {
+        mcp_servers: agent.mcp_servers.map((server, nth) => ({
+          id: server,
+          name: agent.mcp_server_names![nth]!,
+        })),
+      }
+    : {};
+}
+
 export const sessions: Session[] = Object.entries(opened).flatMap(
   ([space, rows], spaceIndex) =>
     rows.map(([agent, title, minutes, owner, saids, over], index): Session => {
       const session = id(4, spaceIndex, index);
+      const by = callers[space]?.[index];
       const told = saids.map(
         ([message, items, state = "completed", more], at): Turn => {
           // The turns of a session are a few minutes apart, and the newest is
@@ -519,6 +546,10 @@ export const sessions: Session[] = Object.entries(opened).flatMap(
                 output_tokens: 920,
               },
             }),
+            ...(by !== undefined && {
+              parent_turn: id(5, spaceIndex, by * 100),
+              parent_session: id(4, spaceIndex, by),
+            }),
             sender: owner,
             message: {
               messageId: id(6, spaceIndex, index * 100 + at),
@@ -543,15 +574,8 @@ export const sessions: Session[] = Object.entries(opened).flatMap(
         id: session,
         agent_id: its.id,
         ...(title && { title }),
-        // A session uses its agent's MCP servers, until it turns others on
-        // or some of those off, while it has not ended.
-        ...(its.mcp_servers &&
-          !over && {
-            mcp_servers: its.mcp_servers.map((server, nth) => ({
-              id: server,
-              name: its.mcp_server_names![nth]!,
-            })),
-          }),
+        ...(by !== undefined && { parent_session: id(4, spaceIndex, by) }),
+        ...(!over && serversOf(its)),
         created_at: told[0]!.created_at,
         active_at: last.created_at,
         owner,
@@ -570,6 +594,8 @@ export const sessions: Session[] = Object.entries(opened).flatMap(
           created_at: last.created_at,
           ...(last.started_at && { started_at: last.started_at }),
           ...(last.ended_at && { ended_at: last.ended_at }),
+          ...(last.failure && { failure: last.failure }),
+          ...(last.parent_turn && { parent_turn: last.parent_turn }),
         },
         ...(used.length > 0 && {
           usage: {
@@ -622,11 +648,7 @@ export const attend: Handler = (url, init) => {
           ),
         });
       }
-      const since = searchParams.get("since");
-      if (!since)
-        return Response.json({
-          total: { needs_response: rows.filter(needsResponse).length },
-        });
+      const since = searchParams.get("since") ?? undefined;
       const until = new Date().toISOString();
       return Response.json({
         observed_at: until,
@@ -653,7 +675,7 @@ export const attend: Handler = (url, init) => {
     );
   }
   const asked =
-    /^\/v1\/sessions\/([^/]+)(?:\/(turns|events|record|mcp-servers)(?:\/([^/]+))?)?$/.exec(
+    /^\/v1\/sessions\/([^/]+)(?:\/(calls|turns|events|record|mcp-servers)(?:\/([^/]+))?)?$/.exec(
       pathname,
     );
   if (!asked) {
@@ -666,6 +688,19 @@ export const attend: Handler = (url, init) => {
   const session = sessions.find((other) => other.id === named);
   if (!session) return notFound("no such session");
   if (method === "GET" && !part) return Response.json(session);
+  if (method === "GET" && part === "calls") {
+    const before = searchParams.get("before") ?? "g";
+    const made = sessions
+      .flatMap((other) =>
+        (turns.get(other.id) ?? []).map((turn) => ({ turn, session: other })),
+      )
+      .filter(
+        ({ turn }) => turn.parent_session === session.id && turn.id < before,
+      )
+      .sort((a, b) => (a.turn.id < b.turn.id ? 1 : -1))
+      .slice(0, Number(searchParams.get("limit") ?? 20));
+    return Response.json({ calls: made });
+  }
   if (method === "GET" && part === "turns") {
     // Newest first, and a page of them before the one that the request
     // names.
@@ -791,7 +826,12 @@ function summary(s: Session): SessionSummary {
   };
 }
 
-function counts(rows: Session[], since: string, until: string): SessionCounts {
+// Without since there is no period, and nothing is counted in it.
+function counts(
+  rows: Session[],
+  since: string | undefined,
+  until: string,
+): SessionCounts {
   const counts: SessionCounts = {
     open: 0,
     waiting: 0,
@@ -810,7 +850,8 @@ function counts(rows: Session[], since: string, until: string): SessionCounts {
     },
   };
   const period = counts.period;
-  const inside = (at: string) => at >= since && at < until;
+  const inside = (at: string) =>
+    since !== undefined && at >= since && at < until;
   for (const s of rows) {
     if (!counts.last_active_at || s.active_at > counts.last_active_at)
       counts.last_active_at = s.active_at;

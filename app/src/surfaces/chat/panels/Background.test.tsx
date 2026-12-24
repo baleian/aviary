@@ -45,7 +45,7 @@ const shipping = "Review the probe of shipping against the runbook";
 async function panel(path: string, send?: Fetch) {
   const user = userEvent.setup();
   const app = open(path, { send });
-  await user.click(await screen.findByRole("button", { name: "Background" }));
+  await user.click(await screen.findByRole("button", { name: /^Background/ }));
   const region = await screen.findByRole("region", { name: "Background" });
   return { user, app, region: within(region) };
 }
@@ -60,9 +60,7 @@ const listed = (part: string) =>
 test("lists what goes on in a session and what has ended, and shows what each did", async () => {
   const user = userEvent.setup();
   open(chat(probes()));
-  await user.click(
-    await screen.findByRole("button", { name: "4 in background" }),
-  );
+  await user.click(await screen.findByRole("button", { name: "Background 4" }));
   const region = within(
     await screen.findByRole("region", { name: "Background" }),
   );
@@ -127,7 +125,7 @@ test("stops one command, and what else goes on stays under the pointer as it was
   expect(listed("Running")).toEqual([server, watcher, search, shipping]);
   expect(region.queryByRole("button", { name: `Stop ${watcher}` })).toBeNull();
   expect(
-    await screen.findByRole("button", { name: "3 in background" }),
+    await screen.findByRole("button", { name: "Background 3" }),
   ).toBeTruthy();
 
   fireEvent.pointerLeave(running);
@@ -251,7 +249,7 @@ test("reads on from what it has while a work shows, and nothing while none does"
   await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
   expect(asked).toEqual([]);
   // It has what came meanwhile once it opens again.
-  await user.click(screen.getByRole("button", { name: "Background" }));
+  await user.click(screen.getByRole("button", { name: /^Background/ }));
   await user.click(await screen.findByTitle(server));
   await waitFor(() =>
     expect(screens.at(-1)!.output()).toContain("page reloaded again"),
@@ -338,7 +336,7 @@ test("reads what a subagent did before, and what the list left out of a call", a
 
 test("tells in the lists that work goes on, and that it ends with its session", async () => {
   const { user } = await panel(chat(probes()));
-  expect(sidebar().getByText("In background")).toBeTruthy();
+  expect(sidebar().getByRole("img", { name: "In background" })).toBeTruthy();
   const session = screen.getByRole("region", { name: probes().title! });
   await user.click(
     within(session).getByRole("button", { name: "Session menu" }),
@@ -350,7 +348,7 @@ test("tells in the lists that work goes on, and that it ends with its session", 
   expect(asked.textContent).toContain("stops the 4 tasks in the background");
   await user.click(within(asked).getByRole("button", { name: "End session" }));
   await waitFor(() =>
-    expect(screen.queryByRole("button", { name: /in background$/ })).toBeNull(),
+    expect(screen.queryByRole("button", { name: /^Background \d/ })).toBeNull(),
   );
 });
 
@@ -368,6 +366,10 @@ test("goes to the turn that started a work, though it has not been read yet", as
   await user.click(await region.findByRole("button", { name: "Turn #1" }));
   await waitFor(() => expect(document.activeElement).toBe(article()));
   expect(article()).toBeTruthy();
+  // It is marked until the person goes on, and a press in it marks nothing.
+  await user.click(screen.getByRole("textbox", { name: /^Message / }));
+  await user.click(article()!.querySelector("p")!);
+  expect(document.activeElement).not.toBe(article());
 });
 
 test("reads a turn that is far before the others alone, and leaves it for the latest", async () => {
@@ -421,9 +423,11 @@ test("reads a turn that is far before the others alone, and leaves it for the la
   expect(article()).toBeTruthy();
   expect(screen.queryByRole("alert")).toBeNull();
 
-  // Nothing is laid out here: the thread is as tall as this, and at its top.
+  // Nothing is laid out here: the thread is as tall as this, and the person
+  // goes up from its end to its top.
   const thread = article()!.parentElement!.parentElement!;
   Object.defineProperty(thread, "scrollHeight", { value: 1000 });
+  fireEvent.scroll(thread, { target: { scrollTop: 1000 } });
   fireEvent.scroll(thread, { target: { scrollTop: 0 } });
   await user.click(screen.getByRole("button", { name: "Back to latest" }));
   await waitFor(() => expect(article()).toBeNull());
@@ -487,4 +491,42 @@ test("takes away what a subagent asks once it is stopped", async () => {
     ).toBeNull(),
   );
   expect(await region.findByText("Stopped")).toBeTruthy();
+});
+
+test("tells over the composer what goes on beside the turns, and opens it", async () => {
+  const user = userEvent.setup();
+  open(chat(probes()));
+  const strip = await screen.findByRole("button", {
+    name: /^4 running in background/,
+  });
+  expect(strip.textContent).toContain(server);
+  await user.click(strip);
+  expect(
+    await screen.findByRole("region", { name: "Background" }),
+  ).toBeTruthy();
+  expect(await screen.findByRole("region", { name: "Running" })).toBeTruthy();
+});
+
+test("opens the only work that goes on from over the composer, which is gone with it", async () => {
+  const session = titled("Fizz buzz in Go");
+  beside.set(session.id, { kept: [], approvals: [], tracked: true });
+  const kept = begin(session.id, {
+    kind: "terminal",
+    title: "make watch",
+    started_at: new Date().toISOString(),
+  });
+  const user = userEvent.setup();
+  open(chat(session, "default"));
+  const strip = () => screen.queryByRole("button", { name: /in background/ });
+  await waitFor(() => expect(strip()?.textContent).toContain("make watch"));
+  await user.click(strip()!);
+  // What it did shows, and not the list of all that there is.
+  expect(
+    await screen.findByRole("region", { name: "make watch" }),
+  ).toBeTruthy();
+
+  kept.work.ended_at = new Date().toISOString();
+  kept.work.state = "ended";
+  act(() => told(session, kept));
+  await waitFor(() => expect(strip()).toBeNull());
 });

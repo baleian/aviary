@@ -59,7 +59,7 @@ const look = EditorView.theme({
   ".cm-activeLine": { backgroundColor: "var(--fill)" },
   ".cm-activeLineGutter": {
     backgroundColor: "var(--sky-wash)",
-    color: "var(--sky-deep)",
+    color: "var(--sky-ink)",
   },
   ".cm-gutters": {
     backgroundColor: "var(--sheet)",
@@ -163,7 +163,7 @@ const colors = HighlightStyle.define([
   },
   {
     tag: [tags.number, tags.bool, tags.null, tags.atom, tags.link],
-    color: "var(--sky-deep)",
+    color: "var(--sky-ink)",
   },
   {
     tag: [tags.comment, tags.meta, tags.processingInstruction],

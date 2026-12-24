@@ -1,8 +1,8 @@
-import type { LucideIcon } from "lucide-react";
-import { type ReactNode, useId, useState } from "react";
+import { type ReactNode, useContext, useId } from "react";
 import { Icon } from "../ui/Icon.tsx";
 import sheet from "../ui/sheet.module.css";
 import styles from "./Panel.module.css";
+import { ArrangementContext, useHead } from "./workspace/arrangement.ts";
 import { PanelTools } from "./workspace/PanelTools.tsx";
 
 // A panel: a sheet with a head that names what it shows, and how many if
@@ -10,11 +10,10 @@ import { PanelTools } from "./workspace/PanelTools.tsx";
 // in the place of the name, as tabs do, and state says how what the panel
 // shows is, after the name. tools are at the end of the head. A panel of a
 // workspace, by its name there, is one of the panels of a page: its head
-// ends in what moves it and closes it. flat leaves the scrolling to the
-// parts of what the panel shows.
+// begins with its icon, moves it, and ends in what does more with it and
+// closes it. flat leaves the scrolling to the parts of what the panel shows.
 export function Panel({
   title,
-  glyph,
   heading,
   count,
   state,
@@ -24,7 +23,6 @@ export function Panel({
   children,
 }: {
   title: string;
-  glyph?: LucideIcon;
   heading?: ReactNode;
   count?: number;
   state?: ReactNode;
@@ -34,43 +32,31 @@ export function Panel({
   children: ReactNode;
 }) {
   const id = useId();
-  const [scrolled, setScrolled] = useState(false);
+  const head = useHead(name);
+  const glyph = useContext(ArrangementContext)?.icons[name ?? ""];
   const Heading = name === undefined ? "h1" : "h2";
   return (
     <section
       className={`${sheet.sheet} ${styles.panel}`}
       {...(heading ? { "aria-label": title } : { "aria-labelledby": id })}
     >
-      <header className={styles.head} data-scrolled={scrolled || undefined}>
+      <header className={styles.head} {...head}>
         {heading || (
-          <Heading id={id}>
-            {glyph && <Icon glyph={glyph} size={17} />}
-            {title}
-          </Heading>
+          <>
+            {glyph && <Icon glyph={glyph} />}
+            <Heading id={id}>{title}</Heading>
+          </>
         )}
         {count !== undefined && <span className={styles.count}>{count}</span>}
         {state && <span className={styles.state}>{state}</span>}
         {(tools || name !== undefined) && (
           <span className={styles.tools}>
             {tools}
-            {name !== undefined && (
-              <span className={styles.moves}>
-                <PanelTools name={name} />
-              </span>
-            )}
+            {name !== undefined && <PanelTools name={name} />}
           </span>
         )}
       </header>
-      {flat ? (
-        children
-      ) : (
-        <div
-          className={styles.body}
-          onScroll={(event) => setScrolled(event.currentTarget.scrollTop > 0)}
-        >
-          {children}
-        </div>
-      )}
+      {flat ? children : <div className={styles.body}>{children}</div>}
     </section>
   );
 }

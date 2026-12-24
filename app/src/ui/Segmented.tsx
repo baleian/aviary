@@ -4,25 +4,26 @@ import styles from "./Segmented.module.css";
 
 // One of a few choices, side by side. label names what is chosen, for
 // those who do not see it beside the choices. A small one goes in a line
-// of a list.
+// of a list. A plain one has no ground of its own, for more choices than a
+// few, each with how many it has if that is known.
 export function Segmented<Value extends string>({
   label,
   value,
   choices,
   onChange,
   small = false,
+  plain = false,
 }: {
   label: string;
   value: Value;
-  choices: readonly { value: Value; name: string }[];
+  choices: readonly { value: Value; name: string; count?: number }[];
   onChange: (value: Value) => void;
   small?: boolean;
+  plain?: boolean;
 }) {
   return (
     <RadioGroup
-      className={
-        small ? `${styles.segmented} ${styles.small}` : styles.segmented
-      }
+      className={`${plain ? styles.plain : styles.segmented} ${small ? styles.small : ""}`}
       aria-label={label}
       value={value}
       onValueChange={(chosen) => onChange(chosen as Value)}
@@ -35,6 +36,11 @@ export function Segmented<Value extends string>({
           data-name={choice.name}
         >
           {choice.name}
+          {!!choice.count && (
+            <span className={styles.count}>
+              {choice.count.toLocaleString("en-US")}
+            </span>
+          )}
         </Radio.Root>
       ))}
     </RadioGroup>

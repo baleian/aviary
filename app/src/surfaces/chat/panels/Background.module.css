@@ -58,7 +58,7 @@
     background: var(--fill);
   }
   &[aria-current] {
-    background: var(--sky-wash);
+    background: var(--fill-2);
   }
 
   & > button:first-child {
@@ -82,9 +82,6 @@
     &:focus-visible {
       outline-offset: -2px;
     }
-  }
-  &[aria-current] > button:first-child > svg {
-    color: var(--sky-deep);
   }
   & > button:not(:first-child) {
     margin-right: 6px;
@@ -146,7 +143,9 @@
     font: inherit;
 
     &:hover {
-      color: var(--sky-deep);
+      color: var(--ink-1);
+      text-decoration: underline;
+      text-underline-offset: 3px;
     }
   }
 }
@@ -214,11 +213,6 @@
   display: flex;
   flex: none;
   gap: 2px;
-
-  & > button[aria-pressed="true"] {
-    background: var(--sky-wash);
-    color: var(--sky-deep);
-  }
 }
 
 .more {
@@ -278,18 +272,23 @@
   translate: -50% 0;
   display: flex;
   align-items: center;
-  gap: 6px;
-  padding: 7px 12px;
+  gap: 8px;
+  height: 32px;
+  padding: 0 14px;
   border: 0;
-  border-radius: 18px;
+  border-radius: 16px;
   background: var(--raised);
   box-shadow: var(--shadow-popover);
   color: var(--ink-1);
-  font: var(--text-small);
-  font-weight: 550;
+  font: var(--text-row);
+  font-weight: 500;
 
-  &:hover {
-    color: var(--sky-deep);
+  & > svg {
+    color: var(--ink-3);
+  }
+
+  &:hover > svg {
+    color: var(--ink-1);
   }
 }
 

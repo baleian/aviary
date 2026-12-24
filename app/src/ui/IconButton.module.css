@@ -8,19 +8,28 @@
   border: 0;
   border-radius: var(--r-control);
   background: none;
-  color: var(--ink-2);
+  color: var(--ink-3);
   transition:
     background var(--fast) var(--ease),
     color var(--fast) var(--ease);
 
   &:hover,
-  &[aria-pressed="true"],
   &[data-popup-open] {
     background: var(--fill);
     color: var(--ink-1);
   }
 
+  &[aria-pressed="true"] {
+    background: var(--fill-2);
+    color: var(--ink-1);
+  }
+
   &:active {
     background: var(--fill-2);
+  }
+
+  &:disabled {
+    background: none;
+    color: var(--ink-4);
   }
 }

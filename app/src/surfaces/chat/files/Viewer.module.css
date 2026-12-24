@@ -71,6 +71,11 @@
   & > * {
     margin: auto;
   }
+
+  /* What goes to the others is over the file where there is little room. */
+  @media (width < 700px) {
+    padding-inline: 12px;
+  }
 }
 
 .state {
@@ -128,7 +133,7 @@
     height: auto;
     border-radius: 4px;
     background: #fff;
-    box-shadow: var(--shadow-card);
+    box-shadow: 0 0 0 1px var(--line);
   }
 }
 
@@ -138,7 +143,7 @@
   overflow: auto;
   border-radius: var(--r-card);
   background: var(--sheet);
-  box-shadow: var(--shadow-card);
+  box-shadow: 0 0 0 1px var(--line);
 
   & pre {
     width: max-content;

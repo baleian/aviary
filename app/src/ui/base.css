@@ -10,10 +10,15 @@ body,
   height: 100%;
 }
 
+/* What opens over the window is outside of it, and is over all of it. */
+#root {
+  isolation: isolate;
+}
+
 body {
   margin: 0;
   overflow: hidden;
-  background: var(--desk);
+  background: var(--air);
   color: var(--ink-1);
   font: var(--text);
   letter-spacing: -0.006em;
@@ -57,4 +62,11 @@ button:disabled {
 }
 svg {
   flex-shrink: 0;
+}
+
+/* Keys are told to those who have them. */
+@media (pointer: coarse) {
+  kbd {
+    display: none !important;
+  }
 }

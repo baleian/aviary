@@ -54,10 +54,10 @@ export function Activity({
   );
   const told = happened(listedSessions(filtered.data), acts);
   return (
-    <section className={styles.panel} aria-label="Activity">
+    <section aria-label="Activity">
       <header className={styles.head}>
         <h2>Activity</h2>
-        <span className={styles.tools}>
+        <div>
           <Segmented
             small
             label="Which activity"
@@ -68,17 +68,8 @@ export function Activity({
               setFilter(choice);
             }}
           />
-        </span>
+        </div>
       </header>
-      {expanded && (
-        <button
-          type="button"
-          className={styles.collapse}
-          onClick={() => setExpanded(false)}
-        >
-          Group completed turns
-        </button>
-      )}
       {told.length === 0 ? (
         <p className={styles.none}>
           {filtered.isPending
@@ -91,7 +82,7 @@ export function Activity({
           {filtered.isError && (
             <button
               type="button"
-              className={styles.moreRequests}
+              className={styles.more}
               onClick={() => filtered.refetch()}
             >
               Try again
@@ -100,6 +91,14 @@ export function Activity({
         </p>
       ) : (
         <ol key={filter} className={styles.activity}>
+          {expanded && (
+            <li className={styles.fold}>
+              <span />
+              <button type="button" onClick={() => setExpanded(false)}>
+                Group completed turns
+              </button>
+            </li>
+          )}
           {(expanded ? told : folded(told)).map((entry) =>
             "count" in entry ? (
               <li key={entry.first} className={styles.fold}>
@@ -124,7 +123,7 @@ export function Activity({
             <li>
               <button
                 type="button"
-                className={styles.moreRequests}
+                className={styles.more}
                 disabled={filtered.isFetching}
                 onClick={() =>
                   filtered.isRefetchError
@@ -200,40 +199,30 @@ function Event({
         ) : state === "failed" ? (
           <Dot state="failed" silent />
         ) : state === "background" ? (
-          <Dot state="well" silent />
+          <Dot state="background" silent />
         ) : state === "queued" || state === "waits" ? (
           <Dot state="queued" silent />
         ) : (
           <i data-state={state} />
         )}
       </span>
-      <span className={styles.agent}>{agent}</span>
       <span className={styles.what}>
         <Link
           to="/s/$space/chat/$session"
           params={{ space, session: session.id }}
         >
-          <b>{sessionTitle(session)}</b>
+          {sessionTitle(session)}
         </Link>{" "}
         {state === "waits" && session.owner?.name
           ? `waits for ${session.owner.name}`
           : state === "ended" && session.end_reason === "expired"
             ? "expired"
-            : says[state]}
+            : says[state]}{" "}
+        <span className={styles.agent}>{agent}</span>
         {state === "failed" && (failure?.message ?? failure?.reason) && (
           <span className={styles.sub}>
             {failure?.message ?? failure?.reason}
           </span>
-        )}
-        {state === "needs" && (
-          <Link
-            to="/s/$space/chat/$session"
-            params={{ space, session: session.id }}
-            className={styles.review}
-          >
-            Review
-            <Icon glyph={ChevronRight} size={14} />
-          </Link>
         )}
       </span>
       <span className={styles.time}>{ago(at)}</span>

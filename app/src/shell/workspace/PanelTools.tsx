@@ -5,13 +5,12 @@ import {
   ArrowRight,
   ArrowRightToLine,
   Ellipsis,
-  GripVertical,
   Maximize2,
   Minimize2,
-  PanelsTopLeft,
   RotateCcw,
   X,
 } from "lucide-react";
+import type { ReactNode } from "react";
 import { Icon } from "../../ui/Icon.tsx";
 import { IconButton } from "../../ui/IconButton.tsx";
 import menu from "../../ui/menu.module.css";
@@ -19,13 +18,21 @@ import { useArrangement } from "./arrangement.ts";
 import { beside, shown, under, written } from "./layout.ts";
 import styles from "./PanelTools.module.css";
 
-export function PanelTools({ name }: { name: string }) {
+// What is done with a panel, in a menu at the end of its head: where it is
+// among the others and how large, after what the panel has of its own,
+// children. A panel other than the main one closes there too.
+export function PanelTools({
+  name,
+  children,
+}: {
+  name: string;
+  children?: ReactNode;
+}) {
   const {
     main,
     layout,
     titles,
     arrange,
-    drag,
     close,
     maximized,
     maximize,
@@ -56,22 +63,12 @@ export function PanelTools({ name }: { name: string }) {
         ].filter(({ next }) => written(next) !== written(layout))
       : [];
   return (
-    <span className={styles.controls} data-primary={primary || undefined}>
-      {canMove && (
-        <span
-          className={styles.grip}
-          aria-hidden
-          onPointerDown={(event) => drag(name, event)}
-        >
-          <Icon glyph={GripVertical} />
-        </span>
-      )}
-      {(canMove || maximized) && (
+    <span className={styles.controls}>
+      {maximized && (
         <IconButton
           label={zoom}
           glyph={Zoom}
           aria-keyshortcuts="Alt+Shift+Enter"
-          data-zoom=""
           onClick={() => maximize(name)}
         />
       )}
@@ -79,14 +76,20 @@ export function PanelTools({ name }: { name: string }) {
         <Menu.Trigger
           render={
             <IconButton
-              label={primary ? "Panel layout" : "Move"}
-              glyph={primary ? PanelsTopLeft : Ellipsis}
+              label={primary ? "View options" : "Panel options"}
+              glyph={Ellipsis}
             />
           }
         />
         <Menu.Portal>
           <Menu.Positioner align="end" sideOffset={6}>
             <Menu.Popup className={menu.popup}>
+              {children && (
+                <>
+                  {children}
+                  <div className={menu.line} />
+                </>
+              )}
               {places.map(({ label, glyph, next }) => (
                 <Menu.Item
                   key={label}

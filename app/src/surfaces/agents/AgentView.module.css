@@ -1,238 +1,174 @@
-.does {
-  margin: 0;
-  color: var(--ink-2);
+.error {
+  padding: 10px var(--gutter);
+  border-bottom: 1px solid var(--line);
 }
 
-.facts {
+/* The sessions, and beside them what the agent is. */
+.both {
   display: grid;
-  grid-template-columns: 108px minmax(0, 1fr);
-  align-items: baseline;
-  row-gap: 12px;
-  padding: 18px;
-  background: var(--desk);
-  font-weight: 500;
-  border-radius: var(--r-card);
+  grid-template-columns: minmax(0, 1fr) clamp(380px, 32cqw, 520px);
+  min-height: calc(100% - 123px);
+
+  & h2 {
+    margin: 0;
+    font: var(--subheading);
+  }
+}
+
+.sessions {
+  min-width: 0;
+
+  & > header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    height: 48px;
+    padding: 0 var(--gutter);
+  }
+}
+
+.none {
+  display: flex;
+  align-items: center;
+  gap: 12px;
   margin: 0;
+  padding: 8px var(--gutter);
+  color: var(--ink-3);
+}
+
+.about {
+  min-width: 0;
+  border-left: 1px solid var(--line);
+
+  & > section {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 10px;
+    padding: 14px var(--gutter) 22px;
+
+    & + section {
+      border-top: 1px solid var(--line);
+    }
+
+    & > header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      min-height: 24px;
+    }
+  }
+
+  & p {
+    margin: 0;
+    color: var(--ink-2);
+  }
+
+  & dl {
+    display: grid;
+    grid-template-columns: 104px minmax(0, 1fr);
+    align-items: baseline;
+    row-gap: 7px;
+    margin: 0;
+    font: var(--text-row);
+  }
 
   & dt {
     color: var(--ink-3);
-    font-weight: 430;
   }
 
   & dd {
     min-width: 0;
     margin: 0;
     overflow-wrap: anywhere;
-  }
 
-  /* What leads to something that the space has registered. */
-  & dd a {
-    color: var(--sky-deep);
-    text-decoration: underline;
-    text-decoration-color: var(--line-2);
-    text-underline-offset: 3px;
+    /* What leads to something that the space has registered. */
+    & a {
+      color: var(--sky-ink);
+      text-decoration: none;
 
-    &:hover {
-      text-decoration-color: currentcolor;
+      &:hover {
+        text-decoration: underline;
+        text-underline-offset: 3px;
+      }
     }
-  }
-}
-
-/* A part under its name, with what copies it at the end of the name. */
-.part {
-  display: grid;
-  gap: 6px;
-  min-width: 0;
-
-  & header {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    min-height: 28px;
-  }
-
-  & h3 {
-    margin: 0;
-    font: var(--text);
-    font-weight: 610;
-  }
-
-  & header span {
-    flex: 1;
-    min-width: 0;
-    overflow: hidden;
-    color: var(--ink-3);
-    font: var(--text-small);
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  & header button {
-    margin-left: auto;
   }
 }
 
 .code,
 .instructions {
   margin: 0;
-  padding: 14px 16px;
+  padding: 12px 14px;
   overflow: auto;
   border-radius: var(--r-control);
   background: var(--fill);
 }
 
 .code {
+  max-height: 320px;
   font: var(--text-code);
   letter-spacing: 0;
-  white-space: pre;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 /* What the agent is told, as it was written. */
 .instructions {
-  max-height: 240px;
-  font: var(--text);
+  max-height: 260px;
+  color: var(--ink-2);
+  font: var(--text-row);
   letter-spacing: inherit;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
-.history {
-  min-width: 0;
-  header {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-    flex-wrap: wrap;
-    margin-bottom: 10px;
-  }
-  h3 {
-    margin: 0;
-    font: var(--text);
-    font-weight: 610;
-  }
-}
-.sessions {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  max-height: clamp(260px, 43vh, 490px);
-  overflow-y: auto;
-  border: 1px solid var(--line);
-  border-radius: var(--r-card);
-  p {
-    text-align: center;
-    margin: 18px;
-    color: var(--ink-3);
-  }
-  > button {
-    margin: 6px;
-  }
-  a {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) auto auto;
-    align-items: center;
-    gap: 12px;
-    padding: 12px 14px;
-    color: inherit;
-    text-decoration: none;
-    & + a {
-      border-top: 1px solid var(--line);
-    }
-    &:hover,
-    &:focus-visible {
-      background: var(--sky-wash);
-      color: var(--sky-deep);
-      outline-offset: -2px;
-    }
-  }
-  svg,
-  small {
-    color: var(--ink-3);
-  }
-  small {
-    font: var(--text-small);
-  }
-}
-.sessionName,
-.sessionInfo {
-  display: grid;
+
+.address {
+  display: flex;
+  align-items: center;
   gap: 4px;
-  b,
-  small {
+  min-width: 0;
+  height: 34px;
+  padding: 0 3px 0 12px;
+  border-radius: var(--r-control);
+  box-shadow: inset 0 0 0 1px var(--line-2);
+
+  & code {
+    flex: 1;
+    min-width: 0;
     overflow: hidden;
+    font: var(--text-code);
+    letter-spacing: 0;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
-  b {
-    font-weight: 530;
-  }
 }
-.sessionInfo {
-  text-align: right;
-  [data-state] {
-    font: 530 12px/18px var(--sans);
-    color: var(--ink-2);
-  }
-  [data-state]::before {
-    content: "";
-    display: inline-block;
-    width: 7px;
-    height: 7px;
-    background: var(--ink-4);
-    border-radius: 50%;
-    margin-right: 6px;
-    vertical-align: 1px;
-  }
-  [data-state="ended"]::before {
-    background: none;
-    box-shadow: inset 0 0 0 1px var(--ink-4);
-  }
-  [data-state="needs"]::before {
-    background: var(--canary);
-  }
-  [data-state="waits"]::before,
-  [data-state="queued"]::before {
-    background: var(--sky);
-  }
-  [data-state="failed"]::before {
-    background: var(--red);
-  }
-  [data-state="running"]::before,
-  [data-state="background"]::before {
-    background: var(--green);
-  }
+
+.examples {
+  margin: 4px 0 -4px;
 }
-@container inspector (max-width:450px) {
-  .sessions a {
-    grid-template-columns: minmax(0, 1fr) auto;
-    gap: 6px;
-    padding: 10px;
-  }
-  .sessions svg {
-    display: none;
-  }
-  .facts {
-    padding: 12px;
-    grid-template-columns: 86px minmax(0, 1fr);
-    font-size: 13px;
-  }
-}
-.usage {
+
+.notes {
   display: grid;
-  gap: 10px;
-  header {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 8px;
-    align-items: center;
-    justify-content: space-between;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  color: var(--ink-3);
+  font: var(--text-small);
+  list-style: none;
+
+  & code {
+    font: var(--text-code);
+    letter-spacing: 0;
   }
-  h3 {
-    margin: 0;
-    font: var(--text);
-    font-weight: 610;
+}
+
+@container page (width < 980px) {
+  .both {
+    grid-template-columns: minmax(0, 1fr);
   }
-  small {
-    color: var(--ink-3);
-    font: var(--text-small);
+
+  .about {
+    border-top: 1px solid var(--line);
+    border-left: 0;
   }
 }

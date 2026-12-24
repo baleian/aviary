@@ -16,16 +16,25 @@ beforeEach(() => {
 // Runs what the page runs before the app.
 const run = () => void new Function(script)();
 
-test("the page has the chosen theme and typeface before the app runs", () => {
+test("the page has the chosen looks before the app runs", () => {
   localStorage.setItem(
     "aviary.settings",
-    JSON.stringify({ sidebar: "open", theme: "dark", font: "system" }),
+    JSON.stringify({
+      sidebar: "open",
+      theme: "dark",
+      font: "system",
+      air: "night",
+      size: "large",
+    }),
   );
   run();
   expect(document.documentElement.dataset).toMatchObject({
     theme: "dark",
     font: "system",
+    air: "night",
+    size: "large",
   });
+  expect(document.documentElement.dataset.sidebar).toBeUndefined();
   expect(scheme.content).toBe("dark");
 });
 

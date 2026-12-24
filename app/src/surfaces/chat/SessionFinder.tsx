@@ -4,7 +4,6 @@ import { Dialog } from "@base-ui/react/dialog";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { useNavigate, useParams } from "@tanstack/react-router";
 import {
-  Archive,
   ArrowDown,
   ArrowUp,
   CornerDownLeft,
@@ -16,6 +15,7 @@ import {
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import type { Session, SessionFilters } from "../../client/api.ts";
+import nav from "../../shell/Nav.module.css";
 import { useApi, useMe } from "../../shell/queries.ts";
 import { actsIn } from "../../shell/roles.ts";
 import { useSettings } from "../../shell/settings.ts";
@@ -118,8 +118,7 @@ export function SessionFinder({
       {({ payload }) => (
         <>
           <Dialog.Trigger
-            className={styles.trigger}
-            data-rail={collapsed || undefined}
+            className={nav.line}
             aria-label="Find a session"
             aria-keyshortcuts="Control+K Meta+K"
             title={collapsed ? `Find a session (${shortcut})` : undefined}
@@ -127,7 +126,7 @@ export function SessionFinder({
             <Icon glyph={Search} />
             {!collapsed && (
               <>
-                Find a session <kbd>{shortcut}</kbd>
+                Search <kbd>{shortcut}</kbd>
               </>
             )}
           </Dialog.Trigger>
@@ -166,6 +165,7 @@ function Results({
 }) {
   const api = useApi();
   const me = useMe();
+  const anyone = me.kind === "anyone";
   const [settings] = useSettings();
   const [whose, setWhose] = useState(settings.sessions);
   const signedIn = me.kind === "person";
@@ -233,13 +233,13 @@ function Results({
       itemToStringValue={sessionTitle}
     >
       <div className={styles.input}>
-        <Icon glyph={Search} size={19} />
+        <Icon glyph={Search} />
         <Autocomplete.Input
           ref={field}
           aria-label="Search session history"
           onCompositionStart={() => setComposing(true)}
           onCompositionEnd={() => setComposing(false)}
-          placeholder="Title, agent, owner or session ID"
+          placeholder={`Title, agent${anyone ? "" : ", owner"} or session ID`}
         />
         {text && (
           <button
@@ -273,7 +273,6 @@ function Results({
                 field.current?.focus();
               }}
             >
-              {value === "ended" && <Icon glyph={Archive} size={14} />}
               {name}
             </button>
           ))}
@@ -285,11 +284,7 @@ function Results({
               {extra?.name ?? "More"} <Icon glyph={ChevronDown} size={13} />
             </Menu.Trigger>
             <Menu.Portal>
-              <Menu.Positioner
-                sideOffset={5}
-                align="end"
-                className={styles.options}
-              >
+              <Menu.Positioner sideOffset={5} align="end">
                 <Menu.Popup className={menu.popup} finalFocus={field}>
                   {more.map(({ value, name }) => (
                     <Menu.Item
@@ -322,32 +317,27 @@ function Results({
         )}
       </div>
       <div className={styles.scope}>
-        <span>
-          <span>{space}</span> ·
-          {chosen.length ? (
-            <button
-              type="button"
-              className={styles.agents}
-              title={chosen
-                .map((id) => names.get(id) ?? "Unknown agent")
-                .join(", ")}
-              aria-label="Clear agent filter"
-              onClick={() => {
-                setChosen([]);
-                field.current?.focus();
-              }}
-            >
-              <span>
-                {chosen.length === 1
-                  ? (names.get(chosen[0]!) ?? "Unknown agent")
-                  : `${chosen.length} agents`}
-              </span>
-              <Icon glyph={X} size={12} />
-            </button>
-          ) : (
-            <span>All agents</span>
-          )}
-        </span>
+        {chosen.length > 0 && (
+          <button
+            type="button"
+            className={styles.agents}
+            title={chosen
+              .map((id) => names.get(id) ?? "Unknown agent")
+              .join(", ")}
+            aria-label="Clear agent filter"
+            onClick={() => {
+              setChosen([]);
+              field.current?.focus();
+            }}
+          >
+            <span>
+              {chosen.length === 1
+                ? (names.get(chosen[0]!) ?? "Unknown agent")
+                : `${chosen.length} agents`}
+            </span>
+            <Icon glyph={X} size={12} />
+          </button>
+        )}
         <span role="status">
           {loading
             ? "Searching…"
@@ -373,7 +363,7 @@ function Results({
               className={styles.result}
               onClick={() => visit(session)}
             >
-              <Mark name={agent} />
+              <Mark small name={agent} />
               <span className={styles.details}>
                 <span className={styles.name}>{sessionTitle(session)}</span>
                 <span className={styles.meta}>
@@ -425,7 +415,9 @@ function Results({
               Search all sessions in {space}
             </button>
           ) : q ? (
-            <span>Try another title, agent, owner or session ID.</span>
+            <span>
+              Try another title, agent{anyone ? "" : ", owner"} or session ID.
+            </span>
           ) : null}
         </div>
       )}

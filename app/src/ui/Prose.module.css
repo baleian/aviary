@@ -7,7 +7,7 @@
   }
 
   & > * + * {
-    margin-top: 10px;
+    margin-top: 12px;
   }
 
   & h1,
@@ -15,17 +15,33 @@
   & h3,
   & h4 {
     font: inherit;
-    font-weight: 500;
+    font-weight: 600;
+  }
+
+  & h1 {
+    font-size: 1.27em;
+    line-height: 1.42;
+  }
+
+  & h2 {
+    font-size: 1.13em;
+    line-height: 1.47;
+  }
+
+  & * + h1,
+  & * + h2,
+  & * + h3 {
+    margin-top: 20px;
   }
 
   & strong {
-    font-weight: 500;
+    font-weight: 600;
   }
 
   & a {
-    color: var(--sky-deep);
+    color: var(--sky-ink);
     text-decoration: underline;
-    text-decoration-color: color-mix(in srgb, var(--sky-deep) 40%, transparent);
+    text-decoration-color: color-mix(in srgb, var(--sky-ink) 40%, transparent);
     text-underline-offset: 3px;
   }
 
@@ -49,7 +65,7 @@
 
   & blockquote {
     padding-left: 14px;
-    border-left: 1.5px solid var(--line-2);
+    border-left: 2px solid var(--line-2);
     color: var(--ink-2);
   }
 
@@ -61,8 +77,8 @@
 
   & code {
     padding: 2px 5px;
-    border-radius: 5px;
-    background: var(--fill);
+    border-radius: var(--r-chip);
+    background: var(--fill-2);
     font: var(--text-code);
     letter-spacing: 0;
   }
@@ -85,6 +101,8 @@
     width: 100%;
     border-collapse: collapse;
     font-variant-numeric: tabular-nums;
+    /* A column is as wide as its longest word, such as the name of a file. */
+    overflow-wrap: break-word;
   }
 
   & th {
@@ -117,6 +135,14 @@
   overflow: hidden;
   border-radius: var(--r-card);
   background: var(--fill);
+
+  & code {
+    background: none;
+  }
+}
+
+.wide {
+  overflow-x: auto;
 }
 
 .named {
@@ -127,6 +153,22 @@
   padding: 0 2px 0 12px;
   color: var(--ink-3);
   font: var(--text-small);
+}
+
+/* What copies code of no named language is beside its first line. */
+.code:not([data-named]) {
+  position: relative;
+
+  & .named {
+    position: absolute;
+    top: 2px;
+    right: 0;
+    padding: 0 2px 0 0;
+  }
+
+  & pre {
+    padding: 8px 40px 8px 12px;
+  }
 }
 
 /* The parts of code, in three tones: what the language gives, what is
@@ -148,7 +190,7 @@
 .code :global(.hljs-regexp),
 .code :global(.hljs-symbol),
 .code :global(.hljs-link) {
-  color: var(--sky-deep);
+  color: var(--sky-ink);
 }
 
 .code :global(.hljs-comment),

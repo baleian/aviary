@@ -18,13 +18,32 @@
     color: var(--ink-2);
   }
 
-  & a {
-    color: var(--sky-deep);
+  & p a {
+    color: var(--sky-ink);
     font-weight: 560;
     text-underline-offset: 4px;
   }
-  & button {
+
+  & > :is(button, a) {
     margin-top: 12px;
+  }
+}
+
+/* The mark of the window that opens, in the middle of the page, and what it
+   waits for under it. */
+.opening {
+  position: fixed;
+  inset: 0;
+  display: grid;
+  place-items: center;
+
+  & > * {
+    grid-area: 1 / 1;
+  }
+
+  & > p {
+    margin: 104px 0 0;
+    color: var(--ink-2);
   }
 }
 

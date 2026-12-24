@@ -9,7 +9,7 @@
   border-radius: var(--r-control);
   background: none;
   color: var(--ink-2);
-  font: var(--text);
+  font: var(--text-row);
   font-variant-numeric: tabular-nums;
   letter-spacing: inherit;
   transition:
@@ -166,19 +166,18 @@
   font-variant-numeric: tabular-nums;
 }
 .manage {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
+  flex: none;
   height: 26px;
-  padding: 0 7px;
+  margin-right: -8px;
+  padding: 0 8px;
   border: 0;
   border-radius: var(--r-chip);
-  color: var(--sky-deep);
-  font: var(--text-small);
-  font-weight: 550;
-  background: transparent;
+  background: none;
+  color: var(--sky-ink);
+  font: var(--text-row);
+
   &:hover,
   &[data-popup-open] {
-    background: var(--sky-wash);
+    background: var(--fill);
   }
 }

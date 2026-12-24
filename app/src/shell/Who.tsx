@@ -49,7 +49,7 @@ export function Who({ collapsed = false }: { collapsed?: boolean }) {
   return (
     <div className={styles.who}>
       <Menu.Root>
-        <Menu.Trigger className={`${row} ${styles.person}`} aria-label={name}>
+        <Menu.Trigger className={row} aria-label={name}>
           <Avatar name={name} />
           {!collapsed && (
             <span className={styles.text}>

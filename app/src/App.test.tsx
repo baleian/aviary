@@ -14,7 +14,7 @@ afterEach(() => {
 
 test("opens the first space, and names who is signed in", async () => {
   const { history } = open("/");
-  await screen.findByRole("button", { name: /default/ });
+  await screen.findByRole("combobox", { name: /default/ });
   // The newest of the person's sessions in it.
   expect(
     await screen.findByRole("region", { name: "점심 메뉴 추천" }),
@@ -24,23 +24,28 @@ test("opens the first space, and names who is signed in", async () => {
   expect(screen.getByText("Member")).toBeTruthy();
 });
 
-test("goes to another space", async () => {
+test("goes to another space: to its chats from a chat, and to the same page from the console", async () => {
   const user = userEvent.setup();
-  const { history } = open("/s/default/agents");
-  await user.click(await screen.findByRole("button", { name: /default/ }));
-  await user.click(
-    await screen.findByRole("menuitemradio", { name: /platform/ }),
-  );
-  await screen.findByRole("button", { name: /platform/ });
+  const { history } = open("/s/default/chat");
+  await user.click(await screen.findByRole("combobox", { name: /default/ }));
+  await user.click(await screen.findByRole("option", { name: /platform/ }));
+  await screen.findByRole("combobox", { name: /platform/ });
   expect(history.location.pathname).toMatch(/^\/s\/platform\/chat\//);
-  await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+  await waitFor(() => expect(screen.queryByRole("listbox")).toBeNull());
   expect(screen.getByText("Editor")).toBeTruthy();
+
+  await user.click(sidebar().getByRole("link", { name: /^Console/ }));
+  await user.click(sidebar().getByRole("link", { name: "Agents" }));
+  await user.click(screen.getByRole("combobox", { name: /platform/ }));
+  await user.click(await screen.findByRole("option", { name: /payments/ }));
+  expect(await screen.findByText("ledger-auditor")).toBeTruthy();
+  expect(history.location.pathname).toBe("/s/payments/agents");
 });
 
 test("collapses the sidebar into a rail, which the device keeps", async () => {
   const user = userEvent.setup();
   const on = device();
-  const { close } = open("/s/platform/agents", { on });
+  const { close, history } = open("/s/platform/agents", { on });
   await user.click(
     await screen.findByRole("button", { name: "Collapse sidebar" }),
   );
@@ -54,14 +59,10 @@ test("collapses the sidebar into a rail, which the device keeps", async () => {
   expect(link.getAttribute("aria-current")).toBe("page");
 
   // The rail still goes to another space.
-  await user.click(screen.getByRole("button", { name: "platform" }));
-  await user.click(
-    await screen.findByRole("menuitemradio", { name: /support/ }),
-  );
-  await screen.findByRole("button", { name: "support" });
-  expect(
-    await screen.findByRole("region", { name: "Sort this morning's tickets" }),
-  ).toBeTruthy();
+  await user.click(screen.getByRole("combobox", { name: "platform" }));
+  await user.click(await screen.findByRole("option", { name: /support/ }));
+  await screen.findByRole("combobox", { name: "support" });
+  expect(history.location.pathname).toBe("/s/support/agents");
 
   close();
   open("/s/platform/agents", { on });
@@ -98,7 +99,7 @@ test("says that the caller has no space", async () => {
 
 test("opens to anyone where callers do not sign in, and names no one", async () => {
   const { left } = open("/s/default/agents", { send: openToAnyone });
-  await screen.findByRole("button", { name: /default/ });
+  await screen.findByRole("combobox", { name: /default/ });
   expect(await screen.findByText("researcher")).toBeTruthy();
   expect(screen.queryByText("Administrator")).toBeNull();
   expect(left).toEqual([]);
@@ -188,15 +189,11 @@ test("has the person sign in again when the server takes their token no longer",
   await screen.findByText("researcher");
   expect(left).toHaveLength(1);
   revoked = true;
-  await user.click(screen.getByRole("button", { name: /default/ }));
-  await user.click(
-    await screen.findByRole("menuitemradio", { name: /support/ }),
-  );
-  expect(
-    await screen.findByRole("region", { name: "Sort this morning's tickets" }),
-  ).toBeTruthy();
+  await user.click(screen.getByRole("combobox", { name: /default/ }));
+  await user.click(await screen.findByRole("option", { name: /support/ }));
+  expect(await screen.findByText("bug-reproducer")).toBeTruthy();
   expect(left).toHaveLength(2);
-  expect(history.location.pathname).toMatch(/^\/s\/support\/chat\//);
+  expect(history.location.pathname).toBe("/s/support/agents");
 });
 
 test("says that the installation is not reached, and tries again", async () => {
@@ -208,13 +205,16 @@ test("says that the installation is not reached, and tries again", async () => {
   };
   open("/", { send });
   expect(await screen.findByText("Could not reach the server")).toBeTruthy();
-  expect(screen.getByText("Failed to fetch")).toBeTruthy();
+  // Not in the words of the browser.
+  expect(
+    screen.getByText(/did not answer. Check your connection/),
+  ).toBeTruthy();
   down = false;
   await user.click(screen.getByRole("button", { name: "Try again" }));
   expect(await screen.findByRole("button", { name: "Ada Kim" })).toBeTruthy();
 });
 
-test("sets the theme and the typeface, which the device keeps", async () => {
+test("sets how the app looks, which the device keeps", async () => {
   const user = userEvent.setup();
   const on = device();
   const { history, close } = open("/s/payments/agents", { on });
@@ -228,6 +228,8 @@ test("sets the theme and the typeface, which the device keeps", async () => {
   const font = screen.getByRole("radiogroup", { name: "Font" });
   await user.click(within(font).getByRole("radio", { name: "System" }));
   expect(document.documentElement.dataset.font).toBe("system");
+  await user.click(screen.getByRole("radio", { name: "Night" }));
+  await user.click(screen.getByRole("radio", { name: "Large" }));
 
   close();
   open("/settings", { on });
@@ -235,7 +237,11 @@ test("sets the theme and the typeface, which the device keeps", async () => {
   expect(document.documentElement.dataset.theme).toBe("dark");
   const dark = within(kept).getByRole("radio", { name: "Dark" });
   expect(dark.getAttribute("aria-checked")).toBe("true");
-  expect(document.documentElement.dataset.font).toBe("system");
+  expect(document.documentElement.dataset).toMatchObject({
+    font: "system",
+    air: "night",
+    size: "large",
+  });
 });
 
 test("goes back from the settings to where the person was", async () => {

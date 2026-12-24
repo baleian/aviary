@@ -14,6 +14,7 @@ import {
   reviewChanges,
   changeOf,
   shownBy,
+  sides,
 } from "./change.ts";
 
 // The lines of a file of numbers, from one line to another, as a harness
@@ -899,4 +900,32 @@ test("tells lines that moved about too much to compare as taken out and put in",
   expect(told1![0]).toBe("1-1");
   expect(told1![count]).toBe(`1+${count}`);
   expect(told1!.at(-1)).toBe(`${count}+1`);
+});
+
+test("puts what a change takes out beside what it puts in for it", () => {
+  // Two lines for one, and further down one that has nothing beside it.
+  const from = "a\nb\nc\n" + "k\n".repeat(12) + "x\ny\nz\n";
+  const to = "a\nB\nB2\nc\n" + "k\n".repeat(12) + "x\nz\n";
+  const [first, second] = sides(
+    changeOf({ type: "diff", old_text: from, new_text: to }, 1).parts.map(
+      (part) => part.lines,
+    ),
+  );
+  const told = (rows: typeof first) =>
+    rows!.map((row) =>
+      [row[0], row[1]].map((line) => line && `${line.number} ${line.text}`),
+    );
+  expect(told(first).slice(0, 4)).toEqual([
+    ["1 a", "1 a"],
+    ["2 b", "2 B"],
+    [undefined, "3 B2"],
+    ["3 c", "4 c"],
+  ]);
+  // The last is what follows the end of the last line.
+  expect(told(second).slice(-4)).toEqual([
+    ["16 x", "17 x"],
+    ["17 y", undefined],
+    ["18 z", "18 z"],
+    ["19 ", "19 "],
+  ]);
 });

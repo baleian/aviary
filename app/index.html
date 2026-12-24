@@ -7,9 +7,32 @@
     <title>Aviary</title>
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <script src="/theme.js"></script>
+    <style>
+      /* What shows until the app draws, once that takes a while. */
+      body {
+        background: light-dark(#e4ecf7, #071120);
+      }
+      #boot {
+        position: fixed;
+        inset: 0;
+        width: 56px;
+        height: 56px;
+        margin: auto;
+        animation: boot 0.3s 0.4s both;
+      }
+      #root:not(:empty) + #boot {
+        display: none;
+      }
+      @keyframes boot {
+        from {
+          opacity: 0;
+        }
+      }
+    </style>
   </head>
   <body>
     <div id="root"></div>
+    <img id="boot" src="/favicon.svg" alt="" />
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

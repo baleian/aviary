@@ -1,12 +1,11 @@
-/* The arrow is on the line of the sidebar's icons. */
 .back {
   display: flex;
-  flex: 1;
   align-items: center;
-  min-width: 0;
   gap: 10px;
+  width: 100%;
+  min-width: 0;
   height: 32px;
-  padding: 0 8px 0 10px;
+  padding: 0 8px;
   border: 0;
   border-radius: var(--r-control);
   background: none;
@@ -17,15 +16,7 @@
   transition: background var(--fast) var(--ease);
 
   & svg {
-    flex: none;
-    color: var(--ink-2);
-  }
-
-  & span {
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+    color: var(--ink-3);
   }
 
   &:hover {
@@ -34,7 +25,5 @@
 
   &.collapsed {
     width: 32px;
-    margin: auto;
-    padding: 0 8px;
   }
 }

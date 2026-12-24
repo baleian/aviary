@@ -45,6 +45,7 @@ import { NewChat } from "./surfaces/chat/NewChat.tsx";
 import { SessionPanels } from "./surfaces/chat/panels/SessionPanels.tsx";
 import type { Terminals } from "./surfaces/chat/panels/terminals.ts";
 import { sessionQuery, turnsQuery } from "./surfaces/chat/queries.ts";
+import { sessionsSearch } from "./surfaces/sessions/search.ts";
 import {
   providerQuery,
   providersQuery,
@@ -181,6 +182,21 @@ const overviewOf = createRoute({
   errorComponent: failed("Could not load the overview"),
 });
 
+// Every session of the space, as the address narrows them.
+const sessions = createRoute({
+  getParentRoute: () => space,
+  path: "sessions",
+  validateSearch: sessionsSearch,
+  loader: ({ context: { api, queryClient }, params }) =>
+    queryClient.ensureQueryData(agentsQuery(api, params.space)),
+  component: lazyRouteComponent(
+    () => import("./surfaces/sessions/Sessions.tsx"),
+    "Sessions",
+  ),
+  pendingComponent: () => <Waiting title="Loading the sessions" />,
+  errorComponent: failed("Could not load the sessions"),
+});
+
 // What the form of an agent reads: the space's providers, among which the
 // agent's is, its MCP servers, and the harnesses. Only the space's editors
 // register and change agents: the others are led to the agents.
@@ -236,21 +252,36 @@ const editAgent = createRoute({
   errorComponent: failed("Could not load the agent"),
 });
 
-// The settings of a space: what it is, and what it has registered. The app
-// reads them when the person opens them.
+// What a space is, and what it has registered for its agents. The app reads
+// it when the person opens it.
 const manage = createRoute({ getParentRoute: () => space, path: "manage" });
 
 const overview = createRoute({
   getParentRoute: () => manage,
   path: "/",
-  loader: ({ context: { api, queryClient }, params }) =>
-    queryClient.ensureQueryData(agentsQuery(api, params.space)),
   component: lazyRouteComponent(
     () => import("./surfaces/space/Overview.tsx"),
     "Overview",
   ),
   pendingComponent: () => <Waiting title="Loading the space" />,
   errorComponent: failed("Could not load the space"),
+});
+
+// The space's secret store, with what names its keys.
+const secretStore = createRoute({
+  getParentRoute: () => manage,
+  path: "secret-store",
+  loader: ({ context: { api, queryClient }, params }) =>
+    Promise.all([
+      queryClient.ensureQueryData(providersQuery(api, params.space)),
+      queryClient.ensureQueryData(serversQuery(api, params.space)),
+    ]),
+  component: lazyRouteComponent(
+    () => import("./surfaces/space/SecretStore.tsx"),
+    "SecretStore",
+  ),
+  pendingComponent: () => <Waiting title="Loading the secret store" />,
+  errorComponent: failed("Could not load the secret store"),
 });
 
 // The space's model providers: the list of them, and beside it the one of
@@ -473,8 +504,10 @@ const routeTree = root.addChildren([
       spaceIndex,
       agents.addChildren([newAgent, agent, editAgent]),
       overviewOf,
+      sessions,
       manage.addChildren([
         overview,
+        secretStore,
         providers.addChildren([newProvider, provider]),
         mcpServers.addChildren([newMcpServer, mcpServer]),
       ]),

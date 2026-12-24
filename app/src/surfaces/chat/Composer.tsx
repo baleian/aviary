@@ -50,6 +50,9 @@ export function Composer({
     write,
   } = useComposition(draft, recipient, onAttach, onSend);
   const hasFiles = attached.length > 0;
+  // While the agent works, there is nothing to send until something is
+  // written, and what stops the agent takes the place of what sends.
+  const written = text.trim() !== "" || hasFiles;
   useEffect(() => onAttachedChange?.(hasFiles), [onAttachedChange, hasFiles]);
   const field = useRef<HTMLTextAreaElement>(null);
   useEffect(() => {
@@ -72,11 +75,19 @@ export function Composer({
     return () => sized.disconnect();
   }, []);
 
+  // What sends and what stops go as they are pressed, with data-goes. The
+  // person stays in the field if they were in it, and is back in it from a
+  // key on them. No keyboard opens over the answer on a phone.
+  const stay = (pressed: Element) => {
+    if (pressed.contains(document.activeElement)) field.current?.focus();
+  };
+
   return (
     <form
       className={styles.composer}
       onSubmit={(event) => {
         event.preventDefault();
+        stay(event.currentTarget);
         void send();
       }}
       // A press beside the field, where no control is, is one on the field.
@@ -84,6 +95,7 @@ export function Composer({
       onMouseDown={(event) => {
         const pressed = event.target as Element;
         if (!event.currentTarget.contains(pressed)) return;
+        if (pressed.closest("[data-goes]")) return event.preventDefault();
         if (pressed.closest("button, textarea")) return;
         event.preventDefault();
         field.current?.focus();
@@ -132,16 +144,32 @@ export function Composer({
         <span className={styles.space} />
         {onStop && (
           <Tooltip label="Stop">
-            <button type="button" className={styles.stop} onClick={onStop}>
+            <button
+              type="button"
+              className={styles.stop}
+              data-alone={!written || undefined}
+              data-goes
+              onClick={(event) => {
+                stay(event.currentTarget);
+                onStop();
+              }}
+            >
               <Icon glyph={Square} size={10} />
             </button>
           </Tooltip>
         )}
-        <Tooltip label="Send">
-          <button type="submit" className={styles.send} disabled={!ready}>
-            <Icon glyph={ArrowUp} />
-          </button>
-        </Tooltip>
+        {(!onStop || written) && (
+          <Tooltip label="Send">
+            <button
+              type="submit"
+              className={styles.send}
+              disabled={!ready}
+              data-goes
+            >
+              <Icon glyph={ArrowUp} />
+            </button>
+          </Tooltip>
+        )}
       </div>
     </form>
   );

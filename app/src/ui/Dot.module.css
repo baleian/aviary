@@ -10,8 +10,12 @@
   width: 10px;
   height: 10px;
   border: 1.5px solid var(--fill-3);
-  border-top-color: var(--sky-deep);
+  border-top-color: var(--sky-ink);
   animation: turn 0.9s linear infinite;
+}
+
+.background {
+  background: var(--sky);
 }
 
 .waiting {
@@ -29,6 +33,10 @@
 
 .well {
   background: var(--green);
+}
+
+.over {
+  background: var(--ink-4);
 }
 
 @keyframes turn {

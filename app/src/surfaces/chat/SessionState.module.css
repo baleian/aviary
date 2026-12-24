@@ -1,9 +1,3 @@
-.when {
-  flex: none;
-  color: var(--ink-3);
-  font: var(--text-small);
-  font-variant-numeric: tabular-nums;
-}
 .status {
   display: inline-flex;
   align-items: center;
@@ -15,11 +9,9 @@
   &[data-state="needs"] {
     color: var(--canary-ink);
   }
-  &[data-state="running"] {
-    color: var(--sky-deep);
-  }
+  &[data-state="running"],
   &[data-state="background"] {
-    color: var(--green-ink);
+    color: var(--sky-ink);
   }
   &[data-state="failed"] {
     color: var(--red-ink);

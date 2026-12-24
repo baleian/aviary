@@ -39,12 +39,13 @@ export function dayAndTime(time: string, now = new Date()): string {
   return `${date.format(new Date(time))}, ${at}`;
 }
 
-// How long something took: 48s, 1m 12s, or 3h 5m.
+// How long something took: <1s, 48s, 1m 12s, or 3h 5m.
 export function lasted(from: string, to: string): string {
   const seconds = Math.max(
     0,
     Math.round((Date.parse(to) - Date.parse(from)) / 1000),
   );
+  if (seconds === 0) return "<1s";
   if (seconds < 60) return `${seconds}s`;
   const minutes = Math.floor(seconds / 60);
   return minutes < 60

@@ -1,0 +1,110 @@
+/* Behind the top of the composer, which stands on it. */
+.afoot {
+  display: flex;
+  flex: none;
+  align-items: center;
+  width: calc(100% - 64px - 28px);
+  max-width: calc(var(--column, 784px) - 64px - 28px);
+  height: 33px;
+  margin: 0 auto;
+  overflow: hidden;
+  border: 1px solid var(--line-2);
+  border-bottom: 0;
+  border-radius: 11px 11px 0 0;
+  background: var(--desk);
+  color: var(--ink-2);
+  font: var(--text-small);
+
+  & button {
+    display: flex;
+    align-items: center;
+    height: 100%;
+    gap: 8px;
+    padding: 0 12px;
+    border: 0;
+    background: none;
+    color: inherit;
+    font: inherit;
+    white-space: nowrap;
+    transition: background var(--fast) var(--ease);
+
+    &:hover {
+      background: var(--fill);
+      color: var(--ink-1);
+    }
+  }
+}
+
+.work {
+  flex: 1;
+  min-width: 0;
+  text-align: left;
+
+  & > span:first-of-type {
+    flex: none;
+    margin-right: 4px;
+    color: var(--ink-1);
+    font-weight: 500;
+  }
+
+  & > time {
+    flex: none;
+    color: var(--ink-3);
+    font-variant-numeric: tabular-nums;
+  }
+
+  & > svg:last-child {
+    flex: none;
+    margin-left: auto;
+    color: var(--ink-3);
+  }
+}
+
+/* As many of them as there is room for. */
+.names {
+  display: flex;
+  min-width: 0;
+  overflow: hidden;
+  gap: 12px;
+  mask-image: linear-gradient(to right, #000 calc(100% - 24px), transparent);
+}
+
+.name {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  gap: 5px;
+  color: var(--ink-3);
+
+  .names > & {
+    flex: none;
+    max-width: 180px;
+  }
+
+  & > span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+
+    &[data-code] {
+      font: var(--text-code-small, var(--text-small));
+      font-family: var(--mono);
+    }
+  }
+
+  & > svg {
+    flex: none;
+  }
+}
+
+.context {
+  flex: none;
+  margin-left: auto;
+  color: var(--canary-ink);
+  font-variant-numeric: tabular-nums;
+}
+
+@container conversation (width < 680px) {
+  .afoot {
+    width: calc(100% - 32px - 28px);
+  }
+}

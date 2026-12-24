@@ -1,8 +1,11 @@
 .who {
   flex: none;
   margin-top: auto;
-  padding: 10px 0;
-  border-top: 1px solid var(--line);
+  padding: 8px 0;
+
+  [data-collapsed] > & {
+    padding-bottom: 12px;
+  }
 }
 
 .row {
@@ -11,7 +14,7 @@
   gap: 10px;
   width: 100%;
   min-width: 0;
-  height: 46px;
+  height: 36px;
   padding: 0 8px 0 6px;
   border: 0;
   border-radius: var(--r-control);
@@ -23,41 +26,44 @@
   text-decoration: none;
   transition: background var(--fast) var(--ease);
 
+  & > svg {
+    color: var(--ink-3);
+  }
+
   &:hover,
   &[data-popup-open] {
     background: var(--fill);
   }
 
   &.collapsed {
-    width: 38px;
-    padding: 0;
     justify-content: center;
+    width: 32px;
+    height: 32px;
+    padding: 0;
   }
 }
 
 .settings {
-  padding-left: 10px;
-
-  & svg {
-    color: var(--ink-2);
-  }
+  padding-left: 8px;
 }
 
 .text {
+  display: flex;
   flex: 1;
-  display: grid;
+  align-items: baseline;
+  gap: 8px;
   min-width: 0;
 }
 
 .name {
   overflow: hidden;
-  font-weight: 600;
-  line-height: 18px;
+  font-weight: 500;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .role {
+  flex: none;
   color: var(--ink-3);
   font: var(--text-small);
 }

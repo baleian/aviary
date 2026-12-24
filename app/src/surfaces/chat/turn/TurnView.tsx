@@ -5,8 +5,10 @@ import type { ReactNode } from "react";
 import type {
   Approval,
   Block,
+  Call,
   SurfaceRequest,
   Turn,
+  Work as SubagentWork,
 } from "../../../client/api.ts";
 import { sendFailure } from "../../../client/a2a.ts";
 import { blocked, unanswered } from "../../../client/turn.ts";
@@ -19,12 +21,15 @@ import { Carried } from "../files/Carried.tsx";
 import { carried } from "../files/shown.ts";
 import { detailNodes, useDetails } from "./useDetails.tsx";
 import { Ask } from "./Ask.tsx";
-import { blocks, lastSaid, type Said } from "./blocks.ts";
+import { atWork, blocks, lastSaid, type Said } from "./blocks.ts";
+import { Called } from "./Called.tsx";
+import { Changed } from "./Changed.tsx";
 import { CopyAnswer } from "./CopyAnswer.tsx";
 import { Given } from "./Given.tsx";
 import { Plan } from "./Plan.tsx";
 import { Work } from "./Steps.tsx";
 import { SurfaceCard } from "./SurfaceCard.tsx";
+import { Working } from "./Working.tsx";
 import styles from "./TurnView.module.css";
 
 // Keep streamed text visible while the saved copy loads. The source
@@ -34,6 +39,8 @@ function Reply({ text, loading }: { text: string; loading: boolean }) {
   if (!loading && shown !== text) setShown(text);
   return <Prose text={loading && shown.startsWith(text) ? shown : text} />;
 }
+
+const none: never[] = [];
 
 // Each streaming update redraws the conversation. Keep unchanged turns
 // memoized and pass cancellation separately from the owner's input actions.
@@ -55,6 +62,11 @@ export const TurnView = memo(function TurnView({
   onAct,
   onReply,
   onAgain,
+  reviewed = false,
+  onReview,
+  subagents = none,
+  calls = none,
+  onWork,
 }: {
   turn: Turn;
   restoreInput?: boolean;
@@ -83,6 +95,11 @@ export const TurnView = memo(function TurnView({
     data?: Record<string, unknown>,
   ) => Promise<void>;
   onAgain?: (turn: Turn) => Promise<void>;
+  reviewed?: boolean;
+  onReview?: (turn: string) => void;
+  subagents?: readonly SubagentWork[];
+  calls?: readonly Call[];
+  onWork?: (work: string) => void;
 }) {
   const { turn, live, fields, previews, incomplete, input, failures } =
     useDetails(original, session, restoreInput, onMessage);
@@ -152,9 +169,8 @@ export const TurnView = memo(function TurnView({
         items={block}
         fields={fields}
         waiting={waiting}
-        // What a turn is doing now shows as it is done, and the
-        // end of the turn's last block is what it tells now.
-        open={!ended && index === all.findLastIndex(Array.isArray)}
+        active={!ended && index === atWork(all)}
+        // The end of the turn's last block is what it tells now.
         live={!ended && index === all.length - 1}
         over={ended}
       />
@@ -257,60 +273,58 @@ export const TurnView = memo(function TurnView({
       />
     );
   return (
-    <article className={styles.turn} data-turn={turn.id} tabIndex={-1}>
-      <div className={styles.request}>
-        {turn.seq > 0 && (
-          <span
-            className={styles.seq}
-            title={turn.created_at ? dayAndTime(turn.created_at) : undefined}
+    <article className={styles.turn} data-turn={turn.id}>
+      <div
+        className={styles.sent}
+        data-queued={turn.state === "queued" || undefined}
+      >
+        {!mine && turn.sender?.name && (
+          <span className={styles.from}>{turn.sender.name}</span>
+        )}
+        {files.length > 0 && <Carried files={files} />}
+        {text && (
+          <div
+            className={styles.bubble}
+            data-preview={
+              turn.excerpts?.some(
+                (ref) => ref.field === "message" && !ref.item,
+              ) || undefined
+            }
           >
-            #{turn.seq}
+            {text}
+          </div>
+        )}
+        {input}
+        {turn.state === "queued" && (
+          <span className={styles.under}>
+            <Dot state={readying ? "running" : "queued"} silent={!!readying} />
+            {/* The server has not told the turn of the message yet, or its
+              sandbox is readied for it, or it waits for its turn. */}
+            {turn.seq === 0
+              ? "Sending"
+              : readying === "starting"
+                ? "Starting a sandbox"
+                : readying === "waking"
+                  ? "Waking the sandbox"
+                  : "Queued"}
+            {turn.seq > 0 && onCancel && (
+              <button type="button" onClick={() => onCancel(turn.id)}>
+                Cancel
+              </button>
+            )}
           </span>
         )}
-        <div
-          className={styles.sent}
-          data-queued={turn.state === "queued" || undefined}
-        >
-          {!mine && turn.sender?.name && (
-            <span className={styles.from}>{turn.sender.name}</span>
-          )}
-          {files.length > 0 && <Carried files={files} />}
-          {text && (
-            <div
-              className={styles.bubble}
-              data-preview={
-                turn.excerpts?.some(
-                  (ref) => ref.field === "message" && !ref.item,
-                ) || undefined
-              }
-            >
-              {text}
-            </div>
-          )}
-          {input}
-          {turn.state === "queued" && (
-            <span className={styles.under}>
-              <Dot
-                state={readying ? "running" : "queued"}
-                silent={!!readying}
-              />
-              {/* The server has not told the turn of the message yet, or its
-                sandbox is readied for it, or it waits for its turn. */}
-              {turn.seq === 0
-                ? "Sending"
-                : readying === "starting"
-                  ? "Starting a sandbox"
-                  : readying === "waking"
-                    ? "Waking the sandbox"
-                    : "Queued"}
-              {turn.seq > 0 && onCancel && (
-                <button type="button" onClick={() => onCancel(turn.id)}>
-                  Cancel
-                </button>
-              )}
-            </span>
-          )}
-        </div>
+        {turn.state !== "queued" && (
+          <p className={styles.meta}>
+            {turn.seq > 0 && <span>#{turn.seq}</span>}
+            {turn.created_at && (
+              <time dateTime={turn.created_at}>
+                {dayAndTime(turn.created_at)}
+              </time>
+            )}
+            {text && <CopyAnswer answer={text} what="request" />}
+          </p>
+        )}
       </div>
       <div className={styles.answer}>
         {pending && (
@@ -334,6 +348,17 @@ export const TurnView = memo(function TurnView({
           </div>
         )}
         {failures}
+        {onWork && (subagents.length > 0 || calls.length > 0) && (
+          <Called subagents={subagents} calls={calls} onWork={onWork} />
+        )}
+        {ended && onReview && (
+          <Changed
+            session={session}
+            turn={turn}
+            reviewed={reviewed}
+            onReview={onReview}
+          />
+        )}
         <Outcome
           turn={turn}
           stoppedBy={stoppedBy}
@@ -382,8 +407,14 @@ function Outcome({
         !blocked(turn) &&
         !(turn.waiting && answers) && (
           <p className={styles.state}>
-            <Dot state={turn.waiting ? "waiting" : "running"} />
-            {turn.waiting ? "Waits for an answer" : "Working"}
+            {turn.waiting ? (
+              <>
+                <Dot state="waiting" silent />
+                Waits for an answer
+              </>
+            ) : (
+              <Working from={turn.started_at} />
+            )}
           </p>
         )}
       {turn.state === "failed" && (
@@ -416,20 +447,25 @@ function Outcome({
       )}
       {turn.state === "completed" && turn.started_at && turn.ended_at && (
         <p className={styles.foot}>
-          {[
-            lasted(turn.started_at, turn.ended_at),
-            turn.usage?.input_tokens !== undefined &&
-              `${amount(turn.usage.input_tokens)} in`,
-            turn.usage?.output_tokens !== undefined &&
-              `${amount(turn.usage.output_tokens)} out`,
-          ]
-            .filter(Boolean)
-            .join(" · ")}
           {answer && <CopyAnswer answer={answer} />}
+          <span title={spent(turn)}>
+            {lasted(turn.started_at, turn.ended_at)}
+            {turn.usage?.total_tokens !== undefined &&
+              ` · ${amount(turn.usage.total_tokens)} tokens`}
+          </span>
         </p>
       )}
     </>
   );
+}
+
+// The tokens that a turn took, by what they were for.
+function spent({ usage }: Turn): string | undefined {
+  const told = [
+    usage?.input_tokens !== undefined && `${amount(usage.input_tokens)} in`,
+    usage?.output_tokens !== undefined && `${amount(usage.output_tokens)} out`,
+  ].filter(Boolean);
+  return told.length > 0 ? told.join(", ") : undefined;
 }
 
 const executionNotice = {

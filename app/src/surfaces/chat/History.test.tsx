@@ -698,7 +698,7 @@ test("one folded group spans all pages, with lazy output for only the long call"
       return exampleFetch(input, init);
     },
   });
-  const group = await screen.findByText("100 steps");
+  const group = await screen.findByText("100 reads");
   expect(group.closest("details")!.open).toBe(false);
   expect(screen.getByText("Completed audit.")).toBeTruthy();
   expect(pages).toEqual([32, 64, 96]);
@@ -799,13 +799,13 @@ test("the final snapshot keeps streamed steps and text on screen until its last 
     live.tell("tool.call", { id, title, status });
   const prefix = "Last " + "a".repeat(4300);
   live.tell("message.delta", { text: prefix, begins: true });
-  await screen.findByText("33 steps");
+  await screen.findByText("33 tool calls");
   live.tell("message.delta", { text: "piece" });
   const answer = await screen.findByText(/piece$/);
   live.tell("turn.snapshot", { ...turn(2, tools.slice(0, 32)), next_item: 32 });
   await waitFor(() => expect(items).toHaveBeenCalledOnce());
   expect(answer.isConnected).toBe(true);
-  expect(screen.getByText("33 steps")).toBeTruthy();
+  expect(screen.getByText("33 tool calls")).toBeTruthy();
   release(
     Response.json({
       revision: 4,
@@ -827,7 +827,7 @@ test("the final snapshot keeps streamed steps and text on screen until its last 
   show(new Response(prefix + "saved"));
   await screen.findByText(/saved$/);
   expect(screen.queryByText(/piece$/)).toBeNull();
-  expect(screen.getByText("33 steps")).toBeTruthy();
+  expect(screen.getByText("33 tool calls")).toBeTruthy();
   await live.finish(tools);
 });
 
