@@ -51,9 +51,11 @@ and `before`, the ID of a session: the page lists the sessions older than
 that one. To read the next page, pass the ID of the last session of this
 one. Where callers sign in, `mine=true` lists only the caller's own.
 `ended=false` lists only the sessions that have not ended, and `ended=true`
-only those that have. The list of a space's sessions also takes `agent`, the
-ID of one of the space's agents, and lists only that agent's sessions. Repeat
-it for more agents.
+only those that have. `called=false` lists only the sessions that clients
+opened, and `called=true` only those that agents opened over A2A, even if the
+session of the calling agent was deleted since. The list of a space's sessions
+also takes `agent`, the ID of one of the space's agents, and lists only that
+agent's sessions. Repeat it for more agents.
 
 Both lists apply these filters together before taking a page.
 
@@ -86,6 +88,11 @@ come first, by their `waiting_since`, which `before` takes in the same way.
 This order needs `needs_response=true`, or `status=waiting` as the only
 status.
 
+To read sessions whose IDs you know, pass each as `id` to the list of a
+space's sessions: up to 100 of them, and no other parameter. The response has
+those that are in the space, newest first, including the sessions of deleted
+agents, which the other lists leave out.
+
 ```json
 {
   "id": "0193a8b0-4f1c-7b22-8e6d-91a3c5f7e2b4",
@@ -109,7 +116,7 @@ status.
 
 | Field | |
 | --- | --- |
-| `title` | The title that a client gave the session, if one gave it. The Supervisor gives none: a client may take the session's first message, or the title that the harness gives the conversation in a [`session.update`](../extensions/activity/v1.md#the-events-of-a-stream) event. |
+| `title` | The title that a client gave the session. Until one does, it is the first line of the session's first message that is not blank, cut to 200 characters. Absent if that message has no text, or if a client took the title away. A client may also take the title that the harness gives the conversation in a [`session.update`](../extensions/activity/v1.md#the-events-of-a-stream) event. |
 | `owner` | Where callers [sign in](../../operate/sign-in.md#sessions), who opened the session: the `issuer` of its token, its `subject` there, and its `name`, as a turn's [`sender`](#turns) has them. |
 | `active_at` | When the session last received a message. |
 | `ended_at` | When the session ended, if it has. |

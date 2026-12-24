@@ -131,8 +131,8 @@ insert into agent_mcp_servers (agent_id, mcp_server_id) values (@agent_id, @mcp_
 -- Returns no row if the agent does not exist or is deleted. It takes the key
 -- share lock that the insert takes anyway, but before reading the agent, so
 -- that an agent being deleted is read as deleted.
-insert into sessions (id, agent_id, parent_id, root_id, depth, owner_issuer, owner_subject)
-select @id::uuid, agents.id, sqlc.narg(parent_id)::uuid, sqlc.narg(root_id)::uuid, @depth::integer,
+insert into sessions (id, agent_id, title, parent_id, root_id, depth, owner_issuer, owner_subject)
+select @id::uuid, agents.id, @title::text, sqlc.narg(parent_id)::uuid, sqlc.narg(root_id)::uuid, @depth::integer,
        sqlc.narg(owner_issuer)::text, sqlc.narg(owner_subject)::text
 from agents
 where agents.id = @agent_id and agents.deleted_at is null
@@ -141,6 +141,13 @@ returning *;
 
 -- name: GetSession :one
 select * from sessions where id = @id;
+
+-- name: SpaceSessions :many
+-- Returns those of the sessions that are of the space, newest first, also of
+-- agents that were deleted.
+select sessions.* from sessions join agents on agents.id = sessions.agent_id
+where sessions.id = any(@ids::uuid[]) and agents.space_id = @space_id
+order by sessions.id desc;
 
 -- name: SetSessionTitle :exec
 update sessions set title = @title where id = @id;
@@ -236,6 +243,7 @@ returning *;
 -- index, no more of them than the page holds.
 select listed.* from unnest(@agent_ids::uuid[]) as agent(id)
 cross join lateral (select * from sessions where sessions.agent_id = agent.id and sessions.id < @before
+                    and (sqlc.narg(called)::boolean is null or (sessions.depth > 0) = sqlc.narg(called))
                     order by sessions.id desc limit @count) as listed
 order by listed.id desc limit @count;
 
@@ -245,6 +253,7 @@ order by listed.id desc limit @count;
 select listed.* from unnest(@agent_ids::uuid[]) as agent(id)
 cross join lateral (select * from sessions where sessions.agent_id = agent.id and sessions.owner_subject = @owner_subject
                     and sessions.owner_issuer = @owner_issuer and sessions.id < @before
+                    and (sqlc.narg(called)::boolean is null or (sessions.depth > 0) = sqlc.narg(called))
                     order by sessions.id desc limit @count) as listed
 order by listed.id desc limit @count;
 
@@ -255,6 +264,7 @@ order by listed.id desc limit @count;
 select listed.* from unnest(@agent_ids::uuid[]) as agent(id)
 cross join lateral (select * from sessions where sessions.agent_id = agent.id
                     and (sessions.active_at, sessions.id) < (@active_before::timestamptz, @before::uuid)
+                    and (sqlc.narg(called)::boolean is null or (sessions.depth > 0) = sqlc.narg(called))
                     order by sessions.active_at desc, sessions.id desc limit @count) as listed
 order by listed.active_at desc, listed.id desc limit @count;
 
@@ -264,6 +274,7 @@ select listed.* from unnest(@agent_ids::uuid[]) as agent(id)
 cross join lateral (select * from sessions where sessions.agent_id = agent.id and sessions.owner_subject = @owner_subject
                     and sessions.owner_issuer = @owner_issuer
                     and (sessions.active_at, sessions.id) < (@active_before::timestamptz, @before::uuid)
+                    and (sqlc.narg(called)::boolean is null or (sessions.depth > 0) = sqlc.narg(called))
                     order by sessions.active_at desc, sessions.id desc limit @count) as listed
 order by listed.active_at desc, listed.id desc limit @count;
 
@@ -276,6 +287,7 @@ cross join lateral (select * from sessions where sessions.agent_id = agent.id an
                     and sessions.id < @before
                     and (sqlc.narg(owner_subject)::text is null
                          or (sessions.owner_subject = sqlc.narg(owner_subject) and sessions.owner_issuer = sqlc.narg(owner_issuer)))
+                    and (sqlc.narg(called)::boolean is null or (sessions.depth > 0) = sqlc.narg(called))
                     order by sessions.id desc limit @count) as listed
 order by listed.id desc limit @count;
 
@@ -287,6 +299,7 @@ cross join lateral (select * from sessions where sessions.agent_id = agent.id an
                     and (sessions.active_at, sessions.id) < (@active_before::timestamptz, @before::uuid)
                     and (sqlc.narg(owner_subject)::text is null
                          or (sessions.owner_subject = sqlc.narg(owner_subject) and sessions.owner_issuer = sqlc.narg(owner_issuer)))
+                    and (sqlc.narg(called)::boolean is null or (sessions.depth > 0) = sqlc.narg(called))
                     order by sessions.active_at desc, sessions.id desc limit @count) as listed
 order by listed.active_at desc, listed.id desc limit @count;
 
@@ -295,6 +308,7 @@ order by listed.active_at desc, listed.id desc limit @count;
 select listed.* from unnest(@agent_ids::uuid[]) as agent(id)
 cross join lateral (select * from sessions where sessions.agent_id = agent.id and sessions.ended_at is not null
                     and sessions.id < @before
+                    and (sqlc.narg(called)::boolean is null or (sessions.depth > 0) = sqlc.narg(called))
                     order by sessions.id desc limit @count) as listed
 order by listed.id desc limit @count;
 
@@ -304,6 +318,7 @@ order by listed.id desc limit @count;
 select listed.* from unnest(@agent_ids::uuid[]) as agent(id)
 cross join lateral (select * from sessions where sessions.agent_id = agent.id and sessions.owner_subject = @owner_subject
                     and sessions.owner_issuer = @owner_issuer and sessions.ended_at is not null and sessions.id < @before
+                    and (sqlc.narg(called)::boolean is null or (sessions.depth > 0) = sqlc.narg(called))
                     order by sessions.id desc limit @count) as listed
 order by listed.id desc limit @count;
 
@@ -313,6 +328,7 @@ order by listed.id desc limit @count;
 select listed.* from unnest(@agent_ids::uuid[]) as agent(id)
 cross join lateral (select * from sessions where sessions.agent_id = agent.id and sessions.ended_at is not null
                     and (sessions.active_at, sessions.id) < (@active_before::timestamptz, @before::uuid)
+                    and (sqlc.narg(called)::boolean is null or (sessions.depth > 0) = sqlc.narg(called))
                     order by sessions.active_at desc, sessions.id desc limit @count) as listed
 order by listed.active_at desc, listed.id desc limit @count;
 
@@ -323,6 +339,7 @@ select listed.* from unnest(@agent_ids::uuid[]) as agent(id)
 cross join lateral (select * from sessions where sessions.agent_id = agent.id and sessions.owner_subject = @owner_subject
                     and sessions.owner_issuer = @owner_issuer and sessions.ended_at is not null
                     and (sessions.active_at, sessions.id) < (@active_before::timestamptz, @before::uuid)
+                    and (sqlc.narg(called)::boolean is null or (sessions.depth > 0) = sqlc.narg(called))
                     order by sessions.active_at desc, sessions.id desc limit @count) as listed
 order by listed.active_at desc, listed.id desc limit @count;
 
@@ -338,6 +355,8 @@ select s.* from (
           and (not @ownerless::boolean or st.owner_subject is null)
           and (sqlc.narg(owner_subject)::text is null
                or (st.owner_subject = sqlc.narg(owner_subject) and st.owner_issuer = sqlc.narg(owner_issuer)))
+          and (sqlc.narg(called)::boolean is null
+               or (select s.depth > 0 from sessions s where s.id = st.session_id) = sqlc.narg(called))
           -- With a status selected, search just that part of the open list.
           and (@search::text = '' or st.session_id in (
               select s.id from sessions s
@@ -367,6 +386,8 @@ select sqlc.embed(sessions), page.waiting_since from (
           and (not @ownerless::boolean or st.owner_subject is null)
           and (sqlc.narg(owner_subject)::text is null
                or (st.owner_subject = sqlc.narg(owner_subject) and st.owner_issuer = sqlc.narg(owner_issuer)))
+          and (sqlc.narg(called)::boolean is null
+               or (select s.depth > 0 from sessions s where s.id = st.session_id) = sqlc.narg(called))
           and (@search::text = '' or st.session_id in (
               select s.id from sessions s
               where s.id = st.session_id and (
@@ -393,6 +414,7 @@ with scoped as not materialized (
       and (sqlc.narg(owner_subject)::text is null
            or (s.owner_subject = sqlc.narg(owner_subject) and s.owner_issuer = sqlc.narg(owner_issuer)))
       and (sqlc.narg(ended)::boolean is null or (s.ended_at is not null) = sqlc.narg(ended))
+      and (sqlc.narg(called)::boolean is null or (s.depth > 0) = sqlc.narg(called))
       and (case when @active::boolean then (s.active_at, s.id) < (@active_before::timestamptz, @before::uuid)
                 else s.id < @before end)
 ), matches as (

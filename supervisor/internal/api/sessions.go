@@ -212,8 +212,12 @@ func (a *api) listSessions(w http.ResponseWriter, r *http.Request) error {
 // listSpaceSessions lists the sessions of the space's agents, as
 // respondSessions does, to whoever has a role in the space. With the query
 // parameter agent, which a request may repeat, it lists the sessions of
-// those agents alone.
+// those agents alone. With id, repeated in the same way, it lists those
+// sessions of the space.
 func (a *api) listSpaceSessions(w http.ResponseWriter, r *http.Request) error {
+	if r.URL.Query().Has("id") {
+		return a.respondNamedSessions(w, r)
+	}
 	ids, err := a.sessionAgents(r)
 	if err != nil {
 		return err
@@ -221,24 +225,55 @@ func (a *api) listSpaceSessions(w http.ResponseWriter, r *http.Request) error {
 	return a.respondSessions(w, r, ids)
 }
 
+// respondNamedSessions responds with the sessions of the space that the
+// request names by their IDs. One that is not there is left out.
+func (a *api) respondNamedSessions(w http.ResponseWriter, r *http.Request) error {
+	space, err := a.sessionSpace(r)
+	if err != nil {
+		return err
+	}
+	if len(r.URL.Query()) > 1 {
+		return invalid("id takes no other parameter beside it")
+	}
+	ids, err := queryIDs(r, "id")
+	if err != nil {
+		return err
+	}
+	if len(ids) > maxListed {
+		return invalid(fmt.Sprintf("a request can name at most %d sessions", maxListed))
+	}
+	sessions, err := a.store.SpaceSessions(r.Context(), space, ids)
+	if err != nil {
+		return err
+	}
+	return a.respondSessionList(w, r, sessions)
+}
+
+// sessionSpace returns the space that the path names, if the caller may read
+// its sessions.
+func (a *api) sessionSpace(r *http.Request) (uuid.UUID, error) {
+	space, err := a.store.SpaceNamed(r.Context(), r.PathValue("space"))
+	if errors.Is(err, store.ErrNotFound) {
+		return uuid.Nil, noSpace(r.PathValue("space"))
+	}
+	if err != nil {
+		return uuid.Nil, err
+	}
+	return space.ID, a.mayInNamed(r.Context(), space.ID, memberRole)
+}
+
 // sessionAgents restricts both the list and its statistics to the same
 // agents, after checking access to the space.
 func (a *api) sessionAgents(r *http.Request) ([]uuid.UUID, error) {
-	space, err := a.store.SpaceNamed(r.Context(), r.PathValue("space"))
-	if errors.Is(err, store.ErrNotFound) {
-		return nil, noSpace(r.PathValue("space"))
-	}
+	space, err := a.sessionSpace(r)
 	if err != nil {
-		return nil, err
-	}
-	if err := a.mayInNamed(r.Context(), space.ID, memberRole); err != nil {
 		return nil, err
 	}
 	asked, err := queryIDs(r, "agent")
 	if err != nil {
 		return nil, err
 	}
-	return a.store.SessionAgentIDs(r.Context(), space.ID, asked)
+	return a.store.SessionAgentIDs(r.Context(), space, asked)
 }
 
 // respondSessions responds with the sessions of the agents, newest first, a
@@ -249,7 +284,8 @@ func (a *api) sessionAgents(r *http.Request) ([]uuid.UUID, error) {
 // and before names a session by its waiting_since in the same way. Where
 // callers sign in, mine=true lists only the caller's own. ended=true lists
 // only the sessions that have ended, and ended=false only those that have
-// not. Search and status filters apply before pagination.
+// not. called does the same for the sessions that agents opened. Search and
+// status filters apply before pagination.
 func (a *api) respondSessions(w http.ResponseWriter, r *http.Request, agents []uuid.UUID) error {
 	limit, err := queryNumber(r, "limit", defaultListed, maxListed)
 	if err != nil {
@@ -263,6 +299,10 @@ func (a *api) respondSessions(w http.ResponseWriter, r *http.Request, agents []u
 	if err != nil {
 		return err
 	}
+	called, err := queryChoice(r, "called")
+	if err != nil {
+		return err
+	}
 	needsResponse, err := queryBool(r, "needs_response")
 	if err != nil {
 		return err
@@ -272,7 +312,7 @@ func (a *api) respondSessions(w http.ResponseWriter, r *http.Request, agents []u
 	if !utf8.ValidString(search) || strings.ContainsRune(search, 0) {
 		return invalid("q must be UTF-8 text without a null character")
 	}
-	listing := store.Listing{Limit: limit, Ended: ended, Search: search}
+	listing := store.Listing{Limit: limit, Ended: ended, Called: called, Search: search}
 	for _, status := range query["status"] {
 		switch status {
 		case "waiting", "running", "queued", "failed", "idle":
@@ -327,6 +367,10 @@ func (a *api) respondSessions(w http.ResponseWriter, r *http.Request, agents []u
 	if err != nil {
 		return err
 	}
+	return a.respondSessionList(w, r, sessions)
+}
+
+func (a *api) respondSessionList(w http.ResponseWriter, r *http.Request, sessions []store.Session) error {
 	shown, err := a.sessionsShown(r.Context(), sessions...)
 	if err != nil {
 		return err

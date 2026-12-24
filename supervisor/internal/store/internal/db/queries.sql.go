@@ -876,17 +876,18 @@ func (q *Queries) CreateProvider(ctx context.Context, arg CreateProviderParams) 
 }
 
 const createSession = `-- name: CreateSession :one
-insert into sessions (id, agent_id, parent_id, root_id, depth, owner_issuer, owner_subject)
-select $1::uuid, agents.id, $2::uuid, $3::uuid, $4::integer,
-       $5::text, $6::text
+insert into sessions (id, agent_id, title, parent_id, root_id, depth, owner_issuer, owner_subject)
+select $1::uuid, agents.id, $2::text, $3::uuid, $4::uuid, $5::integer,
+       $6::text, $7::text
 from agents
-where agents.id = $7 and agents.deleted_at is null
+where agents.id = $8 and agents.deleted_at is null
 for key share
 returning id, agent_id, owner_issuer, owner_subject, title, created_at, active_at, ended_at, end_reason, parent_id, root_id, depth, sandbox, sandbox_uid, sandbox_state, sandbox_version, sandbox_used_until, sandbox_sleep_lease_until, total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens
 `
 
 type CreateSessionParams struct {
 	ID           uuid.UUID
+	Title        string
 	ParentID     *uuid.UUID
 	RootID       *uuid.UUID
 	Depth        int32
@@ -901,6 +902,7 @@ type CreateSessionParams struct {
 func (q *Queries) CreateSession(ctx context.Context, arg CreateSessionParams) (Session, error) {
 	row := q.db.QueryRow(ctx, createSession,
 		arg.ID,
+		arg.Title,
 		arg.ParentID,
 		arg.RootID,
 		arg.Depth,
@@ -1793,32 +1795,33 @@ with scoped as not materialized (
       and ($3::text is null
            or (s.owner_subject = $3 and s.owner_issuer = $4))
       and ($5::boolean is null or (s.ended_at is not null) = $5)
-      and (case when $1::boolean then (s.active_at, s.id) < ($6::timestamptz, $7::uuid)
-                else s.id < $7 end)
+      and ($6::boolean is null or (s.depth > 0) = $6)
+      and (case when $1::boolean then (s.active_at, s.id) < ($7::timestamptz, $8::uuid)
+                else s.id < $8 end)
 ), matches as (
     (select id, active_at from scoped
-     where title <> '' and aviary_search_keys(lower(title)) @> aviary_search_keys(left(lower($8::text), 200))
-       and strpos(lower(title), lower($8)) > 0
-     order by case when $1::boolean then active_at end desc, id desc limit $9)
+     where title <> '' and aviary_search_keys(lower(title)) @> aviary_search_keys(left(lower($9::text), 200))
+       and strpos(lower(title), lower($9)) > 0
+     order by case when $1::boolean then active_at end desc, id desc limit $10)
     union
-    select id, active_at from scoped where id = $10::uuid
+    select id, active_at from scoped where id = $11::uuid
     union
     (select id, active_at from scoped
-     where $8 ~ '^[0-9a-fA-F-]{1,35}$' and reverse(id::text) like reverse(lower($8)) || '%'
-     order by case when $1::boolean then active_at end desc, id desc limit $9)
+     where $9 ~ '^[0-9a-fA-F-]{1,35}$' and reverse(id::text) like reverse(lower($9)) || '%'
+     order by case when $1::boolean then active_at end desc, id desc limit $10)
     union
     (select s.id, s.active_at from scoped s join agents a on a.id = s.agent_id
-     where aviary_search_keys(lower(a.name)) @> aviary_search_keys(left(lower($8), 200))
-       and strpos(lower(a.name), lower($8)) > 0
-     order by case when $1::boolean then s.active_at end desc, s.id desc limit $9)
+     where aviary_search_keys(lower(a.name)) @> aviary_search_keys(left(lower($9), 200))
+       and strpos(lower(a.name), lower($9)) > 0
+     order by case when $1::boolean then s.active_at end desc, s.id desc limit $10)
     union
     (select s.id, s.active_at from scoped s join people p on p.issuer = s.owner_issuer and p.subject = s.owner_subject
-     where aviary_search_keys(lower(p.name)) @> aviary_search_keys(left(lower($8), 200))
-       and strpos(lower(p.name), lower($8)) > 0
-     order by case when $1::boolean then s.active_at end desc, s.id desc limit $9)
+     where aviary_search_keys(lower(p.name)) @> aviary_search_keys(left(lower($9), 200))
+       and strpos(lower(p.name), lower($9)) > 0
+     order by case when $1::boolean then s.active_at end desc, s.id desc limit $10)
 ), page as (
     select m.id, m.active_at from matches m
-    order by case when $1::boolean then m.active_at end desc, m.id desc limit $9
+    order by case when $1::boolean then m.active_at end desc, m.id desc limit $10
 )
 select s.id, s.agent_id, s.owner_issuer, s.owner_subject, s.title, s.created_at, s.active_at, s.ended_at, s.end_reason, s.parent_id, s.root_id, s.depth, s.sandbox, s.sandbox_uid, s.sandbox_state, s.sandbox_version, s.sandbox_used_until, s.sandbox_sleep_lease_until, s.total_tokens, s.input_tokens, s.output_tokens, s.thought_tokens, s.cached_read_tokens, s.cached_write_tokens from page join sessions s on s.id = page.id
 order by case when $1::boolean then page.active_at end desc, page.id desc
@@ -1830,6 +1833,7 @@ type FindSessionsParams struct {
 	OwnerSubject *string
 	OwnerIssuer  *string
 	Ended        *bool
+	Called       *bool
 	ActiveBefore time.Time
 	Before       uuid.UUID
 	Search       string
@@ -1847,6 +1851,7 @@ func (q *Queries) FindSessions(ctx context.Context, arg FindSessionsParams) ([]S
 		arg.OwnerSubject,
 		arg.OwnerIssuer,
 		arg.Ended,
+		arg.Called,
 		arg.ActiveBefore,
 		arg.Before,
 		arg.Search,
@@ -2774,14 +2779,16 @@ const listActiveSessions = `-- name: ListActiveSessions :many
 select listed.id, listed.agent_id, listed.owner_issuer, listed.owner_subject, listed.title, listed.created_at, listed.active_at, listed.ended_at, listed.end_reason, listed.parent_id, listed.root_id, listed.depth, listed.sandbox, listed.sandbox_uid, listed.sandbox_state, listed.sandbox_version, listed.sandbox_used_until, listed.sandbox_sleep_lease_until, listed.total_tokens, listed.input_tokens, listed.output_tokens, listed.thought_tokens, listed.cached_read_tokens, listed.cached_write_tokens from unnest($1::uuid[]) as agent(id)
 cross join lateral (select id, agent_id, owner_issuer, owner_subject, title, created_at, active_at, ended_at, end_reason, parent_id, root_id, depth, sandbox, sandbox_uid, sandbox_state, sandbox_version, sandbox_used_until, sandbox_sleep_lease_until, total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens from sessions where sessions.agent_id = agent.id
                     and (sessions.active_at, sessions.id) < ($2::timestamptz, $3::uuid)
-                    order by sessions.active_at desc, sessions.id desc limit $4) as listed
-order by listed.active_at desc, listed.id desc limit $4
+                    and ($4::boolean is null or (sessions.depth > 0) = $4)
+                    order by sessions.active_at desc, sessions.id desc limit $5) as listed
+order by listed.active_at desc, listed.id desc limit $5
 `
 
 type ListActiveSessionsParams struct {
 	AgentIds     []uuid.UUID
 	ActiveBefore time.Time
 	Before       uuid.UUID
+	Called       *bool
 	Count        int32
 }
 
@@ -2793,6 +2800,7 @@ func (q *Queries) ListActiveSessions(ctx context.Context, arg ListActiveSessions
 		arg.AgentIds,
 		arg.ActiveBefore,
 		arg.Before,
+		arg.Called,
 		arg.Count,
 	)
 	if err != nil {
@@ -3040,14 +3048,16 @@ const listEndedActiveSessions = `-- name: ListEndedActiveSessions :many
 select listed.id, listed.agent_id, listed.owner_issuer, listed.owner_subject, listed.title, listed.created_at, listed.active_at, listed.ended_at, listed.end_reason, listed.parent_id, listed.root_id, listed.depth, listed.sandbox, listed.sandbox_uid, listed.sandbox_state, listed.sandbox_version, listed.sandbox_used_until, listed.sandbox_sleep_lease_until, listed.total_tokens, listed.input_tokens, listed.output_tokens, listed.thought_tokens, listed.cached_read_tokens, listed.cached_write_tokens from unnest($1::uuid[]) as agent(id)
 cross join lateral (select id, agent_id, owner_issuer, owner_subject, title, created_at, active_at, ended_at, end_reason, parent_id, root_id, depth, sandbox, sandbox_uid, sandbox_state, sandbox_version, sandbox_used_until, sandbox_sleep_lease_until, total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens from sessions where sessions.agent_id = agent.id and sessions.ended_at is not null
                     and (sessions.active_at, sessions.id) < ($2::timestamptz, $3::uuid)
-                    order by sessions.active_at desc, sessions.id desc limit $4) as listed
-order by listed.active_at desc, listed.id desc limit $4
+                    and ($4::boolean is null or (sessions.depth > 0) = $4)
+                    order by sessions.active_at desc, sessions.id desc limit $5) as listed
+order by listed.active_at desc, listed.id desc limit $5
 `
 
 type ListEndedActiveSessionsParams struct {
 	AgentIds     []uuid.UUID
 	ActiveBefore time.Time
 	Before       uuid.UUID
+	Called       *bool
 	Count        int32
 }
 
@@ -3058,6 +3068,7 @@ func (q *Queries) ListEndedActiveSessions(ctx context.Context, arg ListEndedActi
 		arg.AgentIds,
 		arg.ActiveBefore,
 		arg.Before,
+		arg.Called,
 		arg.Count,
 	)
 	if err != nil {
@@ -3107,19 +3118,26 @@ const listEndedSessions = `-- name: ListEndedSessions :many
 select listed.id, listed.agent_id, listed.owner_issuer, listed.owner_subject, listed.title, listed.created_at, listed.active_at, listed.ended_at, listed.end_reason, listed.parent_id, listed.root_id, listed.depth, listed.sandbox, listed.sandbox_uid, listed.sandbox_state, listed.sandbox_version, listed.sandbox_used_until, listed.sandbox_sleep_lease_until, listed.total_tokens, listed.input_tokens, listed.output_tokens, listed.thought_tokens, listed.cached_read_tokens, listed.cached_write_tokens from unnest($1::uuid[]) as agent(id)
 cross join lateral (select id, agent_id, owner_issuer, owner_subject, title, created_at, active_at, ended_at, end_reason, parent_id, root_id, depth, sandbox, sandbox_uid, sandbox_state, sandbox_version, sandbox_used_until, sandbox_sleep_lease_until, total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens from sessions where sessions.agent_id = agent.id and sessions.ended_at is not null
                     and sessions.id < $2
-                    order by sessions.id desc limit $3) as listed
-order by listed.id desc limit $3
+                    and ($3::boolean is null or (sessions.depth > 0) = $3)
+                    order by sessions.id desc limit $4) as listed
+order by listed.id desc limit $4
 `
 
 type ListEndedSessionsParams struct {
 	AgentIds []uuid.UUID
 	Before   uuid.UUID
+	Called   *bool
 	Count    int32
 }
 
 // Lists the sessions of the agents that have ended, as ListSessions does.
 func (q *Queries) ListEndedSessions(ctx context.Context, arg ListEndedSessionsParams) ([]Session, error) {
-	rows, err := q.db.Query(ctx, listEndedSessions, arg.AgentIds, arg.Before, arg.Count)
+	rows, err := q.db.Query(ctx, listEndedSessions,
+		arg.AgentIds,
+		arg.Before,
+		arg.Called,
+		arg.Count,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -3254,8 +3272,9 @@ cross join lateral (select id, agent_id, owner_issuer, owner_subject, title, cre
                     and (sessions.active_at, sessions.id) < ($2::timestamptz, $3::uuid)
                     and ($4::text is null
                          or (sessions.owner_subject = $4 and sessions.owner_issuer = $5))
-                    order by sessions.active_at desc, sessions.id desc limit $6) as listed
-order by listed.active_at desc, listed.id desc limit $6
+                    and ($6::boolean is null or (sessions.depth > 0) = $6)
+                    order by sessions.active_at desc, sessions.id desc limit $7) as listed
+order by listed.active_at desc, listed.id desc limit $7
 `
 
 type ListOpenActiveSessionsParams struct {
@@ -3264,6 +3283,7 @@ type ListOpenActiveSessionsParams struct {
 	Before       uuid.UUID
 	OwnerSubject *string
 	OwnerIssuer  *string
+	Called       *bool
 	Count        int32
 }
 
@@ -3276,6 +3296,7 @@ func (q *Queries) ListOpenActiveSessions(ctx context.Context, arg ListOpenActive
 		arg.Before,
 		arg.OwnerSubject,
 		arg.OwnerIssuer,
+		arg.Called,
 		arg.Count,
 	)
 	if err != nil {
@@ -3327,8 +3348,9 @@ cross join lateral (select id, agent_id, owner_issuer, owner_subject, title, cre
                     and sessions.id < $2
                     and ($3::text is null
                          or (sessions.owner_subject = $3 and sessions.owner_issuer = $4))
-                    order by sessions.id desc limit $5) as listed
-order by listed.id desc limit $5
+                    and ($5::boolean is null or (sessions.depth > 0) = $5)
+                    order by sessions.id desc limit $6) as listed
+order by listed.id desc limit $6
 `
 
 type ListOpenSessionsParams struct {
@@ -3336,6 +3358,7 @@ type ListOpenSessionsParams struct {
 	Before       uuid.UUID
 	OwnerSubject *string
 	OwnerIssuer  *string
+	Called       *bool
 	Count        int32
 }
 
@@ -3348,6 +3371,7 @@ func (q *Queries) ListOpenSessions(ctx context.Context, arg ListOpenSessionsPara
 		arg.Before,
 		arg.OwnerSubject,
 		arg.OwnerIssuer,
+		arg.Called,
 		arg.Count,
 	)
 	if err != nil {
@@ -3444,8 +3468,9 @@ select listed.id, listed.agent_id, listed.owner_issuer, listed.owner_subject, li
 cross join lateral (select id, agent_id, owner_issuer, owner_subject, title, created_at, active_at, ended_at, end_reason, parent_id, root_id, depth, sandbox, sandbox_uid, sandbox_state, sandbox_version, sandbox_used_until, sandbox_sleep_lease_until, total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens from sessions where sessions.agent_id = agent.id and sessions.owner_subject = $2
                     and sessions.owner_issuer = $3
                     and (sessions.active_at, sessions.id) < ($4::timestamptz, $5::uuid)
-                    order by sessions.active_at desc, sessions.id desc limit $6) as listed
-order by listed.active_at desc, listed.id desc limit $6
+                    and ($6::boolean is null or (sessions.depth > 0) = $6)
+                    order by sessions.active_at desc, sessions.id desc limit $7) as listed
+order by listed.active_at desc, listed.id desc limit $7
 `
 
 type ListOwnedActiveSessionsParams struct {
@@ -3454,6 +3479,7 @@ type ListOwnedActiveSessionsParams struct {
 	OwnerIssuer  *string
 	ActiveBefore time.Time
 	Before       uuid.UUID
+	Called       *bool
 	Count        int32
 }
 
@@ -3465,6 +3491,7 @@ func (q *Queries) ListOwnedActiveSessions(ctx context.Context, arg ListOwnedActi
 		arg.OwnerIssuer,
 		arg.ActiveBefore,
 		arg.Before,
+		arg.Called,
 		arg.Count,
 	)
 	if err != nil {
@@ -3515,8 +3542,9 @@ select listed.id, listed.agent_id, listed.owner_issuer, listed.owner_subject, li
 cross join lateral (select id, agent_id, owner_issuer, owner_subject, title, created_at, active_at, ended_at, end_reason, parent_id, root_id, depth, sandbox, sandbox_uid, sandbox_state, sandbox_version, sandbox_used_until, sandbox_sleep_lease_until, total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens from sessions where sessions.agent_id = agent.id and sessions.owner_subject = $2
                     and sessions.owner_issuer = $3 and sessions.ended_at is not null
                     and (sessions.active_at, sessions.id) < ($4::timestamptz, $5::uuid)
-                    order by sessions.active_at desc, sessions.id desc limit $6) as listed
-order by listed.active_at desc, listed.id desc limit $6
+                    and ($6::boolean is null or (sessions.depth > 0) = $6)
+                    order by sessions.active_at desc, sessions.id desc limit $7) as listed
+order by listed.active_at desc, listed.id desc limit $7
 `
 
 type ListOwnedEndedActiveSessionsParams struct {
@@ -3525,6 +3553,7 @@ type ListOwnedEndedActiveSessionsParams struct {
 	OwnerIssuer  *string
 	ActiveBefore time.Time
 	Before       uuid.UUID
+	Called       *bool
 	Count        int32
 }
 
@@ -3537,6 +3566,7 @@ func (q *Queries) ListOwnedEndedActiveSessions(ctx context.Context, arg ListOwne
 		arg.OwnerIssuer,
 		arg.ActiveBefore,
 		arg.Before,
+		arg.Called,
 		arg.Count,
 	)
 	if err != nil {
@@ -3586,8 +3616,9 @@ const listOwnedEndedSessions = `-- name: ListOwnedEndedSessions :many
 select listed.id, listed.agent_id, listed.owner_issuer, listed.owner_subject, listed.title, listed.created_at, listed.active_at, listed.ended_at, listed.end_reason, listed.parent_id, listed.root_id, listed.depth, listed.sandbox, listed.sandbox_uid, listed.sandbox_state, listed.sandbox_version, listed.sandbox_used_until, listed.sandbox_sleep_lease_until, listed.total_tokens, listed.input_tokens, listed.output_tokens, listed.thought_tokens, listed.cached_read_tokens, listed.cached_write_tokens from unnest($1::uuid[]) as agent(id)
 cross join lateral (select id, agent_id, owner_issuer, owner_subject, title, created_at, active_at, ended_at, end_reason, parent_id, root_id, depth, sandbox, sandbox_uid, sandbox_state, sandbox_version, sandbox_used_until, sandbox_sleep_lease_until, total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens from sessions where sessions.agent_id = agent.id and sessions.owner_subject = $2
                     and sessions.owner_issuer = $3 and sessions.ended_at is not null and sessions.id < $4
-                    order by sessions.id desc limit $5) as listed
-order by listed.id desc limit $5
+                    and ($5::boolean is null or (sessions.depth > 0) = $5)
+                    order by sessions.id desc limit $6) as listed
+order by listed.id desc limit $6
 `
 
 type ListOwnedEndedSessionsParams struct {
@@ -3595,6 +3626,7 @@ type ListOwnedEndedSessionsParams struct {
 	OwnerSubject *string
 	OwnerIssuer  *string
 	Before       uuid.UUID
+	Called       *bool
 	Count        int32
 }
 
@@ -3606,6 +3638,7 @@ func (q *Queries) ListOwnedEndedSessions(ctx context.Context, arg ListOwnedEnded
 		arg.OwnerSubject,
 		arg.OwnerIssuer,
 		arg.Before,
+		arg.Called,
 		arg.Count,
 	)
 	if err != nil {
@@ -3655,8 +3688,9 @@ const listOwnedSessions = `-- name: ListOwnedSessions :many
 select listed.id, listed.agent_id, listed.owner_issuer, listed.owner_subject, listed.title, listed.created_at, listed.active_at, listed.ended_at, listed.end_reason, listed.parent_id, listed.root_id, listed.depth, listed.sandbox, listed.sandbox_uid, listed.sandbox_state, listed.sandbox_version, listed.sandbox_used_until, listed.sandbox_sleep_lease_until, listed.total_tokens, listed.input_tokens, listed.output_tokens, listed.thought_tokens, listed.cached_read_tokens, listed.cached_write_tokens from unnest($1::uuid[]) as agent(id)
 cross join lateral (select id, agent_id, owner_issuer, owner_subject, title, created_at, active_at, ended_at, end_reason, parent_id, root_id, depth, sandbox, sandbox_uid, sandbox_state, sandbox_version, sandbox_used_until, sandbox_sleep_lease_until, total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens from sessions where sessions.agent_id = agent.id and sessions.owner_subject = $2
                     and sessions.owner_issuer = $3 and sessions.id < $4
-                    order by sessions.id desc limit $5) as listed
-order by listed.id desc limit $5
+                    and ($5::boolean is null or (sessions.depth > 0) = $5)
+                    order by sessions.id desc limit $6) as listed
+order by listed.id desc limit $6
 `
 
 type ListOwnedSessionsParams struct {
@@ -3664,6 +3698,7 @@ type ListOwnedSessionsParams struct {
 	OwnerSubject *string
 	OwnerIssuer  *string
 	Before       uuid.UUID
+	Called       *bool
 	Count        int32
 }
 
@@ -3675,6 +3710,7 @@ func (q *Queries) ListOwnedSessions(ctx context.Context, arg ListOwnedSessionsPa
 		arg.OwnerSubject,
 		arg.OwnerIssuer,
 		arg.Before,
+		arg.Called,
 		arg.Count,
 	)
 	if err != nil {
@@ -3810,13 +3846,15 @@ func (q *Queries) ListSessionMcpServers(ctx context.Context, sessionIds []uuid.U
 const listSessions = `-- name: ListSessions :many
 select listed.id, listed.agent_id, listed.owner_issuer, listed.owner_subject, listed.title, listed.created_at, listed.active_at, listed.ended_at, listed.end_reason, listed.parent_id, listed.root_id, listed.depth, listed.sandbox, listed.sandbox_uid, listed.sandbox_state, listed.sandbox_version, listed.sandbox_used_until, listed.sandbox_sleep_lease_until, listed.total_tokens, listed.input_tokens, listed.output_tokens, listed.thought_tokens, listed.cached_read_tokens, listed.cached_write_tokens from unnest($1::uuid[]) as agent(id)
 cross join lateral (select id, agent_id, owner_issuer, owner_subject, title, created_at, active_at, ended_at, end_reason, parent_id, root_id, depth, sandbox, sandbox_uid, sandbox_state, sandbox_version, sandbox_used_until, sandbox_sleep_lease_until, total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens, cached_write_tokens from sessions where sessions.agent_id = agent.id and sessions.id < $2
-                    order by sessions.id desc limit $3) as listed
-order by listed.id desc limit $3
+                    and ($3::boolean is null or (sessions.depth > 0) = $3)
+                    order by sessions.id desc limit $4) as listed
+order by listed.id desc limit $4
 `
 
 type ListSessionsParams struct {
 	AgentIds []uuid.UUID
 	Before   uuid.UUID
+	Called   *bool
 	Count    int32
 }
 
@@ -3824,7 +3862,12 @@ type ListSessionsParams struct {
 // increase with creation time. The sessions of each agent are read from an
 // index, no more of them than the page holds.
 func (q *Queries) ListSessions(ctx context.Context, arg ListSessionsParams) ([]Session, error) {
-	rows, err := q.db.Query(ctx, listSessions, arg.AgentIds, arg.Before, arg.Count)
+	rows, err := q.db.Query(ctx, listSessions,
+		arg.AgentIds,
+		arg.Before,
+		arg.Called,
+		arg.Count,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -3878,22 +3921,24 @@ select s.id, s.agent_id, s.owner_issuer, s.owner_subject, s.title, s.created_at,
           and (not $3::boolean or st.owner_subject is null)
           and ($4::text is null
                or (st.owner_subject = $4 and st.owner_issuer = $5))
+          and ($6::boolean is null
+               or (select s.depth > 0 from sessions s where s.id = st.session_id) = $6)
           -- With a status selected, search just that part of the open list.
-          and ($6::text = '' or st.session_id in (
+          and ($7::text = '' or st.session_id in (
               select s.id from sessions s
               where s.id = st.session_id and (
-                  strpos(lower(s.title), lower($6)) > 0
-                  or right(s.id::text, length($6)) = lower($6)
-                  or s.agent_id in (select id from agents where strpos(lower(name), lower($6)) > 0)
+                  strpos(lower(s.title), lower($7)) > 0
+                  or right(s.id::text, length($7)) = lower($7)
+                  or s.agent_id in (select id from agents where strpos(lower(name), lower($7)) > 0)
                   or (s.owner_issuer, s.owner_subject) in
-                     (select issuer, subject from people where strpos(lower(name), lower($6)) > 0))))
-          and (case when $7::boolean then (st.active_at, st.session_id) < ($8::timestamptz, $9::uuid)
-                    else st.session_id < $9 end)
-        order by case when $7::boolean then st.active_at end desc, st.session_id desc limit $10
+                     (select issuer, subject from people where strpos(lower(name), lower($7)) > 0))))
+          and (case when $8::boolean then (st.active_at, st.session_id) < ($9::timestamptz, $10::uuid)
+                    else st.session_id < $10 end)
+        order by case when $8::boolean then st.active_at end desc, st.session_id desc limit $11
     ) part
-    order by case when $7::boolean then part.active_at end desc, part.session_id desc limit $10
+    order by case when $8::boolean then part.active_at end desc, part.session_id desc limit $11
 ) page join sessions s on s.id = page.session_id
-order by case when $7::boolean then page.active_at end desc, page.session_id desc
+order by case when $8::boolean then page.active_at end desc, page.session_id desc
 `
 
 type ListSessionsByStatusParams struct {
@@ -3902,6 +3947,7 @@ type ListSessionsByStatusParams struct {
 	Ownerless    bool
 	OwnerSubject *string
 	OwnerIssuer  *string
+	Called       *bool
 	Search       string
 	Active       bool
 	ActiveBefore time.Time
@@ -3918,6 +3964,7 @@ func (q *Queries) ListSessionsByStatus(ctx context.Context, arg ListSessionsBySt
 		arg.Ownerless,
 		arg.OwnerSubject,
 		arg.OwnerIssuer,
+		arg.Called,
 		arg.Search,
 		arg.Active,
 		arg.ActiveBefore,
@@ -4402,18 +4449,20 @@ select sessions.id, sessions.agent_id, sessions.owner_issuer, sessions.owner_sub
           and (not $2::boolean or st.owner_subject is null)
           and ($3::text is null
                or (st.owner_subject = $3 and st.owner_issuer = $4))
-          and ($5::text = '' or st.session_id in (
+          and ($5::boolean is null
+               or (select s.depth > 0 from sessions s where s.id = st.session_id) = $5)
+          and ($6::text = '' or st.session_id in (
               select s.id from sessions s
               where s.id = st.session_id and (
-                  strpos(lower(s.title), lower($5)) > 0
-                  or right(s.id::text, length($5)) = lower($5)
-                  or s.agent_id in (select id from agents where strpos(lower(name), lower($5)) > 0)
+                  strpos(lower(s.title), lower($6)) > 0
+                  or right(s.id::text, length($6)) = lower($6)
+                  or s.agent_id in (select id from agents where strpos(lower(name), lower($6)) > 0)
                   or (s.owner_issuer, s.owner_subject) in
-                     (select issuer, subject from people where strpos(lower(name), lower($5)) > 0))))
-          and (st.waiting_since, st.session_id) > ($6::timestamptz, $7::uuid)
-        order by st.waiting_since, st.session_id limit $8
+                     (select issuer, subject from people where strpos(lower(name), lower($6)) > 0))))
+          and (st.waiting_since, st.session_id) > ($7::timestamptz, $8::uuid)
+        order by st.waiting_since, st.session_id limit $9
     ) part
-    order by part.waiting_since, part.session_id limit $8
+    order by part.waiting_since, part.session_id limit $9
 ) page join sessions on sessions.id = page.session_id
 order by page.waiting_since, page.session_id
 `
@@ -4423,6 +4472,7 @@ type ListWaitingSessionsParams struct {
 	Ownerless    bool
 	OwnerSubject *string
 	OwnerIssuer  *string
+	Called       *bool
 	Search       string
 	WaitingAfter time.Time
 	After        uuid.UUID
@@ -4443,6 +4493,7 @@ func (q *Queries) ListWaitingSessions(ctx context.Context, arg ListWaitingSessio
 		arg.Ownerless,
 		arg.OwnerSubject,
 		arg.OwnerIssuer,
+		arg.Called,
 		arg.Search,
 		arg.WaitingAfter,
 		arg.After,
@@ -6035,6 +6086,64 @@ func (q *Queries) SpaceAtespaces(ctx context.Context) ([]string, error) {
 			return nil, err
 		}
 		items = append(items, atespace)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const spaceSessions = `-- name: SpaceSessions :many
+select sessions.id, sessions.agent_id, sessions.owner_issuer, sessions.owner_subject, sessions.title, sessions.created_at, sessions.active_at, sessions.ended_at, sessions.end_reason, sessions.parent_id, sessions.root_id, sessions.depth, sessions.sandbox, sessions.sandbox_uid, sessions.sandbox_state, sessions.sandbox_version, sessions.sandbox_used_until, sessions.sandbox_sleep_lease_until, sessions.total_tokens, sessions.input_tokens, sessions.output_tokens, sessions.thought_tokens, sessions.cached_read_tokens, sessions.cached_write_tokens from sessions join agents on agents.id = sessions.agent_id
+where sessions.id = any($1::uuid[]) and agents.space_id = $2
+order by sessions.id desc
+`
+
+type SpaceSessionsParams struct {
+	Ids     []uuid.UUID
+	SpaceID uuid.UUID
+}
+
+// Returns those of the sessions that are of the space, newest first, also of
+// agents that were deleted.
+func (q *Queries) SpaceSessions(ctx context.Context, arg SpaceSessionsParams) ([]Session, error) {
+	rows, err := q.db.Query(ctx, spaceSessions, arg.Ids, arg.SpaceID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []Session
+	for rows.Next() {
+		var i Session
+		if err := rows.Scan(
+			&i.ID,
+			&i.AgentID,
+			&i.OwnerIssuer,
+			&i.OwnerSubject,
+			&i.Title,
+			&i.CreatedAt,
+			&i.ActiveAt,
+			&i.EndedAt,
+			&i.EndReason,
+			&i.ParentID,
+			&i.RootID,
+			&i.Depth,
+			&i.Sandbox,
+			&i.SandboxUid,
+			&i.SandboxState,
+			&i.SandboxVersion,
+			&i.SandboxUsedUntil,
+			&i.SandboxSleepLeaseUntil,
+			&i.TotalTokens,
+			&i.InputTokens,
+			&i.OutputTokens,
+			&i.ThoughtTokens,
+			&i.CachedReadTokens,
+			&i.CachedWriteTokens,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err

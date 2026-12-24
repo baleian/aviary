@@ -31,11 +31,13 @@ func (s *Store) CreateTurn(ctx context.Context, id, sessionID uuid.UUID, message
 	return turn, queued, err
 }
 
-// Submission queues a message in SessionID or opens a session with AgentID.
+// Submission queues a message in SessionID or opens a session with AgentID,
+// which gets the Title.
 // Key identifies an initial send across Supervisors. Answers have their own keys.
 type Submission struct {
 	AgentID, SessionID uuid.UUID
 	ParentSession      *Session
+	Title              string
 	Delegation         Delegation
 	Sender             Person
 	Name               string
@@ -72,7 +74,7 @@ func (s *Store) Submit(ctx context.Context, id uuid.UUID, in Submission, maxQueu
 	sessionID := in.SessionID
 	var opened Session
 	if sessionID == uuid.Nil {
-		opened, err = openSession(ctx, queries, in.AgentID, in.Sender, in.ParentSession)
+		opened, err = openSession(ctx, queries, in.AgentID, in.Title, in.Sender, in.ParentSession)
 		if err != nil {
 			return Session{}, Turn{}, 0, err
 		}
@@ -98,12 +100,12 @@ func (s *Store) Submit(ctx context.Context, id uuid.UUID, in Submission, maxQueu
 	return opened, turn, queued, tx.Commit(ctx)
 }
 
-func openSession(ctx context.Context, queries *db.Queries, agentID uuid.UUID, owner Person, parent *Session) (Session, error) {
+func openSession(ctx context.Context, queries *db.Queries, agentID uuid.UUID, title string, owner Person, parent *Session) (Session, error) {
 	id, err := uuid.NewV7()
 	if err != nil {
 		return Session{}, err
 	}
-	params := db.CreateSessionParams{ID: id, AgentID: agentID}
+	params := db.CreateSessionParams{ID: id, AgentID: agentID, Title: title}
 	params.OwnerIssuer, params.OwnerSubject = owner.nullable()
 	if parent != nil {
 		if owner != parent.Owner {

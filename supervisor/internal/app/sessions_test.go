@@ -289,7 +289,7 @@ func TestSessions(t *testing.T) {
 	remote := s.remote(agent, a2a.TransportProtocolHTTPJSON)
 	var contexts []string
 	for range 3 {
-		sent := tell(t, remote, saying("", "hello"))
+		sent := tell(t, remote, saying("", "\n hello \nthere"))
 		given := s.service.TurnWith(t, string(sent.ID))
 		given.Tell("started", started)
 		given.Tell("session.update", map[string]string{"title": "Greetings"})
@@ -306,7 +306,7 @@ func TestSessions(t *testing.T) {
 		t.Fatalf("first page = %+v", page.Sessions)
 	}
 	newest := page.Sessions[0]
-	if newest.AgentID != agent || newest.Title != "" || newest.Sandbox != "awake" || newest.LastTurn == nil ||
+	if newest.AgentID != agent || newest.Title != "hello" || newest.Sandbox != "awake" || newest.LastTurn == nil ||
 		newest.LastTurn.State != "completed" || newest.LastTurn.EndedAt == nil {
 		t.Errorf("newest session = %+v, last turn %+v", newest, newest.LastTurn)
 	}
@@ -316,7 +316,7 @@ func TestSessions(t *testing.T) {
 	}
 	for _, query := range []string{
 		"?limit=0", "?limit=101", "?before=a", "?order=newest", "?order=active&before=" + contexts[0],
-		"?status=", "?status=idle&status=unknown", "?needs_response=yes", "?q=%00", "?q=%ff",
+		"?status=", "?status=idle&status=unknown", "?needs_response=yes", "?called=yes", "?q=%00", "?q=%ff",
 	} {
 		s.refused(http.StatusBadRequest, "GET", "/v1/agents/"+agent+"/sessions"+query, "")
 	}
@@ -338,7 +338,7 @@ func TestSessions(t *testing.T) {
 	}
 	s.refused(http.StatusNotFound, "GET", "/v1/spaces/nowhere/sessions", "")
 
-	// A client gives a session its title, which the harness did not.
+	// A client gives a session another title, which the harness did not.
 	var titled v1.Session
 	if status := s.request("PUT", "/v1/sessions/"+newest.ID, `{"title": "Greetings"}`, &titled); status != http.StatusOK ||
 		titled.ID != newest.ID || titled.Title != "Greetings" || titled.LastTurn == nil {
@@ -372,12 +372,14 @@ func TestSessions(t *testing.T) {
 	}
 	var read v1.Session
 	s.request("GET", "/v1/sessions/"+contexts[0], "", &read)
-	if read.EndedAt == nil || read.LastTurn == nil {
+	if read.EndedAt == nil || read.LastTurn == nil || read.Title != "hello" {
 		t.Errorf("read ended session = %+v", read)
 	}
 	s.refused(http.StatusNotFound, "GET", "/v1/sessions/"+uuid.NewString(), "")
 
-	// The sessions that have ended and those that have not are listed apart.
+	// The sessions that have ended and those that have not are listed apart, and
+	// so are those that agents opened.
+	storetest.Exec(t, s.database, "update sessions set depth = 1 where id = $1", contexts[1])
 	for query, want := range map[string][]string{
 		"?ended=true":                                             {contexts[0]},
 		"?ended=false":                                            {contexts[2], contexts[1]},
@@ -389,7 +391,12 @@ func TestSessions(t *testing.T) {
 		"?status=idle&ended=true":                                 {},
 		"?status=idle&needs_response=true":                        {},
 		"?needs_response=false&status=idle&before=" + contexts[2]: {contexts[1]},
-		"?q=hello": {}, // Neither message text nor harness output is searched.
+		// Of the messages just the first line is searched, as the title.
+		"?q=heLLo":                  {contexts[1], contexts[0]},
+		"?q=there":                  {},
+		"?q=again":                  {},
+		"?called=false&ended=false": {contexts[2]},
+		"?called=true":              {contexts[1]},
 	} {
 		for _, path := range []string{"/v1/agents/" + agent + "/sessions", "/v1/spaces/default/sessions"} {
 			s.request("GET", path+query, "", &page)
@@ -525,12 +532,32 @@ func TestTheSessionsOfASpaceByAgent(t *testing.T) {
 		"?q=AGENT&status=idle&order=active&limit=1&agent=" + agents[2] + "&agent=" + agents[1]: {opened[2]},
 		// An agent that is not of the space has no sessions in its list.
 		"?agent=" + uuid.NewString(): {},
+		// The sessions that the request names, whichever these are.
+		"?id=" + opened[0] + "&id=" + uuid.NewString() + "&id=" + opened[2] + "&id=" + opened[0]: {opened[2], opened[0]},
 	} {
 		if got := listed(query); !reflect.DeepEqual(got, want) {
 			t.Errorf("the sessions of the space with %q = %v, want %v", query, got, want)
 		}
 	}
-	s.refused(http.StatusBadRequest, "GET", "/v1/spaces/default/sessions?agent=an-agent", "")
+	for _, query := range []string{
+		"?agent=an-agent", "?id=", "?id=a-session", "?id=" + opened[0] + "&limit=1", "?" + strings.Repeat("id="+opened[0]+"&", 101),
+	} {
+		s.refused(http.StatusBadRequest, "GET", "/v1/spaces/default/sessions"+query, "")
+	}
+	// Those of an agent that was deleted can still be read by their IDs, and
+	// those of another space cannot.
+	if status := s.request("DELETE", "/v1/agents/"+agents[0], "", nil); status != http.StatusNoContent {
+		t.Fatalf("DELETE of the agent: status %d", status)
+	}
+	if got := listed("?id=" + opened[0]); !slices.Equal(got, opened[:1]) {
+		t.Errorf("the session of a deleted agent by its ID = %v, want it", got)
+	}
+	storetest.Exec(t, s.database, "insert into spaces (id, name) values (gen_random_uuid(), 'elsewhere')")
+	var page v1.Sessions
+	if status := s.request("GET", "/v1/spaces/elsewhere/sessions?id="+opened[1], "", &page); status != http.StatusOK || len(page.Sessions) != 0 {
+		t.Errorf("a session by its ID in another space: %d, %+v, want none", status, page.Sessions)
+	}
+	s.refused(http.StatusNotFound, "GET", "/v1/spaces/nowhere/sessions?id="+opened[1], "")
 }
 
 // A session turns servers of its agent's space on and off for its next

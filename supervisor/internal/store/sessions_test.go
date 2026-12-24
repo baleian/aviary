@@ -249,6 +249,82 @@ func TestFindSessions(t *testing.T) {
 	}
 }
 
+// The sessions that agents opened are listed apart from those that clients
+// did, also once the session that opened them is deleted.
+func TestCalledSessions(t *testing.T) {
+	t.Parallel()
+	st := open(t)
+	agent := st.agentOf("opencode")
+	ada := store.Person{Issuer: "https://idp.example.com", Subject: "ada"}
+	begin := func(parent *store.Session) store.Session {
+		t.Helper()
+		session, turn, _, err := st.CreateSession(ctx, agent.ID, uuid.New(), nil, 0, parent, ada, "Ada")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := st.CancelTurn(ctx, turn.ID, store.Person{}, ""); err != nil {
+			t.Fatal(err)
+		}
+		return session
+	}
+	end := func(session store.Session) {
+		t.Helper()
+		if _, err := st.EndSession(ctx, session.ID, ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	gone := begin(nil)
+	orphan := begin(&gone)
+	end(gone)
+	if err := st.DeleteSession(ctx, gone.ID); err != nil {
+		t.Fatal(err)
+	}
+	first := begin(nil)
+	called := begin(&first)
+	past, pastCalled := begin(nil), begin(&first)
+	end(past)
+	end(pastCalled)
+	storetest.Exec(t, st.database, "update session_status set asking = true")
+	storetest.Exec(t, st.database, "update sessions set title = 'Look'")
+
+	yes, no := true, false
+	open, over := [2][]uuid.UUID{{first.ID}, {called.ID, orphan.ID}}, [2][]uuid.UUID{{past.ID}, {pastCalled.ID}}
+	both := [2][]uuid.UUID{{past.ID, first.ID}, {pastCalled.ID, called.ID, orphan.ID}}
+	for _, test := range []struct {
+		listing store.Listing
+		want    [2][]uuid.UUID
+	}{
+		{store.Listing{}, both},
+		{store.Listing{Owner: ada}, both},
+		{store.Listing{Ended: &no}, open},
+		{store.Listing{Ended: &yes}, over},
+		{store.Listing{Ended: &yes, Owner: ada}, over},
+		{store.Listing{Search: "look"}, both},
+		{store.Listing{Search: "ada", Ended: &no}, open},
+		{store.Listing{Statuses: []string{"waiting"}}, open},
+		{store.Listing{Statuses: []string{"waiting"}, Search: "look"}, open},
+	} {
+		for i, only := range []*bool{&no, &yes} {
+			for _, order := range []store.Order{store.NewestFirst, store.LatestActiveFirst} {
+				listing := test.listing
+				listing.Called, listing.Order, listing.Limit = only, order, 10
+				listed, err := st.Sessions(ctx, []uuid.UUID{agent.ID}, listing)
+				var got []uuid.UUID
+				for _, session := range listed {
+					got = append(got, session.ID)
+				}
+				if err != nil || !slices.Equal(got, test.want[i]) {
+					t.Errorf("Sessions with %+v, called %t = %v, %v, want %v", listing, *only, got, err, test.want[i])
+				}
+			}
+		}
+	}
+	waiting, err := st.Sessions(ctx, []uuid.UUID{agent.ID}, store.Listing{Order: store.LongestWaitingFirst, Called: &no, Limit: 10})
+	if err != nil || len(waiting) != 1 || waiting[0].ID != first.ID {
+		t.Errorf("the sessions that wait and no agent opened = %+v, %v, want the first", waiting, err)
+	}
+}
+
 // The session that has waited longest comes first, whichever is the newest.
 // The ID breaks a tie.
 func TestLongestWaitingSessions(t *testing.T) {
