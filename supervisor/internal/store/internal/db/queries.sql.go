@@ -3981,7 +3981,7 @@ select t.id, t.session_id, t.seq, t.state, t.created_at, t.status_changed_at, t.
        t.sender_issuer, t.sender_subject, t.cancelled_by_issuer, t.cancelled_by_subject, t.record_incomplete,
        t.forgotten_at, t.forgotten_after, t.control_deadline, t.execution_id, t.outcome_unknown,
        t.record_revision, t.last_output_seq, t.recorded_seq, t.generated_bytes, t.parent_turn_id, t.root_turn_id,
-       waiting.id as waiting_turn_id, now()::timestamptz as observed_at,
+       waiting.id as waiting_turn_id, st.waiting_since as session_waits_since, now()::timestamptz as observed_at,
        case when $1 and (t.ended_at is not null or $3::boolean) then coalesce((
            select i.seq from turn_items i where i.turn_id=t.id and i.item::text = '{"type":"message"}'
            order by i.seq desc limit 1
@@ -4014,6 +4014,7 @@ from (
 left join turns waiting on not $1 and $9::uuid[] is null and waiting.session_id = t.session_id and waiting.ended_at is null
     and waiting.state <> 'queued' and waiting.waiting_since is not null
     and waiting.cancel_requested_at is null and waiting.failure_reason is null
+left join session_status st on not $1 and $9::uuid[] is null and st.session_id = t.session_id
 left join turn_messages m on $1 and not $10::boolean and m.turn_id = t.id
 left join turns parent on $1 and parent.id = t.parent_turn_id
 left join people sender on $1 and sender.issuer = t.sender_issuer and sender.subject = t.sender_subject
@@ -4076,6 +4077,7 @@ type ListTurnCardsRow struct {
 	ParentTurnID       *uuid.UUID
 	RootTurnID         *uuid.UUID
 	WaitingTurnID      *uuid.UUID
+	SessionWaitsSince  *time.Time
 	ObservedAt         time.Time
 	LastMessageItem    int32
 	ResultSurfaces     []int32
@@ -4091,7 +4093,8 @@ type ListTurnCardsRow struct {
 	ParentSessionID    *uuid.UUID
 }
 
-// Session lists need only the latest state and the waiting turn ID.
+// Session lists need only the latest state, the waiting turn ID and since
+// when the session waits.
 // History uses the same projection, with the input and display names.
 func (q *Queries) ListTurnCards(ctx context.Context, arg ListTurnCardsParams) ([]ListTurnCardsRow, error) {
 	rows, err := q.db.Query(ctx, listTurnCards,
@@ -4154,6 +4157,7 @@ func (q *Queries) ListTurnCards(ctx context.Context, arg ListTurnCardsParams) ([
 			&i.ParentTurnID,
 			&i.RootTurnID,
 			&i.WaitingTurnID,
+			&i.SessionWaitsSince,
 			&i.ObservedAt,
 			&i.LastMessageItem,
 			&i.ResultSurfaces,
@@ -4334,6 +4338,105 @@ func (q *Queries) ListUnnamedFiles(ctx context.Context, arg ListUnnamedFilesPara
 	for rows.Next() {
 		var i ListUnnamedFilesRow
 		if err := rows.Scan(&i.ID, &i.SpaceID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listWaitingSessions = `-- name: ListWaitingSessions :many
+select sessions.id, sessions.agent_id, sessions.owner_issuer, sessions.owner_subject, sessions.title, sessions.created_at, sessions.active_at, sessions.ended_at, sessions.end_reason, sessions.parent_id, sessions.root_id, sessions.depth, sessions.sandbox, sessions.sandbox_uid, sessions.sandbox_state, sessions.sandbox_version, sessions.sandbox_used_until, sessions.sandbox_sleep_lease_until, sessions.total_tokens, sessions.input_tokens, sessions.output_tokens, sessions.thought_tokens, sessions.cached_read_tokens, sessions.cached_write_tokens, page.waiting_since from (
+    select part.session_id, part.waiting_since from unnest($1::uuid[]) as agent(id)
+    cross join lateral (
+        select st.session_id, st.waiting_since from session_status st
+        where st.agent_id = agent.id and st.status = 'waiting'
+          and (not $2::boolean or st.owner_subject is null)
+          and ($3::text is null
+               or (st.owner_subject = $3 and st.owner_issuer = $4))
+          and ($5::text = '' or st.session_id in (
+              select s.id from sessions s
+              where s.id = st.session_id and (
+                  strpos(lower(s.title), lower($5)) > 0
+                  or right(s.id::text, length($5)) = lower($5)
+                  or s.agent_id in (select id from agents where strpos(lower(name), lower($5)) > 0)
+                  or (s.owner_issuer, s.owner_subject) in
+                     (select issuer, subject from people where strpos(lower(name), lower($5)) > 0))))
+          and (st.waiting_since, st.session_id) > ($6::timestamptz, $7::uuid)
+        order by st.waiting_since, st.session_id limit $8
+    ) part
+    order by part.waiting_since, part.session_id limit $8
+) page join sessions on sessions.id = page.session_id
+order by page.waiting_since, page.session_id
+`
+
+type ListWaitingSessionsParams struct {
+	AgentIds     []uuid.UUID
+	Ownerless    bool
+	OwnerSubject *string
+	OwnerIssuer  *string
+	Search       string
+	WaitingAfter time.Time
+	After        uuid.UUID
+	Count        int32
+}
+
+type ListWaitingSessionsRow struct {
+	Session      Session
+	WaitingSince *time.Time
+}
+
+// Lists the sessions of the agents that wait for an answer and come after
+// (@waiting_after, @after) in the order of (waiting_since, id), the longest
+// waiting first. Reads and searches as ListSessionsByStatus does.
+func (q *Queries) ListWaitingSessions(ctx context.Context, arg ListWaitingSessionsParams) ([]ListWaitingSessionsRow, error) {
+	rows, err := q.db.Query(ctx, listWaitingSessions,
+		arg.AgentIds,
+		arg.Ownerless,
+		arg.OwnerSubject,
+		arg.OwnerIssuer,
+		arg.Search,
+		arg.WaitingAfter,
+		arg.After,
+		arg.Count,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListWaitingSessionsRow
+	for rows.Next() {
+		var i ListWaitingSessionsRow
+		if err := rows.Scan(
+			&i.Session.ID,
+			&i.Session.AgentID,
+			&i.Session.OwnerIssuer,
+			&i.Session.OwnerSubject,
+			&i.Session.Title,
+			&i.Session.CreatedAt,
+			&i.Session.ActiveAt,
+			&i.Session.EndedAt,
+			&i.Session.EndReason,
+			&i.Session.ParentID,
+			&i.Session.RootID,
+			&i.Session.Depth,
+			&i.Session.Sandbox,
+			&i.Session.SandboxUid,
+			&i.Session.SandboxState,
+			&i.Session.SandboxVersion,
+			&i.Session.SandboxUsedUntil,
+			&i.Session.SandboxSleepLeaseUntil,
+			&i.Session.TotalTokens,
+			&i.Session.InputTokens,
+			&i.Session.OutputTokens,
+			&i.Session.ThoughtTokens,
+			&i.Session.CachedReadTokens,
+			&i.Session.CachedWriteTokens,
+			&i.WaitingSince,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

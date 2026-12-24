@@ -69,8 +69,8 @@ newest turn gives the session its status of `running`, `queued` or
 background work.
 
 For example, `?status=running&status=queued&q=release` finds running or
-queued sessions matching “release”. Use `?needs_response=true&order=active`
-to start with the most recently active sessions the caller can answer.
+queued sessions matching “release”. Use `?needs_response=true&order=waiting`
+to start with the session that has waited longest for the caller's answer.
 Keep the same filters and order when passing `before` for the next page.
 
 With `order=active`, the lists have the sessions that were active last
@@ -79,6 +79,11 @@ of the last session of a page, joined by a comma, as in
 `before=2026-12-01T09:00:12.48Z,0193a8b0-4f1c-7b22-8e6d-91a3c5f7e2b4`. A
 session that gets a message while a client reads the pages moves to the
 first page.
+
+With `order=waiting`, the sessions that have waited longest for an answer
+come first, by their `waiting_since`, which `before` takes in the same way.
+This order needs `needs_response=true`, or `status=waiting` as the only
+status.
 
 ```json
 {
@@ -112,6 +117,7 @@ first page.
 | `parent_session`, `root_session` | For a session that an agent opened over A2A: the session from which the agent called, and the first session of the chain, which a client opened. |
 | `last_turn` | The session's newest [turn](#turns), without `sender`, `parent_session`, `message`, `items`, failure data or what the agent forgot. Read the turn for the full failure message. |
 | `waiting_turn_id` | The ID of the turn that waits for an answer, if any. This can differ from `last_turn.id` when another message has joined the queue. |
+| `waiting_since` | When the session began to wait for an answer, if it is waiting. Further requests leave it unchanged. |
 | `background` | What goes on [beside the session's turns](#background-work), if anything does. |
 | `mcp_servers` | The [MCP servers](#mcp-servers) on for the session's next turns, each with its `id` and `name`. None once the session has ended. |
 | `usage` | The [usage](#turns) of the session's turns and [follow-ups](#follow-ups) that have ended, summed, with `thought_tokens`, `cached_read_tokens` and `cached_write_tokens` once one reported them. |

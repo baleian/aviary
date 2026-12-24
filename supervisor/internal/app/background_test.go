@@ -409,7 +409,8 @@ func TestBackgroundApprovals(t *testing.T) {
 		s.requestAs(token, http.MethodGet, "/v1/agents/"+agent+"/sessions?status=waiting", "", &sessions)
 		return sessions.Sessions
 	}
-	if sessions := waiting(alice); len(sessions) != 1 || sessions[0].Background == nil || sessions[0].Background.Waiting != 1 || sessions[0].WaitingTurnID != "" {
+	if sessions := waiting(alice); len(sessions) != 1 || sessions[0].Background == nil || sessions[0].Background.Waiting != 1 ||
+		sessions[0].WaitingTurnID != "" || sessions[0].WaitingSince == nil {
 		t.Errorf("sessions that wait: %+v", sessions)
 	}
 	answer := func(token, option string) (int, string) {

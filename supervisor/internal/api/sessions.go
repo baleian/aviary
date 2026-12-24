@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -122,6 +123,9 @@ func (a *api) sessionsShown(ctx context.Context, sessions ...store.Session) ([]v
 		if found.WaitingTurnID != nil {
 			shown[i].WaitingTurnID = found.WaitingTurnID.String()
 		}
+		// Keep the time by which a list placed the session, since the next
+		// page goes on from it.
+		shown[i].WaitingSince = cmp.Or(session.WaitingSince, found.SessionWaitsSince)
 		if shown[i].Owner, err = a.personShown(ctx, session.Owner, names); err != nil {
 			return nil, err
 		}
@@ -222,9 +226,11 @@ func (a *api) sessionAgents(r *http.Request) ([]uuid.UUID, error) {
 // page at a time: limit sessions after the one that before names. With
 // order=active, the sessions are in the order of when they were active last,
 // and before names a session by its active_at and its ID, joined by a comma.
-// Where callers sign in, mine=true lists only the caller's own. ended=true
-// lists only the sessions that have ended, and ended=false only those that
-// have not. Search and status filters apply before pagination.
+// With order=waiting, those that have waited longest for an answer are first,
+// and before names a session by its waiting_since in the same way. Where
+// callers sign in, mine=true lists only the caller's own. ended=true lists
+// only the sessions that have ended, and ended=false only those that have
+// not. Search and status filters apply before pagination.
 func (a *api) respondSessions(w http.ResponseWriter, r *http.Request, agents []uuid.UUID) error {
 	limit, err := queryNumber(r, "limit", defaultListed, maxListed)
 	if err != nil {
@@ -258,25 +264,28 @@ func (a *api) respondSessions(w http.ResponseWriter, r *http.Request, agents []u
 			return invalid("status must be waiting, running, queued, failed or idle")
 		}
 	}
+	var sortedBy string
 	switch order := query.Get("order"); order {
 	case "", "created":
 		if listing.Before, err = queryID(r, "before", uuid.Max); err != nil {
 			return err
 		}
 	case "active":
-		listing.Active = true
-		if before := query.Get("before"); before != "" {
-			at, id, _ := strings.Cut(before, ",")
-			listing.ActiveBefore, err = time.Parse(time.RFC3339Nano, at)
-			if err == nil {
-				listing.Before, err = uuid.Parse(id)
-			}
-			if err != nil {
-				return invalid("before must be the active_at and the id of a session, joined by a comma")
-			}
-		}
+		listing.Order, sortedBy = store.LatestActiveFirst, "active_at"
+	case "waiting":
+		listing.Order, sortedBy = store.LongestWaitingFirst, "waiting_since"
 	default:
-		return invalid("order must be created or active")
+		return invalid("order must be created, active or waiting")
+	}
+	if before := query.Get("before"); sortedBy != "" && before != "" {
+		at, id, _ := strings.Cut(before, ",")
+		listing.BeforeAt, err = time.Parse(time.RFC3339Nano, at)
+		if err == nil {
+			listing.Before, err = uuid.Parse(id)
+		}
+		if err != nil {
+			return invalid("before must be the " + sortedBy + " and the id of a session, joined by a comma")
+		}
 	}
 	if (mine || needsResponse) && a.signingIn() {
 		listing.Owner = personOf(r.Context())
@@ -291,6 +300,9 @@ func (a *api) respondSessions(w http.ResponseWriter, r *http.Request, agents []u
 		}
 		listing.Statuses = []string{"waiting"}
 		listing.Ownerless = !a.signingIn()
+	}
+	if listing.Order == store.LongestWaitingFirst && !slices.Equal(listing.Statuses, []string{"waiting"}) {
+		return invalid("order=waiting takes needs_response=true, or waiting as the only status")
 	}
 	sessions, err := a.store.Sessions(r.Context(), agents, listing)
 	if err != nil {

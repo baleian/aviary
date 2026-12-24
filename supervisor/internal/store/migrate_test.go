@@ -279,6 +279,57 @@ func TestTurnConstraints(t *testing.T) {
 	reject(running.ID, "stop_control_seq=1", "turns_control")
 }
 
+// A session waits from the first request until none is open, whether a turn or
+// background work asks.
+func TestWaitingSince(t *testing.T) {
+	t.Parallel()
+	st := open(t)
+	running := st.running(st.session())
+	since := func(change string, args ...any) string {
+		t.Helper()
+		storetest.Exec(t, st.database, change, args...)
+		return rows(t, st.database, "select coalesce(waiting_since::text, '') from session_status")[0]
+	}
+	began := since("update turns set waiting_since=statement_timestamp() where id=$1", running.ID)
+	if own := rows(t, st.database, "select waiting_since::text from turns where state='running'")[0]; began != own {
+		t.Errorf("the session waits since %q, its turn since %q", began, own)
+	}
+	if got := since("update session_status set asking=true"); got != began {
+		t.Errorf("another request moved the wait from %q to %q", began, got)
+	}
+	if got := since("update turns set waiting_since=null where id=$1", running.ID); got != began {
+		t.Errorf("an answer to one of two requests moved the wait from %q to %q", began, got)
+	}
+	if got := since("update session_status set asking=false"); got != "" {
+		t.Errorf("a session without a request waits since %q", got)
+	}
+	if got := since("update turns set waiting_since=statement_timestamp() where id=$1", running.ID); got == "" || got == began {
+		t.Errorf("the next wait began at %q, the one before at %q", got, began)
+	}
+}
+
+// A session that waits during the upgrade keeps the time at which its turn
+// asked. For background work, which has none, it is that of the last message.
+func TestWaitingSinceOnUpgrade(t *testing.T) {
+	t.Parallel()
+	st := open(t)
+	storetest.Exec(t, st.database, "update turns set waiting_since='2026-01-02T00:00:00Z' where id=$1", st.running(st.session()).ID)
+	background := st.session()
+	storetest.Exec(t, st.database, "update sessions set active_at='2026-01-01T00:00:00Z' where id=$1", background)
+	storetest.Exec(t, st.database, "update session_status set asking=true where session_id=$1", background)
+	st.session()
+	for _, version := range []int64{61, 62} {
+		if err := store.MigrateTo(ctx, st.database, version); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got := rows(t, st.database, `select status, ' ', coalesce(to_char(waiting_since at time zone 'utc', 'MM-DD'), 'never')
+		from session_status order by waiting_since`)
+	if want := []string{"waiting 01-01", "waiting 01-02", "idle never"}; !slices.Equal(got, want) {
+		t.Errorf("after the upgrade = %q, want %q", got, want)
+	}
+}
+
 // A newer queued turn can become visible again when an older wait closes.
 func TestSessionStatusTriggers(t *testing.T) {
 	t.Parallel()

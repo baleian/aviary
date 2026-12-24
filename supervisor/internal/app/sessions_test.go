@@ -74,6 +74,63 @@ func TestSessionsNeedingAnAnswer(t *testing.T) {
 	}
 }
 
+// The session whose agent asked first comes first, whatever its owner has sent
+// since. An answer takes the session out of the list.
+func TestLongestWaitingSessions(t *testing.T) {
+	t.Parallel()
+	s := install(t).supervisor()
+	agent := s.agent()
+	remote := s.remote(agent, a2a.TransportProtocolHTTPJSON, activity)
+	var sent []*a2a.Task
+	for range 3 {
+		sent = append(sent, tell(t, remote, saying("", "clean up")))
+	}
+	last, first, second := sent[0], sent[1], sent[2]
+	for _, asking := range []*a2a.Task{first, second, last} {
+		given := s.service.TurnWith(t, string(asking.ID))
+		given.Tell("started", started)
+		given.Tell("approval.requested", asks)
+		eventually(t, "the task requires input", func() bool {
+			return task(t, remote, asking.ID).Status.State == a2a.TaskStateInputRequired
+		})
+	}
+	tell(t, remote, saying(first.ContextID, "then check"))
+
+	const path = "/v1/spaces/default/sessions?order=waiting"
+	list := func(query string, want ...*a2a.Task) []v1.Session {
+		t.Helper()
+		var page v1.Sessions
+		if status := s.request("GET", path+query, "", &page); status != http.StatusOK || len(page.Sessions) != len(want) {
+			t.Fatalf("GET %s: %d, %+v, want %d sessions", query, status, page.Sessions, len(want))
+		}
+		for i, session := range page.Sessions {
+			if session.ID != want[i].ContextID || session.WaitingSince == nil {
+				t.Errorf("GET %s: session %d = %+v, want %s", query, i, session, want[i].ContextID)
+			}
+		}
+		return page.Sessions
+	}
+	list("&status=waiting", first, second, last)
+	list("&status=waiting&ended=true")
+	page := list("&needs_response=true&limit=2", first, second)
+	cursor := page[1].WaitingSince.Format(time.RFC3339Nano) + "," + page[1].ID
+	list("&needs_response=true&limit=2&before="+url.QueryEscape(cursor), last)
+	for _, query := range []string{"", "&status=running", "&status=waiting&status=running", "&status=waiting&before=" + page[1].ID} {
+		s.refused(http.StatusBadRequest, "GET", path+query, "")
+	}
+
+	var session v1.Session
+	if s.request("GET", "/v1/sessions/"+first.ContextID, "", &session); session.WaitingSince == nil || !session.WaitingSince.Equal(*page[0].WaitingSince) {
+		t.Errorf("the session alone waits since %v, in the list since %v", session.WaitingSince, page[0].WaitingSince)
+	}
+	tell(t, remote, answering(t, task(t, remote, first.ID), "1", "once"))
+	list("&status=waiting", second, last)
+	session = v1.Session{}
+	if s.request("GET", "/v1/sessions/"+first.ContextID, "", &session); session.WaitingSince != nil {
+		t.Errorf("the session still waits after its answer, since %v", session.WaitingSince)
+	}
+}
+
 // The preview is limited separately for each selected agent.
 func TestRecentSessionsPerAgent(t *testing.T) {
 	t.Parallel()

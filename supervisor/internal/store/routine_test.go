@@ -92,7 +92,7 @@ func routine(t *testing.T, st supervisor, session uuid.UUID) {
 	yes, no := true, false
 	for _, ended := range []*bool{nil, &no, &yes} {
 		for _, listing := range []store.Listing{
-			{Limit: 2}, {Owner: ada, Limit: 2}, {Active: true, Limit: 2}, {Owner: ada, Active: true, Limit: 2},
+			{Limit: 2}, {Owner: ada, Limit: 2}, {Order: store.LatestActiveFirst, Limit: 2}, {Owner: ada, Order: store.LatestActiveFirst, Limit: 2},
 		} {
 			listing.Ended = ended
 			_, err = st.Sessions(ctx, []uuid.UUID{opened.AgentID}, listing)
@@ -100,8 +100,9 @@ func routine(t *testing.T, st supervisor, session uuid.UUID) {
 		}
 	}
 	for _, listing := range []store.Listing{
-		{Statuses: []string{"waiting"}, Active: true, Limit: 2},
-		{Statuses: []string{"running", "queued"}, Active: true, Limit: 2},
+		{Statuses: []string{"waiting"}, Order: store.LatestActiveFirst, Limit: 2},
+		{Statuses: []string{"running", "queued"}, Order: store.LatestActiveFirst, Limit: 2},
+		{Order: store.LongestWaitingFirst, Limit: 2},
 		{Search: "a title", Ended: &no, Limit: 2},
 	} {
 		_, err = st.Sessions(ctx, []uuid.UUID{opened.AgentID}, listing)

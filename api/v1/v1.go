@@ -328,6 +328,10 @@ type Session struct {
 	// WaitingTurnID names the turn waiting for an answer, even if a newer
 	// message has been queued since it asked.
 	WaitingTurnID string `json:"waiting_turn_id,omitempty"`
+	// WaitingSince is when the session began to wait for an answer that a
+	// turn or background work asked for. Further requests leave it
+	// unchanged. It is nil unless the session waits.
+	WaitingSince *time.Time `json:"waiting_since,omitempty"`
 	// Background is what goes on in the session beside its turns, if
 	// anything does.
 	Background *Background `json:"background,omitempty"`
@@ -612,7 +616,8 @@ type Sender struct {
 }
 
 // Sessions is the response that lists sessions, newest first: the latest
-// active first with order=active.
+// active first with order=active, and the longest waiting first with
+// order=waiting.
 type Sessions struct {
 	Sessions []Session `json:"sessions"`
 }

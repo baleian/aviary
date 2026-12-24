@@ -303,6 +303,9 @@ func (s *Store) Turns(ctx context.Context, sessionID uuid.UUID, before, limit in
 type LastTurn struct {
 	Turn
 	WaitingTurnID *uuid.UUID
+	// SessionWaitsSince is when the session began to wait for an answer that
+	// a turn or background work asked for. It is nil unless the session waits.
+	SessionWaitsSince *time.Time
 }
 
 // LastTurns returns the newest turn of each of the sessions, keyed by session ID.
@@ -313,7 +316,9 @@ func (s *Store) LastTurns(ctx context.Context, sessionIDs []uuid.UUID) (map[uuid
 	}
 	turns := make(map[uuid.UUID]LastTurn, len(rows))
 	for _, row := range rows {
-		turns[row.SessionID] = LastTurn{Turn: turnFromAt(cardTurn(row), row.ObservedAt), WaitingTurnID: row.WaitingTurnID}
+		turns[row.SessionID] = LastTurn{
+			Turn: turnFromAt(cardTurn(row), row.ObservedAt), WaitingTurnID: row.WaitingTurnID, SessionWaitsSince: row.SessionWaitsSince,
+		}
 	}
 	return turns, nil
 }

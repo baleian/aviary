@@ -236,6 +236,9 @@ type Session struct {
 	// ActiveAt starts at CreatedAt and advances when a message arrives.
 	ActiveAt time.Time
 	EndedAt  *time.Time
+	// WaitingSince is set in a list ordered by it: when the session began to
+	// wait for an answer.
+	WaitingSince *time.Time
 	// EndReason is EndExpired or EndAgentDeleted if the session ended for
 	// that reason. It is empty if a caller ended the session, or the session
 	// has not ended.

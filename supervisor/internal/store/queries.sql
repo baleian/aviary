@@ -353,6 +353,33 @@ select s.* from (
 ) page join sessions s on s.id = page.session_id
 order by case when @active::boolean then page.active_at end desc, page.session_id desc;
 
+-- name: ListWaitingSessions :many
+-- Lists the sessions of the agents that wait for an answer and come after
+-- (@waiting_after, @after) in the order of (waiting_since, id), the longest
+-- waiting first. Reads and searches as ListSessionsByStatus does.
+select sqlc.embed(sessions), page.waiting_since from (
+    select part.* from unnest(@agent_ids::uuid[]) as agent(id)
+    cross join lateral (
+        select st.session_id, st.waiting_since from session_status st
+        where st.agent_id = agent.id and st.status = 'waiting'
+          and (not @ownerless::boolean or st.owner_subject is null)
+          and (sqlc.narg(owner_subject)::text is null
+               or (st.owner_subject = sqlc.narg(owner_subject) and st.owner_issuer = sqlc.narg(owner_issuer)))
+          and (@search::text = '' or st.session_id in (
+              select s.id from sessions s
+              where s.id = st.session_id and (
+                  strpos(lower(s.title), lower(@search)) > 0
+                  or right(s.id::text, length(@search)) = lower(@search)
+                  or s.agent_id in (select id from agents where strpos(lower(name), lower(@search)) > 0)
+                  or (s.owner_issuer, s.owner_subject) in
+                     (select issuer, subject from people where strpos(lower(name), lower(@search)) > 0))))
+          and (st.waiting_since, st.session_id) > (@waiting_after::timestamptz, @after::uuid)
+        order by st.waiting_since, st.session_id limit @count
+    ) part
+    order by part.waiting_since, part.session_id limit @count
+) page join sessions on sessions.id = page.session_id
+order by page.waiting_since, page.session_id;
+
 -- name: FindSessions :many
 -- Give each kind of match its own index path. UNION counts a session
 -- matching more than one field once. Each branch has the same cursor
@@ -964,7 +991,8 @@ where session_id = @session_id and seq < @before
 order by seq desc limit @count;
 
 -- name: ListTurnCards :many
--- Session lists need only the latest state and the waiting turn ID.
+-- Session lists need only the latest state, the waiting turn ID and since
+-- when the session waits.
 -- History uses the same projection, with the input and display names.
 select t.id, t.session_id, t.seq, t.state, t.created_at, t.status_changed_at, t.dispatched_at,
        t.started_at, t.cancel_requested_at, t.ended_at, t.waiting_since, t.stop_reason, t.failure_reason,
@@ -977,7 +1005,7 @@ select t.id, t.session_id, t.seq, t.state, t.created_at, t.status_changed_at, t.
        t.sender_issuer, t.sender_subject, t.cancelled_by_issuer, t.cancelled_by_subject, t.record_incomplete,
        t.forgotten_at, t.forgotten_after, t.control_deadline, t.execution_id, t.outcome_unknown,
        t.record_revision, t.last_output_seq, t.recorded_seq, t.generated_bytes, t.parent_turn_id, t.root_turn_id,
-       waiting.id as waiting_turn_id, now()::timestamptz as observed_at,
+       waiting.id as waiting_turn_id, st.waiting_since as session_waits_since, now()::timestamptz as observed_at,
        case when @history and (t.ended_at is not null or sqlc.arg(tasks)::boolean) then coalesce((
            select i.seq from turn_items i where i.turn_id=t.id and i.item::text = '{"type":"message"}'
            order by i.seq desc limit 1
@@ -1010,6 +1038,7 @@ from (
 left join turns waiting on not @history and @task_ids::uuid[] is null and waiting.session_id = t.session_id and waiting.ended_at is null
     and waiting.state <> 'queued' and waiting.waiting_since is not null
     and waiting.cancel_requested_at is null and waiting.failure_reason is null
+left join session_status st on not @history and @task_ids::uuid[] is null and st.session_id = t.session_id
 left join turn_messages m on @history and not @omit_input::boolean and m.turn_id = t.id
 left join turns parent on @history and parent.id = t.parent_turn_id
 left join people sender on @history and sender.issuer = t.sender_issuer and sender.subject = t.sender_subject

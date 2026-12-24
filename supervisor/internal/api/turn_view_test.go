@@ -293,6 +293,21 @@ func TestTurnReadSubscription(t *testing.T) {
 	}
 }
 
+// The next page of the longest waiting goes on from the time by which this one
+// placed its last session, even if an answer has just ended the wait.
+func TestListedWaitingSince(t *testing.T) {
+	ctx, st, turn, _ := newRecordedTurn(t)
+	session, err := st.Session(ctx, turn.SessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	session.WaitingSince = new(time.Now())
+	shown, err := (&api{store: st}).sessionsShown(ctx, session)
+	if err != nil || shown[0].WaitingTurnID != "" || shown[0].WaitingSince != session.WaitingSince {
+		t.Fatalf("%+v, %v", shown, err)
+	}
+}
+
 func TestTurnReadStop(t *testing.T) {
 	ctx, st, turn, cp := newRecordedTurn(t)
 	h := a2aHandler{&api{store: st, events: events.New(memory.New(), time.Minute), watching: newWatching()}}
@@ -332,7 +347,8 @@ func TestTurnReadStop(t *testing.T) {
 			t.Fatal(record)
 		}
 		latest, err := st.LastTurns(ctx, []uuid.UUID{turn.SessionID})
-		if err != nil || (latest[turn.SessionID].WaitingTurnID != nil) != waiting {
+		last := latest[turn.SessionID]
+		if err != nil || (last.WaitingTurnID != nil) != waiting || (last.SessionWaitsSince != nil) != waiting {
 			t.Fatal(latest, err)
 		}
 		list, err := st.Sessions(ctx, []uuid.UUID{agentOf(ctx).ID}, store.Listing{Statuses: []string{"waiting"}, Limit: 1})
