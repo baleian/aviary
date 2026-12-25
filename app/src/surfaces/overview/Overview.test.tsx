@@ -121,6 +121,7 @@ test("keeps the oldest request visible past 499 newer sessions and reads the wai
     sessions.push({
       id: "newer-" + String(n).padStart(4, "0"),
       agent_id: waiting.agent_id,
+      title: "Newer " + n,
       created_at: newer,
       active_at: newer,
       owner: waiting.owner,

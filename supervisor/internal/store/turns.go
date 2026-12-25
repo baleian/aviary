@@ -152,7 +152,7 @@ func (s *Store) queue(ctx context.Context, queries *db.Queries, id, sessionID uu
 	params.RootTurnID = optionalID(in.Delegation.Root)
 	row, err := queries.CreateTurn(ctx, params)
 	switch {
-	case violates(err, "turn_submissions"):
+	case violates(err, "turn_messages_submission"):
 		return Turn{}, 0, ErrSubmitted
 	case errors.Is(err, pgx.ErrNoRows):
 		return Turn{}, 0, ErrSessionEnded

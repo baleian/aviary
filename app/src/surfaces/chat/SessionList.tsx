@@ -16,13 +16,7 @@ import { useSeen } from "../../ui/seen.ts";
 import { Tooltip } from "../../ui/Tooltip.tsx";
 import { dayAndTime, daysAgo } from "../../ui/when.ts";
 import { agentsQuery } from "../agents/queries.ts";
-import {
-  asks,
-  asksTo,
-  sessionTitle,
-  stateLabels,
-  stateOf,
-} from "../overview/counts.ts";
+import { asks, asksTo, stateLabels, stateOf } from "../overview/counts.ts";
 import { CalledMark } from "./Caller.tsx";
 import {
   listedSessions,
@@ -239,7 +233,6 @@ export function SessionList({
             {group.map((session) => {
               const state = stateOf(session, actsIn(me, session));
               const agent = names.get(session.agent_id) ?? "Unknown agent";
-              const title = sessionTitle(session, agent);
               const asked = name === "Needs you" && asks(session);
               return (
                 <div key={session.id} className={styles.line}>
@@ -248,9 +241,8 @@ export function SessionList({
                     params={{ space, session: session.id }}
                     ref={session.id === current ? reveal : undefined}
                     className={styles.row}
-                    data-untitled={!session.title?.trim() || undefined}
                     title={[
-                      title,
+                      session.title,
                       `${agent} · ${stateLabels[state]} · ${dayAndTime(session.active_at)}`,
                       asksTo(session),
                       session.parent_session && "Called by an agent",
@@ -263,16 +255,7 @@ export function SessionList({
                       <CalledMark className={styles.called} />
                     )}
                     <span className={styles.what}>
-                      <span className={styles.title}>
-                        {session.title?.trim() ? (
-                          title
-                        ) : (
-                          <>
-                            <span>{agent}</span>
-                            <span>{title.slice(agent.length)}</span>
-                          </>
-                        )}
-                      </span>
+                      <span className={styles.title}>{session.title}</span>
                       {asked && <small>{asked}</small>}
                     </span>
                     <SessionState state={state} />

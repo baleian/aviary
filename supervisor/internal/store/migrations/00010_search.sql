@@ -1,6 +1,4 @@
 -- +goose Up
-set local lock_timeout = '5s';
-
 -- A literal substring contains every character and adjacent pair of the
 -- query, including Korean and punctuation. The exact test removes false
 -- positives. The array GIN operator class needs no database extension.
@@ -25,8 +23,6 @@ create index people_name_search on people using gin (aviary_search_keys(lower(na
 create index sessions_id_suffix on sessions (reverse(id::text) text_pattern_ops);
 
 -- +goose Down
-set local lock_timeout = '5s';
-
 drop index sessions_id_suffix;
 drop index people_name_search;
 drop index agents_name_search;

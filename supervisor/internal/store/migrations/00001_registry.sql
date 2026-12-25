@@ -5,7 +5,7 @@ create table schema_floor (
     singleton boolean primary key default true check (singleton),
     version bigint not null
 );
-insert into schema_floor (version) values (50);
+insert into schema_floor (version) values (1);
 
 -- Keep deleted spaces so their atespace names cannot be reused.
 create table spaces (
@@ -22,18 +22,26 @@ create table spaces (
 create unique index spaces_name on spaces (name) where deleted_at is null;
 insert into spaces (id, name) values ('00000000-0000-0000-0000-000000000001', 'default');
 
--- Headers carry a name and one of value, sealed or ref. With user_token
--- authentication the sender's token supplies the credential.
+-- The display name comes from the person's latest token.
+create table people (
+    issuer text not null,
+    subject text not null,
+    name text not null,
+    primary key (issuer, subject)
+);
+
+-- With user_token authentication the sender's token supplies the credential.
+-- Headers carry a name and one of value, sealed or ref.
 create table providers (
     id uuid primary key,
-    space_id uuid not null default '00000000-0000-0000-0000-000000000001' references spaces (id),
+    space_id uuid not null references spaces (id),
     name text not null,
     url text not null,
-    headers jsonb,
     auth text not null default 'fixed',
     api_key text,
     api_key_sealed bytea,
     api_key_ref text,
+    headers jsonb,
     created_at timestamptz not null default now(),
     updated_at timestamptz not null default now(),
 
@@ -44,39 +52,46 @@ create table providers (
 
 create table mcp_servers (
     id uuid primary key,
-    space_id uuid not null default '00000000-0000-0000-0000-000000000001' references spaces (id),
+    space_id uuid not null references spaces (id),
     name text not null,
     transport text not null,
+    -- Over HTTP.
     url text,
-    headers jsonb,
     auth text not null default 'fixed',
+    headers jsonb,
+    -- Over standard input and output, in the sandbox.
     command text,
     args jsonb,
     env jsonb,
     created_at timestamptz not null default now(),
     updated_at timestamptz not null default now(),
 
-    check ((transport = 'http' and url is not null and command is null)
-        or (transport = 'stdio' and command is not null and url is null)),
+    constraint mcp_servers_transport check (
+        (transport = 'http' and url is not null and command is null)
+        or (transport = 'stdio' and command is not null and url is null)
+    ),
     constraint mcp_servers_auth check (auth in ('fixed', 'user_token')),
     constraint mcp_servers_user_token check (auth = 'fixed' or transport = 'http')
 );
 
 create table agents (
     id uuid primary key,
-    space_id uuid not null default '00000000-0000-0000-0000-000000000001' references spaces (id),
+    space_id uuid not null references spaces (id),
     name text not null,
     description text not null default '',
+    -- How clients draw the agent, and messages with which a person may begin.
+    look text not null default '',
+    examples text[] not null default '{}',
     harness text not null,
-    instructions text not null default '',
     provider_id uuid references providers (id),
     model text not null,
+    instructions text not null default '',
     a2ui boolean not null default false,
     created_at timestamptz not null default now(),
     updated_at timestamptz not null default now(),
     deleted_at timestamptz,
 
-    check (provider_id is not null or deleted_at is not null)
+    constraint agents_provided check (provider_id is not null or deleted_at is not null)
 );
 
 create index agents_listed on agents (created_at, id) where deleted_at is null;
@@ -90,19 +105,11 @@ create table agent_mcp_servers (
 
 create index agent_mcp_servers_server on agent_mcp_servers (mcp_server_id);
 
--- The display name comes from the sender's latest token.
-create table people (
-    issuer text not null,
-    subject text not null,
-    name text not null,
-    primary key (issuer, subject)
-);
-
 -- +goose Down
-drop table people;
 drop table agent_mcp_servers;
 drop table agents;
 drop table mcp_servers;
 drop table providers;
+drop table people;
 drop table spaces;
 drop table schema_floor;

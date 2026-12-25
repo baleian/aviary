@@ -482,7 +482,7 @@ const opened: Record<string, Opened[]> = {
     ["docs-writer", "10월 릴리스 노트 초안", 30200, ada, [said("10월 릴리스 노트 초안을 써줘.", "초안을 `notes/2026-10.md`에 두었습니다.")], { ended: 30100 }],
     ["incident-scribe", "Postmortem: checkout outage", 45000, others[0]!, [said("Write the postmortem of the checkout outage.", "The postmortem is in `incidents/2026-11-02.md`.")], { ended: 44900 }],
     ["qa-runner", "Nightly regression, Nov 12", 38000, others[2]!, [said("Run the nightly regression suite.", "All 187 tests passed.")], { ended: 36500, reason: "expired" }],
-    // What a client opened that gives its sessions no titles.
+    // What a client opened with the same message each day.
     ...Array.from({ length: 40 }, (_, index): Opened => ["qa-runner", "", 14400 + index * 1440, others[2]!, [said("Run the nightly regression suite.", `All ${212 + index} tests passed.`)]]),
   ],
   research: [

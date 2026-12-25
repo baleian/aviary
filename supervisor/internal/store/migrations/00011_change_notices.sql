@@ -1,6 +1,4 @@
 -- +goose Up
-set local lock_timeout = '5s';
-
 -- PostgreSQL delivers the notice at commit. Trigger arguments name the
 -- kind of object, its ID column and, when available, its space column.
 -- +goose StatementBegin
@@ -15,6 +13,8 @@ end
 $$;
 -- +goose StatementEnd
 
+create trigger spaces_changed after insert or update or delete on spaces
+    for each row execute function aviary_notify_change('space', 'id', 'id');
 create trigger agents_changed after insert or update or delete on agents
     for each row execute function aviary_notify_change('agent', 'id', 'space_id');
 create trigger providers_changed after insert or update or delete on providers
@@ -40,15 +40,13 @@ create trigger sessions_changed after insert or update on sessions
     for each row execute function aviary_notify_change('session', 'id');
 create trigger sessions_deleted after delete on sessions
     for each row execute function aviary_notify_session_deleted();
+create trigger session_mcp_servers_changed after insert or update or delete on session_mcp_servers
+    for each row execute function aviary_notify_change('session', 'session_id');
 
-create trigger spaces_changed after insert or update or delete on spaces
-    for each row execute function aviary_notify_change('space', 'id', 'id');
 -- A checkpoint alone does not change the session shown to a caller.
 create trigger turns_changed after insert or delete or update of
     state, started_at, cancel_requested_at, ended_at, waiting_since, failure_reason,
     record_incomplete, forgotten_at, forgotten_after on turns
-    for each row execute function aviary_notify_change('session', 'session_id');
-create trigger session_mcp_servers_changed after insert or update or delete on session_mcp_servers
     for each row execute function aviary_notify_change('session', 'session_id');
 
 -- The first question starts a wait and turns_changed announces it. Further
@@ -68,9 +66,41 @@ $$;
 create trigger requests_changed after insert or update of answered_at, resolved_seq on turn_requests
     for each row execute function aviary_notify_request();
 
--- +goose Down
-set local lock_timeout = '5s';
+-- Name the one piece of work that changed. Output changes no row here.
+-- +goose StatementBegin
+create function aviary_notify_work() returns trigger language plpgsql as $$
+begin
+    if tg_op = 'UPDATE' and new is not distinct from old then
+        return null;
+    end if;
+    perform pg_notify('aviary_changes', json_build_object(
+        'kind', 'work', 'id', new.id, 'session', new.session_id)::text);
+    -- The session tells how much of it runs.
+    if tg_op = 'INSERT' or new.ended_at is distinct from old.ended_at then
+        perform pg_notify('aviary_changes', json_build_object('kind', 'session', 'id', new.session_id)::text);
+    end if;
+    return null;
+end
+$$;
+-- +goose StatementEnd
 
+create trigger work_changed after insert or update on session_work
+    for each row execute function aviary_notify_work();
+
+-- +goose Down
+-- Going back further removes the sessions, one file after another. Refuse
+-- before the first while there are any, or something of them to delete.
+-- +goose StatementBegin
+do $$
+begin
+    if exists (select from sessions) or exists (select from session_cleanup) then
+        raise exception 'delete the sessions and wait for their cleanup before removing the schema';
+    end if;
+end $$;
+-- +goose StatementEnd
+
+drop trigger work_changed on session_work;
+drop function aviary_notify_work();
 drop trigger requests_changed on turn_requests;
 drop function aviary_notify_request();
 drop trigger session_mcp_servers_changed on session_mcp_servers;

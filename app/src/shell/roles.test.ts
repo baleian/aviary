@@ -9,6 +9,7 @@ test("changing sign-in keeps administrator controls without transferring ownersh
   const shared: Session = {
     id: "1",
     agent_id: "a",
+    title: "One",
     created_at: "",
     active_at: "",
   };

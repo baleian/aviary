@@ -81,6 +81,7 @@ test("lists the sessions of a space a page at a time", async () => {
     {
       id: "0193a8b0-4f1c-7b22-8e6d-91a3c5f7e2b4",
       agent_id: "0193a8b0-3e4f-7051-8c6d-7e8f9a0b1c2d",
+      title: "Clean the build.",
       created_at: "2026-12-01T09:00:01Z",
       active_at: "2026-12-01T09:00:12.48Z",
     },
@@ -108,6 +109,7 @@ test("passes literal search text, repeated statuses and the response filter befo
     id: "last",
     active_at: "2026-12-15T11:00:00Z",
     agent_id: "review",
+    title: "Review the queue",
     created_at: "2026-12-15T10:00:00Z",
   };
   await api.sessions("team a", {
@@ -246,6 +248,11 @@ test("tells the title that a session has from its first message", () => {
   expect([...of("가".repeat(300))]).toHaveLength(200);
   expect(of(" ", "Read this")).toBe("Read this");
   expect(of(" \n")).toBe("plan.pdf");
+  // As TestTitleOf of the server has them.
+  expect(of("\x1b\n\x1b[31mError:\tno disk\x1b[0m")).toBe(
+    "[31mError: no disk[0m",
+  );
+  expect(of("Total\u00a0cost\t42")).toBe("Total cost 42");
 });
 
 test("gives a session a title", async () => {

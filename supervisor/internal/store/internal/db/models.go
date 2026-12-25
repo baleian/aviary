@@ -15,16 +15,16 @@ type Agent struct {
 	SpaceID      uuid.UUID
 	Name         string
 	Description  string
+	Look         string
+	Examples     []string
 	Harness      string
-	Instructions string
 	ProviderID   *uuid.UUID
 	Model        string
+	Instructions string
 	A2UI         bool
 	CreatedAt    time.Time
 	UpdatedAt    time.Time
 	DeletedAt    *time.Time
-	Look         string
-	Examples     []string
 }
 
 type File struct {
@@ -46,8 +46,8 @@ type McpServer struct {
 	Name      string
 	Transport string
 	Url       *string
-	Headers   []byte
 	Auth      string
+	Headers   []byte
 	Command   *string
 	Args      []byte
 	Env       []byte
@@ -60,11 +60,11 @@ type Provider struct {
 	SpaceID      uuid.UUID
 	Name         string
 	Url          string
-	Headers      []byte
 	Auth         string
 	ApiKey       *string
 	ApiKeySealed []byte
 	ApiKeyRef    *string
+	Headers      []byte
 	CreatedAt    time.Time
 	UpdatedAt    time.Time
 }
@@ -72,6 +72,9 @@ type Provider struct {
 type Session struct {
 	ID                     uuid.UUID
 	AgentID                uuid.UUID
+	ParentID               *uuid.UUID
+	RootID                 *uuid.UUID
+	Depth                  int32
 	OwnerIssuer            *string
 	OwnerSubject           *string
 	Title                  string
@@ -79,9 +82,6 @@ type Session struct {
 	ActiveAt               time.Time
 	EndedAt                *time.Time
 	EndReason              *string
-	ParentID               *uuid.UUID
-	RootID                 *uuid.UUID
-	Depth                  int32
 	Sandbox                *string
 	SandboxUid             *string
 	SandboxState           *string
@@ -119,20 +119,20 @@ type Turn struct {
 	ID                 uuid.UUID
 	SessionID          uuid.UUID
 	Seq                int32
-	SenderIssuer       *string
-	SenderSubject      *string
 	ParentTurnID       *uuid.UUID
 	RootTurnID         *uuid.UUID
+	SenderIssuer       *string
+	SenderSubject      *string
 	State              string
 	StatusChangedAt    time.Time
 	CreatedAt          time.Time
 	DispatchedAt       *time.Time
+	DispatchedAwake    *bool
 	StartedAt          *time.Time
 	EndedAt            *time.Time
 	WaitingSince       *time.Time
 	Waited             float64
 	ExecutionID        *uuid.UUID
-	DispatchedAwake    *bool
 	CancelRequestedAt  *time.Time
 	CancelledByIssuer  *string
 	CancelledBySubject *string
@@ -140,18 +140,18 @@ type Turn struct {
 	StopControlSeq     *int64
 	WriterID           *uuid.UUID
 	RecordRevision     int64
+	RecordDigest       []byte
+	RecordIncomplete   bool
 	RecordedSeq        int64
 	LastOutputSeq      int64
 	GeneratedBytes     int64
-	RecordDigest       []byte
-	RecordIncomplete   bool
 	ReplayThrough      int64
 	ReplayFinished     bool
-	OutcomeUnknown     bool
 	StopReason         *string
 	FailureReason      *string
 	FailureMessage     *string
 	FailureData        []byte
+	OutcomeUnknown     bool
 	ForgottenAt        *time.Time
 	ForgottenAfter     *string
 	TotalTokens        *int64
@@ -168,6 +168,9 @@ type TurnRequest struct {
 	RequestSeq      int64
 	ItemSeq         int32
 	SurfaceID       *string
+	ToolKind        *string
+	Title           *string
+	Description     *string
 	Request         []byte
 	AnsweredAt      *time.Time
 	AnsweredBy      []byte
@@ -178,7 +181,4 @@ type TurnRequest struct {
 	Reply           []byte
 	ResolvedSeq     *int64
 	Cancelled       bool
-	ToolKind        *string
-	Title           *string
-	Description     *string
 }

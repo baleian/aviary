@@ -310,7 +310,7 @@ type Session struct {
 	// Title is the title that a client gave the session, and until one does,
 	// the first line of the text of the message that opened it, or else the
 	// name of its first file, or else its first part as JSON.
-	Title     string    `json:"title,omitempty"`
+	Title     string    `json:"title"`
 	CreatedAt time.Time `json:"created_at"`
 	// ActiveAt is when the newest message arrived.
 	ActiveAt time.Time  `json:"active_at"`
@@ -702,7 +702,7 @@ type RecentSessions struct {
 type SessionSummary struct {
 	ID            string    `json:"id"`
 	AgentID       string    `json:"agent_id"`
-	Title         string    `json:"title,omitempty"`
+	Title         string    `json:"title"`
 	ActiveAt      time.Time `json:"active_at"`
 	Status        string    `json:"status"`
 	NeedsResponse bool      `json:"needs_response"`

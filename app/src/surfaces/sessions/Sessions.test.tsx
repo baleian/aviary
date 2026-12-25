@@ -174,7 +174,7 @@ test("reads the request that is open and the one after it, and of the others onl
       waiting_since: new Date(Date.now() - (9 - nth) * 3_600_000).toISOString(),
       waiting_for: {
         kind: "approval",
-        // One was saved by an older release.
+        // The harness did not name one of the calls.
         ...(nth !== 5 && { tool_kind: "execute", title: `make part-${nth}` }),
       },
     });

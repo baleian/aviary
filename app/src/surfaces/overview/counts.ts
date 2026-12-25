@@ -27,16 +27,6 @@ export const stateLabels: Record<State, string> = {
   ended: "Ended",
 };
 
-// Sessions from before the server named them can have no title. The end of
-// the ID tells such sessions apart, after the agent's name where nothing
-// beside it has that.
-export function sessionTitle(
-  session: Pick<Session, "id" | "title">,
-  agent = "Session",
-) {
-  return session.title?.trim() || `${agent} · ${session.id.slice(-8)}`;
-}
-
 // acts tells whether the person acts in the session: its answers are
 // theirs to give then.
 export function stateOf(session: Session, acts: boolean): State {
@@ -131,7 +121,7 @@ const callOf = ({ tool_kind, title, description }: WaitingFor) => ({
 const withForm = "Asks with a form";
 
 // What a session asks, in a few words: what the agent says that its command is
-// for, or what its call does. A server may not tell.
+// for, or what its call does. A harness need not name the call.
 export function asks({ waiting_for: what }: Session): string | undefined {
   if (what?.kind === "surface") return withForm;
   return what?.title && inShort(callOf(what));

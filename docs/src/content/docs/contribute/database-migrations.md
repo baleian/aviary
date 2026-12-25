@@ -7,6 +7,7 @@ The schema of the Supervisor's database changes through migrations, one
 step each, applied in the order of their numbers. They are in
 `supervisor/internal/store/migrations`, written for
 [goose](https://github.com/pressly/goose) and embedded in the Supervisor.
+`00001` to `00011` create the schema, one area each, such as turns or storage.
 The queries are in `supervisor/internal/store/queries.sql`, from which
 `make sqlc` generates Go code.
 

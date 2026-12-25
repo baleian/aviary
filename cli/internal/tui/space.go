@@ -339,7 +339,7 @@ func (s *spaceScreen) fillRecent() {
 		if session.EndedAt != nil {
 			last = "ended"
 		}
-		cells = append(cells, []string{agent, titleOf(session), last, mutedStyle.Render(ago(session.ActiveAt))})
+		cells = append(cells, []string{agent, session.Title, last, mutedStyle.Render(ago(session.ActiveAt))})
 	}
 	s.recent.setTable([]string{"Agent", "Session", "Last turn", "Last activity"}, cells, 1, ids)
 	if len(cells) == 0 {

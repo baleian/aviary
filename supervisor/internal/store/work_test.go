@@ -126,28 +126,6 @@ func TestWork(t *testing.T) {
 	}
 }
 
-// Work from before there were IDs gets one each. After that, an ID that the
-// store forgets is an error, not one out of order.
-func TestWorkIDs(t *testing.T) {
-	t.Parallel()
-	s := open(t)
-	s.asked(store.Person{Issuer: "local", Subject: "alice"})
-	for _, version := range []int64{60, 61} {
-		if err := store.MigrateTo(ctx, s.database, version); err != nil {
-			t.Fatal(err)
-		}
-	}
-	for _, table := range []string{"session_work", "session_questions"} {
-		if got := rows(t, s.database, "select count(distinct id) from "+table); !slices.Equal(got, []string{"2"}) {
-			t.Errorf("%s has %v IDs, want 2", table, got)
-		}
-	}
-	if got := rows(t, s.database, `select table_name from information_schema.columns
-		where table_name in ('session_work', 'session_questions') and column_name = 'id' and column_default is not null`); len(got) != 0 {
-		t.Errorf("%v have a default ID", got)
-	}
-}
-
 func TestWorkEvents(t *testing.T) {
 	t.Parallel()
 	s := open(t)
@@ -800,7 +778,7 @@ func TestEventBriefs(t *testing.T) {
 	if err != nil || len(kept) != len(tests) {
 		t.Fatal(len(kept), err)
 	}
-	// Events from before briefs were kept are shortened as they are read.
+	// An event without a brief is shortened as it is read.
 	storetest.Exec(t, s.database, "update session_events set brief = null")
 	old, _, err := s.WorkEvents(ctx, work, 1, false, 100, anySize)
 	if err != nil || len(old) != len(tests) {

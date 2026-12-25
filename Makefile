@@ -123,7 +123,7 @@ NGINX_IMAGE = $(DOCKER_IO)/$(shell sed -n 's/^FROM [^ ]*\/\(nginxinc[^ ]*\).*/\1
 APP_SERVERS = NGINX_IMAGE=$(NGINX_IMAGE) docker compose --file test/app/compose.yaml --project-name aviary-test-app-$(CHECKOUT)
 AMONG_APP_SERVERS := --network aviary-test-app-$(CHECKOUT)_default --env AVIARY_TEST_APP=1 --network-alias api.test
 
-.PHONY: sqlc lint test test-supervisor test-cli test-mock-llm test-chart test-runner test-harness test-docs docs docs-dev app app-dev app-lint app-test app-test-server cli chart cluster-up cluster-stop cluster-start cluster-down buildimages deploy gvisor keycloak openbao headlamp grafana e2e e2e-up e2e-run e2e-restore e2e-down
+.PHONY: sqlc lint test test-supervisor test-cli test-mock-llm test-chart test-runner test-harness test-docs docs docs-dev app app-dev app-lint app-test app-test-server cli chart cluster-up cluster-stop cluster-start cluster-down build images deploy gvisor keycloak openbao headlamp grafana e2e e2e-up e2e-run e2e-restore e2e-down
 
 # Generates the Go code of the SQL queries. Run it after changing a query or
 # a migration.

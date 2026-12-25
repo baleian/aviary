@@ -5,7 +5,6 @@ import type { Session } from "../../client/api.ts";
 import { useApi, useMe } from "../../shell/queries.ts";
 import { manages } from "../../shell/roles.ts";
 import { MoreMenu } from "../../ui/MoreMenu.tsx";
-import { sessionTitle } from "../overview/counts.ts";
 import { Ending } from "./Ending.tsx";
 import { keepSession } from "./queries.ts";
 import styles from "./SessionTitle.module.css";
@@ -30,7 +29,7 @@ export function SessionTitle({
   const [deleting, setDeleting] = useState(false);
   const [refused, setRefused] = useState<string>();
   const pin = usePin(space, session.id);
-  const title = sessionTitle(session);
+  const title = session.title;
   const keep = (changed: Session) =>
     keepSession(queryClient, space, me, changed);
   // The keyboard goes back to the menu once it has left the field.

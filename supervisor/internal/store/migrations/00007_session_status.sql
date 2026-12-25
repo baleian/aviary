@@ -1,6 +1,4 @@
 -- +goose Up
-set local lock_timeout = '5s';
-
 -- Keep only open sessions here. A list by status and the counts for a space
 -- can then use the same classification without reading the turn history.
 -- The newest turn and the one awaiting input can be different. At most one
@@ -11,16 +9,28 @@ create table session_status (
     owner_issuer text,
     owner_subject text,
     active_at timestamptz not null,
+    -- The newest turn.
     seq integer not null default 0,
     state text,
     waiting_seq integer,
+    -- Background work asks.
+    asking boolean not null default false,
+    -- When the session began to wait. Turns and background work can ask at
+    -- the same time, and the wait lasts until none of their requests is open.
+    waiting_since timestamptz,
     status text generated always as (
-        case when waiting_seq is not null then 'waiting'
+        case when waiting_seq is not null or asking then 'waiting'
              when state = 'dispatching' then 'running'
              when state in ('queued', 'running', 'failed') then state
              else 'idle' end
     ) stored
 );
+
+create index session_status_active on session_status (agent_id, status, active_at, session_id);
+create index session_status_owner on session_status (agent_id, owner_subject, owner_issuer, status)
+    where owner_subject is not null;
+create index session_status_waiting on session_status (agent_id, waiting_since, session_id)
+    where status = 'waiting';
 
 -- +goose StatementBegin
 create function aviary_open_session() returns trigger language plpgsql as $$
@@ -65,15 +75,48 @@ $$;
 create trigger turns_status after insert or update of state, waiting_since, ended_at, cancel_requested_at, failure_reason on turns
     for each row execute function aviary_turn_status();
 
-create index session_status_active on session_status (agent_id, status, active_at, session_id);
-create index session_status_owner on session_status (agent_id, owner_subject, owner_issuer, status)
-    where owner_subject is not null;
+-- Update the status at commit, after the output of the turns is charged, in
+-- the lock order of a turn that opens a wait. Lock the row before looking for
+-- open questions, so that a question saved meanwhile is not overlooked.
+-- +goose StatementBegin
+create function aviary_question_status() returns trigger language plpgsql as $$
+begin
+    perform from session_status where session_id = new.session_id for update;
+    update session_status s set asking = not s.asking
+    where s.session_id = new.session_id and s.asking <> exists (
+        select from session_questions q
+        where q.session_id = new.session_id and q.outcome is null and q.option_id is null);
+    perform pg_notify('aviary_changes', json_build_object(
+        'kind', 'approval', 'id', new.id, 'session', new.session_id)::text);
+    perform pg_notify('aviary_changes', json_build_object('kind', 'session', 'id', new.session_id)::text);
+    return null;
+end
+$$;
+-- +goose StatementEnd
+
+create constraint trigger questions_changed after insert or update on session_questions
+    deferrable initially deferred for each row execute function aviary_question_status();
+
+-- A trigger that runs before the update cannot read the generated status.
+-- +goose StatementBegin
+create function aviary_waiting_since() returns trigger language plpgsql as $$
+begin
+    new.waiting_since := case when new.waiting_seq is not null or new.asking
+                              then coalesce(old.waiting_since, statement_timestamp()) end;
+    return new;
+end
+$$;
+-- +goose StatementEnd
+
+create trigger session_status_waits before update of waiting_seq, asking on session_status
+    for each row execute function aviary_waiting_since();
 
 -- +goose Down
-set local lock_timeout = '5s';
-
+drop trigger questions_changed on session_questions;
+drop function aviary_question_status();
 drop trigger turns_status on turns;
 drop function aviary_turn_status();
 drop trigger sessions_status on sessions;
 drop function aviary_open_session();
 drop table session_status;
+drop function aviary_waiting_since();

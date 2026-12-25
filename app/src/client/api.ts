@@ -227,7 +227,7 @@ export type SessionStatus =
 export interface SessionSummary {
   id: string;
   agent_id: string;
-  title?: string;
+  title: string;
   active_at: string;
   status: SessionStatus | "ended" | "unknown";
   needs_response: boolean;
@@ -300,8 +300,8 @@ export interface SessionFilters {
 export interface Session {
   id: string;
   agent_id: string;
-  // The title that a client gave it, if one did.
-  title?: string;
+  // That of its first message, until a client gives it another.
+  title: string;
   created_at: string;
   // When the newest message to it came.
   active_at: string;
@@ -805,14 +805,19 @@ export type SpaceEvent =
   | { type: "space" | "agent" | "provider" | "mcp_server" }
   | { type: "deleted"; kind: string; id: string };
 
-// The title that a session has from the message that opened it: the first
-// line of its text, or else the name of its first file, of at most 200
-// characters.
+// The title that the server gives a session from the message that opens it:
+// the first line of its text, or else the name of its first file, of at most
+// 200 characters, with plain spaces and without control characters.
 export function titleOf({ parts }: Pick<Message, "parts">): string {
   const lines = parts.flatMap((part) => part.text?.split("\n") ?? []);
   const names = parts.flatMap((part) => part.filename ?? []);
-  const line = [...lines, ...names].find((line) => line.trim()) ?? "";
-  return [...line.trim()].slice(0, 200).join("");
+  const plain = (line: string) =>
+    line
+      .trim()
+      .replace(/\s/g, " ")
+      .replace(/\p{Cc}/gu, "");
+  const line = [...lines, ...names].find(plain) ?? "";
+  return [...plain(line)].slice(0, 200).join("");
 }
 
 // How many a page of each list has, and the list of an agent's newest

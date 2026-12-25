@@ -113,19 +113,13 @@ async fn a_shared_show_call_cannot_be_assigned_to_an_overlapping_prompt() {
     let home = Home::new();
     let runner = start(with_subagents(&home)).await;
     let call = json!({"ui":"<a2ui>\nsurface(\"runs\")\nroot = Stat(\"Runs\", 3)\n</a2ui>"});
-    // The runner takes the messages of the harness in order, but not its calls
-    // of show, which come another way: it has seen the subagent idle once it
-    // passes the question on.
-    let script = format!("{RUN} ; show {call} ; {IDLE} ; ask ; show {call}");
+    let script = format!("{RUN} ; show {call} ; {IDLE} ; show {call}");
     let turn = runner
         .turn_with(
             1,
             json!({"prompt": prompt(&script), "surfaces":true,"session_events":true}),
         )
         .await;
-    let mut events = runner.replay(&turn, 0).await;
-    events.until("approval.requested").await;
-    runner.answer(&turn, "1", "once").await;
     let log = runner.events(&turn).await;
     assert!(said(&log).contains("Cannot identify"), "{}", said(&log));
     assert_eq!(

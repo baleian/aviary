@@ -413,7 +413,9 @@ test("sends a message, and reads the answer as the agent gives it", async () => 
 
 test("stops a turn, and takes back a message that waits", async () => {
   const user = userEvent.setup();
+  // Long enough to see the sandbox wake, and then until it is stopped.
   pacing.ms = 15;
+  pacing.held = true;
   open(`/s/default/chat/${lunch.id}`);
   const session = await screen.findByRole("region", { name: "점심 메뉴 추천" });
   const field = within(session).getByRole("textbox");

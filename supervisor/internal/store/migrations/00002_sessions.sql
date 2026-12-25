@@ -2,18 +2,18 @@
 create table sessions (
     id uuid primary key,
     agent_id uuid not null references agents (id),
-    owner_issuer text,
-    owner_subject text,
-    title text not null default '',
-    created_at timestamptz not null default now(),
-    active_at timestamptz not null default now(),
-    ended_at timestamptz,
-    end_reason text,
-
     -- The chain of sessions opened by agents. A client starts at depth zero.
     parent_id uuid references sessions (id),
     root_id uuid references sessions (id),
     depth integer not null default 0,
+    owner_issuer text,
+    owner_subject text,
+    title text not null default '',
+
+    created_at timestamptz not null default now(),
+    active_at timestamptz not null default now(),
+    ended_at timestamptz,
+    end_reason text,
 
     sandbox text,
     sandbox_uid text,
@@ -23,7 +23,8 @@ create table sessions (
     sandbox_used_until timestamptz,
     sandbox_sleep_lease_until timestamptz,
 
-    -- Totals for ended turns. Optional counts stay null until first reported.
+    -- Totals of the turns and follow-ups that have ended. Optional counts
+    -- stay null until first reported.
     total_tokens bigint not null default 0,
     input_tokens bigint not null default 0,
     output_tokens bigint not null default 0,
@@ -79,8 +80,6 @@ create index session_cleanup_retry on session_cleanup (retry_at, id);
 create index session_cleanup_space on session_cleanup (space_id) where file_id is null;
 
 -- +goose Down
-set local lock_timeout = '5s';
-
 drop table session_cleanup;
 drop table session_mcp_servers;
 drop table sessions;

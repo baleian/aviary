@@ -14,7 +14,6 @@ import {
   ago,
   type Counted,
   orderedBy,
-  sessionTitle,
   stateLabels,
   type State,
 } from "./counts.ts";
@@ -143,7 +142,7 @@ function AgentRow({ row }: { row: Counted }) {
         >
           {recent.map((session, index) => {
             const state = tickOf(session);
-            const title = sessionTitle(session);
+            const title = session.title;
             const now = state === "unknown" ? "Unknown" : stateLabels[state];
             const last = dayAndTime(session.active_at);
             return (

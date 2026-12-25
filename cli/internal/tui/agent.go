@@ -184,7 +184,7 @@ func (s *agentScreen) update(msg tea.Msg) tea.Cmd {
 					return s.refuse("only the session's owner and administrators end it.")
 				}
 				s.confirming = true
-				return asked(`End the session "` + titleOf(s.shown[at]) + `" and delete its sandbox? y ends it, any other key keeps it.`)
+				return asked(`End the session "` + s.shown[at].Title + `" and delete its sandbox? y ends it, any other key keeps it.`)
 			}
 		case "e":
 			if !edits(s.env.me, s.space) {
@@ -274,7 +274,7 @@ func (s *agentScreen) show() {
 		if session.EndedAt != nil {
 			last = "ended"
 		}
-		cells = append(cells, []string{sandboxMark(session.Sandbox), titleOf(session), s.ownerCell(session), last, mutedStyle.Render(ago(lastActive(session))), mutedStyle.Render(when(session.CreatedAt)), mutedStyle.Render(sessionTokens(session))})
+		cells = append(cells, []string{sandboxMark(session.Sandbox), session.Title, s.ownerCell(session), last, mutedStyle.Render(ago(lastActive(session))), mutedStyle.Render(when(session.CreatedAt)), mutedStyle.Render(sessionTokens(session))})
 	}
 	s.list.setTable([]string{"", "Session", "Owner", "Last turn", "Last activity", "Created", "Tokens"}, cells, 1, ids)
 }
@@ -327,7 +327,7 @@ func (s *agentScreen) end() tea.Cmd {
 	e, session := s.env, s.shown[s.list.index()]
 	return func() tea.Msg {
 		_, err := e.api.EndSession(e.ctx, session.ID)
-		return toMsg{s, endedMsg{`Ended the session "` + titleOf(session) + `".`, err}}
+		return toMsg{s, endedMsg{`Ended the session "` + session.Title + `".`, err}}
 	}
 }
 
@@ -457,14 +457,6 @@ func titleForm(e *env, session v1.Session) *formScreen {
 			return "Retitled the session.", err
 		},
 	}
-}
-
-// titleOf returns a session's title, or what it is without one.
-func titleOf(session v1.Session) string {
-	if session.Title != "" {
-		return session.Title
-	}
-	return "untitled " + short(session.ID)
 }
 
 // sandboxMark marks a session by its sandbox's state.

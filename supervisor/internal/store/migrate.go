@@ -74,11 +74,8 @@ func migrate(ctx context.Context, address string, target *int64) error {
 	if err != nil {
 		return err
 	}
-	current, err := provider.GetDBVersion(ctx)
+	current, err := appliedVersion(ctx, pool, versions)
 	if err != nil {
-		return err
-	}
-	if err := checkBaseline(current, versions); err != nil {
 		return err
 	}
 	move := provider.UpTo
@@ -108,16 +105,8 @@ func checkSchema(ctx context.Context, pool *pgxpool.Pool) error {
 	if err != nil {
 		return err
 	}
-	var applied int64
-	err = pool.QueryRow(ctx, `select coalesce(max(version_id), 0) from goose_db_version`).Scan(&applied)
-	var failure *pgconn.PgError
-	if errors.As(err, &failure) && failure.Code == undefinedTable {
-		applied, err = 0, nil
-	}
+	applied, err := appliedVersion(ctx, pool, versions)
 	if err != nil {
-		return fmt.Errorf("read schema version: %w", err)
-	}
-	if err := checkBaseline(applied, versions); err != nil {
 		return err
 	}
 	needed := slices.Max(versions)
@@ -137,11 +126,26 @@ func checkSchema(ctx context.Context, pool *pgxpool.Pool) error {
 	return nil
 }
 
-func checkBaseline(applied int64, versions []int64) error {
-	if applied > 0 && applied < slices.Min(versions) {
-		return fmt.Errorf("database schema version %d predates this build's migrations: start with an empty Aviary schema", applied)
+// appliedVersion returns the newest migration that the database has, or 0 if
+// it has none. It returns an error if the database lacks the first migration
+// of this build: its schema then comes from an earlier series, whose numbers
+// mean something else.
+func appliedVersion(ctx context.Context, pool *pgxpool.Pool, versions []int64) (int64, error) {
+	var applied int64
+	var begun bool
+	err := pool.QueryRow(ctx, `select coalesce(max(version_id), 0), coalesce(bool_or(version_id = $1), false)
+		from goose_db_version`, slices.Min(versions)).Scan(&applied, &begun)
+	var failure *pgconn.PgError
+	if errors.As(err, &failure) && failure.Code == undefinedTable {
+		return 0, nil
 	}
-	return nil
+	if err != nil {
+		return 0, fmt.Errorf("read schema version: %w", err)
+	}
+	if applied > 0 && !begun {
+		return 0, fmt.Errorf("the database has schema version %d of an earlier build, which this one cannot use: start with an empty Aviary schema", applied)
+	}
+	return applied, nil
 }
 
 func migrationVersions() ([]int64, error) {

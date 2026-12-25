@@ -149,7 +149,7 @@ type Asked struct {
 	Surface bool
 	// ToolKind and Title are the harness's kind of the tool and title of the
 	// call, and Description what the agent says that the call is for. Each is
-	// cut to 200 characters. A request that an older release saved has none.
+	// cut to 200 characters. A harness need not tell them.
 	ToolKind, Title, Description string
 }
 

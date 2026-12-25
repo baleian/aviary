@@ -3,7 +3,7 @@ import { useState } from "react";
 import type { Session } from "../../client/api.ts";
 import { Mark } from "../../ui/Mark.tsx";
 import { dayAndTime } from "../../ui/when.ts";
-import { ago, sessionTitle, since } from "./counts.ts";
+import { ago, since } from "./counts.ts";
 import styles from "./Overview.module.css";
 import { Request } from "./Request.tsx";
 
@@ -52,7 +52,7 @@ export function Needing({
                     to="/s/$space/chat/$session"
                     params={{ space, session: session.id }}
                   >
-                    {sessionTitle(session)}
+                    {session.title}
                   </Link>
                   <small>{agent}</small>
                 </span>

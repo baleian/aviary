@@ -1,6 +1,4 @@
 -- +goose Up
-set local lock_timeout = '5s';
-
 -- The empty pair is the shared account of an installation without sign-in.
 -- Debt decays with database time. Reclaiming space never refunds writes.
 create table storage_accounts (
@@ -267,29 +265,13 @@ begin
 end
 $$;
 -- +goose StatementEnd
+
 create trigger released_turns after delete on turn_storage referencing old table as removed
     for each statement execute function aviary_release_storage();
 create trigger released_files after delete on file_storage referencing old table as removed
     for each statement execute function aviary_release_storage();
 
 -- +goose Down
-set local lock_timeout = '5s';
-
--- Each Down commits separately. Check for saved fields and outstanding
--- cleanup before removing any part of the baseline.
-lock table turn_items, session_cleanup in access exclusive mode;
--- +goose StatementBegin
-do $$
-begin
-    if exists (select from turn_items where sources <> '{}') then
-        raise exception 'cannot remove saved fields';
-    end if;
-    if exists (select from session_cleanup) then
-        raise exception 'finish pending session cleanup before downgrading';
-    end if;
-end $$;
--- +goose StatementEnd
-
 drop trigger settle_output on turn_storage;
 drop function aviary_settle_output();
 drop trigger stored_failure on turns;
@@ -303,5 +285,7 @@ drop function aviary_output(uuid, bigint, bigint);
 drop function aviary_allocate(text, text, bigint, bigint, bigint, bigint, bigint, bigint, boolean, boolean);
 drop function aviary_lock_queue(text, text);
 drop function aviary_lock_account(text, text, boolean);
-drop table file_storage, turn_storage, storage_accounts;
+drop table file_storage;
+drop table turn_storage;
+drop table storage_accounts;
 drop function aviary_release_storage();

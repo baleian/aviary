@@ -67,7 +67,6 @@ import sheet from "../../ui/sheet.module.css";
 import { Tooltip } from "../../ui/Tooltip.tsx";
 import { dayAndTime } from "../../ui/when.ts";
 import { agentsQuery } from "../agents/queries.ts";
-import { sessionTitle } from "../overview/counts.ts";
 import { Afoot } from "./Afoot.tsx";
 import { useBackground, useWorkActions } from "./background.ts";
 import { useCalled, useCaller } from "./called.ts";
@@ -553,7 +552,7 @@ export function Conversation() {
   return (
     <section
       className={`${sheet.sheet} ${styles.conversation}`}
-      aria-label={sessionTitle(session)}
+      aria-label={session.title}
       data-width={width}
     >
       <header className={styles.head} {...head}>

@@ -122,7 +122,7 @@ func TestMigrate(t *testing.T) {
 			strings.Join(again, "\n"), strings.Join(newest, "\n"))
 	}
 
-	for _, version := range []int64{-1, versions[1] - 1, slices.Max(versions) + 1} {
+	for _, version := range []int64{-1, slices.Max(versions) + 1} {
 		if err := store.MigrateTo(ctx, database, version); err == nil {
 			t.Errorf("MigrateTo(%d) succeeded, want an error", version)
 		}
@@ -131,17 +131,14 @@ func TestMigrate(t *testing.T) {
 
 func TestBaselineRollbackWithPendingCleanup(t *testing.T) {
 	t.Parallel()
-	database := storetest.Empty(t)
-	if err := store.MigrateTo(ctx, database, 59); err != nil {
-		t.Fatal(err)
-	}
-	if floor := rows(t, database, "select version from schema_floor"); !slices.Equal(floor, []string{"50"}) {
-		t.Fatalf("schema floor = %v, want 50", floor)
+	database := storetest.New(t)
+	if floor := rows(t, database, "select version from schema_floor"); !slices.Equal(floor, []string{"1"}) {
+		t.Fatalf("schema floor = %v, want 1", floor)
 	}
 	storetest.Exec(t, database, `insert into session_cleanup (session_id, space_id, file_id)
 		values ($1, $2, $3)`, uuid.New(), uuid.New(), uuid.New())
 	before := schema(t, database)
-	if err := store.MigrateTo(ctx, database, 0); err == nil || !strings.Contains(err.Error(), "finish pending session cleanup") {
+	if err := store.MigrateTo(ctx, database, 0); err == nil || !strings.Contains(err.Error(), "wait for their cleanup") {
 		t.Fatalf("downgrade with pending cleanup: %v", err)
 	}
 	if !slices.Equal(before, schema(t, database)) {
@@ -149,41 +146,15 @@ func TestBaselineRollbackWithPendingCleanup(t *testing.T) {
 	}
 }
 
-// What follow-ups took was only in the events that ended them. One that
-// PostgreSQL cannot read does not stop the migration.
-func TestMigrateFollowUpUsage(t *testing.T) {
-	t.Parallel()
-	database := storetest.Empty(t)
-	if err := store.MigrateTo(ctx, database, 66); err != nil {
-		t.Fatal(err)
-	}
-	storetest.Exec(t, database, `
-		insert into providers (id, name, url) values (gen_random_uuid(), 'p', 'https://api.example.com');
-		insert into agents (id, name, harness, provider_id, model) select gen_random_uuid(), 'a', 'opencode', id, 'm' from providers;
-		insert into sessions (id, agent_id) select gen_random_uuid(), id from agents;
-		insert into session_work (session_id, stream_id, start_seq, id, charged_to, parent, cancellable, state, ended_at)
-		select id, id, n, gen_random_uuid(), id, 'p', false, 'idle', now() from sessions, generate_series(1, 4) n;
-		insert into session_events (session_id, stream_id, seq, harness_id, work, name, body)
-		select id, id, n + 10, id, n, 'parent.idle', convert_to(body, 'UTF8') from sessions, (values
-			(1, '{"data":{"stopReason":"end_turn","usage":{"total_tokens":30,"input_tokens":4,"output_tokens":1,"cached_read_tokens":25}}}'),
-			(2, '{"data":{"stopReason":"cancelled"}}'),
-			(3, '{"data":{"stopReason":"a\u0000b","usage":{"total_tokens":5}}}')) as told(n, body)`)
-	if err := store.Migrate(ctx, database); err != nil {
-		t.Fatal(err)
-	}
-	got := rows(t, database, "select concat_ws('/', start_seq, total_tokens, input_tokens, output_tokens, thought_tokens, cached_read_tokens) from session_work order by start_seq")
-	if want := []string{"1/30/4/1/25", "2", "3", "4"}; !slices.Equal(got, want) {
-		t.Errorf("follow-ups = %q, want %q", got, want)
-	}
-}
-
-func TestSchemaBeforeBaseline(t *testing.T) {
+// The migrations once had other numbers, which can be higher than those of
+// this build.
+func TestSchemaOfAnEarlierSeries(t *testing.T) {
 	t.Parallel()
 	database := storetest.Empty(t)
 	if err := store.MigrateTo(ctx, database, 0); err != nil {
 		t.Fatal(err)
 	}
-	storetest.Exec(t, database, "insert into goose_db_version (version_id, is_applied) values (49, true)")
+	storetest.Exec(t, database, "insert into goose_db_version (version_id, is_applied) values (50, true), (67, true)")
 	if err := store.Migrate(ctx, database); err == nil || !strings.Contains(err.Error(), "empty Aviary schema") {
 		t.Fatalf("migrate a retired schema: %v", err)
 	}
@@ -193,7 +164,7 @@ func TestSchemaBeforeBaseline(t *testing.T) {
 	} else if !strings.Contains(err.Error(), "empty Aviary schema") {
 		t.Fatal(err)
 	}
-	if got := appliedVersions(t, database); !slices.Equal(got, []int64{0, 49}) {
+	if got := appliedVersions(t, database); !slices.Equal(got, []int64{0, 50, 67}) {
 		t.Fatalf("changed the retired schema: %v", got)
 	}
 }
@@ -333,28 +304,6 @@ func TestWaitingSince(t *testing.T) {
 	}
 	if got := since("update turns set waiting_since=statement_timestamp() where id=$1", running.ID); got == "" || got == began {
 		t.Errorf("the next wait began at %q, the one before at %q", got, began)
-	}
-}
-
-// A session that waits during the upgrade keeps the time at which its turn
-// asked. For background work, which has none, it is that of the last message.
-func TestWaitingSinceOnUpgrade(t *testing.T) {
-	t.Parallel()
-	st := open(t)
-	storetest.Exec(t, st.database, "update turns set waiting_since='2026-01-02T00:00:00Z' where id=$1", st.running(st.session()).ID)
-	background := st.session()
-	storetest.Exec(t, st.database, "update sessions set active_at='2026-01-01T00:00:00Z' where id=$1", background)
-	storetest.Exec(t, st.database, "update session_status set asking=true where session_id=$1", background)
-	st.session()
-	for _, version := range []int64{61, 62} {
-		if err := store.MigrateTo(ctx, st.database, version); err != nil {
-			t.Fatal(err)
-		}
-	}
-	got := rows(t, st.database, `select status, ' ', coalesce(to_char(waiting_since at time zone 'utc', 'MM-DD'), 'never')
-		from session_status order by waiting_since`)
-	if want := []string{"waiting 01-01", "waiting 01-02", "idle never"}; !slices.Equal(got, want) {
-		t.Errorf("after the upgrade = %q, want %q", got, want)
 	}
 }
 

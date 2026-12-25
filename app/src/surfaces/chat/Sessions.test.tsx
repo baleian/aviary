@@ -665,18 +665,6 @@ test("gives a session another title at the head of its conversation", async () =
   expect(given).toEqual(["Retrieval, in short", paper]);
 });
 
-test("names a session without a title by its agent and the end of its ID", async () => {
-  delete sessions.find((other) => other.id === fizz.id)!.title;
-  open(`/s/default/chat/${fizz.id}`);
-  const id = fizz.id.slice(-8);
-  expect(
-    await screen.findByRole("region", { name: `Session · ${id}` }),
-  ).toBeTruthy();
-  expect(
-    await sidebar().findByRole("link", { name: new RegExp(`^coder · ${id}`) }),
-  ).toBeTruthy();
-});
-
 test("takes the title of the harness while the session has that of its first message", async () => {
   const { given, followed, send } = watched();
   // Opens the conversation. Its harness can then tell a title, which the app

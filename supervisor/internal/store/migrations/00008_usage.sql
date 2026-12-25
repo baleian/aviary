@@ -1,6 +1,4 @@
 -- +goose Up
-set local lock_timeout = '5s';
-
 -- Keep totals separate so finishing a turn never locks its agent.
 create table agent_usage (
     agent_id uuid primary key references agents (id),
@@ -54,8 +52,6 @@ create trigger turns_usage after update of ended_at on turns
     execute function aviary_add_turn_usage();
 
 -- +goose Down
-set local lock_timeout = '5s';
-
 drop trigger turns_usage on turns;
 drop function aviary_add_turn_usage();
 drop function aviary_add_usage(uuid, bigint, bigint, bigint, bigint, bigint, bigint);

@@ -26,7 +26,7 @@ a context over [A2A](./a2a.md), and its ID is that context's.
 | `GET /v1/sessions/{session}/work/{work}/events/{seq}/media/{n}` | Sends an [image, audio or file](#events-of-background-work) of one of those events, or the part that a `Range` header names. |
 | `POST /v1/sessions/{session}/work/{work}/cancel` | [Stops one piece of background work](#stopping-background-work), and returns it. |
 | `POST /v1/sessions/{session}/approvals/{approval}` | Answers an [approval request of background work](#approvals-of-background-work) with the body `{"option_id": "allow"}`, and returns the request. |
-| `GET /v1/sessions/{session}/events` | Streams the session's [events](#events) as server-sent events: the session and its background work as they change, its turns as they are queued, how full its harness's context is, how its sandbox is readied for a turn, and how much of the sandbox's CPU and memory is in use. |
+| `GET /v1/sessions/{session}/events` | Streams the session's [events](#events) as server-sent events: the session and its background work as they change, its turns as they are queued, how full its harness's context is, the title that its harness gives the conversation, how its sandbox is readied for a turn, and how much of the sandbox's CPU and memory is in use. |
 | `PUT /v1/sessions/{session}/mcp-servers/{server}` | Turns an [MCP server](#mcp-servers) of the agent's space on, with the body `{"enabled": true}`, or off, with `{"enabled": false}`, for the session's next turns, and returns the session. |
 | `DELETE /v1/sessions/{session}/mcp-servers` | Gives the session's next turns the agent's [MCP servers](#mcp-servers) again, and returns the session. |
 | `GET /v1/sessions/{session}/exec` | Runs a [command](#commands) in the session's sandbox over a WebSocket, such as a shell in a terminal. |
@@ -123,7 +123,7 @@ agents, which the other lists leave out.
 
 | Field | |
 | --- | --- |
-| `title` | The title that a client gave the session. Until one does, it comes of the session's first message: the first line of its text that is not blank, or else the name of its first file, or else its first part as JSON, cut to 200 characters. The title that the harness gives the conversation comes in a [`title` event](#events). |
+| `title` | The title that a client gave the session. Until one does, it comes from the session's first message: the first line of its text that is not blank, or else the name of its first file, or else its first part as JSON, cut to 200 characters. The title that the harness gives the conversation comes in a [`title` event](#events). |
 | `owner` | Where callers [sign in](../../operate/sign-in.md#sessions), who opened the session: the `issuer` of its token, its `subject` there, and its `name`, as a turn's [`sender`](#turns) has them. |
 | `active_at` | When the session last received a message. |
 | `ended_at` | When the session ended, if it has. |
@@ -396,6 +396,7 @@ session's calls are those turns, newest first:
       "session": {
         "id": "0193a8b1-7c3b-7d10-8f6e-5a4b3c2d1e0f",
         "agent_id": "0193a8b0-3e51-7a64-9b2f-1d0c4e6a8f73",
+        "title": "Summarize the failed jobs",
         "created_at": "2026-12-01T09:01:05Z",
         "active_at": "2026-12-01T09:01:05Z",
         "sandbox": "awake",
@@ -413,9 +414,9 @@ session's calls are those turns, newest first:
 | `session` | The session of that turn. |
 
 `limit` is from 1 to 100, 20 by default. To read the next page, pass the ID
-of the last `turn` as `before`. Calls to agents of spaces that the caller
-cannot read are left out. An agent that calls the same session again adds
-another call.
+of the last `turn` as `before`. Calls to deleted agents, and to agents of
+spaces that the caller cannot read, are left out. An agent that calls the same
+session again adds another call.
 
 ## Background work
 

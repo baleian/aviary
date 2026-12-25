@@ -600,9 +600,25 @@ impl Harness {
         given
     }
 
+    /// Waits until the client has taken what the harness told it, by a
+    /// request that the client answers after that, if only to refuse it.
+    fn settle(&mut self) {
+        send(json!({"jsonrpc": "2.0", "id": "settled", "method": "_settled", "params": {}}));
+        while let Ok(message) = self.incoming.recv() {
+            if message["id"] == "settled" {
+                return;
+            }
+            self.handle(message);
+        }
+        process::exit(0);
+    }
+
     /// Calls show as a tool call of the turn, and returns what the call
-    /// says. Gives up on the call after `patience`, if any.
+    /// says. Gives up on the call after `patience`, if any. The call goes
+    /// another way than what the harness tells, and could overtake that, but
+    /// for the time that a model takes to make it.
     fn show(&mut self, session: &str, arguments: &str, patience: Option<Duration>) -> String {
+        self.settle();
         self.calls += 1;
         let call = format!("call-{}", self.calls);
         let title = env::var("AVIARY_MCP_TOOL_TITLE")

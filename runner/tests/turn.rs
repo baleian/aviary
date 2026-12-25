@@ -118,14 +118,14 @@ async fn text_is_gathered_for_the_batch_of_a_turn() {
     assert_eq!(events[5].data, json!({"text": ". Done now"}));
 
     // What nothing follows is reported once the batch has passed.
-    let script = "say Hello there ; sleep 1500 ; say . Done";
+    let script = "say Hello ; sleep 1500 ; say Done";
     let waits = json!({"prompt": prompt(script), "batch_milliseconds": 50});
     let execution = runner.turn_with(2, waits).await;
     let mut following = runner.replay(&execution, 0).await;
     let began = time::Instant::now();
     assert_eq!(
         following.until("message.delta").await.data,
-        json!({"text": "Hello there"})
+        json!({"text": "Hello"})
     );
     assert!(
         began.elapsed() < Duration::from_secs(1),

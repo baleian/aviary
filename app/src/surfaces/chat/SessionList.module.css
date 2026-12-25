@@ -164,22 +164,6 @@
     font-weight: 500;
   }
 
-  /* The name of the agent gives way to what tells the session apart. */
-  &[data-untitled] .title {
-    display: flex;
-    color: var(--ink-2);
-
-    & > span:first-child {
-      overflow: hidden;
-      text-overflow: ellipsis;
-    }
-
-    & > span:last-child {
-      flex: none;
-      white-space: pre;
-    }
-  }
-
   /* Another agent called this one: it belongs to that one's work. */
   & > .called {
     display: grid;

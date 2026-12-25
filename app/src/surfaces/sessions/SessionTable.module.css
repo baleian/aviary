@@ -52,11 +52,6 @@
     color: var(--ink-3);
   }
 
-  & [data-untitled] {
-    color: var(--ink-2);
-    font-weight: 400;
-  }
-
   /* What picks the session is before all that the cell says of it. */
   &:has(> .pick) {
     position: static;

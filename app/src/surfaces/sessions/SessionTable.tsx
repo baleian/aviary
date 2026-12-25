@@ -12,7 +12,7 @@ import { amount, dayAndTime } from "../../ui/when.ts";
 import { CalledMark } from "../chat/Caller.tsx";
 import { SessionMenu } from "../chat/SessionMenu.tsx";
 import { StatusLabel } from "../chat/SessionState.tsx";
-import { ago, asks, sessionTitle, stateOf } from "../overview/counts.ts";
+import { ago, asks, stateOf } from "../overview/counts.ts";
 import type { Picking } from "./picking.ts";
 import type { TableOrder } from "./search.ts";
 import styles from "./SessionTable.module.css";
@@ -128,11 +128,10 @@ function Line({
   const not = came instanceof Error && `Not ended: ${came.message}`;
   const said = not || asked || failure;
   const who = owner && (owner.name ?? owner.subject);
-  const untitled = !session.title?.trim() || undefined;
   const title = (
     <>
       {session.parent_session && <CalledMark className={styles.called} />}
-      {sessionTitle(session)}
+      {session.title}
     </>
   );
   return (
@@ -141,7 +140,6 @@ function Line({
         {picking ? (
           <label
             className={`${table.link} ${styles.pick}`}
-            data-untitled={untitled}
             title={
               !manages(me, session)
                 ? "Only its owner or an administrator can end it"
@@ -163,7 +161,6 @@ function Line({
             to="/s/$space/chat/$session"
             params={{ space, session: session.id }}
             className={table.link}
-            data-untitled={untitled}
           >
             {title}
           </Link>

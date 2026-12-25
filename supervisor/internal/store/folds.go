@@ -19,7 +19,7 @@ type fold struct {
 // folded returns the body of an event without the long strings of its output
 // that its content has too, and where they were. A harness gives a picture as
 // what a call returned and again as what it shows. The body stays JSON with
-// the content whole, for a release that does not know of folds.
+// the content whole.
 func folded(body []byte) ([]byte, []fold) {
 	fields := members(body, members(body, span{0, len(body)})["data"])
 	seed, shown := maphash.MakeSeed(), map[uint64]int{}

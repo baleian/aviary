@@ -291,9 +291,9 @@ func TestWhatATurnAsks(t *testing.T) {
 		turnrecord.SurfaceUpdate, `{"id":"mail","message":{"version":"1.0"}}`,
 		turnrecord.SurfaceWaiting, `{"id":"mail","request":"2"}`)
 	asks("another request", first)
-	// An older release saves a request without what it asks in short.
+	// A harness need not name what it asks leave for.
 	storetest.Exec(t, st.database, "update turn_requests set tool_kind = null, title = null, description = null")
-	asks("an approval of an older release", &store.Asked{})
+	asks("an approval without a name", &store.Asked{})
 	if _, _, err := st.AnswerTurnRequest(ctx, id, "1", namedChoice("m1")); err != nil {
 		t.Fatal(err)
 	}

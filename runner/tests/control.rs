@@ -263,7 +263,9 @@ async fn a_late_start_or_wrong_target_never_stops_another_execution() {
 #[tokio::test]
 async fn adoption_moves_the_event_stream_and_both_kinds_of_answers() {
     let home = Home::new();
-    let runner = start(runner(&home)).await;
+    let mut command = runner(&home);
+    command.env("AVIARY_MCP_TOOL_TITLE", "{server}: {tool}");
+    let runner = start(command).await;
     let call =
         json!({"ui":"<a2ui>\nsurface(\"mail\")\nroot = Text(\"Hi\")\n</a2ui>", "waits":"mail"});
     let mut request = prepare(1, 7, &format!("ask ; show {call}"));

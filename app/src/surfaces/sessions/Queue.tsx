@@ -8,7 +8,7 @@ import { useSeen } from "../../ui/seen.ts";
 import { dayAndTime } from "../../ui/when.ts";
 import { SessionMenu } from "../chat/SessionMenu.tsx";
 import { inShort } from "../chat/turn/tool.ts";
-import { ago, asks, sessionTitle, since } from "../overview/counts.ts";
+import { ago, asks, since } from "../overview/counts.ts";
 import { Request } from "../overview/Request.tsx";
 import { useRequest } from "../overview/useRequest.ts";
 import styles from "./Queue.module.css";
@@ -82,7 +82,7 @@ function Waits({
   const line = useSeen(() => see(true));
   const told = asks(session);
   const { call } = useRequest(session, open || next || (seen && !told));
-  const title = sessionTitle(session);
+  const title = session.title;
   return (
     <li ref={line} data-open={open || undefined}>
       <div className={styles.line}>

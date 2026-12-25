@@ -8,8 +8,7 @@ import (
 )
 
 // A picture that a call returned and shows is stored once, in each way that
-// harnesses give it, and what is read is what came, byte for byte. A release
-// that does not know of folds reads the content whole.
+// harnesses give it, and what is read is what came, byte for byte.
 func TestFolds(t *testing.T) {
 	random := rand.New(rand.NewPCG(1, 2))
 	text := func(length int) string {

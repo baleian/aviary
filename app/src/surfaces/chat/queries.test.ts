@@ -23,6 +23,7 @@ function session(id: string, minute: number, more?: Partial<Session>): Session {
   return {
     id,
     agent_id: "reviewer",
+    title: id,
     created_at: at,
     active_at: at,
     owner: { issuer: "idp", subject: "ada" },

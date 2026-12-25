@@ -8,13 +8,7 @@ import { Icon } from "../../ui/Icon.tsx";
 import { Mark } from "../../ui/Mark.tsx";
 import { Select } from "../../ui/Select.tsx";
 import { listedSessions, sessionsQuery } from "../chat/queries.ts";
-import {
-  ago,
-  type Happened,
-  happened,
-  sessionTitle,
-  stateLabels,
-} from "./counts.ts";
+import { ago, type Happened, happened, stateLabels } from "./counts.ts";
 import styles from "./Overview.module.css";
 
 const filters = [
@@ -194,7 +188,7 @@ function Event({
           to="/s/$space/chat/$session"
           params={{ space, session: session.id }}
         >
-          {sessionTitle(session)}
+          {session.title}
         </Link>
         <small title={failure}>
           <span data-state={state}>{says}</span> · {agent}

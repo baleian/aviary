@@ -25,7 +25,7 @@ import { Mark } from "../../ui/Mark.tsx";
 import { Segmented } from "../../ui/Segmented.tsx";
 import { dayAndTime } from "../../ui/when.ts";
 import { agentsQuery } from "../agents/queries.ts";
-import { asks, sessionTitle, since, stateOf } from "../overview/counts.ts";
+import { asks, since, stateOf } from "../overview/counts.ts";
 import { CalledMark } from "./Caller.tsx";
 import { listedSessions, sessionsQuery, useResponseCount } from "./queries.ts";
 import { StatusLabel } from "./SessionState.tsx";
@@ -231,7 +231,7 @@ function Results({
       filter={null}
       value={text}
       onValueChange={search}
-      itemToStringValue={sessionTitle}
+      itemToStringValue={(session: Session) => session.title}
     >
       <div className={styles.input}>
         <Icon glyph={Search} />
@@ -372,7 +372,7 @@ function Results({
                   {session.parent_session && (
                     <CalledMark className={styles.called} />
                   )}
-                  {sessionTitle(session)}
+                  {session.title}
                 </span>
                 <span className={styles.meta}>
                   {asked && (
@@ -383,9 +383,7 @@ function Results({
                   <span>
                     {agent}
                     {session.owner?.name && ` · ${session.owner.name}`}
-                    {session.title?.trim() && (
-                      <code> · {session.id.slice(-8)}</code>
-                    )}
+                    <code> · {session.id.slice(-8)}</code>
                   </span>
                 </span>
               </span>

@@ -273,7 +273,7 @@ type WorkEvent struct {
 }
 
 // listed sets the event's data from what a list read: the event's brief, or
-// its body, which is shortened if it is from before briefs were stored.
+// its body, which is shortened here if its brief was too long to store.
 func (e *WorkEvent) listed(body []byte) error {
 	var shown brief
 	if err := json.Unmarshal(body, &shown); err != nil {

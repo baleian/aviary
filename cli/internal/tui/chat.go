@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -238,10 +239,8 @@ func endedBecause(session v1.Session, gone bool) string {
 }
 
 func (s *chatScreen) title() string {
-	if s.session.ID == "" {
-		return "New session"
-	}
-	return titleOf(s.session)
+	// The session has a title once its first message has opened it.
+	return cmp.Or(s.session.Title, "New session")
 }
 
 func (s *chatScreen) full() bool { return true }

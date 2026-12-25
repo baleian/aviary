@@ -32,8 +32,29 @@ create table turn_messages (
     ) stored
 );
 
-create unique index turn_submissions on turn_messages (submission_key)
+create unique index turn_messages_submission on turn_messages (submission_key)
     where submission_key is not null;
+
+-- The files that clients upload for messages to name. The object storage
+-- keeps their bytes.
+create table files (
+    id uuid primary key,
+    agent_id uuid not null references agents (id),
+    -- The turn whose message named the file first.
+    turn_id uuid references turns (id),
+    uploader_issuer text,
+    uploader_subject text,
+    name text not null,
+    media_type text not null,
+    size bigint not null,
+    created_at timestamptz not null default now(),
+    -- An upload may outlast the retention period for unused files.
+    upload_until timestamptz
+);
+
+-- For the files that no message names, which are deleted after a while.
+create index files_unnamed on files (created_at) where turn_id is null;
+create index files_turn on files (turn_id) where turn_id is not null;
 
 -- Updates retain an item's original position. The manifest pins each
 -- field to its generation, length, format and digest.
@@ -48,9 +69,9 @@ create table turn_items (
 
 -- Match the stored headers directly. Extracting a JSON key would also
 -- decode unrelated tool IDs, which can contain escaped NULs.
-create index turn_last_message on turn_items (turn_id, seq)
+create index turn_items_message on turn_items (turn_id, seq)
     where item::text = '{"type":"message"}';
-create index turn_surfaces on turn_items (turn_id, seq)
+create index turn_items_surface on turn_items (turn_id, seq)
     where item::text like '{"id":%,"type":"surface"}';
 
 create table turn_segments (
@@ -62,7 +83,7 @@ create table turn_segments (
     body bytea not null check (octet_length(body) between 1 and 65536),
     digest bytea not null check (octet_length(digest) = 32),
     primary key (turn_id, seq, field, generation, start_byte),
-    foreign key (turn_id, seq) references turn_items on delete cascade
+    foreign key (turn_id, seq) references turn_items (turn_id, seq) on delete cascade
 );
 
 -- Both checkpoint paths call this after fencing the writer. A patch keeps
@@ -100,6 +121,7 @@ begin
 end
 $$;
 -- +goose StatementEnd
+
 create trigger retire_fields after update on turn_items referencing new table as saved old table as replaced
     for each statement execute function aviary_retire_fields();
 
@@ -111,6 +133,11 @@ create table turn_requests (
     request_seq bigint not null check (request_seq > 0),
     item_seq integer not null check (item_seq > 0),
     surface_id text check (surface_id <> ''),
+    -- What an approval asks leave for, in short. Lists of sessions show it,
+    -- and the request can be as large as the file that a tool is to write.
+    tool_kind text,
+    title text,
+    description text,
     request json,
 
     answered_at timestamptz,
@@ -146,34 +173,12 @@ create index turn_requests_open on turn_requests (turn_id, request_seq) where re
 create unique index turn_requests_answers on turn_requests (turn_id, answer_message_id)
     where answer_message_id is not null;
 
--- The files that clients upload for messages to name. The object storage
--- keeps their bytes.
-create table files (
-    id uuid primary key,
-    agent_id uuid not null references agents (id),
-    -- The turn whose message named the file first.
-    turn_id uuid references turns (id),
-    uploader_issuer text,
-    uploader_subject text,
-    name text not null,
-    media_type text not null,
-    size bigint not null,
-    created_at timestamptz not null default now(),
-    -- An upload may outlast the retention period for unused files.
-    upload_until timestamptz
-);
-
--- For the files that no message names, which are deleted after a while.
-create index files_unnamed on files (created_at) where turn_id is null;
-create index files_turn on files (turn_id) where turn_id is not null;
-
 -- +goose Down
-drop table files;
 drop table turn_requests;
-drop trigger retire_fields on turn_items;
-drop function aviary_retire_fields();
 drop function aviary_save_items(uuid, integer[], json[], text[], jsonb[], integer[], integer[], text[], bigint[], bigint[], bytea[], bytea[]);
 drop table turn_segments;
 drop table turn_items;
+drop function aviary_retire_fields();
+drop table files;
 drop table turn_messages;
 drop function aviary_message_files(json);

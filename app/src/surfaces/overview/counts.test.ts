@@ -44,6 +44,7 @@ const session = (
 ): Session => ({
   id: `${of}-${hours}`,
   agent_id: of,
+  title: `${of} ${hours}`,
   created_at: at(hours),
   active_at: at(hours),
   last_turn: {
@@ -93,7 +94,7 @@ test("tells what a session asks in a few words, and in a sentence with the comma
     "Asks with a form",
     "Asks with a form",
   ]);
-  // An older release does not tell, or did not as it saved the request.
+  // The harness did not name the call, or the session does not wait.
   expect(told({ kind: "approval" })).toEqual([undefined, undefined]);
   expect(told()).toEqual([undefined, undefined]);
 });

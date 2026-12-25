@@ -33,7 +33,7 @@ import { Confirm } from "../../ui/Confirm.tsx";
 import { Icon } from "../../ui/Icon.tsx";
 import sheet from "../../ui/sheet.module.css";
 import { dayAndTime } from "../../ui/when.ts";
-import { sessionTitle, stateOf } from "../overview/counts.ts";
+import { stateOf } from "../overview/counts.ts";
 import { agentsQuery } from "../agents/queries.ts";
 import { AgentPicker } from "./AgentPicker.tsx";
 import { Composer } from "./Composer.tsx";
@@ -339,7 +339,7 @@ function Recent({
           params={{ space, session: session.id }}
         >
           <span className={styles.title}>
-            {sessionTitle(session)}
+            {session.title}
             {!mine && session.owner?.name && (
               <small>{session.owner.name}</small>
             )}
