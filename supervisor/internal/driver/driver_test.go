@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 
 	"aviary/supervisor/internal/events"
 	"aviary/supervisor/internal/events/eventstest"
@@ -440,45 +442,90 @@ func TestATurnThatDoesNotStartInTimeIsGivenUp(t *testing.T) {
 		t.Errorf("sandboxes = %v", i.service.Made())
 	}
 
-	// A harness that never starts the turn: its sandbox is put to sleep, and
-	// the next turn wakes it.
-	i = install(t, func(config *Config) { config.MaxStartup = 300 * time.Millisecond })
+	// A harness that never starts the turn is ended, and its sandbox has the
+	// next one.
+	i = install(t, func(config *Config) {
+		config.MaxStartup = 300 * time.Millisecond
+		config.CancelGrace = 400 * time.Millisecond
+	})
 	driver, _ = i.supervisor()
 	session = i.session(store.Agent{})
 	turn = i.send(driver, session, "hello")
 	given := i.service.Turn(t)
-	if ended := i.ended(turn.ID); !failed(ended, store.FailureStartup) {
+	given.Stopped(t)
+	if ended := i.ended(turn.ID); !failed(ended, store.FailureStartup) || ended.OutcomeUnknown {
 		t.Errorf("ended turn = %+v, failure = %+v", ended, ended.Failure)
 	}
-	if i.service.State(given.Sandbox) != sandbox.Asleep || i.sandbox(session) != given.Sandbox {
+	if i.service.State(given.Sandbox) != sandbox.Running || i.sandbox(session) != given.Sandbox {
 		t.Errorf("sandbox state = %s, session sandbox = %q", i.service.State(given.Sandbox), i.sandbox(session))
 	}
 	woken := i.service.Woken(given.Sandbox)
 	next := i.send(driver, session, "again")
 	again := i.service.Turn(t)
-	if again.Sandbox != given.Sandbox || again.ID != next.ID.String() || i.service.Woken(given.Sandbox) != woken+1 {
+	if again.Sandbox != given.Sandbox || again.ID != next.ID.String() || i.service.Woken(given.Sandbox) != woken {
 		t.Errorf("next turn = %+v, sandbox woken %d times", again, i.service.Woken(given.Sandbox))
 	}
 }
 
-func TestATurnThatRunsForTooLongIsGivenUp(t *testing.T) {
-	i := install(t, func(config *Config) { config.MaxTurn = 300 * time.Millisecond })
-	driver, _ := i.supervisor()
-	session := i.session(store.Agent{})
-	turn := i.send(driver, session, "hello")
-	given := i.service.Turn(t)
-	given.Tell("started", started)
-	ended := i.ended(turn.ID)
-	if !failed(ended, store.FailureTimedOut) || !strings.Contains(ended.Failure.Message, "300ms") {
-		t.Errorf("ended turn = %+v, failure = %+v", ended, ended.Failure)
+// A turn at its limit is told to stop as a person would tell it. Its sandbox
+// lives on with the agent's files, and its record is whole.
+func TestATurnThatRunsForTooLongIsStopped(t *testing.T) {
+	limited := func(t *testing.T) (*installation, *store.Session, store.Turn, *runnertest.Turn, func()) {
+		i := install(t, func(config *Config) {
+			config.MaxTurn = 300 * time.Millisecond
+			config.CancelGrace = time.Second
+		})
+		driver, leave := i.supervisor()
+		session := i.session(store.Agent{})
+		turn := i.send(driver, session, "hello")
+		given := i.service.Turn(t)
+		given.Tell("started", started)
+		return i, session, turn, given, leave
 	}
-	// The sandbox is put to sleep, and the session keeps it.
-	if i.service.State(given.Sandbox) != sandbox.Asleep || i.sandbox(session) != given.Sandbox {
-		t.Errorf("sandbox state = %s, session sandbox = %q", i.service.State(given.Sandbox), i.sandbox(session))
+	check := func(t *testing.T, i *installation, session *store.Session, turn store.Turn, given *runnertest.Turn, items string) {
+		t.Helper()
+		ended := i.ended(turn.ID)
+		if !failed(ended, store.FailureTimedOut) || !strings.Contains(ended.Failure.Message, "300ms") ||
+			ended.OutcomeUnknown || ended.RecordIncomplete || ended.StopReason != nil {
+			t.Errorf("ended turn = %+v, failure = %+v", ended, ended.Failure)
+		}
+		if i.service.State(given.Sandbox) != sandbox.Running || i.sandbox(session) != given.Sandbox {
+			t.Errorf("sandbox state = %s, session sandbox = %q", i.service.State(given.Sandbox), i.sandbox(session))
+		}
+		if got := i.items(turn.ID); got != items {
+			t.Errorf("items = %s, want %s", got, items)
+		}
 	}
-	if told := i.toldAll(turn.ID); !slices.Equal(told, []string{events.TurnStarted, events.TurnFailed}) {
-		t.Errorf("events = %v", told)
-	}
+	t.Run("the harness stops", func(t *testing.T) {
+		i, session, turn, given, _ := limited(t)
+		given.Stopped(t)
+		given.Tell("message.delta", map[string]string{"text": "saved my work"})
+		given.Tell("finished", map[string]string{"stop_reason": "cancelled"})
+		check(t, i, session, turn, given, `[{"text":"saved my work","type":"message"}]`)
+		if told := i.toldAll(turn.ID); !slices.Equal(told, []string{events.TurnStarted, "message.delta", events.TurnFailed}) {
+			t.Errorf("events = %v", told)
+		}
+	})
+	t.Run("the harness does not stop", func(t *testing.T) {
+		i, session, turn, given, _ := limited(t)
+		check(t, i, session, turn, given, `[]`)
+	})
+	t.Run("another Supervisor sees it stop", func(t *testing.T) {
+		i, session, turn, given, leave := limited(t)
+		given.Stopped(t)
+		leave()
+		i.supervisor()
+		given.Tell("finished", map[string]string{"stop_reason": "cancelled"})
+		check(t, i, session, turn, given, `[]`)
+	})
+	t.Run("the harness is done first", func(t *testing.T) {
+		i, _, turn, given, _ := limited(t)
+		given.Stopped(t)
+		given.Tell("finished", finished)
+		if ended := i.ended(turn.ID); ended.State != store.TurnCompleted || ended.Failure != nil {
+			t.Errorf("ended turn = %+v, failure = %+v", ended, ended.Failure)
+		}
+	})
 }
 
 func TestOutputLimitOnHandoff(t *testing.T) {
@@ -521,7 +568,7 @@ func TestOutputLimitOnHandoff(t *testing.T) {
 }
 
 func TestATurnWithAnEventTooLargeIsGivenUp(t *testing.T) {
-	i := install(t)
+	i := install(t, func(config *Config) { config.CancelGrace = 400 * time.Millisecond })
 	driver, _ := i.supervisor()
 	session := i.session(store.Agent{})
 	turn := i.send(driver, session, "hello")
@@ -534,6 +581,9 @@ func TestATurnWithAnEventTooLargeIsGivenUp(t *testing.T) {
 	}
 	if told := i.toldAll(turn.ID); !slices.Equal(told, []string{events.TurnStarted, events.TurnFailed}) {
 		t.Errorf("events = %v", told)
+	}
+	if state := i.service.State(given.Sandbox); state != sandbox.Running {
+		t.Errorf("sandbox state = %s, want the harness alone ended", state)
 	}
 }
 
@@ -570,7 +620,9 @@ func TestATurnIsToldToStop(t *testing.T) {
 	}
 }
 
-func TestATurnThatDoesNotStopIsStopped(t *testing.T) {
+// The runner ends a harness that does not stop. The sandbox and the record
+// are whole.
+func TestAHarnessThatDoesNotStopIsEnded(t *testing.T) {
 	i := install(t, func(config *Config) { config.CancelGrace = 200 * time.Millisecond })
 	driver, _ := i.supervisor()
 	session := i.session(store.Agent{})
@@ -581,15 +633,14 @@ func TestATurnThatDoesNotStopIsStopped(t *testing.T) {
 	i.eventually("the plan is streamed", func() bool { return len(i.told(turn.ID)) == 2 })
 	i.cancel(turn.ID, true)
 	given.Stopped(t)
-	if ended := i.ended(turn.ID); ended.State != store.TurnCancelled || !ended.OutcomeUnknown || !ended.RecordIncomplete {
+	if ended := i.ended(turn.ID); ended.State != store.TurnCancelled || ended.OutcomeUnknown || ended.RecordIncomplete {
 		t.Errorf("ended turn = %+v", ended)
 	}
-	// The driver flushes the plan before stopping. No terminal event arrived.
 	saved, err := storetest.ReadRecord(ctx, i.store, turn.ID)
-	if err != nil || saved.Checkpoint.RecordedSeq != 2 || saved.Checkpoint.LastOutputSeq != 2 || len(saved.Items) != 1 {
-		t.Fatalf("checkpoint after forced stop = %+v, %v", saved, err)
+	if err != nil || saved.Checkpoint.RecordedSeq != 3 || saved.Checkpoint.LastOutputSeq != 2 || len(saved.Items) != 1 {
+		t.Fatalf("checkpoint after the harness was ended = %+v, %v", saved, err)
 	}
-	if i.service.State(given.Sandbox) != sandbox.Asleep || i.sandbox(session) != given.Sandbox {
+	if i.service.State(given.Sandbox) != sandbox.Running || i.sandbox(session) != given.Sandbox {
 		t.Errorf("sandbox state = %s, session sandbox = %q", i.service.State(given.Sandbox), i.sandbox(session))
 	}
 }
@@ -999,7 +1050,7 @@ func (e sandboxListing) WalkSandboxes(_ context.Context, _ []string, visit func(
 // A session records whether its sandbox is awake or asleep: what a Supervisor
 // does to the sandbox, and what it finds that something else has done.
 func TestASessionRecordsWhetherItsSandboxIsAsleep(t *testing.T) {
-	i := install(t)
+	i := install(t, func(config *Config) { config.CancelGrace = 400 * time.Millisecond })
 	driver := New(i.config, i.service, i.store, i.events, metrics.New(nil))
 	session := i.idle()
 	name := sandbox.Name(session.ID)
@@ -1057,7 +1108,7 @@ func TestASessionRecordsWhetherItsSandboxIsAsleep(t *testing.T) {
 	New(i.config, sandboxListing{Service: i.service, listed: []sandbox.Sandbox{listed}}, i.store, i.events, metrics.New(nil)).look(ctx)
 	recorded("a look at sandboxes that were listed earlier", store.SandboxAsleep)
 
-	// A turn wakes the sandbox, and giving the turn up puts it to sleep.
+	// A turn wakes the sandbox, which giving the turn up leaves as it is.
 	turn := i.send(driver, session, "hello")
 	if _, err := i.store.DispatchTurn(ctx, turn.ID); err != nil {
 		t.Fatal(err)
@@ -1068,9 +1119,9 @@ func TestASessionRecordsWhetherItsSandboxIsAsleep(t *testing.T) {
 	}
 	recorded("a turn woke the sandbox", store.SandboxAwake)
 	driver.giveUp(ctx, r, store.Failure{Reason: store.FailureRunner})
-	recorded("the turn was given up", store.SandboxAsleep)
-	if state := i.service.State(name); state != sandbox.Asleep {
-		t.Errorf("sandbox state after the turn was given up = %s, want Asleep", state)
+	recorded("the turn was given up", store.SandboxAwake)
+	if state := i.service.State(name); state != sandbox.Running {
+		t.Errorf("sandbox state after the turn was given up = %s, want Running", state)
 	}
 
 	// A turn whose sandbox crashed is given up, which reverts the sandbox.
@@ -1594,11 +1645,28 @@ func TestACrashedSandboxIsRevertedAndItsSessionGoesOn(t *testing.T) {
 	}
 }
 
+// What Substrate says of a sandbox that it ended at its memory limit.
+const atMemoryLimit = "killed for exceeding its memory limit"
+
 // A turn whose sandbox crashes fails, and the sandbox is reverted for the
 // session's next turn.
 func TestATurnWhoseSandboxCrashesFails(t *testing.T) {
+	t.Run("at its memory limit", func(t *testing.T) {
+		turnOfACrashedSandbox(t, atMemoryLimit, store.FailureOutOfMemory, "ran out of its 2Gi of memory")
+	})
+	t.Run("otherwise", func(t *testing.T) {
+		turnOfACrashedSandbox(t, "gVisor sandbox exited", store.FailureSandboxLost, "gVisor sandbox exited")
+	})
+}
+
+func turnOfACrashedSandbox(t *testing.T, crash, reason, message string) {
 	// No look at the sandboxes corrects the recorded state meanwhile.
-	i := install(t, func(config *Config) { config.Sweep = time.Minute })
+	i := install(t, func(config *Config) {
+		config.Sweep = time.Minute
+		config.Harnesses = map[string]sandbox.Harness{"opencode": {Resources: corev1.ResourceRequirements{
+			Limits: corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("2Gi")},
+		}}}
+	})
 	driver, _ := i.supervisor()
 	session := i.session(store.Agent{})
 	turn := i.send(driver, session, "hello")
@@ -1606,9 +1674,9 @@ func TestATurnWhoseSandboxCrashesFails(t *testing.T) {
 	given.Tell("started", started)
 	i.eventually("the turn has started", func() bool { return i.turn(turn.ID).StartedAt != nil })
 
-	i.service.Crash(given.Sandbox, "out of memory")
+	i.service.Crash(given.Sandbox, crash)
 	ended := i.ended(turn.ID)
-	if !failed(ended, store.FailureSandboxLost) || !strings.Contains(ended.Failure.Message, "out of memory") {
+	if !failed(ended, reason) || !strings.Contains(ended.Failure.Message, message) {
 		t.Errorf("ended turn = %+v, failure = %+v", ended, ended.Failure)
 	}
 	if state, kept := i.service.State(given.Sandbox), i.sessionOf(session.ID).SandboxState; state != sandbox.Asleep || kept != store.SandboxAsleep {

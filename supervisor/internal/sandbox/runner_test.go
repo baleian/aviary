@@ -205,7 +205,7 @@ func TestWhatATurnIsToldReachesItsRunner(t *testing.T) {
 	if request, option := turn.Answered(t); request != "1" || option != "allow-once" {
 		t.Errorf("answered request %q with option %q", request, option)
 	}
-	if _, err := runner.Stop(ctx, id); err != nil {
+	if _, err := runner.Stop(ctx, id, time.Minute); err != nil {
 		t.Fatal(err)
 	}
 	turn.Stopped(t)
@@ -214,7 +214,7 @@ func TestWhatATurnIsToldReachesItsRunner(t *testing.T) {
 	// another or restarted.
 	other := id
 	other.Owner.TurnID = uuid.New()
-	_, err := runner.Stop(ctx, other)
+	_, err := runner.Stop(ctx, other, time.Minute)
 	expectRefusal(t, err, ExecutionMissing)
 	expectRefusal(t, runner.AnswerApproval(ctx, other, "1", "allow-once"), ExecutionMissing)
 	_, err = read(runner, other, 0)

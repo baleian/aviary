@@ -70,7 +70,7 @@ func (d *Driver) Workspace(ctx context.Context, sessionID uuid.UUID, sender stor
 	}); err != nil {
 		return nil, err
 	}
-	if err := d.rise(held, sessionID, id, session.SandboxUID); err != nil {
+	if err := d.rise(held, session); err != nil {
 		release()
 		if errors.Is(err, errActorChanged) {
 			return nil, ErrNoSandbox
@@ -80,32 +80,40 @@ func (d *Driver) Workspace(ctx context.Context, sessionID uuid.UUID, sender stor
 	return &Workspace{Runner: d.sandboxes.Runner(id), Context: held, close: release}, nil
 }
 
-// rise wakes the sandbox up. Idle sandboxes are put to sleep to make room
-// for it, as for a turn, and rise waits up to one Sweep interval for room, as
-// while another Supervisor puts them to sleep, and for another operation on
-// the sandbox to end.
-func (d *Driver) rise(ctx context.Context, sessionID uuid.UUID, id, uid string) error {
+// rise wakes the session's sandbox up. Idle sandboxes are put to sleep to make
+// room for it, as for a turn, and rise waits up to one Sweep interval for
+// room, as while another Supervisor puts them to sleep, and for another
+// operation on the sandbox to end.
+func (d *Driver) rise(ctx context.Context, session store.Session) error {
 	return d.patiently(ctx, func() error {
 		for {
-			seen, err := d.lookupActor(ctx, id, uid)
-			if err != nil {
+			err := d.awaken(ctx, session)
+			if !errors.Is(err, sandbox.ErrNoWorker) || !d.makeRoom(ctx) {
 				return err
 			}
-			if seen.State != sandbox.Running {
-				seen, err = d.sandboxes.Resume(ctx, id)
-				if errors.Is(err, sandbox.ErrNoWorker) && d.makeRoom(ctx) {
-					continue
-				}
-				if err != nil {
-					return err
-				}
-			}
-			if seen.State != sandbox.Running {
-				return sandbox.ErrOperating
-			}
-			return d.recordSandbox(ctx, sessionID, uid, seen)
 		}
 	}, sandbox.ErrNoWorker)
+}
+
+// awaken wakes the session's sandbox, unless it is awake, for something other
+// than its next turn.
+func (d *Driver) awaken(ctx context.Context, session store.Session) error {
+	seen, err := d.lookupActor(ctx, session.Sandbox, session.SandboxUID)
+	if err != nil {
+		return err
+	}
+	if seen.State != sandbox.Running {
+		if seen, err = d.sandboxes.Resume(ctx, session.Sandbox); err != nil {
+			return err
+		}
+	}
+	if seen.State != sandbox.Running {
+		return sandbox.ErrOperating
+	}
+	if err := d.recordSandbox(ctx, session.ID, session.SandboxUID, seen); err != nil {
+		return err
+	}
+	return d.endEarlier(ctx, session.ID, session.Sandbox)
 }
 
 // patiently runs an operation on a sandbox again while another operation on

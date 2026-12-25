@@ -121,25 +121,23 @@ func (d *Driver) sessionRunner(ctx context.Context, f *follower, r *store.Receiv
 	if r.RecoverBy != nil && due(time.Now(), *r.RecoverBy) {
 		return nil, errRecoveryExpired
 	}
+	if seen.State != sandbox.Asleep && seen.State != sandbox.Running {
+		return nil, sandbox.ErrOperating
+	}
+	held := ctx
 	if seen.State == sandbox.Asleep {
-		held, free, err := d.usePlace(ctx, session.Owner, r.Session, "", true)
-		if err != nil {
+		var free func()
+		if held, free, err = d.usePlace(ctx, session.Owner, r.Session, "", true); err != nil {
 			return nil, err
 		}
 		defer free()
-		seen, err = d.sandboxes.Resume(held, session.Sandbox)
-		if errors.Is(err, sandbox.ErrNoWorker) {
-			d.makeRoom(held)
-		}
-		if err != nil {
-			return nil, err
-		}
-		if err = d.recordSandbox(held, r.Session, session.SandboxUID, seen); err != nil {
-			return nil, err
-		}
 	}
-	if seen.State != sandbox.Running {
-		return nil, sandbox.ErrOperating
+	err = d.awaken(held, session)
+	if errors.Is(err, sandbox.ErrNoWorker) {
+		d.makeRoom(held)
+	}
+	if err != nil {
+		return nil, err
 	}
 	return d.sandboxes.Runner(session.Sandbox), nil
 }

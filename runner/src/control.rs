@@ -69,7 +69,20 @@ pub enum Command {
     Activate(Execution),
     Inspect(Execution),
     Adopt(Execution),
-    Stop(Execution),
+    /// Tells the harness to stop, and ends it if the turn has not ended by
+    /// then.
+    Stop {
+        execution: Execution,
+        kill_after_milliseconds: u64,
+    },
+    /// Tells that the turns of the session before `turn_seq` have all ended,
+    /// and stops what still runs of them, as when the sandbox comes back from
+    /// a snapshot. Any Supervisor may send it: what has ended stays so.
+    StopEarlier {
+        session_id: NonNilUuid,
+        turn_seq: i32,
+        kill_after_milliseconds: u64,
+    },
     AnswerApproval {
         execution: Execution,
         request: String,
@@ -108,6 +121,13 @@ impl Command {
                     Err(Rejection::InvalidRequest)
                 };
             }
+            Self::StopEarlier { turn_seq, .. } => {
+                return if *turn_seq > 0 {
+                    Ok(command)
+                } else {
+                    Err(Rejection::InvalidRequest)
+                };
+            }
             Self::Prepare { owner, .. } => owner,
             Self::AnswerApproval {
                 request, option_id, ..
@@ -121,7 +141,9 @@ impl Command {
             Self::Activate(target)
             | Self::Inspect(target)
             | Self::Adopt(target)
-            | Self::Stop(target)
+            | Self::Stop {
+                execution: target, ..
+            }
             | Self::AnswerApproval {
                 execution: target, ..
             }

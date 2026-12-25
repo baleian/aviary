@@ -31,6 +31,7 @@ Each Supervisor also serves Go runtime and process metrics.
 | `aviary_turn_generated_bytes` | Histogram | `harness`, `state` | UTF-8 bytes in the names and JSON payloads of those events. Incomplete records cover only the saved portion. |
 | `aviary_turn_tokens_total` | Counter | `harness`, `kind` | Tokens that turns used, as their harnesses report them: `input`, `output`, `thought`, `cached_read`, `cached_write`. Harnesses differ in what they count. |
 | `aviary_approval_wait_seconds` | Histogram | `harness`, `outcome` | Seconds waiting for answers. Overlapping requests count once. The last request determines the option kind, `cancelled` or `other`. Surface answers count as `other`. |
+| `aviary_sandboxes_crashed_total` | Counter | `reason` | Crashed sandboxes that went back to their last snapshot, with or without a turn running: [`out_of_memory`](../operate/troubleshooting.md#turns-fail-with-out_of_memory) or `other`. |
 
 ## State
 

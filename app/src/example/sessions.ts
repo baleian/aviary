@@ -799,7 +799,11 @@ export const attend: Handler = (url, init) => {
   }
   if (method === "DELETE" && !part) {
     if (!manages(me, session)) return forbidden();
-    if ((turns.get(session.id) ?? []).some((turn) => !ended(turn))) {
+    if (
+      (turns.get(session.id) ?? []).some(
+        (turn) => !ended(turn) && turn.execution !== "quarantined",
+      )
+    ) {
       return refused(409, "session_busy", "a turn of the session runs");
     }
     if (!session.ended_at) {

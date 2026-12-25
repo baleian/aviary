@@ -331,7 +331,10 @@ export function Conversation() {
   });
   const running = pinned ?? shown.find((turn) => turn.state === "running");
   const changed = useLastChanged(id, shown);
-  const busy = !!waiting || shown.some((turn) => !ended(turn));
+  const quarantined = shown.some((turn) => turn.execution === "quarantined");
+  const busy =
+    !!waiting ||
+    shown.some((turn) => !ended(turn) && turn.execution !== "quarantined");
   const [info, toggleInfo] = usePanel("session");
   const [changes, toggleChanges, showChanges] = usePanel("changes");
   const [background, toggleBackground, showBackground] = usePanel("background");
@@ -794,6 +797,12 @@ export function Conversation() {
       {goesOn && (
         <p role="alert" className={styles.refused}>
           Not stopped: {refused.why}
+        </p>
+      )}
+      {quarantined && canStop && !session.ended_at && (
+        <p className={styles.closed}>
+          New messages wait until Aviary confirms that the turn stopped. You can
+          end the session instead, which deletes its files.
         </p>
       )}
       {!session.ended_at && (

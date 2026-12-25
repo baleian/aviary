@@ -6,7 +6,7 @@ import { changed, happened } from "../../example/events.ts";
 import { exampleFetch } from "../../example/fetch.ts";
 import { agents, me } from "../../example/installation.ts";
 import { accessToken } from "../../example/provider.ts";
-import { sessions } from "../../example/sessions.ts";
+import { sessions, turns } from "../../example/sessions.ts";
 import type { Fetch } from "../../platform/platform.ts";
 import {
   device,
@@ -762,6 +762,26 @@ test("says why a session did not end, and ends none while a turn of it goes on",
       "aria-disabled",
     ),
   ).toBe("true");
+});
+
+test("ends a session whose turn could not be confirmed to stop", async () => {
+  const user = userEvent.setup();
+  const title = "Count the rate limit for each API key";
+  const session = sessions.find((other) => other.title === title)!;
+  const saved = turns.get(session.id)!;
+  turns.set(session.id, [{ ...saved[0]!, execution: "quarantined" }]);
+  open(`/s/payments/chat/${session.id}`);
+  const shown = await screen.findByRole("region", { name: title });
+  await within(shown).findByText(/You can end the session instead/);
+  await user.click(within(shown).getByRole("button", { name: "Session menu" }));
+  await user.click(
+    await screen.findByRole("menuitem", { name: "End session" }),
+  );
+  await user.click(await screen.findByRole("button", { name: "End session" }));
+  await within(shown).findByText(/^Ended/);
+  // The turn ends with the sandbox, which can take longer.
+  expect(within(shown).getByText(/Session quarantined/)).toBeTruthy();
+  expect(within(shown).queryByText(/You can end the session/)).toBeNull();
 });
 
 // The example installation, as one that takes a while to answer requests

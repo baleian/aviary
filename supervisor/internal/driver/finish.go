@@ -29,14 +29,31 @@ func (d *Driver) giveUp(ctx context.Context, r *run, failure store.Failure) {
 		} else {
 			outcome.Failure = *turn.Failure
 		}
-		if !d.confirmStop(ctx, r) {
+		seen, stopped := d.confirmStop(ctx, r)
+		if !stopped {
 			return
 		}
-		outcome.Unknown, outcome.Incomplete = true, true
+		// A turn that only waited for a person when its sandbox fell asleep
+		// has done nothing that its record lacks.
+		known := seen == sandbox.Asleep && d.onlyWaits(ctx, r)
+		outcome.Unknown, outcome.Incomplete = !known, !known
 	}
 	if d.end(ctx, r, outcome) && failure.Reason == store.FailureSessionExpired {
 		d.expireSession(ctx, turn.SessionID, turn.CreatedAt)
 	}
+}
+
+// onlyWaits reports whether the turn, as far as its record goes, does nothing
+// but wait for a person.
+func (d *Driver) onlyWaits(ctx context.Context, r *run) bool {
+	read, done := context.WithTimeout(ctx, storeTimeout)
+	defer done()
+	saved, record, err := d.store.RestoreTurn(read, r.turn.ID)
+	if err != nil {
+		slog.WarnContext(ctx, "read what a stopped turn did", "turn", r.turn.ID, "error", err)
+		return false
+	}
+	return saved.Clock.Replay.Through == 0 && record.OnlyWaits()
 }
 
 func (d *Driver) decideStop(ctx context.Context, r *run, failure store.Failure) error {
@@ -61,30 +78,35 @@ func (d *Driver) decideStop(ctx context.Context, r *run, failure store.Failure) 
 	return nil
 }
 
-// Once the deadline expires only read-only probes are allowed. In
-// particular, takeover must not adopt, wake or revert a quarantined actor.
-func (d *Driver) confirmStop(ctx context.Context, r *run) bool {
+// confirmStop reports whether nothing runs the turn any more, and the state of
+// its sandbox then. A sandbox that lives is not reverted, which would undo the
+// agent's files: its runner ends the harness alone. Without an answer by the
+// deadline the session is quarantined, and keeps its place, until a sweep gets
+// one.
+func (d *Driver) confirmStop(ctx context.Context, r *run) (sandbox.State, bool) {
 	until := *r.turn.Clock.Deadline
-	if due(time.Now(), until) {
-		probe, done := context.WithTimeout(ctx, storeTimeout)
-		defer done()
-		if err := d.stopTarget(probe, r, false); err != nil {
-			r.logQuarantine(ctx, err)
-			return false
-		}
-		return true
+	quarantined := due(time.Now(), until)
+	if quarantined {
+		until = time.Now().Add(storeTimeout)
 	}
 	stopping, cancel := context.WithDeadline(ctx, until)
 	defer cancel()
 	pause := d.again()
 	var err error
 	for stopping.Err() == nil {
-		err = d.stopTarget(stopping, r, true)
+		var seen sandbox.Sandbox
+		seen, err = d.stopTarget(stopping, r)
 		if err == nil {
-			return true
+			err = d.settle(stopping, r, seen)
+		}
+		if err == nil {
+			return seen.State, true
 		}
 		if errors.Is(err, store.ErrChanged) || ctx.Err() != nil {
-			return false
+			return "", false
+		}
+		if quarantined {
+			break
 		}
 		if errors.Is(err, errActorChanged) || refused(err, sandbox.ExecutionMismatch) || refused(err, sandbox.SessionMismatch) || refused(err, sandbox.StaleTurn) || refused(err, sandbox.StaleControl) {
 			write, done := context.WithTimeout(ctx, storeTimeout)
@@ -92,7 +114,7 @@ func (d *Driver) confirmStop(ctx context.Context, r *run) bool {
 			done()
 			if err != nil {
 				slog.WarnContext(ctx, "persist immediate quarantine", "turn", r.turn.ID, "error", err)
-				return false
+				return "", false
 			}
 			break
 		}
@@ -103,7 +125,7 @@ func (d *Driver) confirmStop(ctx context.Context, r *run) bool {
 		}
 	}
 	r.logQuarantine(ctx, err)
-	return false
+	return "", false
 }
 
 func (r *run) logQuarantine(ctx context.Context, err error) {
@@ -114,66 +136,62 @@ func (r *run) logQuarantine(ctx context.Context, err error) {
 	}
 }
 
-func (d *Driver) stopTarget(ctx context.Context, r *run, active bool) error {
-	turn := r.turn
+var errStopping = errors.New("the harness has not stopped yet")
+
+// stopTarget returns the turn's sandbox once nothing in it runs the turn, and
+// tells a runner that still does to end that. The stop is decided for good, so
+// repeating it is safe, also after the deadline and by a follower that does
+// not write the turn.
+func (d *Driver) stopTarget(ctx context.Context, r *run) (sandbox.Sandbox, error) {
 	seen, err := d.actor(ctx, r)
 	switch {
-	case errors.Is(err, sandbox.ErrNotFound), err == nil && seen.State == sandbox.Lost:
-		if !active && turn.Checkpoint.WriterID != r.follower.id {
-			return nil
-		}
-		return d.store.LoseSandbox(ctx, turn.SessionID, turn.SandboxUID)
+	case errors.Is(err, sandbox.ErrNotFound):
+		return sandbox.Sandbox{State: sandbox.Lost}, nil
 	case err != nil:
-		return err
-	case seen.State == sandbox.Crashed && active:
-		return d.haltTarget(ctx, r)
+		return sandbox.Sandbox{}, err
+	case seen.State == sandbox.Lost, seen.State == sandbox.Crashed:
+		return seen, nil
+	case seen.State == sandbox.Asleep:
+		// Nothing runs while it sleeps, and whoever wakes it next has the
+		// runner stop what its snapshot kept of the turn: see endEarlier.
+		// Suspending it again only waits for one that is still falling asleep.
+		return d.sandboxes.Suspend(ctx, r.turn.Sandbox, false)
 	case seen.State != sandbox.Running:
-		return errDisconnected
-	}
-	target := r.execution()
-	target.Owner.ControlSeq = turn.Clock.StopControlSeq
-	runner := d.sandboxes.Runner(turn.Sandbox)
-	if !active {
-		status, err := runner.Inspect(ctx, target)
-		if err != nil {
-			return err
-		}
-		if status.State == sandbox.Aborted || status.State == sandbox.Finished {
-			return nil
-		}
-		return errDisconnected
+		return sandbox.Sandbox{}, errDisconnected
 	}
 	if err := d.checkLease(ctx, r.follower); err != nil {
-		return err
+		return sandbox.Sandbox{}, err
 	}
+	target := r.execution()
+	target.Owner.ControlSeq = r.turn.Clock.StopControlSeq
+	runner := d.sandboxes.Runner(r.turn.Sandbox)
 	status, err := runner.Adopt(ctx, target)
-	if err == nil {
-		if status.State == sandbox.Aborted || status.State == sandbox.Finished {
-			return nil
-		}
-		if status.State == sandbox.Stopping {
-			return d.haltTarget(ctx, r)
-		}
+	if err == nil && status.State != sandbox.Aborted && status.State != sandbox.Finished {
+		status, err = runner.Stop(ctx, target, d.killAfter(*r.turn.Clock.Deadline))
+	}
+	switch {
+	case refused(err, sandbox.ExecutionMissing):
+		// The runner came back without the turn.
+		return seen, nil
+	case err != nil:
+		return sandbox.Sandbox{}, err
+	case status.State == sandbox.Aborted || status.State == sandbox.Finished:
+		return seen, nil
+	}
+	return sandbox.Sandbox{}, errStopping
+}
+
+// settle records what became of a sandbox that died with the turn. A crashed
+// one is reverted to its last snapshot for the session's next turn.
+func (d *Driver) settle(ctx context.Context, r *run, seen sandbox.Sandbox) error {
+	switch seen.State {
+	case sandbox.Lost:
+		return d.store.LoseSandbox(ctx, r.turn.SessionID, r.turn.SandboxUID)
+	case sandbox.Crashed:
 		if err := d.checkLease(ctx, r.follower); err != nil {
 			return err
 		}
-		status, err = runner.Stop(ctx, target)
-		if err == nil && (status.State == sandbox.Aborted || status.State == sandbox.Finished) {
-			return nil
-		}
+		return d.revert(ctx, r.turn.SessionID, seen)
 	}
-	if err != nil && !refused(err, sandbox.ExecutionMissing) {
-		return err
-	}
-	return d.haltTarget(ctx, r)
-}
-
-func (d *Driver) haltTarget(ctx context.Context, r *run) error {
-	if _, err := d.actor(ctx, r); err != nil {
-		return err
-	}
-	if err := d.checkLease(ctx, r.follower); err != nil {
-		return err
-	}
-	return d.halt(ctx, r.turn.SessionID, r.turn.Sandbox, r.turn.SandboxUID)
+	return nil
 }

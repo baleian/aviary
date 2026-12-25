@@ -9,8 +9,9 @@ import (
 	"aviary/supervisor/internal/store"
 )
 
-// The clock can pause for a person only after startup. Recovery and
-// cancellation run on wall time even during a wait.
+// limit returns when the turn has to end, and why. The clock can pause for a
+// person only after startup. Recovery and stopping run on wall time even
+// during a wait. A turn that is stopping has only the grace for that left.
 func (r *run) limit(config Config) (time.Time, store.Failure) {
 	c := r.turn.Clock
 	var at time.Time
@@ -20,30 +21,61 @@ func (r *run) limit(config Config) (time.Time, store.Failure) {
 			at, failure = t, why
 		}
 	}
-	end := c.Dispatched.Add(config.MaxTurn + c.Waited)
-	if c.Waiting == nil || !c.Waiting.Before(end) {
-		earlier(end, store.Failure{Reason: store.FailureTimedOut, Message: fmt.Sprintf("the turn ran for longer than %s", config.MaxTurn)})
-	}
-	if !c.Started && config.MaxStartup > 0 {
-		why := r.holdup
-		if why == "" {
-			why = "the harness did not start the turn"
+	if c.Cancelled != nil {
+		why := store.Failure{Reason: store.FailureRunner, Message: "the turn did not stop after it was cancelled"}
+		if c.Limit != nil {
+			why = *c.Limit
 		}
-		earlier(c.Dispatched.Add(config.MaxStartup), store.Failure{Reason: store.FailureStartup, Message: why})
+		earlier(c.Cancelled.Add(config.CancelGrace), why)
+	} else {
+		end := c.Dispatched.Add(config.MaxTurn + c.Waited)
+		if c.Waiting == nil || !c.Waiting.Before(end) {
+			earlier(end, store.Failure{Reason: store.FailureTimedOut, Message: fmt.Sprintf("the turn ran for longer than %s", config.MaxTurn)})
+		}
+		if !c.Started && config.MaxStartup > 0 {
+			why := r.holdup
+			if why == "" {
+				why = "the harness did not start the turn"
+			}
+			earlier(c.Dispatched.Add(config.MaxStartup), store.Failure{Reason: store.FailureStartup, Message: why})
+		}
 	}
 	if c.Deadline != nil {
 		earlier(*c.Deadline, store.Failure{Reason: store.FailureRunner, Message: "could not recover the runner while a request was open"})
 	}
-	if c.Cancelled != nil {
-		until := c.Cancelled.Add(config.CancelGrace)
-		// Reserve part of the original grace for the hard stop, but only
-		// after the runner acknowledged that it is stopping.
-		if r.stopAcknowledged {
-			until = until.Add(-min(time.Second, config.CancelGrace/4))
-		}
-		earlier(until, store.Failure{Reason: store.FailureRunner, Message: "the turn did not stop after it was cancelled"})
-	}
 	return at, failure
+}
+
+// stopAtLimit asks a running turn to stop, on the same way as a person's
+// cancellation. The harness can still report what it did, and the turn fails
+// with the limit once it has stopped.
+func (d *Driver) stopAtLimit(ctx context.Context, r *run, limit store.Failure) error {
+	write, done := context.WithTimeout(ctx, storeTimeout)
+	defer done()
+	seen, err := d.store.FollowTurn(write, r.turn.ID)
+	if err != nil {
+		return err
+	}
+	if seen.Checkpoint.WriterID != r.follower.id || seen.ExecutionID != r.turn.ExecutionID {
+		return store.ErrChanged
+	}
+	if seen.Clock.Cancelled != nil {
+		r.turn.Clock = seen.Clock
+		return nil
+	}
+	next, at, err := d.store.LimitTurn(write, seen.Checkpoint, limit)
+	if err != nil {
+		return err
+	}
+	r.turn.Checkpoint, r.turn.Clock.Cancelled, r.turn.Clock.Limit = next, &at, &limit
+	return nil
+}
+
+// killAfter returns how long a harness gets to stop before its runner ends
+// it, if the stop has to be over by until. Half of the grace is left to see
+// the turn's end. A stop that arrives late still leaves the harness a moment.
+func (d *Driver) killAfter(until time.Time) time.Duration {
+	return max(time.Until(until.Add(-d.config.CancelGrace/2)), d.config.CancelGrace/10)
 }
 
 func due(now, at time.Time) bool { return !at.IsZero() && !now.Before(at) }

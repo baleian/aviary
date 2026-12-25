@@ -84,7 +84,7 @@ count once. The worker limit still applies when the queue limit is off.
 | `limits.maxQueuedTurns` | `500` | Maximum queued turns across all Supervisors. Set to `0` to disable both the overall and [per-sender limits](#per-sender-limit). |
 | `limits.maxQueueWaitSeconds` | `120` | Seconds a turn may wait in the queue before it expires, from its message or from when the turns before it in its session ended. `0`: no limit. |
 | `limits.maxStartupSeconds` | `120` | Seconds a turn may take, after it leaves the queue, to reach its harness, including waking its sandbox and pulling the harness image. `0`: no limit. |
-| `limits.maxTurnSeconds` | `1800` | Seconds from dispatch, including startup and excluding time waiting for a person. Must be positive. Overlapping waits count once. |
+| `limits.maxTurnSeconds` | `1800` | Seconds from dispatch, including startup and excluding time waiting for a person. Must be positive. Overlapping waits count once. The turn is then [stopped](./api/sessions.md#how-a-turn-stops) and fails with `timed_out`. |
 | `limits.maxMessageBytes` | `8388608` | Bytes of a request that sends an agent a message, with the files and pictures in it. |
 | `limits.maxFileBytes` | `536870912` | Bytes of a file that a client uploads for a message to name. |
 | `limits.unnamedFileSeconds` | `86400` | Seconds that a file that no message names is kept. |

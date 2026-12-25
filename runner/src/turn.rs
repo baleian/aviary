@@ -20,6 +20,7 @@ use serde_json::{Map, Value, json};
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 use tokio::sync::{oneshot, watch};
+use uuid::NonNilUuid;
 
 use crate::control::{Execution, Input, SessionWriter};
 use crate::event;
@@ -128,9 +129,17 @@ pub struct Before {
     pub waiting: Option<String>,
 }
 
+/// Why the runner ends the harness of a turn that has not ended.
+#[derive(Clone, Copy)]
+pub enum Cut {
+    OutputLimit,
+    /// It was told to stop, and did not in time.
+    Unstopped,
+}
+
 /// A message from an HTTP handler to the running turn.
 pub enum Told {
-    Exhausted,
+    End(Cut),
     Stop,
     Approval { request: String, option_id: String },
     Surface { request: String, answer: Answered },
@@ -342,7 +351,7 @@ impl Turn {
         self.scratch = String::new();
         if self.phase != Phase::Ended {
             self.phase = Phase::Stopping;
-            let _ = self.tell.unbounded_send(Told::Exhausted);
+            let _ = self.tell.unbounded_send(Told::End(Cut::OutputLimit));
         }
     }
 
@@ -387,7 +396,7 @@ impl Turn {
             Phase::Starting | Phase::Running => {}
         }
         match &told {
-            Told::Exhausted | Told::Stop => self.phase = Phase::Stopping,
+            Told::End(_) | Told::Stop => self.phase = Phase::Stopping,
             Told::Approval { request, .. } => {
                 if !request_number(request).is_some_and(|id| self.approvals.contains_key(&id)) {
                     return;
@@ -906,6 +915,22 @@ impl Runner {
         turn.cancel_surface("The call was cancelled.");
         keep(&turn.before());
         self.changed.send_replace(());
+    }
+
+    /// Ends the harness if the execution is still stopping after a while.
+    /// Only its processes end: the sandbox keeps the agent's files. Repeating
+    /// a stop can bring that forward, never put it off.
+    fn end_unless_stopped(self: &Arc<Self>, execution: NonNilUuid, after: Duration) {
+        let runner = Arc::clone(self);
+        tokio::spawn(async move {
+            tokio::time::sleep(after).await;
+            let session = runner.session.lock().expect("session lock poisoned");
+            if let Some(turn) = session.current.as_ref().filter(|turn| {
+                turn.execution.execution_id == execution && turn.phase == Phase::Stopping
+            }) {
+                let _ = turn.tell.unbounded_send(Told::End(Cut::Unstopped));
+            }
+        });
     }
 
     /// Tell the harness to stop before releasing its calls so that it can

@@ -362,10 +362,13 @@ export function waits(session: Session): boolean {
 }
 
 // Whether a turn of the session is not over, which keeps it from being ended.
+// Ending it is the way out of a turn whose stop nobody could confirm.
 export function busy(session: Session): boolean {
   return (
     !!session.waiting_turn_id ||
-    (!!session.last_turn && !session.last_turn.ended_at)
+    (!!session.last_turn &&
+      !session.last_turn.ended_at &&
+      session.last_turn.execution !== "quarantined")
   );
 }
 

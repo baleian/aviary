@@ -342,11 +342,15 @@ func TestWorkEndsWithTheCrashOfItsSandbox(t *testing.T) {
 	given.Tell("finished", map[string]any{"stop_reason": "end_turn", "session_stream": pos})
 	i.ended(turn.ID)
 
-	i.service.Crash(given.Sandbox, "out of memory")
+	i.service.Crash(given.Sandbox, atMemoryLimit)
 	i.eventually("the work is given up at once", func() bool {
 		_, err := i.store.Receiver(ctx, session.ID)
 		return errors.Is(err, store.ErrNotFound)
 	})
+	// No turn ran that could tell why.
+	if work, err := i.store.EndedWork(ctx, session.ID, uuid.Nil, 10); err != nil || len(work) != 1 || work[0].State != "unknown" || work[0].StopReason != store.FailureOutOfMemory {
+		t.Fatalf("work = %+v, %v", work, err)
+	}
 	i.eventually("the sandbox is reverted", func() bool { return i.service.State(given.Sandbox) == sandbox.Asleep })
 	next := i.send(d, session, "and then")
 	given = i.service.Turn(t)
@@ -355,17 +359,14 @@ func TestWorkEndsWithTheCrashOfItsSandbox(t *testing.T) {
 	}
 }
 
-func TestSessionPrefixAfterTurnTimeout(t *testing.T) {
-	t.Run("delayed", func(t *testing.T) { timedOutParent(t, true) })
-	t.Run("missing", func(t *testing.T) { timedOutParent(t, false) })
+func TestSessionPrefixAfterItsTurnIsGivenUp(t *testing.T) {
+	t.Run("delayed", func(t *testing.T) { givenUpParent(t, true) })
+	t.Run("missing", func(t *testing.T) { givenUpParent(t, false) })
 }
 
-func timedOutParent(t *testing.T, delayed bool) {
+func givenUpParent(t *testing.T, delayed bool) {
 	t.Parallel()
-	i := install(t, func(c *Config) {
-		c.MaxTurn = 400 * time.Millisecond
-		c.CancelGrace = 1500 * time.Millisecond
-	})
+	i := install(t, func(c *Config) { c.CancelGrace = 1500 * time.Millisecond })
 	i.service.Room(2)
 	output := i.holdSessionEvents()
 	d, stop := i.supervisor()
@@ -375,8 +376,13 @@ func timedOutParent(t *testing.T, delayed bool) {
 	given := i.service.Turn(t)
 	pos := store.SessionPosition{ID: uuid.New(), Harness: uuid.New()}
 	given.Tell("started", map[string]any{"harness_session_id": "s", "session_stream": pos})
+	i.cancel(turn.ID, true)
+	given.Stopped(t)
+	// It stops in time, but with a session event that has not come. The
+	// time to wait for that ends after the time to stop.
+	time.Sleep(500 * time.Millisecond)
 	pos.Through = 1
-	given.Tell("finished", map[string]any{"stop_reason": "end_turn", "session_stream": pos})
+	given.Tell("finished", map[string]any{"stop_reason": "cancelled", "session_stream": pos})
 	var deadline time.Time
 	i.eventually("session prefix requested", func() bool {
 		r, err := i.store.Receiver(ctx, session.ID)
@@ -386,15 +392,15 @@ func timedOutParent(t *testing.T, delayed bool) {
 		deadline = *r.RecoverBy
 		return true
 	})
-	if end := i.ended(turn.ID); !failed(end, store.FailureTimedOut) || time.Now().After(deadline) {
-		t.Fatal("parent must time out before session recovery", end.State, end.Failure, deadline)
+	if end := i.ended(turn.ID); end.State != store.TurnCancelled || !end.OutcomeUnknown || time.Now().After(deadline) {
+		t.Fatal("parent must be given up before session recovery", end.State, end.Failure, deadline)
 	}
 	stop()
 	r, err := i.store.Receiver(ctx, session.ID)
 	if err != nil || r.Retirable || !r.CatchingUp || r.RecoverBy == nil || !r.RecoverBy.Equal(deadline) {
-		t.Fatalf("lost pending prefix after parent timeout: %+v %v", r, err)
+		t.Fatalf("lost pending prefix after its parent was given up: %+v %v", r, err)
 	}
-	// Force a placement attempt between the timeout and the first child event.
+	// Force a placement attempt between that and the first child event.
 	d = i.driverWithLog(i.log)
 	other := &store.Session{AgentID: session.AgentID, Owner: session.Owner}
 	next := i.send(d, other, "same sender, another session")
@@ -906,6 +912,39 @@ func evacuatedWait(t *testing.T, cutFirst, inTime bool) {
 		b.service.Room(2)
 	}
 	b.prompt(d, func() {})
+}
+
+// Background work wakes the sandbox without anyone asking. What its snapshot
+// kept of a turn that was stopped meanwhile must not go on with it.
+func TestBackgroundWorkAfterAStoppedTurn(t *testing.T) {
+	b := install(t, func(c *Config) { c.CancelGrace = time.Minute }).background()
+	d, _ := b.supervisor()
+	b.prompt(d, func() { b.emit(1, "terminal.update", `{"terminalId":"job"}`) })
+	turn := b.send(d, b.session, "ask")
+	given := b.service.Turn(t)
+	given.Tell("started", map[string]any{"harness_session_id": "s", "session_stream": b.pos})
+	given.Tell("approval.requested", asks)
+	b.eventually("the turn waits", func() bool { return b.turn(turn.ID).WaitingSince != nil })
+	other := uuid.New()
+	if _, err := b.service.Create(ctx, sandbox.Request{Session: other}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.service.Resume(ctx, sandbox.Name(other)); err != nil {
+		t.Fatal(err)
+	}
+	b.service.Room(1)
+	b.service.Drain(given.Sandbox)
+	b.eventually("the sandbox sleeps", func() bool { return b.sessionOf(b.session.ID).SandboxState == store.SandboxAsleep })
+	b.events <- ""
+	b.cancel(turn.ID, true)
+	if got := b.ended(turn.ID); got.State != store.TurnCancelled || got.OutcomeUnknown {
+		t.Fatalf("stopped turn = %+v", got)
+	}
+	b.service.Room(2)
+	given.Stopped(t)
+	if r := b.receiver(); !r.Busy {
+		t.Fatalf("the background work was given up: %+v", r)
+	}
 }
 
 func TestTakeoverAfterRecoveryDeadline(t *testing.T) {

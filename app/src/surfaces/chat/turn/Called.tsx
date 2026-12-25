@@ -11,7 +11,7 @@ import { Mark } from "../../../ui/Mark.tsx";
 import { useNow } from "../../../ui/now.ts";
 import { lasted } from "../../../ui/when.ts";
 import { agentQuery, agentsQuery } from "../../agents/queries.ts";
-import { nameOf } from "../background.ts";
+import { nameOf, unsure } from "../background.ts";
 import { askedQuery, stateOfCall } from "../called.ts";
 import styles from "./Called.module.css";
 
@@ -122,7 +122,7 @@ function Subagent({
       ) : (
         <span className={styles.state}>
           {work.state === "unknown"
-            ? "Outcome unknown"
+            ? unsure(work)
             : work.stop_reason === "cancelled"
               ? "Stopped"
               : lasted(work.started_at, work.ended_at)}

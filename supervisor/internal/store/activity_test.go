@@ -487,18 +487,18 @@ func TestSessionRecoversOnTheSameSandbox(t *testing.T) {
 	if err := s.finishActivity(first, r.SessionPosition); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.LoseActivity(ctx, session, "another sandbox"); err != nil {
+	if err := s.LoseActivity(ctx, session, "another sandbox", store.FailureOutOfMemory); err != nil {
 		t.Fatal(err)
 	}
 	if kept, err := s.Receiver(ctx, session); err != nil || !kept.Busy {
 		t.Fatal("lost the work of another sandbox", kept, err)
 	}
-	for range 2 {
-		if err := s.LoseActivity(ctx, session, first.SandboxUID); err != nil {
+	for _, reason := range []string{store.FailureOutOfMemory, ""} {
+		if err := s.LoseActivity(ctx, session, first.SandboxUID, reason); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if got := rows(t, s.database, "select state from session_work"); got[0] != "unknown" {
+	if got := rows(t, s.database, "select concat_ws(' ', state, stop_reason) from session_work"); got[0] != "unknown out_of_memory" {
 		t.Fatal(got)
 	}
 

@@ -158,6 +158,35 @@ pub fn prepare(seq: u64, writer: i64, script: &str) -> Value {
     }})
 }
 
+/// The command named op, one of those that take just an execution or stop it.
+pub fn on(op: &str, execution: &Value) -> Value {
+    match op {
+        "stop" => stop(execution),
+        _ => json!({(op):execution}),
+    }
+}
+
+/// A command that stops the execution, and leaves its harness time to do so.
+pub fn stop(execution: &Value) -> Value {
+    stop_within(execution, 60_000)
+}
+
+/// A command that tells that the turns before the given one have ended, for
+/// the session of the execution.
+pub fn stop_earlier(execution: &Value, turn_seq: u64) -> Value {
+    json!({"stop_earlier":{
+        "session_id":execution["owner"]["session_id"],
+        "turn_seq":turn_seq,
+        "kill_after_milliseconds":60_000,
+    }})
+}
+
+/// A command that stops the execution, and ends its harness if it has not
+/// stopped after the milliseconds.
+pub fn stop_within(execution: &Value, milliseconds: u64) -> Value {
+    json!({"stop":{"execution":execution,"kill_after_milliseconds":milliseconds}})
+}
+
 pub async fn refused(runner: &Session, command: Value, reason: &str) -> Value {
     let response = runner.control(command).await;
     let code = match reason {
@@ -202,7 +231,7 @@ impl Session {
     }
 
     pub async fn cancel(&self, execution: &Value) {
-        let stopped = status(self, json!({"stop":execution})).await;
+        let stopped = status(self, stop(execution)).await;
         assert_eq!(stopped["execution"], *execution);
         assert!(matches!(
             stopped["state"].as_str(),
@@ -448,6 +477,8 @@ impl Following {
 
     /// Returns the next event, or `None` when the stream ends.
     pub async fn next(&mut self) -> Option<Event> {
+        // Keep-alive comments do not make it wait any longer.
+        let deadline = time::Instant::now() + PATIENCE;
         loop {
             // An event ends with a blank line. Keep-alive comments, which
             // start with a colon, have no fields and are skipped.
@@ -469,7 +500,7 @@ impl Following {
                     });
                 }
             }
-            let bytes = time::timeout(PATIENCE, self.bytes.next())
+            let bytes = time::timeout_at(deadline, self.bytes.next())
                 .await
                 .expect("timed out waiting for an event")?;
             self.read

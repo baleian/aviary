@@ -55,6 +55,9 @@ passwords, guarded only by network policies. Use your own for anything else.
   `ClusterTrustBundleProjection` and `PodCertificateRequest`.
 - **Trusted nodes.** `atelet` runs as root on every node, and the workers run
   the sandboxes in gVisor as root with added capabilities.
+- **Memory pressure (PSI)** in the kernel of the workers' nodes, so that a
+  sandbox that runs out of memory
+  [ends without its neighbors](./troubleshooting.md#turns-fail-with-out_of_memory).
 - **Network policies** that the cluster's network plugin enforces: the
   chart and Substrate restrict what reaches their parts with them.
 - **The service account token issuer**, in `substrate.kubernetesIssuer`.

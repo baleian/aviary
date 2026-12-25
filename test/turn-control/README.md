@@ -24,7 +24,8 @@ to run. The Supervisor must commit that decision before activation.
 | `activate` | 200 status. Consume that reservation once. Repeating activation returns its status without starting again. |
 | `inspect` | 200 status for the named execution and owner, without changing either. |
 | `adopt` | 200 status. Supply the same execution ID with the new writer's sequence. Repeating the same adoption is harmless. |
-| `stop` | 200 status. Revoke an unused reservation or request cancellation of that execution. Wait for completion if activation won. |
+| `stop` | 200 status. Revoke an unused reservation or request cancellation of that execution. Wait for completion if activation won. If the execution has not ended after `kill_after_milliseconds`, the Runner ends the harness with all that runs in it. Repeating a stop can bring that forward, never put it off. |
+| `stop_earlier` | 204, empty body. The turns of the session before `turn_seq` have all ended in the record. Stop what the Runner still has of them, as `stop` does. It names no writer: any Supervisor can send it, also late, since what has ended stays so. |
 | `answer_approval`, `answer_surface` | 204, empty body. Only the matching resolution event confirms the outcome. |
 | `events` | 200 event stream, resuming strictly after the supplied position. Validate the execution and cursor before opening the stream. |
 
@@ -54,9 +55,13 @@ recreate a reservation.
 When a later prepare gets `busy`, the Runner remembers its owner and input
 fingerprint. Earlier prepares and delayed activation of an older unused
 reservation are stale. A running turn keeps running. Its owner can still
-inspect, answer or stop it. A targeted stop during this cleanup preserves
-the interrupted turn's oldest open request for the next `started` event.
-Adopting an execution closes the previous writer's event stream.
+inspect, answer or stop it. Adopting an execution closes the previous
+writer's event stream.
+
+A sandbox can come back from a snapshot in which a turn still runs whose
+record has ended since. Whoever wakes one sends `stop_earlier` before
+anything uses it. The next `started` event then tells how far the harness
+had that turn: up to its oldest open request, if it had one.
 
 ## Session events
 
@@ -166,7 +171,7 @@ Never infer permission to prepare or activate from a refusal.
 | 409 | `stale_control`, `adopt_required` | A superseded writer, or a higher sequence supplied without adoption. |
 | 409 | `execution_mismatch` | The turn exists with another reservation. |
 | 409 | `input_conflict` | The same owner supplied different input. |
-| 409 | `busy` | Another execution blocks the command. Only this refusal includes `current`. Leave it running. The Supervisor must verify its identity and prior completion in the database before targeting it for cleanup. |
+| 409 | `busy` | Another execution blocks the command. Only this refusal includes `current`. Leave it running. If its turn has ended in the database, `stop_earlier` stops it. |
 | 409 | `aborted`, `not_active` | Activation of a revoked reservation, or an operation requiring a started execution. |
 | 409 | `cancel_unsupported` | The harness does not offer cancellation of this work. |
 | 409 | `replay_gap`, `replay_ahead` | The cursor precedes the retained range or exceeds its upper bound. |

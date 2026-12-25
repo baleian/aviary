@@ -42,7 +42,8 @@ type command struct {
 	Activate              *Execution      `json:"activate,omitempty"`
 	Inspect               *Execution      `json:"inspect,omitempty"`
 	Adopt                 *Execution      `json:"adopt,omitempty"`
-	Stop                  *Execution      `json:"stop,omitempty"`
+	Stop                  *executionStop  `json:"stop,omitempty"`
+	StopEarlier           *earlierTurns   `json:"stop_earlier,omitempty"`
 	AnswerApproval        *approvalAnswer `json:"answer_approval,omitempty"`
 	AnswerSurface         *surfaceAnswer  `json:"answer_surface,omitempty"`
 	Events                *replay         `json:"events,omitempty"`
@@ -52,6 +53,17 @@ type preparation struct {
 	Owner Owner `json:"owner"`
 	Input Turn  `json:"input"`
 	Fresh bool  `json:"fresh,omitempty"`
+}
+
+type executionStop struct {
+	Execution Execution `json:"execution"`
+	KillAfter int64     `json:"kill_after_milliseconds"`
+}
+
+type earlierTurns struct {
+	SessionID uuid.UUID `json:"session_id"`
+	TurnSeq   int32     `json:"turn_seq"`
+	KillAfter int64     `json:"kill_after_milliseconds"`
 }
 
 type approvalAnswer struct {

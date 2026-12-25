@@ -30,6 +30,10 @@ create table turns (
     cancel_requested_at timestamptz,
     cancelled_by_issuer text,
     cancelled_by_subject text,
+    -- A limit that the turn reached asks it to stop, as a person can. The
+    -- turn then fails with the limit, unless it completes first.
+    limit_reason text,
+    limit_message text,
     -- The deadline bounds recovery until a stop decision, then confirmation.
     -- Probes use the original stop sequence even after a writer change.
     control_deadline timestamptz,
@@ -82,6 +86,10 @@ create table turns (
         (control_deadline is null or state = 'running')
         and (stop_control_seq is not null) = (state = 'running' and failure_reason is not null)
         and (stop_control_seq is null or (stop_control_seq > 0 and control_deadline is not null))
+    ),
+    constraint turns_limit check (
+        (limit_reason is null) = (limit_message is null)
+        and (limit_reason is null or cancel_requested_at is not null)
     ),
     constraint turns_record_digest check (
         (recorded_seq = 0 and record_digest is null) or

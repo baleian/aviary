@@ -70,7 +70,8 @@ func TestControlCommands(t *testing.T) {
 		{Events: &replay{next, 12}},
 		{AnswerApproval: &approvalAnswer{next, "2", "once"}},
 		{AnswerSurface: &surfaceAnswer{next, "10", json.RawMessage(`{"text":"Send","action":{"name":"send"}}`)}},
-		{Stop: &next},
+		{Stop: &executionStop{next, 15_000}},
+		{StopEarlier: &earlierTurns{next.Owner.SessionID, next.Owner.TurnSeq + 1, 15_000}},
 	}
 	writer := SessionWriter{first.Owner.SessionID, uuid.MustParse("44444444-4444-4444-8444-444444444444"), first.Owner.ControlSeq}
 	sessionCommands := []command{

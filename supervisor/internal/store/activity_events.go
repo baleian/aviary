@@ -167,7 +167,7 @@ func (s *Store) SaveActivity(ctx context.Context, r Receiver, events []ActivityE
 		return r, err
 	}
 	if ended {
-		if _, err = tx.Exec(ctx, `select aviary_lose_activity($1)`, r.Session); err != nil {
+		if _, err = tx.Exec(ctx, `select aviary_lose_activity($1, null)`, r.Session); err != nil {
 			return r, err
 		}
 		// Lock the session's status before the owner's storage, as turns do.

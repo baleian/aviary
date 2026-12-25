@@ -26,9 +26,11 @@ type TurnClock struct {
 	Started            bool
 	Waited             time.Duration
 	Waiting, Cancelled *time.Time
-	Deadline           *time.Time
-	StopControlSeq     int64
-	Replay             ReplayTarget
+	// Limit is the failure of a turn that a limit asked to stop, at Cancelled.
+	Limit          *Failure
+	Deadline       *time.Time
+	StopControlSeq int64
+	Replay         ReplayTarget
 }
 
 func clockOf(row db.Turn) TurnClock {
@@ -37,6 +39,9 @@ func clockOf(row db.Turn) TurnClock {
 		Replay: ReplayTarget{Through: uint64(row.ReplayThrough), Finished: row.ReplayFinished}}
 	if row.DispatchedAt != nil {
 		c.Dispatched = *row.DispatchedAt
+	}
+	if row.LimitReason != nil {
+		c.Limit = &Failure{Reason: *row.LimitReason, Message: *row.LimitMessage}
 	}
 	if row.StopControlSeq != nil {
 		c.StopControlSeq = *row.StopControlSeq
@@ -85,6 +90,20 @@ func (s *Store) SetRecoveryDeadline(ctx context.Context, from TurnCheckpoint, de
 	}))
 }
 
+// LimitTurn asks the turn to stop, as a person's cancellation does, and has
+// it fail with the limit once it has stopped. It returns when it asked.
+func (s *Store) LimitTurn(ctx context.Context, from TurnCheckpoint, limit Failure) (TurnCheckpoint, time.Time, error) {
+	row, err := s.queries.LimitTurn(ctx, db.LimitTurnParams{
+		ID: from.turnID, Writer: from.WriterID, Revision: from.revision,
+		Reason: limit.Reason, Message: strings.ReplaceAll(limit.Message, "\x00", ""),
+	})
+	next, err := from.advanced(row.RecordRevision, err)
+	if err != nil {
+		return next, time.Time{}, err
+	}
+	return next, *row.CancelRequestedAt, nil
+}
+
 type StopDecision struct {
 	Failure    Failure
 	Deadline   time.Time
@@ -107,6 +126,13 @@ func (s *Store) QuarantineTurn(ctx context.Context, from TurnCheckpoint) error {
 		return ErrChanged
 	}
 	return err
+}
+
+// FirstUnfinished returns the number of the session's first turn that has not
+// ended, or of the one after its last. The turns before it stay ended.
+func (s *Store) FirstUnfinished(ctx context.Context, session uuid.UUID) (int, error) {
+	seq, err := s.queries.FirstUnfinished(ctx, session)
+	return int(seq), err
 }
 
 func (s *Store) SessionStopping(ctx context.Context, session uuid.UUID) (bool, error) {

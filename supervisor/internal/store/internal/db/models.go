@@ -136,6 +136,8 @@ type Turn struct {
 	CancelRequestedAt  *time.Time
 	CancelledByIssuer  *string
 	CancelledBySubject *string
+	LimitReason        *string
+	LimitMessage       *string
 	ControlDeadline    *time.Time
 	StopControlSeq     *int64
 	WriterID           *uuid.UUID

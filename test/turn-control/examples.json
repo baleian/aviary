@@ -57,8 +57,16 @@
       "request": "10", "reply": {"text":"Send","action":{"name":"send"}}
     }},
     {"stop": {
-      "owner": {"session_id":"11111111-1111-4111-8111-111111111111","turn_seq":7,"turn_id":"22222222-2222-4222-8222-222222222222","control_seq":9007199254740994},
-      "execution_id": "33333333-3333-4333-8333-333333333333"
+      "execution": {
+        "owner": {"session_id":"11111111-1111-4111-8111-111111111111","turn_seq":7,"turn_id":"22222222-2222-4222-8222-222222222222","control_seq":9007199254740994},
+        "execution_id": "33333333-3333-4333-8333-333333333333"
+      },
+      "kill_after_milliseconds": 15000
+    }},
+    {"stop_earlier": {
+      "session_id": "11111111-1111-4111-8111-111111111111",
+      "turn_seq": 8,
+      "kill_after_milliseconds": 15000
     }}
   ],
   "statuses": [

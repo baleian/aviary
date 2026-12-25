@@ -37,6 +37,39 @@ func (q Request) Waiting() bool { return !q.Resolved && !q.Answered() }
 // Pending means the answer was accepted but the runner has not confirmed it.
 func (q Request) Pending() bool { return !q.Resolved && q.Answered() }
 
+// tool returns the ID of the tool call that an open approval is about.
+func (q Request) tool() string {
+	var question struct {
+		ToolCall struct{ ID string } `json:"tool_call"`
+	}
+	_ = json.Unmarshal(q.Question, &question)
+	return question.ToolCall.ID
+}
+
+// OnlyWaits reports whether the turn does nothing but wait for a person: what
+// it asks has no answer yet, and every tool call that it told of has ended,
+// other than those that it asks about. Only a final status tells that a call
+// does not run: pending is also what a harness means that tells none.
+func (r *Record) OnlyWaits() bool {
+	waits := false
+	asked := make(map[string]bool)
+	for _, q := range r.asked {
+		if q.Pending() {
+			return false
+		}
+		if q.Waiting() {
+			waits = true
+			asked[q.tool()] = true
+		}
+	}
+	for id, call := range r.tools {
+		if !asked[id] && !final(call.fields["status"]) {
+			return false
+		}
+	}
+	return waits
+}
+
 // AnswerKind is the metric label for the choice that ended a wait.
 func (q Request) AnswerKind(choice string) string {
 	if q.Surface != "" {

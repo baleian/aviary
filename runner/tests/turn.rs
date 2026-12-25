@@ -13,7 +13,7 @@ use tokio::time;
 
 use support::{
     Event, Home, PATIENCE, Session, at, ending, names, on_path, owner, prepare, prompt, refused,
-    runner, said, start, status,
+    runner, said, start, status, stop, stop_within,
 };
 
 #[tokio::test(flavor = "multi_thread")]
@@ -460,7 +460,7 @@ async fn missing_and_replaced_executions_are_distinct() {
     let missing = json!({"owner":owner(1,1), "execution_id":uuid::Uuid::new_v4()});
     for command in [
         json!({"events":{"execution":missing,"after":0}}),
-        json!({"stop":missing}),
+        stop(&missing),
         json!({"answer_approval":{"execution":missing,"request":"1","option_id":"once"}}),
     ] {
         refused(&runner, command, "execution_missing").await;
@@ -475,7 +475,7 @@ async fn missing_and_replaced_executions_are_distinct() {
         "stale_turn",
     )
     .await;
-    refused(&runner, json!({"stop":first}), "stale_turn").await;
+    refused(&runner, stop(&first), "stale_turn").await;
     runner.cancel(&second).await;
 }
 
@@ -675,7 +675,7 @@ async fn requests_from_own_sandbox_are_forbidden() {
         let execution = json!({"owner":owner(1,1), "execution_id":uuid::Uuid::new_v4()});
         for command in [
             prepare(1, 1, "say hello"),
-            json!({"stop":execution}),
+            stop(&execution),
             json!({"answer_approval":{"execution":execution,"request":"1","option_id":"once"}}),
             json!({}),
         ] {
@@ -1188,6 +1188,81 @@ async fn cancelled_turn_is_stopped_by_the_harness() {
     let next = runner.run(2, "sleep 100 ; say on").await;
     assert_eq!(said(&next), "on");
     assert_eq!(ending(&next).data["stop_reason"], "end_turn");
+}
+
+/// Only the harness ends if it ignores a stop: the agent's files stay, and
+/// the next turn's harness resumes the session.
+#[tokio::test(flavor = "multi_thread")]
+async fn harness_that_ignores_a_stop_is_ended() {
+    let home = Home::new();
+    let runner = start(runner(&home)).await;
+    let script = "write kept.txt ; deaf ; sleep 60000";
+    let execution = runner.turn(1, script).await;
+    let mut log = runner.replay(&execution, 0).await;
+    let started = log.next().await.unwrap();
+    assert_eq!(log.until("message.delta").await.data["text"], "wrote");
+    // The first leaves it more time than the second, which counts.
+    for milliseconds in [60_000, 300] {
+        let told = status(&runner, stop_within(&execution, milliseconds)).await;
+        assert_eq!(told["state"], "stopping");
+    }
+    let rest = log.rest().await;
+    assert_eq!(names(&rest), ["failed"]);
+    assert_eq!(rest[0].data["reason"], "harness_error");
+    let message = rest[0].data["message"].as_str().unwrap();
+    assert!(message.contains("did not stop in time"), "{message}");
+    assert_eq!(
+        status(&runner, json!({"inspect":execution})).await["state"],
+        "finished"
+    );
+    assert!(home.path().join("workspace/kept.txt").is_file());
+
+    let next = runner.run(2, "recall").await;
+    assert_eq!(said(&next), script);
+    assert_eq!(
+        next[0].data["harness_session_id"],
+        started.data["harness_session_id"]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn signal_to_the_group_of_a_harness_spares_the_runner() {
+    let home = Home::new();
+    let mut command = runner(&home);
+    // Were the runner in the harness's group, the test would be too.
+    command.process_group(0);
+    let runner = start(command).await;
+    let first = runner.run(1, "say before ; die-together").await;
+    assert_eq!(ending(&first).name, "failed");
+    assert_eq!(said(&runner.run(2, "say after").await), "after");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn harness_that_does_not_start_is_ended_by_a_stop() {
+    let home = Home::new();
+    let mut command = runner(&home);
+    command.env("FAKE_HARNESS_START_MS", "60000");
+    let runner = start(command).await;
+    let execution = runner.turn(1, "say never").await;
+    status(&runner, stop_within(&execution, 300)).await;
+    let events = runner.events(&execution).await;
+    assert_eq!(names(&events), ["failed"]);
+    assert_eq!(events[0].data["reason"], "harness_error");
+}
+
+/// The time that a stop left a harness ends with the turn that it stopped.
+#[tokio::test(flavor = "multi_thread")]
+async fn harness_that_stops_in_time_runs_the_next_turn() {
+    let home = Home::new();
+    let runner = start(runner(&home)).await;
+    let execution = runner.turn(1, "say on ; sleep 60000").await;
+    let mut log = runner.replay(&execution, 0).await;
+    log.until("message.delta").await;
+    status(&runner, stop_within(&execution, 500)).await;
+    assert_eq!(ending(&log.rest().await).data["stop_reason"], "cancelled");
+    let next = runner.run(2, "say one ; sleep 1000 ; say two").await;
+    assert_eq!(said(&next), "onetwo");
+    assert_eq!(ending(&next).name, "finished");
 }
 
 #[tokio::test(flavor = "multi_thread")]

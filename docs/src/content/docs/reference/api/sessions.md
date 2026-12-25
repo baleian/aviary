@@ -38,7 +38,7 @@ a context over [A2A](./a2a.md), and its ID is that context's.
 | `POST /v1/sessions/{session}/workspace/move` | Moves a file or a directory of the workspace, and returns its entry. |
 | `DELETE /v1/sessions/{session}/workspace` | Deletes a file of the workspace, or a directory with everything in it. |
 | `GET /v1/sessions/{session}/workspace/archive` | Sends a directory of the workspace as a ZIP file. |
-| `DELETE /v1/sessions/{session}` | Ends the session and returns it. This stops all background work and deletes the session's sandbox, at once or as soon as the sandbox can be deleted. `409 session_busy` means a turn is still in progress. |
+| `DELETE /v1/sessions/{session}` | Ends the session and returns it. This stops all background work and deletes the session's sandbox, at once or as soon as the sandbox can be deleted. `409 session_busy` means a turn is still in progress. A [quarantined](../../operate/troubleshooting.md#a-session-is-quarantined) turn is no obstacle: it ends with the sandbox. |
 | `DELETE /v1/sessions/{session}/record` | Deletes the record of an ended session. At `204 No Content` the session, its turns and files are inaccessible through the API. [Storage cleanup](../../operate/storage.md#when-sessions-end) can finish later. A session that has not ended returns `409 session_not_ended`. |
 
 Where callers sign in, a session is its owner's, whose token sent its first
@@ -361,10 +361,28 @@ transfer. The [attachment rules](./files.md#in-a-message) still apply.
 For an unknown outcome, [check external effects](../../operate/troubleshooting.md#before-retrying-a-turn)
 before retrying.
 
+### How a turn stops
+
+A person can [cancel](./a2a.md#cancel-a-task) a turn, and a
+[limit](../configuration.md#limits) can stop it. Either way, Aviary first
+asks the harness to stop. If it has not after 15 seconds, Aviary ends the
+harness, with the [background work](#background-work) that runs in it. The
+sandbox keeps the agent's files, and the next message starts a harness that
+continues the conversation. If Aviary cannot reach the sandbox for 30
+seconds, the session is
+[quarantined](../../operate/troubleshooting.md#a-session-is-quarantined).
+
+The sandbox of a turn that waits for an answer can be asleep, and nothing
+runs in it then. Aviary wakes it for the harness to stop. If no worker has
+room for it, the turn ends without that, and Aviary stops the harness in the
+same way once something else wakes the sandbox, such as a message or a
+terminal. The outcome is `unknown` only if the turn may have done more than
+wait, as when another tool call had not ended.
+
 ### What the agent forgets
 
 An agent remembers its session in the sandbox. When the sandbox goes back to
-an earlier snapshot, as when a turn fails with `timed_out` or
+an earlier snapshot, as when a turn fails with `out_of_memory` or
 `sandbox_lost`, the agent no longer remembers what came after the snapshot,
 and in a new sandbox it remembers none of the session's earlier turns.
 Aviary learns this when the session's next turn starts, and each turn that
@@ -425,9 +443,9 @@ session goes on with other turns. The agent can also go on by itself after a
 turn, such as when a command that it waited for ends. The sandbox stays
 awake until all of this has ended.
 
-Background work is lost when the sandbox crashes or goes back to an earlier
-snapshot, or when it reports more than its
-[allowance](../configuration.md#turn-output). A command that only prints a
+Background work is lost when the sandbox crashes, when a turn
+[does not stop](#how-a-turn-stops) by itself, or when the work reports more
+than its [allowance](../configuration.md#turn-output). A command that only prints a
 lot goes on without its later output. The session's next turn after a loss
 restarts the harness, which continues the conversation, and stops any
 command that still runs.
@@ -481,7 +499,7 @@ work, and absent before the session's first turn starts.
 | `kind` | `terminal` for a command, `subagent`, or `response` for a [follow-up](#follow-ups), which this list leaves out. |
 | `title`, `description` | The command, or the harness's title and description of a subagent, cut to 300 characters each. |
 | `state` | `running`, `waiting` while a subagent waits for an answer, `ended`, or `unknown`. Unknown work with an `ended_at` was lost with its harness or its sandbox. |
-| `stop_reason` | Why a subagent or a follow-up ended, such as `end_turn` or `cancelled`, if the harness says. |
+| `stop_reason` | Why a subagent or a follow-up ended, such as `end_turn` or `cancelled`, if the harness says. `out_of_memory` if any work was lost because the sandbox [ran out of memory](../../operate/troubleshooting.md#turns-fail-with-out_of_memory). |
 | `turn_id`, `turn_seq` | The turn that started the work, if the harness says, or the turn that a follow-up comes after. |
 | `subagent_id` | The harness's ID of a subagent, by which its messages and the [turn that gave it work](../extensions/activity/v1.md#the-events-of-a-stream) name it. |
 | `terminal_id` | The harness's ID of a command, by which the `content` of the tool call that ran it names it. |

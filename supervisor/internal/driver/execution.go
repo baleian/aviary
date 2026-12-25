@@ -6,6 +6,8 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/google/uuid"
+
 	"aviary/supervisor/internal/sandbox"
 	"aviary/supervisor/internal/store"
 )
@@ -84,7 +86,7 @@ func (d *Driver) prepare(ctx context.Context, r *run, runner *sandbox.Runner, ge
 		if errors.As(err, &refusal) {
 			switch refusal.Reason {
 			case sandbox.Busy:
-				if err := d.clearEarlier(ctx, r, runner, *refusal.Current); err != nil {
+				if err := d.endEarlier(ctx, r.turn.SessionID, r.turn.Sandbox); err != nil {
 					return nil, err
 				}
 			case sandbox.StaleTurn, sandbox.StaleControl:
@@ -125,31 +127,16 @@ func (d *Driver) activate(ctx context.Context, r *run, runner *sandbox.Runner, g
 	return &attachment{runner: runner, status: status}, nil
 }
 
-// Busy identifies a possible remnant, never permission to stop it. A turn
-// ended before grant can only have an unused reservation.
-func (d *Driver) clearEarlier(ctx context.Context, r *run, runner *sandbox.Runner, previous sandbox.Execution) error {
-	if previous.Owner.SessionID != r.turn.SessionID || int(previous.Owner.TurnSeq) >= r.turn.Seq {
-		return store.ErrChanged
-	}
-	status, err := runner.Inspect(ctx, previous)
+// endEarlier has the runner stop what it still runs of the session's turns that
+// have ended. A sandbox can come back from a snapshot in the middle of such a
+// turn, so whoever wakes one tells the runner before anything uses it. The
+// harness then has as long to stop as for any stop.
+func (d *Driver) endEarlier(ctx context.Context, sessionID uuid.UUID, name string) error {
+	next, err := d.store.FirstUnfinished(ctx, sessionID)
 	if err != nil {
 		return err
 	}
-	ended, err := d.store.EndedExecution(ctx, r.turn.SessionID, previous.Owner.TurnID, previous.Owner.TurnSeq, previous.ExecutionID, status.State == sandbox.Prepared)
-	if err != nil {
-		return err
-	}
-	if !ended {
-		return errors.New("the runner is busy with an unverified execution")
-	}
-	if _, err := d.actor(ctx, r); err != nil {
-		return err
-	}
-	if err := d.checkLease(ctx, r.follower); err != nil {
-		return err
-	}
-	_, err = runner.Stop(ctx, previous)
-	return err
+	return d.sandboxes.Runner(name).StopEarlier(ctx, sessionID, next, d.config.CancelGrace/2)
 }
 
 func refused(err error, reason sandbox.Rejection) bool {

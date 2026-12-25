@@ -16,23 +16,42 @@ Only the destination can confirm whether it took effect.
 
 ## A session is quarantined
 
-Aviary could not confirm that a turn stopped. Later turns stay queued.
-You cannot answer the turn or open its workspace.
+Aviary could not confirm that a turn stopped, as when it cannot reach the
+session's sandbox. The agent's files are kept. Later turns stay queued, and
+you cannot answer the turn or open its workspace.
 
 1. Find `stop unconfirmed, session quarantined` in the Supervisor logs.
    Identify the session, turn, reason and actor UID.
 2. Restore connectivity to PostgreSQL, the event log and Substrate.
-   Aviary checks again and releases the session once it confirms the stop
-   and saves the result.
-3. If the session stays blocked, compare the actor UID in Substrate with
-   `actor_uid` in the log. **If either UID is missing or they differ,
-   leave the actor alone.** Another sandbox can have the same name.
-   Ask the Substrate operator to locate the original actor.
+   Aviary keeps asking. Once the sandbox answers, Aviary ends what still
+   runs the turn, saves the result and releases the session.
+3. If the sandbox does not come back, cancel the queued turns and
+   [end the session](../reference/api/sessions.md). It ends at once. The
+   sandbox is deleted with its files as soon as Substrate can, and the turn
+   ends then. The owner of the session can do this too.
 
-Deleting the original sandbox can destroy its files and memory. If you
-accept that loss, require a matching UID on the delete request. Verify
-that the turn ended before retrying work. Never edit the database to
-release a session.
+If the turn does not end after that, compare the actor UID in Substrate with
+`actor_uid` in the log. If they differ, leave the actor alone and ask the
+Substrate operator to locate the original one. Verify that the turn ended
+before retrying work. Never edit the database to release a session.
+
+## Turns fail with `out_of_memory`
+
+The session's sandbox reached its memory limit, and Substrate ended it. The
+next turn wakes it as it was when it last slept: files that the agent wrote
+since are lost. Background work that ran in the sandbox ends with the same
+`stop_reason`, also while no turn ran.
+
+Have the agent do less at once, or give its harness a
+[larger sandbox](../reference/configuration.md#harnesses-and-sandboxes). To
+notice such crashes, watch
+[`aviary_sandboxes_crashed_total`](../reference/metrics.md#turns).
+
+The nodes of the workers need a kernel that reports
+[memory pressure](https://docs.kernel.org/accounting/psi.html) (PSI).
+Without it, a sandbox that runs out of memory can restart its worker. The
+other sandboxes on that worker then crash too, and turns fail with
+`sandbox_lost`.
 
 ## Messages are refused with `queue_full`
 

@@ -44,6 +44,8 @@ func routine(t *testing.T, st supervisor, session uuid.UUID) {
 	_, err = st.SetSandbox(ctx, session, "sandbox-1", "uid-1")
 	must("SetSandbox", err)
 	must("SetSandboxState", st.SetSandboxState(ctx, session, "uid-1", 1, store.SandboxAwake))
+	_, err = st.FirstUnfinished(ctx, session)
+	must("FirstUnfinished", err)
 	granted, err := st.GrantTurn(ctx, writer, claimed, store.Grant{SessionID: session, Sandbox: "sandbox-1", SandboxUID: "uid-1", ExecutionID: uuid.New()}, time.Minute)
 	must("GrantTurn", err)
 	// The runner tells the turn before, which it left.

@@ -120,7 +120,12 @@ func TestSandboxLateWakeCannotUndoRevert(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Revert does not advance the snapshot generation.
-	if err := d.halt(ctx, session.ID, session.Sandbox, session.SandboxUID); err != nil {
+	i.service.Crash(session.Sandbox, "crashed")
+	crashed, err := i.service.Sandbox(ctx, session.Sandbox)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := d.revert(ctx, session.ID, crashed); err != nil {
 		t.Fatal(err)
 	}
 	if err := d.recordSandbox(ctx, session.ID, session.SandboxUID, awake); err != nil {
@@ -148,7 +153,7 @@ func TestSandboxStaleMaintenance(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := d.halt(ctx, session.ID, name, session.SandboxUID); err != nil {
+	if err := d.revert(ctx, session.ID, crashed); err != nil {
 		t.Fatal(err)
 	}
 	ws, err := d.Workspace(ctx, session.ID, store.Person{})

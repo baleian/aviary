@@ -67,7 +67,7 @@ func startReceiver(ctx context.Context, tx pgx.Tx, session, turn uuid.UUID, pos 
 		return err
 	}
 	if stream != uuid.Nil && (stream != pos.ID || harness != pos.Harness) {
-		if _, err = tx.Exec(ctx, `select aviary_lose_activity($1)`, session); err != nil {
+		if _, err = tx.Exec(ctx, `select aviary_lose_activity($1, null)`, session); err != nil {
 			return err
 		}
 	}
@@ -214,7 +214,7 @@ func (s *Store) LoseReceiver(ctx context.Context, r Receiver) error {
 	if tag.RowsAffected() != 1 {
 		return ErrChanged
 	}
-	if _, err = tx.Exec(ctx, `select aviary_lose_activity($1)`, r.Session); err != nil {
+	if _, err = tx.Exec(ctx, `select aviary_lose_activity($1, null)`, r.Session); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)
@@ -222,8 +222,8 @@ func (s *Store) LoseReceiver(ctx context.Context, r Receiver) error {
 
 // LoseActivity gives up what the sandbox does between turns, before the
 // sandbox goes back to a snapshot: its processes then repeat a part of the
-// stream or have never had it.
-func (s *Store) LoseActivity(ctx context.Context, session uuid.UUID, uid string) error {
+// stream or have never had it. The work keeps the reason, if there is one.
+func (s *Store) LoseActivity(ctx context.Context, session uuid.UUID, uid, reason string) error {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return err
@@ -234,7 +234,7 @@ func (s *Store) LoseActivity(ctx context.Context, session uuid.UUID, uid string)
 	if err != nil || tag.RowsAffected() == 0 {
 		return err
 	}
-	if _, err = tx.Exec(ctx, `select aviary_lose_activity($1)`, session); err != nil {
+	if _, err = tx.Exec(ctx, `select aviary_lose_activity($1, nullif($2, ''))`, session, reason); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)

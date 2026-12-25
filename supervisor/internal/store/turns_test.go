@@ -15,6 +15,7 @@ import (
 
 	"aviary/supervisor/internal/store"
 	"aviary/supervisor/internal/store/storetest"
+	"aviary/supervisor/internal/turnrecord"
 )
 
 func TestSessionOwnerAtAdmission(t *testing.T) {
@@ -603,6 +604,29 @@ func TestForget(t *testing.T) {
 	}
 }
 
+// A turn that was left at its approval request is remembered up to there,
+// which is all of it if it ended before the request had an outcome.
+func TestForgetATurnLeftAtItsRequest(t *testing.T) {
+	t.Parallel()
+	for _, wentOn := range []bool{false, true} {
+		st := open(t)
+		session := st.session()
+		turn := st.running(session)
+		st.request(turn.ID, st.writer, turnrecord.ApprovalRequested, `{"id":"1","options":[{"id":"once"}]}`)
+		if wentOn {
+			st.request(turn.ID, st.writer, turnrecord.ApprovalResolved, `{"id":"1","outcome":"cancelled"}`)
+		}
+		st.end(turn.ID, store.Outcome{Failure: store.Failure{Reason: store.FailureRunner}})
+		next := st.running(session)
+		if _, _, err := st.StartTurnRecord(ctx, st.writer, next.Checkpoint, progress(1, 1, nil), &store.Remembered{Turn: turn.ID, Left: true, Waiting: "1"}); err != nil {
+			t.Fatal(err)
+		}
+		if got := st.turn(turn.ID); (got.ForgottenAt != nil) != wentOn || wentOn && (got.ForgottenAfter == nil || *got.ForgottenAfter != "1") {
+			t.Errorf("went on = %t: forgotten at %v after %v", wentOn, got.ForgottenAt, got.ForgottenAfter)
+		}
+	}
+}
+
 // The store keeps each sender's name as the sender's latest message gives
 // it.
 func TestPeopleNames(t *testing.T) {
@@ -767,12 +791,14 @@ func TestEndTurn(t *testing.T) {
 	lost := store.Failure{
 		Reason: store.FailureSandboxLost, Message: "the session's sandbox is gone", Data: json.RawMessage(`{"worker": "gone"}`),
 	}
+	limit := store.Failure{Reason: store.FailureTimedOut, Message: "the turn ran for longer than 1h0m0s"}
 	tests := []struct {
-		name      string
-		cancelled bool
-		outcome   store.Outcome
-		state     string
-		failure   *store.Failure
+		name string
+		// In this order, if both.
+		cancelled, limited bool
+		outcome            store.Outcome
+		state              string
+		failure            *store.Failure
 	}{
 		{name: "succeeded", outcome: store.Outcome{StopReason: "end_turn"}, state: store.TurnCompleted},
 		{name: "failed", outcome: store.Outcome{Failure: lost}, state: store.TurnFailed, failure: &lost},
@@ -780,6 +806,10 @@ func TestEndTurn(t *testing.T) {
 		{name: "cancelled and stopped by harness", cancelled: true, outcome: store.Outcome{StopReason: "cancelled"}, state: store.TurnCancelled},
 		{name: "cancelled before start", cancelled: true, state: store.TurnCancelled},
 		{name: "cancelled after harness ended turn", cancelled: true, outcome: store.Outcome{StopReason: "end_turn"}, state: store.TurnCompleted},
+		{name: "limited and stopped by harness", limited: true, outcome: store.Outcome{StopReason: "cancelled"}, state: store.TurnFailed, failure: &limit},
+		{name: "limited and failed", limited: true, outcome: store.Outcome{Failure: lost}, state: store.TurnFailed, failure: &limit},
+		{name: "limited after harness ended turn", limited: true, outcome: store.Outcome{StopReason: "end_turn"}, state: store.TurnCompleted},
+		{name: "cancelled, then limited", cancelled: true, limited: true, outcome: store.Outcome{StopReason: "cancelled"}, state: store.TurnCancelled},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -790,9 +820,16 @@ func TestEndTurn(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+			if test.limited {
+				// The first to ask the turn to stop decides how it ends.
+				_, at, err := st.LimitTurn(ctx, st.record(turn.ID).Checkpoint, limit)
+				if test.cancelled && !errors.Is(err, store.ErrChanged) || !test.cancelled && (err != nil || at.IsZero()) {
+					t.Fatal(at, err)
+				}
+			}
 			ended := st.end(turn.ID, test.outcome)
-			if ended.State != test.state || ended.EndedAt == nil {
-				t.Errorf("state = %s, want %s", ended.State, test.state)
+			if ended.State != test.state || ended.EndedAt == nil || ended.State == store.TurnFailed && ended.StopReason != nil {
+				t.Errorf("state = %s, stop reason = %v, want %s", ended.State, ended.StopReason, test.state)
 			}
 			if (ended.Failure == nil) != (test.failure == nil) || ended.Failure != nil && !sameFailure(*ended.Failure, *test.failure) {
 				t.Errorf("failure = %+v, want %+v", ended.Failure, test.failure)

@@ -56,7 +56,7 @@ func TestOutputLimitBeforeCancellation(t *testing.T) {
 	readRecording(t, c, r)
 	given.Tell("failed", store.Failure{Reason: store.FailureOutputLimit, Message: "limit"})
 	i.cancel(r.turn.ID, false)
-	if status, err := runner.Stop(ctx, r.execution()); err != nil || status.State != sandbox.Finished {
+	if status, err := runner.Stop(ctx, r.execution(), time.Minute); err != nil || status.State != sandbox.Finished {
 		t.Fatal(status, err)
 	}
 	ended := readRecording(t, c, r).ended
@@ -76,7 +76,7 @@ func TestOutputLimitWhileAnswering(t *testing.T) {
 	}
 	acceptOption(t, i, r, "1")
 	// The Runner has stopped taking answers but has not yet published its cancellations.
-	if status, err := runner.Stop(ctx, r.execution()); err != nil || status.State != sandbox.Stopping {
+	if status, err := runner.Stop(ctx, r.execution(), time.Minute); err != nil || status.State != sandbox.Stopping {
 		t.Fatal(status, err)
 	}
 	readAnswers(t, d, r, c)
@@ -109,7 +109,7 @@ func stoppingSurface(t *testing.T, evacuate bool) {
 		readRecording(t, c, r)
 	}
 	d.config.SurfaceAwake = time.Nanosecond
-	if _, err := runner.Stop(ctx, r.execution()); err != nil {
+	if _, err := runner.Stop(ctx, r.execution(), time.Minute); err != nil {
 		t.Fatal(err)
 	}
 	readAnswers(t, d, r, c)
@@ -191,7 +191,7 @@ func TestOutputLimitDuringApprovalReplay(t *testing.T) {
 	// Adopt sees a stopping Runner with one new event. No answer or
 	// surface sleep will trigger a later inspection.
 	given.Tell("context.update", map[string]int{"used": 30, "size": 200})
-	if _, err := runner.Stop(ctx, r.execution()); err != nil {
+	if _, err := runner.Stop(ctx, r.execution(), time.Minute); err != nil {
 		t.Fatal(err)
 	}
 	if err := d.connect(t.Context(), r, c); err != nil {
@@ -212,6 +212,7 @@ func TestOutputLimitDuringApprovalReplay(t *testing.T) {
 		t.Fatal(at, failure)
 	}
 	c.disconnect()
+	d.config.CancelGrace, d.config.Sweep = 400*time.Millisecond, 50*time.Millisecond
 	d.giveUp(ctx, r, failure)
 	s := checkpoint(t, i, r, 3, 2)
 	if !failed(s.Turn, store.FailureRunner) || !s.Turn.OutcomeUnknown || !s.Turn.RecordIncomplete {
@@ -224,7 +225,7 @@ func TestStoppingAtFirstQuestion(t *testing.T) {
 	given := i.service.Turn(t)
 	given.Tell("started", started)
 	given.Tell("approval.requested", asks)
-	if _, err := runner.Stop(ctx, r.execution()); err != nil {
+	if _, err := runner.Stop(ctx, r.execution(), time.Minute); err != nil {
 		t.Fatal(err)
 	}
 	c := openRecording(t, d, r, runner, time.Minute)

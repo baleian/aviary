@@ -402,6 +402,10 @@ const (
 	// FailureSandboxLost means that the session's sandbox was lost with the
 	// agent's files, or crashed and went back to its last snapshot.
 	FailureSandboxLost = "sandbox_lost"
+	// FailureOutOfMemory means that the session's sandbox crashed at its
+	// memory limit and went back to its last snapshot. Background work that
+	// ran in it ends with the same reason.
+	FailureOutOfMemory = "out_of_memory"
 	// FailureSessionExpired means that the message arrived after the
 	// retention period and the session's sandbox was gone.
 	FailureSessionExpired = "session_expired"
@@ -419,7 +423,7 @@ const (
 
 // FailureReasons are the failure reasons.
 var FailureReasons = []string{
-	FailureHarness, FailureStartup, FailureResume, FailureTimedOut, FailureSandboxLost,
+	FailureHarness, FailureStartup, FailureResume, FailureTimedOut, FailureSandboxLost, FailureOutOfMemory,
 	FailureSessionExpired, FailureMessageLost, FailureOutputLimit, FailureRunner,
 }
 

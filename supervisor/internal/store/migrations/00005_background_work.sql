@@ -125,9 +125,10 @@ create unique index session_questions_id on session_questions (session_id, id);
 create index session_questions_open on session_questions (session_id) where outcome is null;
 
 -- +goose StatementBegin
-create function aviary_lose_activity(target uuid) returns void language plpgsql as $$
+-- The reason tells why nobody can say how the work went, if anything does.
+create function aviary_lose_activity(target uuid, reason text) returns void language plpgsql as $$
 begin
-    update session_work set state = 'unknown', ended_at = now()
+    update session_work set state = 'unknown', stop_reason = reason, ended_at = now()
     where session_id = target and ended_at is null;
     update session_questions set outcome = 'unknown'
     where session_id = target and outcome is null;
@@ -143,7 +144,7 @@ begin
     update session_receivers set listening = false, busy = false, tail_until = null, model_until = null, lost_at = now()
     where session_id = new.id and listening;
     if found then
-        perform aviary_lose_activity(new.id);
+        perform aviary_lose_activity(new.id, null);
     end if;
     return null;
 end
@@ -200,7 +201,7 @@ $$;
 drop function aviary_caller(uuid);
 drop trigger end_receiver on sessions;
 drop function aviary_close_receiver();
-drop function aviary_lose_activity(uuid);
+drop function aviary_lose_activity(uuid, text);
 drop table session_questions;
 drop table session_work;
 drop table session_children;

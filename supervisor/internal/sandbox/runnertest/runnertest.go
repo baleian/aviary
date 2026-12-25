@@ -166,8 +166,10 @@ type Turn struct {
 	// stops counts the cancellations, answers holds the request and the
 	// option of each answer, and replies the request and the body of each
 	// answer on a surface. seenStops, seenAnswers and seenReplies count those
-	// that the test has waited for.
+	// that the test has waited for. left tells whether a cancellation said
+	// that the turn's record had ended before.
 	stops, seenStops int
+	left             bool
 	answers          [][2]string
 	seenAnswers      int
 	replies          []reply
@@ -376,12 +378,26 @@ func (t *Turn) Tell(name string, data any) {
 	t.change()
 }
 
+// kill ends a turn whose harness did not stop in the time that it was given,
+// as the runner does.
+func (t *Turn) kill() {
+	t.Tell("failed", map[string]string{"reason": "harness_error", "message": "The harness did not stop in time, so it was ended."})
+}
+
 // Cut breaks the open event streams of the turn.
 func (t *Turn) Cut() {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	t.cuts++
 	t.change()
+}
+
+// Left reports whether the runner was told to stop the turn after its record
+// had ended.
+func (t *Turn) Left() bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.left
 }
 
 // Stopped waits for the next cancellation of the turn.

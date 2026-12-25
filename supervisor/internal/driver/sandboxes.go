@@ -203,11 +203,10 @@ func (d *Driver) recover(ctx context.Context, session store.Session, made sandbo
 	if err != nil || seen.State != sandbox.Crashed || seen.Version != made.Version {
 		return
 	}
-	if err := d.halt(ctx, session.ID, made.Name, session.SandboxUID); err != nil {
+	if err := d.revert(ctx, session.ID, seen); err != nil {
 		slog.ErrorContext(ctx, "revert crashed sandbox", "session", session.ID, "sandbox", made.Name, "error", err)
 		return
 	}
-	slog.WarnContext(ctx, "crashed sandbox reverted to its last snapshot", "session", session.ID, "sandbox", made.Name, "crash", made.Message)
 }
 
 func (d *Driver) lose(ctx context.Context, session store.Session) {
@@ -317,15 +316,38 @@ func (d *Driver) sleepSandbox(ctx context.Context, sessionID uuid.UUID, name, ui
 	return d.recordSandbox(sleep, sessionID, uid, seen)
 }
 
-func (d *Driver) halt(ctx context.Context, sessionID uuid.UUID, name, uid string) error {
-	if err := d.store.LoseActivity(ctx, sessionID, uid); err != nil {
+// revert takes a crashed sandbox back to its last snapshot, for which nothing
+// else is a reason: that undoes what the agent did since. Whatever ran in the
+// sandbox ends with why it crashed, as far as that is known.
+func (d *Driver) revert(ctx context.Context, sessionID uuid.UUID, crashed sandbox.Sandbox) error {
+	reason := ""
+	if crashed.OutOfMemory() {
+		reason = store.FailureOutOfMemory
+	}
+	if err := d.store.LoseActivity(ctx, sessionID, crashed.UID, reason); err != nil {
 		return err
 	}
-	seen, err := d.sandboxes.Revert(ctx, name)
+	seen, err := d.sandboxes.Revert(ctx, crashed.Name)
 	if err != nil {
 		return err
 	}
-	return d.recordSandbox(ctx, sessionID, uid, seen)
+	d.metrics.Crashed(crashed.OutOfMemory())
+	slog.WarnContext(ctx, "crashed sandbox reverted to its last snapshot", "session", sessionID, "sandbox", crashed.Name, "crash", crashed.Message)
+	return d.recordSandbox(ctx, sessionID, crashed.UID, seen)
+}
+
+// crash returns the failure of a turn whose sandbox crashed under it.
+func (d *Driver) crash(harness string, crashed sandbox.Sandbox) store.Failure {
+	if !crashed.OutOfMemory() {
+		return store.Failure{Reason: store.FailureSandboxLost, Message: "the session's sandbox crashed: " + crashed.Message}
+	}
+	size := "memory"
+	limits := d.config.Harnesses[harness].Resources.Limits
+	if memory := limits.Memory(); !memory.IsZero() {
+		size = memory.String() + " of memory"
+	}
+	return store.Failure{Reason: store.FailureOutOfMemory, Message: "the session's sandbox ran out of its " + size +
+		", and its files went back to when it last slept: have the agent do less at once, or give its harness a larger sandbox"}
 }
 
 // The result belongs to the actor that Substrate operated on, which

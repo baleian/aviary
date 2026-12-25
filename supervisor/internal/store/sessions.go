@@ -318,7 +318,8 @@ func (s *Store) SetSessionTitle(ctx context.Context, id uuid.UUID, title string)
 // EndSession ends the session for the reason, which is empty if a caller
 // ends it, and returns it with its sandbox. A session that has already ended
 // is returned unchanged. EndSession returns ErrNotFound if there is no such
-// session, and ErrSessionBusy if it has an unfinished turn.
+// session, and ErrSessionBusy if it has an unfinished turn that is not
+// quarantined.
 func (s *Store) EndSession(ctx context.Context, id uuid.UUID, reason string) (Session, error) {
 	return s.endSession(ctx, id, reason, nil)
 }

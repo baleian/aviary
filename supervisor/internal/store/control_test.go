@@ -76,13 +76,81 @@ func TestRecoveryDeadlineSurvivesWriterChanges(t *testing.T) {
 		t.Fatal(err)
 	}
 	checkQuarantine(true)
-	active, err := st.DispatchedTurns(ctx)
-	if err != nil || len(active) != 1 || !active[0].Quarantined {
-		t.Fatalf("quarantine: %+v %v", active, err)
-	}
 	if _, err := st.SaveTurnCheckpoint(ctx, other.writer, stopped, progress(1, 1, nil)); !errors.Is(err, store.ErrChanged) {
 		t.Fatalf("old writer saved: %v", err)
 	}
+}
+
+// A turn whose stop nobody could confirm keeps neither its session nor the
+// agent from ending. It is asked about more often then, as it ends with the
+// session's sandbox.
+func TestEndingWithAQuarantinedTurn(t *testing.T) {
+	t.Parallel()
+	st := open(t)
+	turn := st.running(st.session())
+	stopping, err := st.RequestStop(ctx, turn.Checkpoint, store.StopDecision{
+		Failure:  store.Failure{Reason: store.FailureRunner, Message: "lost contact"},
+		Deadline: time.Now().Add(time.Minute), ControlSeq: turn.Checkpoint.Revision(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.EndSession(ctx, turn.SessionID, ""); !errors.Is(err, store.ErrSessionBusy) {
+		t.Fatalf("end while the turn stops: %v", err)
+	}
+	if err := st.QuarantineTurn(ctx, stopping); err != nil {
+		t.Fatal(err)
+	}
+	checkRarely := func(want bool) {
+		t.Helper()
+		active, err := st.DispatchedTurns(ctx)
+		if err != nil || len(active) != 1 || active[0].Rarely != want {
+			t.Fatalf("dispatched turns = %+v, %v, want rarely=%t", active, err, want)
+		}
+	}
+	checkRarely(true)
+	behind := st.queue(turn.SessionID)
+	if _, err := st.EndSession(ctx, turn.SessionID, ""); !errors.Is(err, store.ErrSessionBusy) {
+		t.Fatalf("end with a queued turn: %v", err)
+	}
+	if _, _, err := st.CancelTurn(ctx, behind.ID, store.Person{}, ""); err != nil {
+		t.Fatal(err)
+	}
+	ended, err := st.EndSession(ctx, turn.SessionID, "")
+	if err != nil || ended.EndedAt == nil {
+		t.Fatalf("ended session = %+v, %v", ended, err)
+	}
+	if got := st.turn(turn.ID); got.EndedAt != nil || !got.Quarantined {
+		t.Fatalf("its turn = %+v", got)
+	}
+	checkRarely(false)
+	if _, _, err := st.DeleteAgent(ctx, ended.AgentID); err != nil {
+		t.Fatalf("delete the agent: %v", err)
+	}
+}
+
+// A runner stops what it has of the turns before this one, so the number never
+// passes a turn that has not ended.
+func TestFirstUnfinished(t *testing.T) {
+	t.Parallel()
+	st := open(t)
+	session, first := st.begin("opencode")
+	check := func(want int) {
+		t.Helper()
+		if got, err := st.FirstUnfinished(ctx, session); err != nil || got != want {
+			t.Fatalf("first unfinished turn = %d, %v, want %d", got, err, want)
+		}
+	}
+	check(first.Seq)
+	if _, _, err := st.CancelTurn(ctx, first.ID, store.Person{}, ""); err != nil {
+		t.Fatal(err)
+	}
+	check(first.Seq + 1)
+	running := st.running(session)
+	behind := st.queue(session)
+	check(running.Seq)
+	st.end(running.ID, store.Outcome{})
+	check(behind.Seq)
 }
 
 func TestTurnReplayDeadline(t *testing.T) {

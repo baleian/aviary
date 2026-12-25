@@ -30,6 +30,7 @@ type Metrics struct {
 	tokens   *prometheus.CounterVec
 	refused  *prometheus.CounterVec
 	approved *prometheus.HistogramVec
+	crashed  *prometheus.CounterVec
 }
 
 // Reasons for Refused.
@@ -109,14 +110,21 @@ func New(harnesses []string) *Metrics {
 			Help:    "Time that a turn waited for a person to answer the approval requests of its harness, in seconds. outcome is the kind of the option selected for the request that the wait ended with, cancelled if the request was cancelled before anyone answered, or other for a kind that the Agent Client Protocol does not define.",
 			Buckets: []float64{1, 5, 15, 30, 60, 120, 300, 600, 1200, 1800, 3600},
 		}, []string{"harness", "outcome"}),
+		crashed: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "aviary_sandboxes_crashed_total",
+			Help: "Number of crashed sandboxes that went back to their last snapshot, by reason: out_of_memory, or other.",
+		}, []string{"reason"}),
 	}
 	m.registry.MustRegister(
-		m.queue, m.followed, m.ended, m.waited, m.startup, m.ran, m.events, m.bytes, m.tokens, m.refused, m.approved,
+		m.queue, m.followed, m.ended, m.waited, m.startup, m.ran, m.events, m.bytes, m.tokens, m.refused, m.approved, m.crashed,
 		collectors.NewGoCollector(),
 		collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}),
 	)
 	for _, reason := range refusals {
 		m.refused.WithLabelValues(reason)
+	}
+	for _, reason := range []string{store.FailureOutOfMemory, otherCrash} {
+		m.crashed.WithLabelValues(reason)
 	}
 	for _, harness := range harnesses {
 		m.followed.WithLabelValues(harness)
@@ -152,6 +160,17 @@ func (m *Metrics) Handler() http.Handler {
 // it.
 func (m *Metrics) Accepted(queued int) {
 	m.queue.Observe(float64(queued))
+}
+
+const otherCrash = "other"
+
+// Crashed counts a crashed sandbox that went back to its last snapshot.
+func (m *Metrics) Crashed(outOfMemory bool) {
+	reason := otherCrash
+	if outOfMemory {
+		reason = store.FailureOutOfMemory
+	}
+	m.crashed.WithLabelValues(reason).Inc()
 }
 
 // Following counts a turn that this Supervisor follows, until the returned

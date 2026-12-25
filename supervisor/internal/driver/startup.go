@@ -124,7 +124,7 @@ func (d *Driver) attempt(ctx context.Context, r *run) (*attachment, error) {
 		// A turn that the sandbox had is lost with what it did. Giving the
 		// turn up reverts the sandbox.
 		if running {
-			r.giveUp(store.Failure{Reason: store.FailureSandboxLost, Message: "the session's sandbox crashed: " + seen.Message})
+			r.giveUp(d.crash(turn.Harness, seen))
 			return nil, nil
 		}
 		// Reverted to its last snapshot, the sandbox sleeps, and the next
@@ -132,7 +132,7 @@ func (d *Driver) attempt(ctx context.Context, r *run) (*attachment, error) {
 		if err := d.checkLease(ctx, r.follower); err != nil {
 			return nil, err
 		}
-		if err := d.halt(ctx, turn.SessionID, id, r.turn.SandboxUID); err != nil {
+		if err := d.revert(ctx, turn.SessionID, seen); err != nil {
 			return nil, fmt.Errorf("revert the crashed sandbox: %w", err)
 		}
 		return nil, errors.New("the session's sandbox crashed, and was reverted to its last snapshot")
@@ -167,7 +167,7 @@ func (d *Driver) attempt(ctx context.Context, r *run) (*attachment, error) {
 			// example to another turn that made room. The next attempt tries
 			// again.
 			d.makeRoom(ctx)
-			return nil, errors.New("no worker has room for the session's sandbox yet")
+			return nil, fmt.Errorf("%w yet", sandbox.ErrNoWorker)
 		case errors.Is(err, sandbox.ErrCrashed):
 			return nil, errors.New("the session's sandbox crashed while it woke up")
 		case err != nil:
@@ -178,6 +178,9 @@ func (d *Driver) attempt(ctx context.Context, r *run) (*attachment, error) {
 		}
 		if seen.State != sandbox.Running {
 			return nil, errors.New("sandbox not ready")
+		}
+		if err := d.endEarlier(ctx, turn.SessionID, id); err != nil {
+			return nil, err
 		}
 	case seen.State != sandbox.Running:
 		why := "the session's sandbox is not running yet"

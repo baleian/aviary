@@ -18,6 +18,7 @@ import (
 
 	"aviary/supervisor/internal/metrics"
 	"aviary/supervisor/internal/sandbox"
+	"aviary/supervisor/internal/sandbox/runnertest"
 	"aviary/supervisor/internal/sandbox/sandboxtest"
 	"aviary/supervisor/internal/store"
 	"aviary/supervisor/internal/store/storetest"
@@ -37,6 +38,42 @@ func (s delayedRunner) Runner(name string) *sandbox.Runner {
 	return s.Service.Runner(name)
 }
 
+// cutOff is a way to one session's runner that a test can close. It stays
+// closed from the first stop that is sent on, which is never answered.
+type cutOff struct {
+	service delayedRunner
+	stops   atomic.Int32
+	closed  atomic.Bool
+	refused atomic.Int32
+}
+
+func (i *installation) cutOff(session *store.Session) *cutOff {
+	name := sandbox.ID("", session.ID)
+	target := i.service.Runners.Runner(name)
+	way := &cutOff{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		body, _ := io.ReadAll(req.Body)
+		req.Body = io.NopCloser(bytes.NewReader(body))
+		var cmd struct{ Stop json.RawMessage }
+		if json.Unmarshal(body, &cmd) != nil {
+			i.t.Error("invalid command")
+			return
+		}
+		if cmd.Stop != nil && way.stops.Add(1) == 1 {
+			<-req.Context().Done()
+			way.closed.Store(true)
+		}
+		if way.closed.Load() {
+			way.refused.Add(1)
+			panic(http.ErrAbortHandler)
+		}
+		target.ServeHTTP(w, req)
+	}))
+	i.t.Cleanup(server.Close)
+	way.service = delayedRunner{i.service, name, sandbox.RunnerAt(server.URL)}
+	return way
+}
+
 func TestStopDeadlineQuarantinesOnlyOneSession(t *testing.T) {
 	t.Run("cancel", func(t *testing.T) { checkQuarantine(t, false) })
 	t.Run("output limit", func(t *testing.T) { checkQuarantine(t, true) })
@@ -46,40 +83,11 @@ func checkQuarantine(t *testing.T, overLimit bool) {
 	i := install(t, func(c *Config) { c.CancelGrace = 400 * time.Millisecond })
 	sender := store.Person{Issuer: "test", Subject: "alice"}
 	session := i.idleAs(sender)
-	name := sandbox.ID("", session.ID)
-	target := i.service.Runners.Runner(name)
-	var stops, probes, commands atomic.Int32
-	var stopped, unreachable atomic.Bool
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		body, _ := io.ReadAll(req.Body)
-		req.Body = io.NopCloser(bytes.NewReader(body))
-		var cmd struct{ Stop, Inspect json.RawMessage }
-		if json.Unmarshal(body, &cmd) != nil {
-			t.Error("invalid command")
-			return
-		}
-		switch {
-		case cmd.Stop != nil:
-			stops.Add(1)
-			<-req.Context().Done()
-			stopped.Store(true)
-			return
-		case cmd.Inspect != nil:
-			probes.Add(1)
-			if unreachable.Load() {
-				panic(http.ErrAbortHandler)
-			}
-		default:
-			commands.Add(1)
-		}
-		target.ServeHTTP(w, req)
-	}))
-	t.Cleanup(server.Close)
-	service := delayedRunner{i.service, name, sandbox.RunnerAt(server.URL)}
+	way := i.cutOff(session)
 	makeDriver := func(sweep time.Duration) *Driver {
 		config := i.config
 		config.Sweep = sweep
-		return New(config, service, storetest.Open(t, i.database), redisStreams(t), metrics.New(nil))
+		return New(config, way.service, storetest.Open(t, i.database), redisStreams(t), metrics.New(nil))
 	}
 	first := makeDriver(i.config.Sweep)
 	i.events = first.events
@@ -99,7 +107,7 @@ func checkQuarantine(t *testing.T, overLimit bool) {
 	} else {
 		i.cancel(turn.ID, true)
 	}
-	i.eventually("stop in flight", func() bool { return stops.Load() == 1 })
+	i.eventually("stop in flight", func() bool { return way.stops.Load() == 1 })
 	queued := i.send(first, session, "behind")
 	other := i.send(first, &store.Session{AgentID: session.AgentID}, "independent")
 	second := i.service.Turn(t)
@@ -112,7 +120,7 @@ func checkQuarantine(t *testing.T, overLimit bool) {
 		t.Fatal(got)
 	}
 	i.eventually("stop RPC cancelled and follower retired", func() bool {
-		return stopped.Load() && i.turn(turn.ID).Failure != nil
+		return way.closed.Load() && i.turn(turn.ID).Quarantined
 	})
 	i.left(first, turn.ID)
 	leave()
@@ -132,8 +140,10 @@ func checkQuarantine(t *testing.T, overLimit bool) {
 	if _, _, err := i.store.AnswerTurnRequest(ctx, turn.ID, "1", answer); !errors.Is(err, store.ErrChanged) {
 		t.Fatalf("answer during quarantine: %v", err)
 	}
-	before, seen := commands.Load(), probes.Load()
-	unreachable.Store(true)
+	if i.service.State(given.Sandbox) != sandbox.Running {
+		t.Fatal("the sandbox did not outlive the stop")
+	}
+	asked := way.refused.Load()
 	// Nothing renews the leases of a sweep by hand.
 	next := makeDriver(time.Second)
 	next.sweep(t.Context())
@@ -145,15 +155,16 @@ func checkQuarantine(t *testing.T, overLimit bool) {
 		!current.Quarantined || !current.StatusChangedAt.Equal(blocked.StatusChangedAt) {
 		t.Fatalf("probe changed writer, deadline or quarantine status: %+v, %v", current, err)
 	}
-	if probes.Load() != seen+1 || stops.Load() != 1 || commands.Load() != before || i.turn(turn.ID).EndedAt != nil {
-		t.Fatalf("quarantine sent commands: inspect %d stop %d other %d", probes.Load()-seen, stops.Load(), commands.Load()-before)
+	if way.refused.Load() != asked+1 || i.turn(turn.ID).EndedAt != nil {
+		t.Fatalf("two sweeps asked an unreachable runner %d times", way.refused.Load()-asked)
 	}
-	given.Tell("finished", map[string]string{"stop_reason": "cancelled"})
-	unreachable.Store(false)
-	// Even successful inspection cannot release the session if the final write fails.
+	// Its harness never heard of the stop, and is ended now. Even that cannot
+	// release the session if the final write fails.
+	way.closed.Store(false)
 	storetest.Exec(t, i.database, "alter table turns add constraint refuse_end check (ended_at is null) not valid")
 	refused := makeDriver(time.Second)
 	refused.sweep(t.Context())
+	given.Stopped(t)
 	i.left(refused, turn.ID)
 	if open := i.turn(turn.ID); open.EndedAt != nil || !open.Quarantined {
 		t.Fatalf("failed end released turn: %+v", open)
@@ -168,8 +179,8 @@ func checkQuarantine(t *testing.T, overLimit bool) {
 	if overLimit {
 		want = store.TurnFailed
 	}
-	if ended := i.ended(turn.ID); ended.State != want || !ended.OutcomeUnknown || stops.Load() != 1 || commands.Load() != before {
-		t.Fatalf("confirmation: %+v, stops %d, commands %d", ended, stops.Load(), commands.Load()-before)
+	if ended := i.ended(turn.ID); ended.State != want || !ended.OutcomeUnknown || i.service.State(given.Sandbox) != sandbox.Running {
+		t.Fatalf("confirmation: %+v", ended)
 	}
 	i.left(recovered, turn.ID)
 	if next, err := i.store.NextTurns(ctx, 10); err != nil || len(next) != 1 || next[0].TurnID != queued.ID {
@@ -182,6 +193,239 @@ func checkQuarantine(t *testing.T, overLimit bool) {
 	after.Tell("finished", finished)
 	if after.ID != queued.ID.String() || i.ended(queued.ID).State != store.TurnCompleted || i.service.Activations() != 3 {
 		t.Fatalf("turns after release: %v, activations %d", i.service.Given(), i.service.Activations())
+	}
+}
+
+// Ending a quarantined session deletes its sandbox, without which nothing can
+// run the turn. That takes the agent's files, so nothing else asks for it. The
+// session ends at once even if the sandbox cannot be deleted yet: what keeps
+// it out of reach can be why the turn is quarantined.
+func TestEndingAQuarantinedSession(t *testing.T) {
+	t.Parallel()
+	i := install(t, func(c *Config) { c.CancelGrace = 200 * time.Millisecond })
+	session := i.idle()
+	way := i.cutOff(session)
+	service := &undeletable{Sandboxes: way.service, back: make(chan struct{})}
+	driver := New(i.config, service, i.store, i.events, metrics.New(nil))
+	i.start(driver)
+	turn := i.send(driver, session, "one")
+	given := i.service.Turn(t)
+	given.Tell("started", started)
+	i.eventually("the turn has started", func() bool { return i.turn(turn.ID).StartedAt != nil })
+	if _, err := driver.EndSession(ctx, session.ID); !errors.Is(err, store.ErrSessionBusy) {
+		t.Fatalf("end during a turn: %v", err)
+	}
+	i.cancel(turn.ID, true)
+	i.eventually("quarantine", func() bool { return i.turn(turn.ID).Quarantined })
+	behind := i.send(driver, session, "behind")
+	if _, err := driver.EndSession(ctx, session.ID); !errors.Is(err, store.ErrSessionBusy) || i.service.State(given.Sandbox) != sandbox.Running {
+		t.Fatalf("end with a queued turn: %v, sandbox %s", err, i.service.State(given.Sandbox))
+	}
+	i.cancel(behind.ID, false)
+	service.away.Store(true)
+	limited, done := context.WithTimeout(ctx, 2*storeTimeout)
+	defer done()
+	ended, err := driver.EndSession(limited, session.ID)
+	if err != nil || ended.EndedAt == nil || ended.Sandbox == "" {
+		t.Fatalf("ended session = %+v, %v", ended, err)
+	}
+	if _, err := driver.Accept(ctx, store.Submission{AgentID: session.AgentID, SessionID: session.ID, Message: sent("late")}); !errors.Is(err, store.ErrSessionEnded) {
+		t.Fatalf("message to the ended session: %v", err)
+	}
+	time.Sleep(2 * i.config.Sweep)
+	if got := i.turn(turn.ID); got.EndedAt != nil || !got.Quarantined {
+		t.Fatalf("its turn ended while its sandbox lives: %+v", got)
+	}
+	close(service.back)
+	i.eventually("the sandbox is deleted", func() bool { return i.service.UID(given.Sandbox) == "" && i.sessionOf(session.ID).Sandbox == "" })
+	if got := i.ended(turn.ID); got.State != store.TurnCancelled || !got.OutcomeUnknown {
+		t.Fatalf("its turn = %+v", got)
+	}
+}
+
+// undeletable has the deletion of a sandbox hang once away is set, as with one
+// on a node that does not answer, until back is closed.
+type undeletable struct {
+	Sandboxes
+	away atomic.Bool
+	back chan struct{}
+}
+
+func (s *undeletable) Delete(ctx context.Context, name, uid string) error {
+	if s.away.Load() {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-s.back:
+		}
+	}
+	return s.Sandboxes.Delete(ctx, name, uid)
+}
+
+// asleep returns a turn that asks for approval, after it told of the tool
+// calls, and whose sandbox has fallen asleep since. Its snapshot keeps the
+// harness at work, and another turn has the only place.
+func (i *installation) asleep(d *Driver, calls ...map[string]string) (*store.Session, store.Turn, *runnertest.Turn, *runnertest.Turn) {
+	i.t.Helper()
+	i.service.KeepProcesses()
+	session := i.session(store.Agent{})
+	turn := i.send(d, session, "ask")
+	given := i.service.Turn(i.t)
+	given.Tell("started", started)
+	for _, call := range calls {
+		given.Tell("tool.call", call)
+	}
+	given.Tell("approval.requested", map[string]any{"id": "1", "tool_call": map[string]string{"id": "asked"}, "options": asks["options"]})
+	i.eventually("the turn waits", func() bool { return i.turn(turn.ID).WaitingSince != nil })
+	i.service.Room(1)
+	i.service.Drain(given.Sandbox)
+	i.eventually("its sandbox sleeps", func() bool { return i.sessionOf(session.ID).SandboxState == store.SandboxAsleep })
+	i.send(d, i.session(store.Agent{}), "busy")
+	busy := i.service.Turn(i.t)
+	busy.Tell("started", started)
+	return session, turn, given, busy
+}
+
+// A turn can be stopped while no worker has room to wake its sandbox, in which
+// nothing runs. If it only waited for a person, its record is all that it did.
+func TestStoppingATurnThatSleeps(t *testing.T) {
+	asked := map[string]string{"id": "asked", "status": "pending"}
+	for _, test := range []struct {
+		name  string
+		calls []map[string]string
+		// Whether the turn can have done more than its record tells.
+		unknown bool
+	}{
+		{"only waits", []map[string]string{{"id": "done", "status": "completed"}, asked}, false},
+		{"another tool can still run", []map[string]string{asked, {"id": "other", "status": "in_progress"}}, true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			grace := time.Minute
+			if test.unknown {
+				grace = 400 * time.Millisecond
+			}
+			i := install(t, func(c *Config) { c.CancelGrace = grace })
+			driver, _ := i.supervisor()
+			session, turn, given, _ := i.asleep(driver, test.calls...)
+			i.cancel(turn.ID, true)
+			got := i.ended(turn.ID)
+			if got.State != store.TurnCancelled || got.OutcomeUnknown != test.unknown || got.RecordIncomplete != test.unknown || (got.Failure != nil) != test.unknown {
+				t.Errorf("stopped turn = %+v, failure = %+v, want unknown=%t", got, got.Failure, test.unknown)
+			}
+			if i.service.State(given.Sandbox) != sandbox.Asleep || i.sessionOf(session.ID).Sandbox == "" {
+				t.Error("the sandbox did not sleep on")
+			}
+		})
+	}
+}
+
+// What the snapshot kept of a turn that was stopped while it slept ends before
+// anything else uses the sandbox, whatever wakes it.
+func TestWakingAfterAStoppedTurn(t *testing.T) {
+	stopped := func(t *testing.T) (*installation, *Driver, *store.Session, store.Turn, *runnertest.Turn) {
+		i := install(t, func(c *Config) { c.CancelGrace = time.Minute })
+		driver, _ := i.supervisor()
+		session, turn, given, busy := i.asleep(driver)
+		i.cancel(turn.ID, true)
+		i.ended(turn.ID)
+		busy.Tell("finished", finished)
+		return i, driver, session, turn, given
+	}
+	t.Run("message", func(t *testing.T) {
+		i, driver, session, turn, given := stopped(t)
+		next := i.send(driver, session, "next")
+		given.Stopped(t)
+		if !given.Left() {
+			t.Error("the runner was not told that the turn's record had ended")
+		}
+		given.Tell("approval.resolved", map[string]string{"id": "1", "outcome": "cancelled"})
+		given.Tell("finished", map[string]string{"stop_reason": "cancelled"})
+		after := i.service.Turn(t)
+		after.Tell("started", map[string]any{"harness_session_id": "s-1", "before": map[string]any{"turn": turn.ID, "left": true, "waiting": "1"}})
+		after.Tell("finished", finished)
+		if got := i.ended(next.ID); after.ID != next.ID.String() || got.State != store.TurnCompleted {
+			t.Errorf("next turn = %+v", got)
+		}
+		// It ended at its question, up to which the harness has it.
+		if got := i.turn(turn.ID); got.ForgottenAt != nil || got.OutcomeUnknown {
+			t.Errorf("stopped turn = %+v", got)
+		}
+	})
+	// The message is dispatched once its sandbox has a place. If the session
+	// still says that the sandbox is awake, only the message's follower finds
+	// out that it sleeps.
+	for _, recorded := range []string{store.SandboxAsleep, store.SandboxAwake} {
+		t.Run("message that is stopped as well, sandbox recorded "+recorded, func(t *testing.T) {
+			i, driver, session, _, given := stopped(t)
+			if seen := i.sessionOf(session.ID); seen.SandboxState != recorded {
+				if err := i.store.SetSandboxState(ctx, session.ID, seen.SandboxUID, seen.SandboxVersion+1, recorded); err != nil {
+					t.Fatal(err)
+				}
+			}
+			// The sandbox is awake then, but the message has not reached its runner.
+			service := &egressHeld{Sandboxes: driver.sandboxes, reached: make(chan struct{}, 1)}
+			driver.sandboxes = service
+			next := i.send(driver, session, "next")
+			<-service.reached
+			i.cancel(next.ID, true)
+			if got := i.ended(next.ID); got.State != store.TurnCancelled || got.ExecutionID != uuid.Nil {
+				t.Fatalf("next turn = %+v", got)
+			}
+			given.Stopped(t)
+		})
+	}
+	t.Run("terminal", func(t *testing.T) {
+		_, driver, session, _, given := stopped(t)
+		workspace, err := driver.Workspace(ctx, session.ID, store.Person{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer workspace.Close()
+		given.Stopped(t)
+		if !given.Left() {
+			t.Error("the runner was not told that the turn's record had ended")
+		}
+	})
+}
+
+// egressHeld never gets to set where a sandbox may connect.
+type egressHeld struct {
+	Sandboxes
+	reached chan struct{}
+}
+
+func (s *egressHeld) SetEgress(ctx context.Context, _ string, _ sandbox.Egress) error {
+	select {
+	case s.reached <- struct{}{}:
+	default:
+	}
+	<-ctx.Done()
+	return ctx.Err()
+}
+
+// A Supervisor can stop between taking a crashed sandbox back to its snapshot
+// and ending the turn that it had.
+func TestHandoffAfterARevert(t *testing.T) {
+	i := install(t, func(c *Config) { c.CancelGrace = 400 * time.Millisecond })
+	d, r := i.follow(i.log)
+	if err := d.reconcile(ctx, r); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.decideStop(ctx, r, store.Failure{Reason: store.FailureOutOfMemory, Message: "too much"}); err != nil {
+		t.Fatal(err)
+	}
+	i.service.Crash(r.turn.Sandbox, atMemoryLimit)
+	crashed, err := i.service.Sandbox(ctx, r.turn.Sandbox)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := d.revert(ctx, r.turn.SessionID, crashed); err != nil {
+		t.Fatal(err)
+	}
+	d.release(ctx, r.follower)
+	i.supervisor()
+	if got := i.ended(r.turn.ID); !failed(got, store.FailureOutOfMemory) || !got.OutcomeUnknown {
+		t.Fatalf("turn = %+v, failure = %+v", got, got.Failure)
 	}
 }
 

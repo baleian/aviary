@@ -15,6 +15,7 @@ import {
   type FollowUps as Kept,
   goingOn,
   keepEarlier,
+  unsure,
   useWorkEvents,
 } from "../background.ts";
 import { Earlier } from "../Earlier.tsx";
@@ -205,7 +206,7 @@ const FollowUp = memo(function FollowUp({
             Stopped{by && !isMe(me, by) && ` by ${by.name ?? by.subject}`}
           </p>
         ) : work.state === "unknown" ? (
-          <p className={turnStyles.state}>Outcome unknown</p>
+          <p className={turnStyles.state}>{unsure(work)}</p>
         ) : !read ? (
           !error && (
             <p className={turnStyles.state} role="status">

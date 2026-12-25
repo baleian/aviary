@@ -147,10 +147,6 @@ func (s *Store) CanActivate(ctx context.Context, from TurnCheckpoint, grant Gran
 	})
 }
 
-func (s *Store) EndedExecution(ctx context.Context, session, turn uuid.UUID, seq int32, execution uuid.UUID, prepared bool) (bool, error) {
-	return s.queries.EndedExecution(ctx, db.EndedExecutionParams{ID: turn, SessionID: session, Seq: seq, Execution: execution, Prepared: prepared})
-}
-
 func (from TurnCheckpoint) advanced(revision int64, err error) (TurnCheckpoint, error) {
 	if errors.Is(err, pgx.ErrNoRows) {
 		return TurnCheckpoint{}, ErrChanged

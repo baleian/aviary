@@ -276,7 +276,8 @@ func (d *Driver) Cancel(ctx context.Context, id uuid.UUID, by store.Person, name
 
 // EndSession ends the session, deletes its sandbox and returns the session.
 // If the sandbox cannot be deleted, the session has still ended, and
-// maintenance deletes the sandbox later.
+// maintenance deletes the sandbox later. A quarantined turn does not keep the
+// session from ending, and ends itself once a sweep finds the sandbox gone.
 func (d *Driver) EndSession(ctx context.Context, id uuid.UUID) (store.Session, error) {
 	session, err := d.store.EndSession(ctx, id, "")
 	if err != nil {
@@ -306,7 +307,12 @@ func (d *Driver) DeleteAgent(ctx context.Context, id uuid.UUID) (store.Agent, er
 	return agent, nil
 }
 
+// discard deletes the sandbox of a session that has ended. It gives up after a
+// while, since a node out of reach can hold up the deletion for minutes, and
+// maintenance tries again.
 func (d *Driver) discard(ctx context.Context, session store.Session) error {
+	ctx, done := context.WithTimeout(ctx, max(storeTimeout, d.config.Sweep))
+	defer done()
 	// An idle suspension can still be finishing when the session ends.
 	return d.patiently(ctx, func() error {
 		_, err := d.deleteSandbox(ctx, session.ID, session.Sandbox, session.SandboxUID)
@@ -420,7 +426,7 @@ func (d *Driver) sweep(ctx context.Context) {
 	}
 	d.mu.Unlock()
 	for _, turn := range turns {
-		if turn.Quarantined && !probe {
+		if turn.Rarely && !probe {
 			continue
 		}
 		d.follow(ctx, turn.ID)

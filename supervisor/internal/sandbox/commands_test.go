@@ -78,7 +78,7 @@ func TestRunnerControlHTTP(t *testing.T) {
 	if err := r.ReplySurface(ctx, next, "10", json.RawMessage(`{"text":"Send","action":{"name":"send"}}`)); err != nil {
 		t.Fatal(err)
 	}
-	if s, err := r.Stop(ctx, next); err != nil || s.State != Stopping {
+	if s, err := r.Stop(ctx, next, 15*time.Second); err != nil || s.State != Stopping {
 		t.Fatalf("stop: %v", err)
 	}
 }

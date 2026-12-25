@@ -109,6 +109,13 @@ type Sandbox struct {
 	WorkerEpoch  int64
 }
 
+// OutOfMemory reports whether the sandbox crashed at its memory limit, which
+// only Substrate's message tells. Where a node's kernel reports no memory
+// pressure, the message tells of the worker instead.
+func (s Sandbox) OutOfMemory() bool {
+	return s.State == Crashed && strings.Contains(s.Message, "memory limit")
+}
+
 // Snapshot is a generation still visible on the actor. An upload in
 // progress can coexist with an earlier durable snapshot.
 type Snapshot struct {

@@ -6,7 +6,7 @@ use reqwest::StatusCode;
 use serde_json::{Value, json};
 use support::{
     Event, Following, Home, Session, ending, names, owner, prompt, refused, runner, said, start,
-    status,
+    status, stop_within,
 };
 
 const REGISTER: &str = r#"update {"sessionUpdate":"subagent_update","sessionId":"worker"}"#;
@@ -410,6 +410,33 @@ async fn child_idle_settles_only_its_unanswered_requests() {
     next(&mut stream, 7, "subagent.update").await;
     let fresh = runner.run(2, "say replaced").await;
     assert_eq!(said(&fresh), "replaced");
+}
+
+// Background work runs in the harness, so ending one that does not stop its
+// turn ends the work too.
+#[tokio::test]
+async fn work_ends_with_a_harness_that_ignores_a_stop() {
+    let home = Home::new();
+    let running = start(with_subagents(&home)).await;
+    let first = submit(&running, 1, RUN).await;
+    let log = running.events(&first).await;
+    let mut stream = follow(&running, &writer(&log[0], 1), 0).await;
+    let old = next(&mut stream, 1, "subagent.update").await;
+    let deaf = submit(&running, 2, "deaf ; sleep 60000").await;
+    let mut told = running.replay(&deaf, 0).await;
+    told.until("started").await;
+    status(&running, stop_within(&deaf, 300)).await;
+    assert_eq!(names(&told.rest().await), ["failed"]);
+    let lost = next(&mut stream, 2, "harness.ended").await;
+    assert_eq!(lost["harness_id"], old["harness_id"]);
+    // The next turn has a harness of its own.
+    let fresh = submit(&running, 3, "say fresh").await;
+    let log = running.events(&fresh).await;
+    assert_eq!(said(&log), "fresh");
+    assert_ne!(
+        log[0].data["session_stream"]["harness_id"],
+        old["harness_id"]
+    );
 }
 
 #[tokio::test]

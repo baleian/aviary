@@ -425,7 +425,8 @@ type Work struct {
 	// State is one of the states of work.
 	State string `json:"state"`
 	// StopReason is why the harness says that a subagent or a response
-	// ended, such as "end_turn" or "cancelled".
+	// ended, such as "end_turn" or "cancelled". It is "out_of_memory" for any
+	// work that was lost because the sandbox ran out of memory.
 	StopReason string `json:"stop_reason,omitempty"`
 	// TurnID and TurnSeq are the turn that started the work, if it is known,
 	// or for a response the turn that it follows.

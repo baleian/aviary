@@ -68,6 +68,13 @@ export function goingOn(turn: Turn, all?: FollowUps): readonly Work[] {
   return end < 0 ? all.works : all.works.slice(0, end);
 }
 
+// What is known of work that ended without its harness saying how.
+export function unsure(work: Work): string {
+  return work.stop_reason === "out_of_memory"
+    ? "Out of memory"
+    : "Outcome unknown";
+}
+
 // What a work is called: a command as it was run, and a subagent as its
 // harness names it.
 export function nameOf(work: Work): string {

@@ -111,6 +111,47 @@ func TestSurfaceConfirmation(t *testing.T) {
 	checkRecord(t, r, restored)
 }
 
+func TestOnlyWaits(t *testing.T) {
+	const (
+		approval = `{"id":"1","options":[{"id":"once"}],"tool_call":{"id":"asked","title":"rm"}}`
+		asked    = `{"id":"asked","status":"pending"}`
+	)
+	for _, test := range []struct {
+		name   string
+		events [][2]string
+		accept string
+		want   bool
+	}{
+		{name: "asks nothing", events: [][2]string{{messageDelta, `{"text":"a"}`}}},
+		{name: "asks about its only call", events: [][2]string{{toolCall, asked}, {ApprovalRequested, approval}}, want: true},
+		{name: "asks about a call that it says runs", events: [][2]string{{toolCall, `{"id":"asked","status":"in_progress"}`}, {ApprovalRequested, approval}}, want: true},
+		{name: "after calls that ended", events: [][2]string{
+			{toolCall, `{"id":"a","status":"pending"}`}, {toolUpdate, `{"id":"a","status":"completed"}`}, {toolCall, `{"id":"b","status":"failed"}`},
+			{toolCall, asked}, {ApprovalRequested, approval},
+		}, want: true},
+		{name: "beside a call that runs", events: [][2]string{{ApprovalRequested, approval}, {toolCall, `{"id":"b","status":"in_progress"}`}}},
+		{name: "beside a call without a status", events: [][2]string{{toolCall, `{"id":"b"}`}, {ApprovalRequested, approval}}},
+		{name: "has an answer", events: [][2]string{{ApprovalRequested, approval}}, accept: "1"},
+		{name: "went on", events: [][2]string{{ApprovalRequested, approval}, {ApprovalResolved, `{"id":"1","outcome":"cancelled"}`}}},
+		{name: "asks on a surface", events: [][2]string{{SurfaceUpdate, `{"id":"mail","message":{}}`}, {SurfaceWaiting, `{"id":"mail","request":"2"}`}}, want: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			r := New()
+			for _, event := range test.events {
+				addEvent(t, r, event[0], event[1])
+			}
+			if test.accept != "" {
+				if err := r.Accept(test.accept, Answer{OptionID: "once", Message: json.RawMessage(`{"messageId":"m"}`)}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if got := r.OnlyWaits(); got != test.want {
+				t.Errorf("OnlyWaits = %t, want %t", got, test.want)
+			}
+		})
+	}
+}
+
 func TestAnswerKind(t *testing.T) {
 	q := Request{Question: json.RawMessage(`{"options":[{"id":"once","kind":"allow_once"}]}`)}
 	if got := q.AnswerKind("once"); got != "allow_once" {

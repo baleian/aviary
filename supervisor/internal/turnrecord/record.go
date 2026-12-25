@@ -184,9 +184,7 @@ func (r *Record) Add(eventType, data string) (Delta, error) {
 			}
 		}
 		r.merge(call, fields)
-		status := fields["status"]
-		boundary := eventType == toolCall || sameValue(status, json.RawMessage(`"completed"`)) ||
-			sameValue(status, json.RawMessage(`"failed"`))
+		boundary := eventType == toolCall || final(fields["status"])
 		return Delta{ToolItem: call.seq, ToolID: id, ToolBoundary: boundary}, nil
 	case itemPlan:
 		if r.plan == nil {
@@ -257,6 +255,11 @@ func (r *Record) begin(kind string) *item {
 	began := &item{seq: len(r.items) + 1, kind: kind}
 	r.items = append(r.items, began)
 	return began
+}
+
+// final reports whether the status is that of a tool call that has ended.
+func final(status json.RawMessage) bool {
+	return sameValue(status, json.RawMessage(`"completed"`)) || sameValue(status, json.RawMessage(`"failed"`))
 }
 
 func itemID(fields map[string]json.RawMessage) (string, error) {

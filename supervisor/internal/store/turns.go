@@ -458,9 +458,10 @@ type DispatchedTurn struct {
 	ID uuid.UUID
 	// Cancelling is how long ago cancellation was requested, or zero if it
 	// was not.
-	Cancelling  time.Duration
-	CheckInput  bool
-	Quarantined bool
+	Cancelling time.Duration
+	CheckInput bool
+	// Rarely is set if the turn is quarantined, in a session that goes on.
+	Rarely bool
 }
 
 func (s *Store) DispatchedTurns(ctx context.Context) ([]DispatchedTurn, error) {
@@ -470,7 +471,7 @@ func (s *Store) DispatchedTurns(ctx context.Context) ([]DispatchedTurn, error) {
 	}
 	turns := make([]DispatchedTurn, len(rows))
 	for i, row := range rows {
-		turns[i] = DispatchedTurn{ID: row.ID, Cancelling: seconds(row.Cancelling), CheckInput: row.CheckInput, Quarantined: row.Quarantined}
+		turns[i] = DispatchedTurn{ID: row.ID, Cancelling: seconds(row.Cancelling), CheckInput: row.CheckInput, Rarely: row.Rarely}
 	}
 	return turns, nil
 }

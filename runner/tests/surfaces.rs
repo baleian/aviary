@@ -5,8 +5,8 @@ mod support;
 
 use serde_json::{Value, json};
 use support::{
-    Event, Home, PATIENCE, Session, ending, names, open_call, owner, prompt, refused, runner, said,
-    start, status,
+    Event, Home, PATIENCE, Session, ending, names, on, open_call, owner, prompt, refused, runner,
+    said, start, status, stop,
 };
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::net::UnixStream;
@@ -73,7 +73,7 @@ async fn output_limit_during_startup_survives_stop_and_adoption() {
         if command == "adopt" {
             execution["owner"] = owner(1, 2);
         }
-        let seen = status(&runner, json!({command: execution})).await;
+        let seen = status(&runner, on(command, &execution)).await;
         assert!(
             matches!(seen["state"].as_str(), Some("stopping" | "finished")),
             "{command}: {seen}"
@@ -82,7 +82,7 @@ async fn output_limit_during_startup_survives_stop_and_adoption() {
     let events = runner.events(&execution).await;
     assert_eq!(names(&events), ["failed"]);
     assert_eq!(events[0].data["reason"], "output_limit");
-    let stopped = status(&runner, json!({"stop":execution})).await;
+    let stopped = status(&runner, stop(&execution)).await;
     assert_eq!(stopped["state"], "finished");
     assert_eq!(stopped["through"], 1);
     assert_eq!(said(&runner.run(2, "say next").await), "next");

@@ -91,9 +91,10 @@ func (d *Driver) takeTurn(ctx context.Context, f *follower) (store.FollowedTurn,
 		if err != nil {
 			return store.FollowedTurn{}, err
 		}
-		// Failed quarantine probes must not churn the database writer.
+		// Asking about a quarantined turn in vain must not churn the
+		// database writer.
 		if turn.Failure != nil && turn.Clock.Deadline != nil && due(time.Now(), *turn.Clock.Deadline) {
-			if err := d.stopTarget(ctx, &run{turn: turn, follower: f}, false); err != nil {
+			if err := d.stopQuarantined(ctx, &run{turn: turn, follower: f}); err != nil {
 				return store.FollowedTurn{}, store.ErrChanged
 			}
 		}
@@ -104,6 +105,22 @@ func (d *Driver) takeTurn(ctx context.Context, f *follower) (store.FollowedTurn,
 		if !errors.Is(err, store.ErrChanged) {
 			f.controlSeq = turn.Checkpoint.Revision()
 			return turn, err
+		}
+	}
+}
+
+// stopQuarantined ends what still runs a quarantined turn once its runner can
+// be reached, and waits as long as ctx allows for it to end.
+func (d *Driver) stopQuarantined(ctx context.Context, r *run) error {
+	for {
+		_, err := d.stopTarget(ctx, r)
+		if !errors.Is(err, errStopping) {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(d.again()):
 		}
 	}
 }

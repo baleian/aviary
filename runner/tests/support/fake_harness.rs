@@ -47,6 +47,7 @@
 //!                      the media type of each one that has one
 //!   texts              says the text blocks of the prompt, a line each
 //!   die                exits without answering the prompt
+//!   die-together       ends its process group with a signal, itself included
 //!   leave              exits after answering the prompt
 //!
 //! Sessions are stored in .fake-harness in the working directory, so a
@@ -859,6 +860,10 @@ impl Harness {
                 }
                 "texts" => self.say(session, &self.texts.join("\n")),
                 "die" => process::exit(1),
+                // Tests can run where a hang-up is ignored.
+                "die-together" => {
+                    let _ = Command::new("/bin/sh").args(["-c", "kill -USR1 0"]).status();
+                }
                 "leave" => self.leaving = true,
                 _ => self.say(session, "fake"),
             }

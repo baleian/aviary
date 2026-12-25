@@ -248,6 +248,13 @@ func (d *Driver) wakeUp(ctx context.Context, sessionID uuid.UUID, id, uid string
 			err = d.recordSandbox(resume, sessionID, uid, seen)
 		}
 		woken <- err
+		if err != nil {
+			return
+		}
+		// The turn can end before it gets to its runner.
+		if err := d.endEarlier(resume, sessionID, id); err != nil {
+			slog.WarnContext(ctx, "tell a woken runner which turns have ended", "session", sessionID, "sandbox", id, "error", err)
+		}
 	})
 	look := time.NewTicker(booking)
 	defer look.Stop()

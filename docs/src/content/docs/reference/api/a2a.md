@@ -123,7 +123,8 @@ the stop, it can return a [quarantined task](#tasks) still in
 `TASK_STATE_WORKING`.
 
 [Background work](./sessions.md#background-work) goes on when its task is
-cancelled. It is lost if Aviary has to stop the turn by force.
+cancelled. It is lost if the harness does not
+[stop the turn](./sessions.md#how-a-turn-stops) in time.
 
 Cancelling a cancelled task returns it. Cancelling a task that ended
 another way returns `TaskNotCancelableError` (`turn_ended`).

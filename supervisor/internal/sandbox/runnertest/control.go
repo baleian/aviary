@@ -3,6 +3,7 @@ package runnertest
 import (
 	"encoding/json"
 	"net/http"
+	"time"
 
 	"github.com/google/uuid"
 )
@@ -58,6 +59,7 @@ func (rn *Runner) command(w http.ResponseWriter, r *http.Request) {
 		Request      string
 		Option       string `json:"option_id"`
 		After        int
+		KillAfter    int64 `json:"kill_after_milliseconds"`
 	}
 	if json.Unmarshal(raw, &cmd) != nil {
 		w.WriteHeader(400)
@@ -81,6 +83,14 @@ func (rn *Runner) command(w http.ResponseWriter, r *http.Request) {
 	}()
 	c := &rn.control
 	conflict := func(reason string) { answer(w, 409, map[string]string{"reason": reason}) }
+	if op == "stop_earlier" {
+		if !rn.stopEarlier(raw) {
+			conflict("session_mismatch")
+			return
+		}
+		w.WriteHeader(204)
+		return
+	}
 	if c.session != "" && c.session != cmd.Owner.Session {
 		conflict("session_mismatch")
 		return
@@ -176,6 +186,7 @@ func (rn *Runner) command(w http.ResponseWriter, r *http.Request) {
 			return
 		case "stop":
 			t.stops++
+			time.AfterFunc(time.Duration(cmd.KillAfter)*time.Millisecond, t.kill)
 		case "answer_approval":
 			t.answers = append(t.answers, [2]string{cmd.Request, cmd.Option})
 			w.WriteHeader(204)
@@ -200,4 +211,32 @@ func (rn *Runner) command(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	answer(w, 200, map[string]any{"execution": c.execution, "state": state, "after": 0, "through": through, "generation": map[string]int{"bytes": generated}, "waiting": waiting})
+}
+
+// stopEarlier stops what the runner still has of the session's turns before
+// the one that the command names. It reports whether the session is its own.
+// The caller holds mu.
+func (rn *Runner) stopEarlier(raw json.RawMessage) bool {
+	var ended struct {
+		Session   string `json:"session_id"`
+		Seq       int    `json:"turn_seq"`
+		KillAfter int64  `json:"kill_after_milliseconds"`
+	}
+	c := &rn.control
+	if json.Unmarshal(raw, &ended) != nil || c.session != "" && c.session != ended.Session {
+		return false
+	}
+	if c.execution.Owner.Seq >= ended.Seq {
+		return true
+	}
+	if c.held != nil {
+		c.held, c.aborted = nil, true
+	} else if t := rn.turn; t != nil && !t.over() {
+		t.mu.Lock()
+		defer t.mu.Unlock()
+		t.stops++
+		t.left = true
+		time.AfterFunc(time.Duration(ended.KillAfter)*time.Millisecond, t.kill)
+	}
+	return true
 }

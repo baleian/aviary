@@ -181,9 +181,17 @@ func (d *Driver) track(ctx context.Context, r *run) (*store.Turn, error) {
 			if err := r.refresh(ctx, d); err != nil {
 				return nil, err
 			}
-			if deadline, failure := r.limit(d.config); due(time.Now(), deadline) {
+			deadline, failure := r.limit(d.config)
+			switch {
+			case !due(time.Now(), deadline):
+			case r.turn.State == store.TurnRunning && !r.cancelled() && failure.Reason != store.FailureRunner:
+				if err := d.stopAtLimit(ctx, r, failure); err != nil {
+					return nil, err
+				}
+				c.parked = false
+				c.retry = time.Time{}
+			default:
 				r.giveUp(failure)
-				break
 			}
 			continue
 		case cancelExecution:
@@ -191,7 +199,7 @@ func (d *Driver) track(ctx context.Context, r *run) (*store.Turn, error) {
 				if err := d.canCommand(cmd, state); err != nil {
 					return err
 				}
-				status, err := c.runner.Stop(cmd, state.execution())
+				status, err := c.runner.Stop(cmd, state.execution(), d.killAfter(state.turn.Clock.Cancelled.Add(d.config.CancelGrace)))
 				if err == nil {
 					state.stopAcknowledged = status.State == sandbox.Stopping || status.State == sandbox.Finished
 				}
@@ -257,6 +265,10 @@ func (d *Driver) track(ctx context.Context, r *run) (*store.Turn, error) {
 		}
 		if err := disconnected(r, err); err != nil {
 			return nil, err
+		}
+		if errors.Is(err, sandbox.ErrNoWorker) && r.cancelled() && d.onlyWaits(ctx, r) {
+			// Its harness has nothing to stop, and hears of it once it wakes.
+			r.giveUp(store.Failure{Reason: store.FailureRunner, Message: "the turn was cancelled while no worker had room to wake its sandbox"})
 		}
 		if r.givenUp != nil {
 			break

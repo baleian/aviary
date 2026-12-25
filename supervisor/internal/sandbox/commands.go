@@ -10,6 +10,9 @@ import (
 	"mime"
 	"net/http"
 	"strconv"
+	"time"
+
+	"github.com/google/uuid"
 )
 
 // ErrControlUnavailable means the transport failed or returned a server
@@ -40,10 +43,20 @@ func (r *Runner) Adopt(ctx context.Context, e Execution) (ExecutionStatus, error
 	return r.command(ctx, e, command{Adopt: &e})
 }
 
-// Stop revokes a reservation or asks its execution to stop. Stopping
-// still requires following the execution to its terminal event.
-func (r *Runner) Stop(ctx context.Context, e Execution) (ExecutionStatus, error) {
-	return r.command(ctx, e, command{Stop: &e})
+// Stop revokes a reservation or asks its execution to stop. The runner ends
+// the harness, and only that, if the execution has not ended by killAfter.
+// Repeating a stop can bring that forward, never put it off. Stopping still
+// requires following the execution to its terminal event.
+func (r *Runner) Stop(ctx context.Context, e Execution, killAfter time.Duration) (ExecutionStatus, error) {
+	return r.command(ctx, e, command{Stop: &executionStop{e, max(0, killAfter.Milliseconds())}})
+}
+
+// StopEarlier tells the runner that the session's turns before seq have all
+// ended, and has it stop what it still runs of them, as Stop does. A snapshot
+// can bring that back. Repeating this is safe at any time, and for any
+// Supervisor, since what has ended stays so.
+func (r *Runner) StopEarlier(ctx context.Context, session uuid.UUID, seq int, killAfter time.Duration) error {
+	return r.acknowledge(ctx, command{StopEarlier: &earlierTurns{session, int32(seq), max(0, killAfter.Milliseconds())}})
 }
 
 // Answers are confirmed by their resolution events, even after a successful send.

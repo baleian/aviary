@@ -34,10 +34,19 @@ func TestTurnClockBoundaries(t *testing.T) {
 			at := now.Add(2 * time.Second)
 			c.Deadline = &at
 		}, 2 * time.Second, store.FailureRunner},
-		{"earliest", func(c *store.TurnClock, now time.Time) {
+		{"cancelled just before the limit", func(c *store.TurnClock, now time.Time) {
 			c.Dispatched = now.Add(-10*time.Minute + time.Second)
 			c.Cancelled = &now
-		}, time.Second, store.FailureTimedOut},
+		}, 10 * time.Second, store.FailureRunner},
+		{"stopping at the limit", func(c *store.TurnClock, now time.Time) {
+			c.Dispatched = now.Add(-10 * time.Minute)
+			c.Cancelled, c.Limit = &now, &store.Failure{Reason: store.FailureTimedOut}
+		}, 10 * time.Second, store.FailureTimedOut},
+		{"earliest", func(c *store.TurnClock, now time.Time) {
+			c.Cancelled = &now
+			at := now.Add(time.Second)
+			c.Deadline = &at
+		}, time.Second, store.FailureRunner},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {

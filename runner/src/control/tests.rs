@@ -38,7 +38,7 @@ fn commands_target_one_execution_across_handoff() {
     let next = execution(FIRST + 1);
     let examples = examples();
     let commands = examples["commands"].as_array().unwrap();
-    assert_eq!(commands.len(), 8);
+    assert_eq!(commands.len(), 9);
     for body in commands {
         match Command::parse(body.to_string().as_bytes()).unwrap() {
             Command::StopWork { .. }
@@ -56,7 +56,19 @@ fn commands_target_one_execution_across_handoff() {
                 assert_eq!(input.start.instructions, "be brief");
             }
             Command::Activate(target) | Command::Inspect(target) => assert_eq!(target, first),
-            Command::Adopt(target) | Command::Stop(target) => assert_eq!(target, next),
+            Command::Adopt(target) => assert_eq!(target, next),
+            Command::Stop {
+                execution,
+                kill_after_milliseconds,
+            } => assert_eq!((execution, kill_after_milliseconds), (next, 15_000)),
+            Command::StopEarlier {
+                session_id,
+                turn_seq,
+                kill_after_milliseconds,
+            } => assert_eq!(
+                (session_id, turn_seq, kill_after_milliseconds),
+                (next.owner.session_id, next.owner.turn_seq + 1, 15_000)
+            ),
             Command::Events { execution, after } => assert_eq!((execution, after), (next, 12)),
             Command::AnswerApproval {
                 execution,
@@ -149,7 +161,10 @@ fn malformed_commands_cannot_change_the_target_or_supply_a_reservation() {
         (6, "/answer_surface", "request", json!("01")),
         (6, "/answer_surface", "option_id", json!("once")),
         (6, "/answer_surface", "reply", json!({"text": 42})),
-        (7, "/stop/owner", "future", json!(true)),
+        (7, "/stop/execution/owner", "future", json!(true)),
+        (7, "/stop", "kill_after_milliseconds", json!(-1)),
+        (8, "/stop_earlier", "turn_seq", json!(0)),
+        (8, "/stop_earlier", "future", json!(true)),
     ] {
         let mut example = commands[n].clone();
         example.pointer_mut(path).unwrap()[field] = value;

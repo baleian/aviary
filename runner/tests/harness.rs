@@ -25,7 +25,7 @@ use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 use tokio::time;
 
-use support::{Event, Following, Session, at, reserve, said, status};
+use support::{Event, Following, Session, at, reserve, said, status, stop};
 use uuid::Uuid;
 
 /// How long a test waits for a container to start or for the next event of a
@@ -572,7 +572,7 @@ impl Turn<'_> {
     }
 
     async fn cancel(&mut self) {
-        let told = status(&self.sitting.runner, json!({"stop":self.execution})).await;
+        let told = status(&self.sitting.runner, stop(&self.execution)).await;
         assert_eq!(told["state"], "stopping");
     }
 

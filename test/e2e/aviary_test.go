@@ -67,6 +67,7 @@ func TestAviary(t *testing.T) {
 				"%s agent uses MCP servers":               mcpServers,
 				"%s agent calls an agent":                 agentCalls,
 				"%s session turns MCP servers on and off": sessionMcpServers,
+				"%s harness that hangs is ended alone":    hung,
 			} {
 				t.Run(fmt.Sprintf(name, harness), func(t *testing.T) {
 					t.Parallel()
@@ -77,6 +78,7 @@ func TestAviary(t *testing.T) {
 		for name, test := range map[string]func(*testing.T){
 			"a sandbox reaches only the hosts that it may": egress,
 			"a turn is cancelled":                          cancel,
+			"a sandbox that runs out of memory says so":    outOfMemory,
 			"a failed turn says why":                       failure,
 			"a session is ended":                           ended,
 			"a client follows a turn again":                resubscribes,
@@ -671,6 +673,48 @@ func cancel(t *testing.T) {
 	if next := c.run("say next"); !strings.Contains(next.said(), "next") {
 		t.Errorf("the turn after the cancelled one said %q", next.said())
 	}
+}
+
+// A harness that does not hear of a cancellation is ended with what it runs,
+// and only that: the session goes on with its files and its conversation.
+func hung(t *testing.T, harness string) {
+	c := talk(t, agentOf(t, harness))
+	c.run("run echo kept > kept.txt")
+	// The command stops every process of the harness but itself.
+	task := c.send("run kill -STOP -1; while sleep 0.2; do echo tick >> ticks.txt; done")
+	eventually(t, patience, "the command did not run", func() bool {
+		output, _ := execute(t, c.session, false, "ls")
+		return strings.Contains(output, "ticks.txt")
+	})
+	cancelled, err := c.remote.CancelTask(ctx, &a2a.CancelTaskRequest{ID: task.ID})
+	if err != nil || cancelled.Status.State != a2a.TaskStateCanceled {
+		t.Fatalf("cancel: %v, %v", cancelled, err)
+	}
+	if output, status := execute(t, c.session, false, "cat", "kept.txt"); output != "kept\n" {
+		t.Errorf("the file of the turn before is %q, %s", output, status)
+	}
+	const quiet = `before=$(wc -l < ticks.txt); sleep 1; test "$before" = "$(wc -l < ticks.txt)" && echo quiet`
+	if output, status := execute(t, c.session, false, "sh", "-c", quiet); output != "quiet\n" {
+		t.Errorf("what the harness ran goes on: %q, %s", output, status)
+	}
+	if next := c.run("recall"); !strings.Contains(next.said(), "kept.txt") {
+		t.Errorf("the next harness recalls %q", next.said())
+	}
+}
+
+// Only Substrate's words tell that a sandbox crashed at its memory limit.
+func outOfMemory(t *testing.T) {
+	const series = `aviary_sandboxes_crashed_total{reason="out_of_memory"}`
+	c := talk(t, agentOf(t, harnesses[0]))
+	before := total(metrics(t, "supervisor"), series)
+	failed := c.end(c.send(`run python3 -c "import time; held = b'x' * (3 << 30); time.sleep(600)"`).ID)
+	if failed.State != "failed" || failed.Failure["reason"] != "out_of_memory" {
+		t.Errorf("the turn ended as %s %v, want failed with out_of_memory", failed.State, failed.Failure)
+	}
+	if after := total(metrics(t, "supervisor"), series); after <= before {
+		t.Errorf("%s = %v, and %v before the crash", series, after, before)
+	}
+	c.run("say again")
 }
 
 // A turn whose model refuses fails with the harness's error, and the session
