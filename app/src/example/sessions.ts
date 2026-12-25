@@ -628,7 +628,7 @@ export const sessions: Session[] = Object.entries(opened).flatMap(
       return {
         id: session,
         agent_id: its.id,
-        title: title || titleOf(saids[0]![0]),
+        title: title || titleOf({ parts: [{ text: saids[0]![0] }] }),
         ...(by !== undefined && { parent_session: id(4, spaceIndex, by) }),
         ...(!over && serversOf(its)),
         created_at: told[0]!.created_at,
@@ -790,9 +790,10 @@ export const attend: Handler = (url, init) => {
   }
   if (method === "PUT" && !part) {
     if (!actsIn(me, session)) return forbidden();
-    const { title } = JSON.parse(String(init?.body)) as { title?: string };
-    if (title) session.title = title;
-    else delete session.title;
+    const { title } = JSON.parse(String(init?.body)) as { title: string };
+    if (!title.trim())
+      return refused(400, "invalid_request", "title must not be blank");
+    session.title = title;
     changed(session);
     return Response.json(session);
   }

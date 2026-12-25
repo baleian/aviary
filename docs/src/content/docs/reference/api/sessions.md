@@ -14,7 +14,7 @@ a context over [A2A](./a2a.md), and its ID is that context's.
 | `GET /v1/spaces/{space}/sessions/recent` | Lists [recent sessions per agent](#recent-sessions-per-agent) in one request. |
 | `GET /v1/spaces/{space}/sessions/stats` | Returns [session statistics](#session-statistics) for the space and each selected agent. |
 | `GET /v1/sessions/{session}` | Returns the session. |
-| `PUT /v1/sessions/{session}` | Gives the session the body's `title`, of at most 200 characters, or takes its title away if it is empty, and returns the session. The body is a session, of which only `title` counts. |
+| `PUT /v1/sessions/{session}` | Gives the session the body's `title`, which is not blank and has at most 200 characters, and returns the session. The body is a session, of which only `title` counts. |
 | `GET /v1/sessions/{session}/calls` | Lists the [calls](#calls) of the session's agent to other agents, newest first. |
 | `GET /v1/sessions/{session}/turns` | Lists [turns](#turns) newest first in a `turns` array. |
 | `GET /v1/sessions/{session}/turns/{turn}/items` | [Continues the items](#reading-more-of-a-turn) in a turn. |
@@ -123,7 +123,7 @@ agents, which the other lists leave out.
 
 | Field | |
 | --- | --- |
-| `title` | The title that a client gave the session. Until one does, it is the first line of the session's first message that is not blank, cut to 200 characters. Absent if that message has no text, or if a client took the title away. A client may also take the title that the harness gives the conversation in a [`session.update`](../extensions/activity/v1.md#the-events-of-a-stream) event. |
+| `title` | The title that a client gave the session. Until one does, it comes of the session's first message: the first line of its text that is not blank, or else the name of its first file, or else its first part as JSON, cut to 200 characters. The title that the harness gives the conversation comes in a [`title` event](#events). |
 | `owner` | Where callers [sign in](../../operate/sign-in.md#sessions), who opened the session: the `issuer` of its token, its `subject` there, and its `name`, as a turn's [`sender`](#turns) has them. |
 | `active_at` | When the session last received a message. |
 | `ended_at` | When the session ended, if it has. |
@@ -607,10 +607,11 @@ by default), and `earlier` if there are more.
 `GET /v1/sessions/{session}/events` tells, as server-sent events, the
 session and its background work as they are and as they change, each turn of
 the session as it is queued, those that others send too, how full the
-context of the session's harness is, how the session's sandbox is readied
-for a turn, and how much of the sandbox's CPU and memory is in use. A
-client follows a turn that it did not send with A2A's `SubscribeToTask`,
-whose task has the turn's message in its `history`.
+context of the session's harness is, the title that the harness gives the
+conversation, how the session's sandbox is readied for a turn, and how much
+of the sandbox's CPU and memory is in use. A client follows a turn that it
+did not send with A2A's `SubscribeToTask`, whose task has the turn's message
+in its `history`.
 
 ```http
 event: session
@@ -630,6 +631,10 @@ data: {"task": "0193a8b0-5d2e-7c41-9f3a-2b6c8e1d4a70", "state": "waking"}
 id: 1733400004000-0
 event: context
 data: {"used": 18342, "size": 258400}
+
+id: 1733400005000-0
+event: title
+data: {"title": "Review the release notes"}
 
 id: 1733400006000-0
 event: resources
@@ -671,6 +676,13 @@ the usage of its last model request alone. Aviary keeps none of it but in
 the event log, from which a new client gets the newest after the first
 `session` event.
 
+A `title` event has the `title` that the session's harness gives the
+conversation, in a turn or after it. The session does not take it: a client
+that wants it gives it to the session with `PUT /v1/sessions/{session}`. The
+app does so while the session still has the title of its first message. Like
+the context, a new client gets the newest `title` event after the first
+`session` event.
+
 A `sandbox` event tells how the session's sandbox is readied for the turn
 whose `task` it names. Its `state` is `starting` as a new sandbox starts for
 the turn, and `waking` as the sandbox wakes from its snapshot. Each turn
@@ -687,8 +699,8 @@ the latest `resources` event after the first `session` event.
 
 To reconnect, send the last event ID in `Last-Event-ID`. The stream
 starts with the current session and its background work, then returns
-later `task`, `context`, `sandbox` and `resources` events still in the
-[event log](../configuration.md#event-log). If events are missing,
+later `task`, `context`, `title`, `sandbox` and `resources` events still
+in the [event log](../configuration.md#event-log). If events are missing,
 check `last_turn` and read the session's [turns](#turns) again.
 
 The stream sends comments during quiet periods. Reconnect when it closes.

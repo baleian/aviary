@@ -166,12 +166,6 @@ function Start({
     latest.current = opening;
     const path = router.history.location.pathname;
     const session = await talk.open(agent.id, message);
-    // The server names the session after the text of the message. One without
-    // a text names it after its first file. A session that keeps no title is
-    // still the session.
-    const [file] = message.files ?? [];
-    if (!message.text.trim() && file)
-      void api.retitle(session, file.name).catch(() => {});
     // A route change can start before this form unmounts.
     if (latest.current !== opening || router.history.location.pathname !== path)
       return;

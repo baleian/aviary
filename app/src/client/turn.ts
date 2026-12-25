@@ -32,8 +32,7 @@ export function blocked(turn: Turn): boolean {
 
 // The turn after the event: a turn that runs is what its events have told
 // so far. at is when the event came. The events that tell nothing of what
-// a turn has here leave it as it is: such is the title that the harness
-// gives the conversation, which is the session's to take.
+// a turn has here leave it as it is.
 export function after(
   turn: Turn,
   { type, data, waiting, excerpts }: TurnEvent,

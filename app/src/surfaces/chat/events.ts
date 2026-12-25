@@ -1,9 +1,16 @@
 import { skipToken, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect } from "react";
-import type { Context, Resources, Session, Turn } from "../../client/api.ts";
+import {
+  type Context,
+  type Resources,
+  type Session,
+  titleOf,
+  type Turn,
+} from "../../client/api.ts";
 import { follow } from "../../client/events.ts";
 import { ended } from "../../client/turn.ts";
 import { useApi, useMe, useTalk } from "../../shell/queries.ts";
+import { actsIn } from "../../shell/roles.ts";
 import {
   endBackground,
   heard,
@@ -11,7 +18,7 @@ import {
   keepBackground,
   keepWork,
 } from "./background.ts";
-import { keepSession, turnsQuery } from "./queries.ts";
+import { keepSession, sessionQuery, turnsQuery } from "./queries.ts";
 
 // A sandbox that is readied for a turn: it starts, or it wakes.
 export interface Readying {
@@ -28,8 +35,10 @@ const waits = (turn: Turn) => turn.waiting && !ended(turn);
 // as the session is open here and has not ended: the session as it
 // changes, the turns that are queued, which are followed, those of other
 // clients too, what goes on beside the turns, how full its context is, how
-// much of its sandbox's CPU and memory is in use, and how its sandbox is
-// readied. A stream that is over goes on from the last event that it told.
+// much of its sandbox's CPU and memory is in use, how its sandbox is
+// readied, and the title that its harness gives it, which the session gets
+// if it has none that somebody chose. A stream that is over goes on from the
+// last event that it told.
 export function useSessionEvents(space: string, session: Session) {
   const api = useApi();
   const queryClient = useQueryClient();
@@ -79,6 +88,22 @@ export function useSessionEvents(space: string, session: Session) {
           void talk.follow(agent, id, event.task);
         } else if (event.type === "context") {
           queryClient.setQueryData(contextKey(id), event.context);
+        } else if (event.type === "title") {
+          // The session takes the title in place of the one that its first
+          // message gave it. Any other is somebody's choice.
+          const kept = queryClient.getQueryData(sessionQuery(api, id).queryKey);
+          const history = queryClient.getQueryData(
+            turnsQuery(api, id).queryKey,
+          );
+          const first = [
+            ...talk.turns(id),
+            ...(history?.pages.flat() ?? []),
+          ].find((turn) => turn.seq === 1);
+          if (!kept || !first || !actsIn(me, kept)) return;
+          const given = titleOf(first.message);
+          const title = titleOf({ parts: [{ text: event.title }] });
+          if (kept.title === given && title !== given)
+            void api.retitle(id, title).catch(() => {});
         } else if (event.type === "resources") {
           queryClient.setQueryData(resourcesKey(id), event.resources);
         } else if (event.type === "background") {

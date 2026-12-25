@@ -7,6 +7,7 @@ import {
 } from "./a2a.ts";
 import type { Turn } from "./api.ts";
 import { again, wait } from "./events.ts";
+import { Sight, view } from "./sight.ts";
 import { after, ended } from "./turn.ts";
 
 const none: readonly Turn[] = [];
@@ -15,15 +16,30 @@ const none: readonly Turn[] = [];
 // the turn is followed no longer.
 const tries = 6;
 
+// A stream that tells a turn, and what ends it.
+interface Stream {
+  told: AsyncGenerator<Told>;
+  aborter: AbortController;
+}
+
+function streamed(tell: (signal: AbortSignal) => AsyncGenerator<Told>): Stream {
+  const aborter = new AbortController();
+  return { told: tell(aborter.signal), aborter };
+}
+
 // The turns that this window follows: those that it sent, and those that
 // go on in a session that it shows. Each is as its stream tells it, until
-// what the server recorded of it has been read in its place.
+// what the server recorded of it has been read in its place. While nobody
+// sees the session the stream is let go, and the turn stays as it was told.
 export class Talk {
   readonly #a2a: A2A;
   readonly #read: (session: string) => Promise<unknown>;
-  readonly #titled?: (session: string, title: string) => void;
   readonly #turns = new Map<string, readonly Turn[]>();
-  readonly #listeners = new Set<() => void>();
+  // What shows the turns of each session, and whether anything does.
+  readonly #listeners = new Map<string, Set<() => void>>();
+  readonly #shown = new Map<string, Sight>();
+  // The session that this window has begun and goes to next.
+  #begun: string | undefined;
   // The messages on their way to each session, until the server has told
   // their turns, and the turns that are followed.
   readonly #sending = new Map<string, Set<Promise<unknown>>>();
@@ -31,25 +47,35 @@ export class Talk {
 
   // read reads again what the server has of a session: it is called when
   // the server has taken a message to the session, and awaited when a turn
-  // that was followed is followed no longer. titled is called with the
-  // title that the harness of a turn that is followed gives the
-  // conversation, which the server leaves to its clients to give the
-  // session.
-  constructor(
-    a2a: A2A,
-    read: (session: string) => Promise<unknown>,
-    titled?: (session: string, title: string) => void,
-  ) {
+  // that was followed is followed no longer.
+  constructor(a2a: A2A, read: (session: string) => Promise<unknown>) {
     this.#a2a = a2a;
     this.#read = read;
-    this.#titled = titled;
   }
 
-  // Calls the listener whenever a turn that is followed changes.
-  readonly subscribe = (listener: () => void) => {
-    this.#listeners.add(listener);
-    return () => void this.#listeners.delete(listener);
-  };
+  // Shows the turns of the session, until what this returns is called: the
+  // listener is called whenever one that is followed changes.
+  subscribe(session: string, listener: () => void): () => void {
+    const listeners = this.#listeners.get(session) ?? new Set();
+    this.#listeners.set(session, listeners.add(listener));
+    const begun = this.#begun;
+    this.#begun = undefined;
+    this.#look(session);
+    if (begun) this.#look(begun);
+    return () => {
+      listeners.delete(listener);
+      // Another may take its place at once.
+      queueMicrotask(() => this.#look(session));
+    };
+  }
+
+  // Whether the window shows the session.
+  #look(session: string): Sight {
+    const sight = this.#shown.get(session) ?? new Sight();
+    this.#shown.set(session, sight);
+    sight.set(!!this.#listeners.get(session)?.size || this.#begun === session);
+    return sight;
+  }
 
   // The turns of the session that this window follows, in the order in
   // which it began to.
@@ -69,9 +95,11 @@ export class Talk {
       created_at: new Date().toISOString(),
       message: { messageId: "", ...messageOf(message) },
     });
-    const stream = this.#a2a.send(agent, { ...message, session });
+    const stream = streamed((signal) =>
+      this.#a2a.send(agent, { ...message, session }, signal),
+    );
     const taken = (async () => {
-      const first = await stream.next();
+      const first = await stream.told.next();
       if (first.done || !("turn" in first.value)) {
         throw new Error("The agent told no turn for the message.");
       }
@@ -96,12 +124,13 @@ export class Talk {
 
   // Like send, but starts a session and returns its ID from the first task.
   async open(agent: string, message: Sent): Promise<string> {
-    const stream = this.#a2a.send(agent, message);
-    const first = await stream.next();
+    const stream = streamed((signal) => this.#a2a.send(agent, message, signal));
+    const first = await stream.told.next();
     if (first.done || !("turn" in first.value)) {
       throw new Error("The agent told no turn for the message.");
     }
     const { turn, session } = first.value;
+    this.#begun = session;
     this.#put(session, turn.id, turn);
     void this.#read(session).catch(() => {});
     void this.#watch(agent, session, turn.id, stream);
@@ -127,8 +156,10 @@ export class Talk {
     request: string,
     option: string,
   ): Promise<void> {
-    const stream = this.#a2a.answer(agent, { session, turn, request, option });
-    const first = await stream.next();
+    const stream = streamed((signal) =>
+      this.#a2a.answer(agent, { session, turn, request, option }, signal),
+    );
+    const first = await stream.told.next();
     if (first.done || !("turn" in first.value)) {
       throw new Error("The agent told no turn for the answer.");
     }
@@ -146,8 +177,10 @@ export class Talk {
     turn: string,
     answer: SurfaceReply,
   ): Promise<void> {
-    const stream = this.#a2a.reply(agent, { session, turn, ...answer });
-    const first = await stream.next();
+    const stream = streamed((signal) =>
+      this.#a2a.reply(agent, { session, turn, ...answer }, signal),
+    );
+    const first = await stream.told.next();
     if (first.done || !("turn" in first.value)) {
       throw new Error("The agent told no turn for the answer.");
     }
@@ -167,40 +200,44 @@ export class Talk {
   // stream, if one tells it already, and then by a stream of its own
   // whenever one is over while the turn goes on. What the server has of
   // the session is read then, and the turn is followed no longer.
-  async #watch(
-    agent: string,
-    session: string,
-    id: string,
-    stream?: AsyncGenerator<Told>,
-  ) {
+  async #watch(agent: string, session: string, id: string, stream?: Stream) {
     // Answering can start a new stream while the old one is reading back
     // the session. Only the current stream may replace or drop its turn.
     const token = Symbol();
     this.#followed.set(id, token);
     const current = () => this.#followed.get(id) === token;
+    const shown = this.#look(session);
     for (let failed = 0; failed < tries && current();) {
       let lost = false;
+      const seen = AbortSignal.any([shown.signal, view.signal]);
+      const { told, aborter } =
+        stream ?? streamed((signal) => this.#a2a.follow(agent, id, signal));
+      const letGo = () => aborter.abort();
+      seen.addEventListener("abort", letGo);
+      if (seen.aborted) letGo();
       try {
-        for await (const told of stream ?? this.#a2a.follow(agent, id)) {
+        for await (const next of told) {
           if (!current()) return;
           const turn = this.#turn(session, id);
-          if ("turn" in told) this.#put(session, id, told.turn);
-          else if (told.event.type === "session.update") {
-            const { title } = told.event.data;
-            if (typeof title === "string" && title) {
-              this.#titled?.(session, title);
-            }
-          } else if (turn) {
-            const at = told.at ?? new Date().toISOString();
-            this.#put(session, id, after(turn, told.event, at));
+          if ("turn" in next) this.#put(session, id, next.turn);
+          else if (turn) {
+            const at = next.at ?? new Date().toISOString();
+            this.#put(session, id, after(turn, next.event, at));
           }
         }
       } catch {
         lost = true;
+      } finally {
+        seen.removeEventListener("abort", letGo);
       }
       if (!current()) return;
       stream = undefined;
       if (!lost && this.#over(session, id)) break;
+      while (shown.signal.aborted || view.signal.aborted) {
+        await shown.back();
+        await view.back();
+      }
+      if (!current()) return;
       // The stream is over, and not the turn, for all that it told: the
       // server is asked how the turn is, and for another stream in a while.
       const turn = await this.#a2a.turn(agent, id).catch(() => undefined);
@@ -210,6 +247,7 @@ export class Talk {
         if (this.#over(session, id)) break;
       }
       failed = turn ? 0 : failed + 1;
+      if (turn && seen.aborted) continue;
       await wait(again.ms * Math.min(2 ** failed, 30));
     }
     if (!current()) return;
@@ -244,6 +282,6 @@ export class Talk {
         : turns;
     if (next.length === 0) this.#turns.delete(session);
     else this.#turns.set(session, next);
-    for (const listener of this.#listeners) listener();
+    for (const listener of this.#listeners.get(session) ?? []) listener();
   }
 }

@@ -57,7 +57,10 @@ func TestTitleOf(t *testing.T) {
 		{[]*a2a.Part{a2a.NewTextPart("\x1b\n\x1b[31mError:\tno disk\x1b[0m")}, "[31mError: no disk[0m"},
 		{[]*a2a.Part{a2a.NewTextPart(long)}, long},
 		{[]*a2a.Part{a2a.NewTextPart(long + "나")}, long},
-		{[]*a2a.Part{file, a2a.NewDataPart(map[string]any{"text": "no"})}, ""},
+		{[]*a2a.Part{a2a.NewDataPart(map[string]any{"text": "no"}), a2a.NewTextPart(" "), file}, "plan.pdf"},
+		{[]*a2a.Part{a2a.NewDataPart(map[string]any{"order": 7}), a2a.NewTextPart(" ")}, `{"data":{"order":7}}`},
+		{[]*a2a.Part{{Content: a2a.URL("https://example.com/plan.pdf")}}, `{"url":"https://example.com/plan.pdf"}`},
+		{[]*a2a.Part{a2a.NewTextPart(" \n")}, `{"text":" \n"}`},
 	} {
 		if got := titleOf(a2a.NewMessage(a2a.MessageRoleUser, test.parts...)); got != test.want {
 			t.Errorf("the title = %q, want %q", got, test.want)

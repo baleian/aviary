@@ -29,7 +29,7 @@ const ToolPreview = "tool.preview"
 func RunnerOutput(kind string) bool {
 	switch kind {
 	case "message.delta", "thought.delta", "tool.call", "tool.update",
-		"plan.update", "session.update", "mcp.unsupported", "subagent.started",
+		"plan.update", "mcp.unsupported", "subagent.started",
 		"approval.requested", "approval.resolved",
 		"surface.update", "surface.waiting", "surface.answered", "surface.cancelled":
 		return true
@@ -179,7 +179,7 @@ func (s *Streams) SessionSnapshot(ctx context.Context, id uuid.UUID) (string, ma
 				return last, newest, nil
 			}
 			switch event.Type {
-			case SessionContext, SessionSandbox, SessionResources:
+			case SessionContext, SessionTitle, SessionSandbox, SessionResources:
 				newest[event.Type] = event
 			}
 			after = event.ID

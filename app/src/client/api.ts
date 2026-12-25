@@ -637,6 +637,9 @@ export type SessionEvent = { id?: string } & (
   | { type: "session"; session: Session }
   | { type: "task"; task: string; seq: number; sender?: Person }
   | { type: "context"; context: Context }
+  // The title that the harness gives the conversation, which the session
+  // does not have by that.
+  | { type: "title"; title: string }
   | { type: "resources"; resources: Resources }
   | { type: "background"; background: SessionWork }
   | { type: "work"; work: Work }
@@ -802,11 +805,13 @@ export type SpaceEvent =
   | { type: "space" | "agent" | "provider" | "mcp_server" }
   | { type: "deleted"; kind: string; id: string };
 
-// The title that a session gets from the text of its first message, as the
-// aviary command gives it: the first line that is not blank, of at most
-// 200 characters.
-export function titleOf(text: string): string {
-  const line = text.split("\n").find((line) => line.trim()) ?? "";
+// The title that a session has from the message that opened it: the first
+// line of its text, or else the name of its first file, of at most 200
+// characters.
+export function titleOf({ parts }: Pick<Message, "parts">): string {
+  const lines = parts.flatMap((part) => part.text?.split("\n") ?? []);
+  const names = parts.flatMap((part) => part.filename ?? []);
+  const line = [...lines, ...names].find((line) => line.trim()) ?? "";
   return [...line.trim()].slice(0, 200).join("");
 }
 
@@ -1218,7 +1223,7 @@ export class Api {
     );
   }
 
-  // Gives the session the title, or takes its title away if that is empty.
+  // Gives the session the title, which must not be blank.
   retitle(id: string, title: string): Promise<Session> {
     return this.#send("PUT", `/v1/sessions/${encodeURIComponent(id)}`, {
       body: { title },
@@ -1559,6 +1564,8 @@ export class Api {
         if (type === "session") yield { type, session: told as Session };
         else if (type === "context") {
           yield { type, id, context: told as Context };
+        } else if (type === "title") {
+          yield { type, id, title: (told as { title: string }).title };
         } else if (type === "resources") {
           yield { type, id, resources: told as Resources };
         } else if (type === "background") {

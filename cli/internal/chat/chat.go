@@ -54,10 +54,6 @@ type Conversation struct {
 	// Interrupts are the person's interrupts: during a turn, one cancels
 	// the turn, and otherwise it ends the conversation.
 	Interrupts <-chan os.Signal
-	// Retitle gives the session a title. The conversation titles a new
-	// session by its first message, and takes the title that the harness
-	// gives the conversation.
-	Retitle func(ctx context.Context, session, title string) error
 
 	lines <-chan string
 	// mu serializes what the conversation shows, since an interrupt shows a
@@ -65,8 +61,6 @@ type Conversation struct {
 	mu sync.Mutex
 	// midline reports whether Out is in the middle of a line.
 	midline bool
-	// title is the title that the conversation gave the session last.
-	title string
 }
 
 // Listen has the conversation read the person's lines from in.
@@ -123,7 +117,7 @@ func (c *Conversation) Run(ctx context.Context) error {
 func (c *Conversation) Say(ctx context.Context, text string) error {
 	message := a2a.NewMessage(a2a.MessageRoleUser, a2a.NewTextPart(text))
 	message.ContextID = c.Session
-	t := &turn{conversation: c, text: text}
+	t := &turn{conversation: c}
 	for {
 		if err := t.stream(ctx, message); errors.Is(err, errDropped) {
 			c.note("interrupted before confirmation, check your sessions before sending again")
@@ -259,9 +253,7 @@ func (c *Conversation) recall(recalled v1.Turn) {
 // turn is what a conversation knows of a turn as it streams.
 type turn struct {
 	conversation *Conversation
-	// text is the message that began the turn.
-	text string
-	task *a2a.Task
+	task         *a2a.Task
 	// Number of public text bytes already printed, including separators.
 	written int64
 	// thought is what the agent thinks, until it is shown.
@@ -331,7 +323,6 @@ func (t *turn) tell(ctx context.Context, event a2a.Event) error {
 		if c.Session == "" {
 			c.Session = event.ContextID
 			c.note("session " + event.ContextID)
-			c.retitle(ctx, t.text)
 		}
 		t.status, t.state = event.Status.Message, event.Status.State
 		if record, ok := event.Metadata[Activity]; ok && c.Records != nil {
@@ -361,7 +352,7 @@ func (t *turn) tell(ctx context.Context, event a2a.Event) error {
 				return err
 			}
 		} else {
-			t.act(ctx, event.Metadata)
+			t.act(event.Metadata)
 		}
 	}
 	if t.state == a2a.TaskStateWorking && t.status != nil && t.status.ID != t.lastNotice {
@@ -388,7 +379,7 @@ func (t *turn) say(text string) {
 }
 
 // act shows what the agent does, as the activity extension tells it.
-func (t *turn) act(ctx context.Context, metadata map[string]any) {
+func (t *turn) act(metadata map[string]any) {
 	told, _ := metadata[Activity].(map[string]any)
 	data, _ := told["data"].(map[string]any)
 	field := func(name string) string {
@@ -426,40 +417,7 @@ func (t *turn) act(ctx context.Context, metadata map[string]any) {
 		t.conversation.note(fmt.Sprintf("plan: %d of %d steps done", done, len(entries)))
 	case "mcp.unsupported":
 		t.conversation.note("the harness cannot use the MCP server " + field("name"))
-	case "session.update":
-		t.conversation.retitle(ctx, field("title"))
 	}
-}
-
-// retitle gives the session the title of the text. A failure is a note,
-// and the conversation goes on.
-func (c *Conversation) retitle(ctx context.Context, text string) {
-	title := Title(text)
-	if c.Retitle == nil || title == "" || title == c.title {
-		return
-	}
-	if err := c.Retitle(ctx, c.Session, title); err != nil {
-		c.note("the session keeps its title: " + err.Error())
-		return
-	}
-	c.title = title
-}
-
-// maxTitle is the most characters of a session's title.
-const maxTitle = 200
-
-// Title returns a session's title from the text: its first line that is not
-// blank, cut to the most characters that a title has.
-func Title(text string) string {
-	for line := range strings.Lines(text) {
-		if line = strings.TrimSpace(line); line != "" {
-			if runes := []rune(line); len(runes) > maxTitle {
-				return string(runes[:maxTitle])
-			}
-			return line
-		}
-	}
-	return ""
 }
 
 // flushThought shows what the agent has thought since the last time.

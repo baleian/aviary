@@ -1,14 +1,15 @@
 import { ApiError } from "./api.ts";
+import { view } from "./sight.ts";
 
 // How long the next stream waits to open after one has ended, in
 // milliseconds: up to thirty times as long while streams keep failing.
 export const again = { ms: 1000 };
 
-// Follows a stream of the server's events until the signal aborts. opened
-// is called each time a stream is open, and told with each event. A stream
-// that ends, as the server ends each after a while, or that is lost, is
-// opened again. One that the server refuses, because what it tells of is
-// gone or not the caller's to see, is not.
+// Follows a stream of the server's events until the signal aborts, while a
+// person can see the window. opened is called each time a stream is open, and
+// told with each event. A stream that ends, as the server ends each after a
+// while, or that is lost, is opened again. One that the server refuses,
+// because what it tells of is gone or not the caller's to see, is not.
 export async function follow<T>(
   open: (signal: AbortSignal) => Promise<AsyncIterable<T>>,
   {
@@ -19,8 +20,10 @@ export async function follow<T>(
 ): Promise<void> {
   let failed = 0;
   while (!signal.aborted) {
+    await view.back(signal);
+    const seen = view.signal;
     try {
-      const events = await open(signal);
+      const events = await open(AbortSignal.any([signal, seen]));
       failed = 0;
       opened();
       for await (const event of events) told(event);
@@ -29,8 +32,9 @@ export async function follow<T>(
       if (error instanceof ApiError && [403, 404].includes(error.status)) {
         return;
       }
-      failed++;
+      if (!seen.aborted) failed++;
     }
+    if (seen.aborted) continue;
     await wait(again.ms * Math.min(2 ** failed, 30), signal);
   }
 }

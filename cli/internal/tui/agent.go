@@ -450,7 +450,7 @@ func titleForm(e *env, session v1.Session) *formScreen {
 		name:     "Title",
 		snapshot: func() string { return title },
 		build: func() *huh.Form {
-			return huh.NewForm(huh.NewGroup(huh.NewInput().Title("Title").Description("Empty takes the title away.").Value(&title)))
+			return huh.NewForm(huh.NewGroup(huh.NewInput().Title("Title").Value(&title).Validate(required("a title"))))
 		},
 		send: func() (string, error) {
 			_, err := e.api.TitleSession(e.ctx, session.ID, strings.TrimSpace(title))

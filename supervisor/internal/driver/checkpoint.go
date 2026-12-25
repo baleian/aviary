@@ -6,6 +6,8 @@ import (
 	"errors"
 	"log/slog"
 
+	"github.com/google/uuid"
+
 	"aviary/supervisor/internal/events"
 	"aviary/supervisor/internal/sandbox"
 	"aviary/supervisor/internal/store"
@@ -56,6 +58,19 @@ func (d *Driver) tellContext(ctx context.Context, turn store.FollowedTurn, data 
 		return nil
 	}
 	return d.events.TellContext(ctx, turn.SessionID, told)
+}
+
+// tellTitle tells the session's clients the title that its harness gives the
+// conversation, as data, from the session's runner, says. The session does
+// not take it: that is for a client to decide. Data without one is dropped,
+// as tellContext drops it.
+func (d *Driver) tellTitle(ctx context.Context, session uuid.UUID, data json.RawMessage) error {
+	var told events.TitleTold
+	if json.Unmarshal(data, &told) != nil || told.Title == "" {
+		slog.WarnContext(ctx, "drop a title that is none", "session", session)
+		return nil
+	}
+	return d.events.TellTitle(ctx, session, told)
 }
 
 // tellResources tells the session's clients how much of the CPU and memory

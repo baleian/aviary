@@ -6,6 +6,7 @@ import { accessToken } from "../example/provider.ts";
 import { sessions, turns } from "../example/sessions.ts";
 import { A2A } from "./a2a.ts";
 import { again } from "./events.ts";
+import { view } from "./sight.ts";
 import { Talk } from "./talk.ts";
 import { after, ended } from "./turn.ts";
 import type { Turn } from "./api.ts";
@@ -31,28 +32,36 @@ const other = {
 
 afterEach(() => {
   again.ms = 1000;
+  view.set(true);
 });
 
-// Follows a talk, and keeps how the session's turns were after each change
-// and the last part of the address of each request. The requests go
-// through by, if it is given.
+// Follows a talk that shows the session, and keeps how its turns were after
+// each change, the last part of the address of each request, and whether a
+// stream was let go. The requests go through by, if it is given.
 function following(
   by: (response: Response, asked: string) => unknown = (response) => response,
 ) {
   const read = vi.fn(async () => {});
   const asked: string[] = [];
+  const signals = new Map<string, AbortSignal | null | undefined>();
   const talk = new Talk(
     new A2A(server, async (input, init) => {
       const name = new URL(String(input)).pathname.split("/").at(-1)!;
-      asked.push(name);
+      if (name !== "agent-card.json") asked.push(name);
+      signals.set(name, init?.signal);
       return (await by(await send(input, init), name)) as Response;
     }),
     read,
   );
   const seen: (readonly Turn[])[] = [];
-  talk.subscribe(() => seen.push(talk.turns(session.id)));
-  return { talk, read, seen, asked };
+  const show = (id = session.id) =>
+    talk.subscribe(id, () => seen.push(talk.turns(id)));
+  const letGo = (name: string) => signals.get(name)?.aborted;
+  return { talk, read, seen, asked, show, leave: show(), letGo };
 }
+
+// What the turn has once it has done all.
+const done = { state: "completed", items: { length: 3 } };
 
 test("a turn is what its events have told so far", () => {
   let turn: Turn = {
@@ -162,10 +171,8 @@ test("a turn is what its events have told so far", () => {
       servers: [{ name: "search", transport: "sse" }],
     },
   ]);
-  // The title that the harness gives the conversation is not of the turn.
-  expect(
-    after(turn, { type: "session.update", data: { title: "T" } }, "t"),
-  ).toBe(turn);
+  // What the app does not know leaves the turn as it is.
+  expect(after(turn, { type: "turn.weighed", data: {} }, "t")).toBe(turn);
   // Who stopped a turn.
   const by = { issuer: "idp", subject: "jiwoo", name: "Jiwoo Han" };
   expect(
@@ -272,29 +279,6 @@ test("a surface is what the agent drew on it, and what was answered on it", () =
   // A turn that has ended waits on no surface.
   tell("turn.completed", { stop_reason: "end_turn" });
   expect(turn).toMatchObject({ waiting: false, surface_requests: [] });
-});
-
-test("tells the title that the harness of a turn gives the conversation", async () => {
-  const turn: Turn = {
-    id: "a-turn",
-    seq: 1,
-    state: "running",
-    created_at: "2026-12-01T09:00:01Z",
-    message: { messageId: "m", role: "ROLE_USER", parts: [{ text: "Hi" }] },
-  };
-  // An agent whose turn tells a title, and one that is empty, and ends.
-  const a2a = {
-    async *follow() {
-      yield { turn };
-      yield { event: { type: "session.update", data: { title: "Greetings" } } };
-      yield { event: { type: "session.update", data: { title: "" } } };
-      yield { event: { type: "turn.completed", data: {} } };
-    },
-  } as unknown as A2A;
-  const titled = vi.fn();
-  const talk = new Talk(a2a, async () => {}, titled);
-  await talk.follow("an-agent", "a-session", "a-turn");
-  expect(titled.mock.calls).toEqual([["a-session", "Greetings"]]);
 });
 
 test("sends a message to a session, and follows the turn to its end", async () => {
@@ -438,7 +422,7 @@ test("follows a turn again whose stream was lost", async () => {
   const turn = say(session.id, "Stay with me.", other);
   await talk.follow(session.agent_id, session.id, turn.id);
   // The server was asked how the turn was, and then for another stream.
-  expect(asked.filter((name) => name !== "agent-card.json")).toEqual([
+  expect(asked).toEqual([
     `${turn.id}:subscribe`,
     turn.id,
     `${turn.id}:subscribe`,
@@ -447,16 +431,79 @@ test("follows a turn again whose stream was lost", async () => {
   expect(seen.at(-2)![0]!.items).toHaveLength(3);
 });
 
+test("lets the stream of a turn go while nobody sees its session, and goes on with the turn", async () => {
+  type Followed = ReturnType<typeof following>;
+  for (const [away, back] of [
+    [({ leave }: Followed) => leave(), ({ show }: Followed) => show()],
+    [() => view.set(false), () => view.set(true)],
+  ] as const) {
+    pacing.ms = 10;
+    const followed = following();
+    const { talk, seen, asked, letGo } = followed;
+    const turn = say(session.id, "While I am away.", other);
+    const stream = `${turn.id}:subscribe`;
+    void talk.follow(session.agent_id, session.id, turn.id);
+    await vi.waitFor(() =>
+      expect(talk.turns(session.id)[0]?.items?.length).toBeGreaterThan(0),
+    );
+    away(followed);
+    await vi.waitFor(() => expect(letGo(stream)).toBe(true));
+    const told = seen.length;
+    await new Promise((resolve) => setTimeout(resolve, 3 * pacing.ms));
+    expect(seen).toHaveLength(told);
+    expect(asked).toEqual([stream]);
+    // What was said meanwhile is there at once, and what is said next comes.
+    back(followed);
+    await vi.waitFor(() => expect(talk.turns(session.id)).toEqual([]));
+    expect(asked).toEqual([stream, turn.id, stream]);
+    expect(seen.at(-2)![0]).toMatchObject(done);
+  }
+});
+
+test("reads a turn that ended while nobody saw its session", async () => {
+  pacing.ms = 2;
+  const { talk, read, asked, leave, show } = following();
+  const turn = say(session.id, "Go on without me.", other);
+  void talk.follow(session.agent_id, session.id, turn.id);
+  leave();
+  await vi.waitFor(() =>
+    expect(turns.get(session.id)!.at(-1)).toMatchObject(done),
+  );
+  expect(read).not.toHaveBeenCalled();
+  show();
+  await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(1));
+  expect(asked).toEqual([`${turn.id}:subscribe`, turn.id]);
+  await vi.waitFor(() => expect(talk.turns(session.id)).toEqual([]));
+});
+
+test("keeps the stream of a session that the window begins until it goes there", async () => {
+  pacing.ms = 10;
+  const { talk, asked, show, letGo } = following();
+  const begun = await talk.open(session.agent_id, { text: "Begin." });
+  await vi.waitFor(() =>
+    expect(talk.turns(begun)[0]?.items?.length).toBeGreaterThan(0),
+  );
+  const leave = show(begun);
+  await new Promise((resolve) => setTimeout(resolve, 2 * pacing.ms));
+  expect(asked).toEqual(["message:stream"]);
+  expect(letGo("message:stream")).toBe(false);
+  leave();
+  await vi.waitFor(() => expect(letGo("message:stream")).toBe(true));
+  // One that the window does not go to is let go as it shows another.
+  const other = await talk.open(session.agent_id, { text: "And another." });
+  expect(letGo("message:stream")).toBe(false);
+  show();
+  expect(letGo("message:stream")).toBe(true);
+  expect(talk.turns(other)).toHaveLength(1);
+});
+
 test("follows no turn that has ended", async () => {
   const { talk, read, asked } = following();
   const turn = turns
     .get(session.id)!
     .find((other) => other.state === "completed")!;
   await talk.follow(session.agent_id, session.id, turn.id);
-  expect(asked.filter((name) => name !== "agent-card.json")).toEqual([
-    `${turn.id}:subscribe`,
-    turn.id,
-  ]);
+  expect(asked).toEqual([`${turn.id}:subscribe`, turn.id]);
   expect(read).toHaveBeenCalledTimes(1);
   expect(talk.turns(session.id)).toEqual([]);
 });
@@ -468,6 +515,7 @@ test("answers what a turn asks, and follows the turn as it goes on", async () =>
   )!;
   const read = vi.fn(async () => {});
   const talk = new Talk(new A2A(server, send), read);
+  talk.subscribe(waits.id, () => {});
   const turn = turns.get(waits.id)!.at(-1)!;
   expect(turn.waiting).toBe(true);
   await talk.answer(waits.agent_id, waits.id, turn.id, "1", "allow");
@@ -509,6 +557,7 @@ test("answers on the surface on which a turn waits, and follows the turn as it g
     client,
     vi.fn(async () => {}),
   );
+  talk.subscribe(waits.id, () => {});
   const id = turns.get(waits.id)!.at(-1)!.id;
   const turn = await client.turn(waits.agent_id, id);
   const surface = { id: "mail", request: "1" };
@@ -622,6 +671,7 @@ test("an interrupted prompt is replaced by GetTask even if refreshing the sessio
   const talk = new Talk({ follow, turn } as unknown as A2A, async () => {
     throw new Error("offline");
   });
+  talk.subscribe("session", () => {});
   await talk.follow("agent", "session", start.id);
   expect(turn).toHaveBeenCalledTimes(1);
   expect(follow).toHaveBeenCalledTimes(1);

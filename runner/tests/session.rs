@@ -231,6 +231,21 @@ async fn a_turn_tells_where_the_work_of_a_subagent_began() {
 }
 
 #[tokio::test]
+async fn only_the_title_of_the_conversation_is_told_after_the_prompt() {
+    let home = Home::new();
+    let runner = start(with_subagents(&home)).await;
+    let script =
+        format!("{RUN} ; say done ; after on worker title A child's ; title Greetings ; {IDLE}");
+    let turn = submit(&runner, 1, &script).await;
+    let log = runner.events(&turn).await;
+    let mut events = follow(&runner, &writer(&log[0], 1), 0).await;
+    next(&mut events, 1, "subagent.update").await;
+    let told = next(&mut events, 2, "session.update").await;
+    assert_eq!(told["data"], json!({"title": "Greetings"}));
+    next(&mut events, 3, "subagent.update").await;
+}
+
+#[tokio::test]
 async fn child_outlives_its_prompt_and_a_session_writer() {
     let home = Home::new();
     let runner = start(with_subagents(&home)).await;

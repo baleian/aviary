@@ -2,7 +2,7 @@ import { act, cleanup, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { expect, test } from "vitest";
 import { pacing, say } from "../../example/a2a.ts";
-import { changed } from "../../example/events.ts";
+import { changed, happened } from "../../example/events.ts";
 import { exampleFetch } from "../../example/fetch.ts";
 import { agents, me } from "../../example/installation.ts";
 import { accessToken } from "../../example/provider.ts";
@@ -27,6 +27,23 @@ const jiwoo = {
 const fizz = sessions.find((other) => other.title === "Fizz buzz in Go")!;
 
 const paper = "Summarize the retrieval paper";
+
+// The example installation, the titles that the app gave sessions there, and
+// the sessions whose events it follows.
+function watched() {
+  const given: string[] = [];
+  const followed = new Set<string>();
+  const send: Fetch = async (input, init) => {
+    if (init?.method === "PUT") {
+      given.push((JSON.parse(String(init.body)) as { title: string }).title);
+    }
+    const response = await exampleFetch(input, init);
+    const [, , , id, part] = new URL(String(input)).pathname.split("/");
+    if (part === "events") followed.add(id!);
+    return response;
+  };
+  return { given, followed, send };
+}
 
 // Chooses from the menu beside the title at the head of the conversation.
 async function fromTitle(
@@ -602,7 +619,8 @@ test("keeps the list of sessions as other clients change them", async () => {
 
 test("gives a session another title at the head of its conversation", async () => {
   const user = userEvent.setup();
-  const { history } = open("/s/research/chat");
+  const { given, send } = watched();
+  open("/s/research/chat", { send });
   const session = await fromTitle(user, paper, "Rename");
   // Escape leaves the title as it was.
   await user.type(
@@ -629,23 +647,69 @@ test("gives a session another title at the head of its conversation", async () =
     await screen.findByRole("link", { name: /Retrieval, in short/ }),
   ).toBeTruthy();
 
-  // A session without a title goes by a short ID, after the name of its
-  // agent in the list, which has it nowhere else.
+  // An empty field leaves it as it is.
   await fromTitle(user, "Retrieval, in short", "Rename");
   await user.clear(within(session).getByRole("textbox", { name: "Title" }));
   await user.click(within(session).getByRole("textbox", { name: /^Message/ }));
-  const id = history.location.pathname.slice(-8);
-  const fallback = `Session · ${id}`;
-  expect(await screen.findByRole("region", { name: fallback })).toBeTruthy();
   expect(
-    sidebar().getByRole("link", { name: new RegExp(`^paper-reader · ${id}`) }),
+    within(session).getByRole("heading", { name: "Retrieval, in short" }),
   ).toBeTruthy();
-  await fromTitle(user, fallback, "Rename");
+
+  await fromTitle(user, "Retrieval, in short", "Rename");
+  await user.clear(within(session).getByRole("textbox", { name: "Title" }));
   await user.type(
     within(session).getByRole("textbox", { name: "Title" }),
     `${paper}{Enter}`,
   );
   expect(await screen.findByRole("region", { name: paper })).toBeTruthy();
+  expect(given).toEqual(["Retrieval, in short", paper]);
+});
+
+test("names a session without a title by its agent and the end of its ID", async () => {
+  delete sessions.find((other) => other.id === fizz.id)!.title;
+  open(`/s/default/chat/${fizz.id}`);
+  const id = fizz.id.slice(-8);
+  expect(
+    await screen.findByRole("region", { name: `Session · ${id}` }),
+  ).toBeTruthy();
+  expect(
+    await sidebar().findByRole("link", { name: new RegExp(`^coder · ${id}`) }),
+  ).toBeTruthy();
+});
+
+test("takes the title of the harness while the session has that of its first message", async () => {
+  const { given, followed, send } = watched();
+  // Opens the conversation. Its harness can then tell a title, which the app
+  // has seen to once it shows how full the context is, which comes after.
+  const conversation = async (title: string) => {
+    const { id, agent_id } = sessions.find((other) => other.title === title)!;
+    const { space } = agents.find((other) => other.id === agent_id)!;
+    const { close } = open(`/s/${space}/chat/${id}`, { send });
+    await waitFor(() => expect(followed.has(id)).toBe(true));
+    let used = 80;
+    const tell = async (title: string) => {
+      used += 1;
+      happened(id, "title", { title });
+      happened(id, "context", { used, size: 100 });
+      await screen.findByText(`Context ${used}% full`);
+    };
+    return { tell, close };
+  };
+  const first = "late-interaction.pdf를 세 문장으로 요약해줘.";
+  const own = await conversation(first);
+  await own.tell(first);
+  await own.tell("In brief");
+  await screen.findByRole("region", { name: "In brief" });
+  await own.tell("Another");
+  own.close();
+  // A title that somebody chose stays, and so does that of someone else's
+  // session.
+  for (const title of [paper, "Run the nightly regression suite."]) {
+    const other = await conversation(title);
+    await other.tell("Another");
+    other.close();
+  }
+  expect(given).toEqual(["In brief"]);
 });
 
 test("ends a session once the person has said that they mean it", async () => {

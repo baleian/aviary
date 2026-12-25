@@ -50,10 +50,6 @@ to the standard output.`,
 				conversation := &chat.Conversation{
 					Records: api, Remote: remote, Session: session, Out: command.OutOrStdout(), Notes: command.ErrOrStderr(),
 					Prompt: term.IsTerminal(int(os.Stdin.Fd())), Interrupts: interrupts,
-					Retitle: func(ctx context.Context, session, title string) error {
-						_, err := api.TitleSession(ctx, session, title)
-						return err
-					},
 				}
 				conversation.Listen(command.InOrStdin())
 				if message != "" {

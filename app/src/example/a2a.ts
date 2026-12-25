@@ -127,19 +127,22 @@ export function converse(url: URL, init?: RequestInit): Response | null {
         ) {
           return refused(400, "The surface no longer waits for this answer.");
         }
-        return reply(turn, target, text.trim(), message);
+        return reply(turn, target, text.trim(), message, init?.signal);
       }
       const chosen = (
         message.parts.find((part) => part.data)?.data as
           { option?: string } | undefined
       )?.option;
-      return answer(message.taskId, chosen ?? text.trim());
+      return answer(message.taskId, chosen ?? text.trim(), init?.signal);
     }
     const session = sessions.find((s) => s.id === message.contextId);
     if (session && !actsIn(me, session))
       return refused(403, "Only the owner can send messages.");
     const sender = { issuer: me.issuer!, subject: me.subject!, name: me.name };
-    return stream(begin(agent.id, message.contextId, message, sender));
+    return stream(
+      begin(agent.id, message.contextId, message, sender),
+      init?.signal,
+    );
   }
   const of = /^\/tasks\/([^/:]+)(:subscribe|:cancel)?$/.exec(path);
   const turn = of && found(of[1]!);
@@ -156,7 +159,7 @@ export function converse(url: URL, init?: RequestInit): Response | null {
   // The protocol's clients ask for a stream with either method. A stream
   // tells an error as what it has to tell.
   if (of[2] === ":subscribe") {
-    if (!ended(turn)) return stream(turn);
+    if (!ended(turn)) return stream(turn, init?.signal);
     const error = { code: 400, message: "the task has ended" };
     return new Response(`data: ${JSON.stringify({ error })}\n\n`, {
       headers: { "content-type": "text/event-stream" },
@@ -250,11 +253,10 @@ function begin(
 ): Turn {
   let session = sessions.find((other) => other.id === context);
   if (!session) {
-    const title = titleOf(parts.flatMap((part) => part.text ?? []).join("\n"));
     session = {
       id: id(7, 0, sequence.opened++),
       agent_id: agent,
-      ...(title && { title }),
+      title: titleOf({ parts }),
       created_at: now(),
       active_at: now(),
       owner: sender,
@@ -371,7 +373,11 @@ function asked(turn: Turn): Approval[] {
 // Takes the option as the answer to what the turn asks, and answers with
 // the stream of the turn's task as it goes on: the tool that was asked
 // about is called if the option allows it.
-function answer(id: string, option: string): Response {
+function answer(
+  id: string,
+  option: string,
+  signal?: AbortSignal | null,
+): Response {
   const turn = found(id);
   const [request] = turn ? asked(turn) : [];
   const chosen = request?.options?.find(
@@ -414,7 +420,7 @@ function answer(id: string, option: string): Response {
     tell(id, null);
   })();
   void track(work);
-  return stream(answered);
+  return stream(answered, signal);
 }
 
 // Whether the parts of a message report the press of a button on a surface.
@@ -437,6 +443,7 @@ function reply(
   { id: surface, request }: SurfaceRequest,
   text: string,
   { parts, metadata }: Pick<Message, "parts" | "metadata">,
+  signal?: AbortSignal | null,
 ): Response {
   const action = parts
     .flatMap((part) => (Array.isArray(part.data) ? part.data : []))
@@ -478,7 +485,7 @@ function reply(
     tell(turn.id, null);
   })();
   void track(work);
-  return stream(answered);
+  return stream(answered, signal);
 }
 
 // Runs the turn to its end, once the turn before it in its session has
@@ -574,8 +581,9 @@ async function run(turn: string, said: string, before?: Promise<void>) {
 
 // Answers with the stream of the turn's task: the task as it is, and then
 // what happens in the turn until it has ended. A turn that has ended or
-// waits for a person has no more to tell.
-function stream(turn: Turn): Response {
+// waits for a person has no more to tell, and neither has one whose request
+// was dropped.
+function stream(turn: Turn, signal?: AbortSignal | null): Response {
   const encoder = new TextEncoder();
   let told: (response: object | null) => void;
   const body = new ReadableStream<Uint8Array>({
@@ -586,6 +594,9 @@ function stream(turn: Turn): Response {
       if (ended(turn) || turn.waiting) return stream.close();
       told = (response) => (response ? send(response) : stream.close());
       streams.set(turn.id, (streams.get(turn.id) ?? new Set()).add(told));
+      signal?.addEventListener("abort", () => {
+        if (streams.get(turn.id)?.delete(told)) stream.error(signal.reason);
+      });
     },
     cancel() {
       streams.get(turn.id)?.delete(told);

@@ -2,6 +2,7 @@ package driver
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"time"
@@ -240,6 +241,7 @@ func (d *Driver) receiveOnce(ctx context.Context, f *follower, r *store.Receiver
 			}
 			*r = next
 			poke(saved)
+			d.tellTitles(ctx, r.Session, batch)
 			if err = runner.ConfirmSession(ctx, w, r.Through); err != nil {
 				return err
 			}
@@ -261,6 +263,23 @@ func (d *Driver) announceOutput(ctx context.Context, session uuid.UUID, saved <-
 		}
 		done()
 		time.Sleep(outputPace)
+	}
+}
+
+// tellTitles tells of the titles among the events, which the harness gave the
+// conversation outside of a turn.
+func (d *Driver) tellTitles(ctx context.Context, session uuid.UUID, saved []store.ActivityEvent) {
+	for _, event := range saved {
+		if event.Name != "session.update" {
+			continue
+		}
+		var body struct{ Data json.RawMessage }
+		_ = json.Unmarshal(event.Body, &body)
+		tell, done := context.WithTimeout(ctx, storeTimeout)
+		if err := d.tellTitle(tell, session, body.Data); err != nil {
+			slog.WarnContext(ctx, "publish session observation", "session", session, "error", err)
+		}
+		done()
 	}
 }
 

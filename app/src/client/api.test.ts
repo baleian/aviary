@@ -236,13 +236,19 @@ test("lists the turns of a session a page at a time", async () => {
   );
 });
 
-test("gives a session the title of its first message", async () => {
-  expect(titleOf("\n  \n  Clean the build.  \nAnd test it.")).toBe(
+test("tells the title that a session has from its first message", () => {
+  const file = { filename: "plan.pdf", url: "/v1/files/a" };
+  const of = (...texts: string[]) =>
+    titleOf({ parts: [file, ...texts.map((text) => ({ text }))] });
+  expect(of("\n  \n  Clean the build.  \nAnd test it.")).toBe(
     "Clean the build.",
   );
-  expect(titleOf("  ")).toBe("");
-  expect([...titleOf("가".repeat(300))]).toHaveLength(200);
+  expect([...of("가".repeat(300))]).toHaveLength(200);
+  expect(of(" ", "Read this")).toBe("Read this");
+  expect(of(" \n")).toBe("plan.pdf");
+});
 
+test("gives a session a title", async () => {
   const session = { id: "a-session", title: "Clean the build." };
   const { send, requests } = answering(() => Response.json(session));
   const api = new Api("http://api.test", send);
@@ -550,8 +556,9 @@ test("follows the events of a session, from the last that a stream before told",
           `id: 8-0\nevent: sandbox\ndata: {"task": "a-task", "state": "waking"}\n\n`,
           `id: 9-0\nevent: context\ndata: {"used": 18342, "size": 258400}\n\n`,
           `id: 10-0\nevent: resources\ndata: {"cpu": {"used": 0.42, "limit": 2}, "memory": {"used": 1288490188, "limit": 2147483648}}\n\n`,
+          `id: 11-0\nevent: title\ndata: {"title": "Greetings"}\n\n`,
           // An event of a kind that the app does not know.
-          `id: 11-0\nevent: later\ndata: {}\n\n`,
+          `id: 12-0\nevent: later\ndata: {}\n\n`,
         ].join(""),
         { headers: { "content-type": "text/event-stream" } },
       ),
@@ -579,6 +586,7 @@ test("follows the events of a session, from the last that a stream before told",
         memory: { used: 1288490188, limit: 2147483648 },
       },
     },
+    { type: "title", id: "11-0", title: "Greetings" },
   ]);
   // A stream that does not go on from another names no event.
   await api.sessionEvents("a-session", undefined, new AbortController().signal);

@@ -2051,23 +2051,44 @@ func TestATurnThatWaitsForAPersonSleeps(t *testing.T) {
 	}
 }
 
-// The title that a harness gives the conversation goes on to the clients,
-// and the session does not take it.
-func TestTheTitleOfTheHarnessGoesOnToClients(t *testing.T) {
+// The title that a harness gives the conversation, in a turn or outside of
+// one, goes to the session's stream. The session does not take it.
+func TestTheTitleGoesToTheSession(t *testing.T) {
 	i := install(t)
+	output := i.holdSessionEvents()
 	driver, _ := i.supervisor()
 	session := i.session(store.Agent{})
+	pos := store.SessionPosition{ID: uuid.New(), Harness: uuid.New()}
 	turn := i.send(driver, session, "hello")
 	given := i.service.Turn(t)
-	given.Tell("started", started)
+	given.Tell("started", map[string]any{"harness_session_id": "s", "session_stream": pos})
 	given.Tell("session.update", map[string]string{"title": "Greetings"})
-	given.Tell("finished", finished)
-	i.ended(turn.ID)
+	given.Tell("session.update", map[string]string{})
+	output <- fmt.Sprintf("id: 1\nevent: session.update\ndata: "+`{"harness_id":%q,"session_id":"s","data":{"title":"Farewells"}}`+"\n\n", pos.Harness)
+	pos.Through = 1
+	given.Tell("finished", map[string]any{"stop_reason": "end_turn", "session_stream": pos})
+	if ended := i.ended(turn.ID); ended.State != store.TurnCompleted {
+		t.Errorf("ended turn = %+v, %+v", ended, ended.Failure)
+	}
+	if told := i.toldAll(turn.ID); !slices.Equal(told, []string{events.TurnStarted, events.TurnCompleted}) {
+		t.Errorf("the turn's events = %v", told)
+	}
+	i.eventually("both titles told, and nothing for a title that is none", func() bool {
+		held, err := i.events.ReadSession(ctx, session.ID, events.Start, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var told []string
+		for _, event := range held {
+			if event.Type == events.SessionTitle {
+				told = append(told, event.Data)
+			}
+		}
+		slices.Sort(told)
+		return slices.Equal(told, []string{`{"title":"Farewells"}`, `{"title":"Greetings"}`})
+	})
 	if title := i.sessionOf(session.ID).Title; title != "" {
 		t.Errorf("title = %q, want none", title)
-	}
-	if told := i.toldAll(turn.ID); !slices.Equal(told, []string{events.TurnStarted, "session.update", events.TurnCompleted}) {
-		t.Errorf("events = %v", told)
 	}
 }
 

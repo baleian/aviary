@@ -339,7 +339,7 @@ func (s *taskStream) reconcile(ctx context.Context) (bool, error) {
 		}
 		// A deferred question must not move past subsequent items.
 		// Source references use the positions in the committed record.
-		if s.activity && len(pending) != 0 && event.Type != "session.update" {
+		if s.activity && len(pending) != 0 {
 			return errSnapshot
 		}
 		return s.tell(event)

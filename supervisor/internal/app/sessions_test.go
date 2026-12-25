@@ -375,12 +375,10 @@ func TestSessions(t *testing.T) {
 	if len(page.Sessions) != 1 || page.Sessions[0].ID != newest.ID {
 		t.Errorf("the search by title = %+v, want only the titled session", page.Sessions)
 	}
-	if code := s.refused(http.StatusBadRequest, "PUT", "/v1/sessions/"+newest.ID, `{"title": "`+strings.Repeat("é", 201)+`"}`); code != "invalid_request" {
-		t.Errorf("PUT of a title of 201 characters: %s, want invalid_request", code)
-	}
-	var untitled v1.Session
-	if status := s.request("PUT", "/v1/sessions/"+newest.ID, `{"title": ""}`, &untitled); status != http.StatusOK || untitled.Title != "" {
-		t.Errorf("PUT of an empty title: %d, %+v", status, untitled)
+	for _, title := range []string{strings.Repeat("é", 201), "", " "} {
+		if code := s.refused(http.StatusBadRequest, "PUT", "/v1/sessions/"+newest.ID, `{"title": "`+title+`"}`); code != "invalid_request" {
+			t.Errorf("PUT of the title %q: %s, want invalid_request", title, code)
+		}
 	}
 
 	// Ending a session deletes its sandbox.

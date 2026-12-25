@@ -27,8 +27,9 @@ export const stateLabels: Record<State, string> = {
   ended: "Ended",
 };
 
-// A2A callers often leave titles empty. The end of the ID tells such
-// sessions apart, after the agent's name where nothing beside it has that.
+// Sessions from before the server named them can have no title. The end of
+// the ID tells such sessions apart, after the agent's name where nothing
+// beside it has that.
 export function sessionTitle(
   session: Pick<Session, "id" | "title">,
   agent = "Session",

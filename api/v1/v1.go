@@ -308,7 +308,8 @@ type Session struct {
 	ID      string `json:"id"`
 	AgentID string `json:"agent_id"`
 	// Title is the title that a client gave the session, and until one does,
-	// the first line of the message that opened it, if that has text.
+	// the first line of the text of the message that opened it, or else the
+	// name of its first file, or else its first part as JSON.
 	Title     string    `json:"title,omitempty"`
 	CreatedAt time.Time `json:"created_at"`
 	// ActiveAt is when the newest message arrived.
@@ -612,6 +613,14 @@ type McpServerSwitch struct {
 type ContextWindow struct {
 	Used uint64 `json:"used"`
 	Size uint64 `json:"size,omitempty"`
+}
+
+// TitleEvent is the title that a session's harness gives the conversation.
+// The session does not take it: a client that wants it gives it to the
+// session. It is the data of a title event of GET
+// /v1/sessions/{session}/events.
+type TitleEvent struct {
+	Title string `json:"title"`
 }
 
 // Resources is how much of the CPU and memory of a session's sandbox is in

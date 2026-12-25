@@ -390,26 +390,41 @@ func sentOf(message *a2a.Message) (json.RawMessage, error) {
 }
 
 // titleOf returns the title of a session that the message opens: the first
-// line of its text that is not blank, without control characters and cut to
-// maxTitle characters. It is empty if the message has no text.
+// line of its text, or else the name of its first file, or else its first
+// part as JSON.
 func titleOf(message *a2a.Message) string {
 	for _, part := range message.Parts {
-		for line := range strings.Lines(part.Text()) {
-			var title []rune
-			for _, r := range strings.TrimSpace(line) {
-				if len(title) == maxTitle {
-					break
-				}
-				if unicode.IsSpace(r) {
-					r = ' '
-				}
-				if !unicode.IsControl(r) {
-					title = append(title, r)
-				}
+		if title := firstLine(part.Text()); title != "" {
+			return title
+		}
+	}
+	for _, part := range message.Parts {
+		if title := firstLine(part.Filename); title != "" {
+			return title
+		}
+	}
+	sent, _ := json.Marshal(message.Parts[0])
+	return firstLine(string(sent))
+}
+
+// firstLine returns the first line of the text that is not blank, without
+// control characters and cut to maxTitle characters.
+func firstLine(text string) string {
+	for line := range strings.Lines(text) {
+		var title []rune
+		for _, r := range strings.TrimSpace(line) {
+			if len(title) == maxTitle {
+				break
 			}
-			if len(title) > 0 {
-				return string(title)
+			if unicode.IsSpace(r) {
+				r = ' '
 			}
+			if !unicode.IsControl(r) {
+				title = append(title, r)
+			}
+		}
+		if len(title) > 0 {
+			return string(title)
 		}
 	}
 	return ""

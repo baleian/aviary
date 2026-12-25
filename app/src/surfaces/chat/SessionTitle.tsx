@@ -47,7 +47,7 @@ export function SessionTitle({
         onDone={(next, byKey) => {
           setRenaming(false);
           returns.current = byKey;
-          if (next === undefined || next === (session.title ?? "")) return;
+          if (!next || next === session.title) return;
           setRefused(undefined);
           api.retitle(session.id, next).then(keep, (error: unknown) => {
             setRefused(

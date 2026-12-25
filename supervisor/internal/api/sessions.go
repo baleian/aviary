@@ -523,8 +523,8 @@ func (a *api) replaceSession(w http.ResponseWriter, r *http.Request) error {
 	if err := decode(w, r, &body); err != nil {
 		return err
 	}
-	if utf8.RuneCountInString(body.Title) > maxTitle {
-		return invalid(fmt.Sprintf("title must have at most %d characters", maxTitle))
+	if strings.TrimSpace(body.Title) == "" || utf8.RuneCountInString(body.Title) > maxTitle {
+		return invalid(fmt.Sprintf("title must not be blank, nor have more than %d characters", maxTitle))
 	}
 	if err := a.store.SetSessionTitle(r.Context(), session.ID, body.Title); err != nil {
 		return err
@@ -640,14 +640,15 @@ func (a *api) listTurns(w http.ResponseWriter, r *http.Request) error {
 // approval event each time that one changes, an output event as work has more
 // events, a task event as each turn of the session is queued, with its sender where
 // callers sign in, a context event as the session's harness tells how full
-// its context is, a sandbox event as the session's sandbox is readied for a
-// turn, and a resources event as a turn's runner tells how much of the
-// sandbox's CPU and memory is in use. A client that reconnects with
-// Last-Event-ID gets the task, context, sandbox and resources events after
-// that one, and a new client those that come after it, with the newest
-// context, sandbox and resources events that the log holds. The stream ends
-// after the session ends, when its life is over, when the client falls
-// behind or changes may have been missed, and when the Supervisor stops.
+// its context is, a title event as it gives the conversation a title, a
+// sandbox event as the session's sandbox is readied for a turn, and a
+// resources event as a turn's runner tells how much of the sandbox's CPU and
+// memory is in use. A client that reconnects with Last-Event-ID gets the
+// task, context, title, sandbox and resources events after that one, and a
+// new client those that come after it, with the newest context, title,
+// sandbox and resources events that the log holds. The stream ends after the
+// session ends, when its life is over, when the client falls behind or
+// changes may have been missed, and when the Supervisor stops.
 func (a *api) sessionEvents(w http.ResponseWriter, r *http.Request) error {
 	session, err := a.session(r)
 	if err != nil {
@@ -703,7 +704,7 @@ func (a *api) sessionEvents(w http.ResponseWriter, r *http.Request) error {
 		}
 		begins = append(begins, background)
 	}
-	for _, name := range []string{"context", "sandbox", "resources"} {
+	for _, name := range []string{"context", "title", "sandbox", "resources"} {
 		if event, ok := newest[name]; ok {
 			begins = append(begins, event)
 		}
@@ -806,6 +807,12 @@ func sessionEventShown(event events.Event) (string, any) {
 			return "", nil
 		}
 		return "context", v1.ContextWindow{Used: told.Used, Size: told.Size}
+	case events.SessionTitle:
+		var told events.TitleTold
+		if json.Unmarshal([]byte(event.Data), &told) != nil {
+			return "", nil
+		}
+		return "title", v1.TitleEvent(told)
 	case events.SessionSandbox:
 		var told events.SandboxTold
 		if json.Unmarshal([]byte(event.Data), &told) != nil {

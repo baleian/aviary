@@ -137,6 +137,8 @@ func (d *Driver) apply(ctx context.Context, c *connection) (*store.Turn, error) 
 		d.readied(ctx, turn.SessionID, turn.ID, events.SandboxReady)
 	case "context.update":
 		err = d.tellContext(ctx, turn, event.Data)
+	case "session.update":
+		err = d.tellTitle(ctx, turn.SessionID, event.Data)
 	case "resources.update":
 		err = d.tellResources(ctx, turn, event.Data)
 	case "finished":

@@ -659,6 +659,8 @@ impl Report {
                 }
                 return self.runner.subagent(&session_id, child, foreground);
             }
+            // The title of a subagent's session is not the conversation's.
+            SessionUpdate::SessionInfoUpdate(_) if origin == Origin::Child => return true,
             // Both transcripts carry the message, even inside a prompt.
             SessionUpdate::SessionMessage(message) => {
                 return !self.session_events
