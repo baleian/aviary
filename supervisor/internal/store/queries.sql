@@ -756,9 +756,6 @@ on conflict (issuer, subject) do update set name = excluded.name where people.na
 -- name: GetPersonName :one
 select name from people where issuer = @issuer and subject = @subject;
 
--- name: GetTurnMessage :one
-select message from turn_messages where turn_id = @turn_id;
-
 -- name: ClaimTurnWriter :one
 -- Only the version observed before renewing the lease can be claimed.
 update turns set writer_id = @writer::uuid, record_revision = record_revision + 1

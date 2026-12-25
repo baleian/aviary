@@ -28,9 +28,11 @@ func runningSandbox(t *testing.T) (*installation, *Driver, store.Session) {
 	return runningSandboxAs(t, store.Person{})
 }
 
+// runningSandboxAs returns a driver whose loops do not run. As nothing renews
+// the leases of its turns, they are as long as in production.
 func runningSandboxAs(t *testing.T, owner store.Person) (*installation, *Driver, store.Session) {
 	t.Helper()
-	i := install(t)
+	i := install(t, func(c *Config) { c.Sweep = Sweep })
 	d := i.driverWithLog(i.log)
 	session := i.idleAs(owner)
 	name, _, err := d.create(ctx, session.ID, "", "opencode", sandbox.Egress{})

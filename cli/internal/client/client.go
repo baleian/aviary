@@ -318,12 +318,6 @@ func (c *Client) Sessions(ctx context.Context, agentID, before string, limit int
 	return c.ListSessions(ctx, SessionQuery{Agent: agentID, Before: before, Limit: limit})
 }
 
-// OwnSessions returns the sessions of the agent that the caller owns, as
-// Sessions does, where callers sign in.
-func (c *Client) OwnSessions(ctx context.Context, agentID, before string, limit int) ([]v1.Session, error) {
-	return c.ListSessions(ctx, SessionQuery{Agent: agentID, Mine: true, Before: before, Limit: limit})
-}
-
 // SessionQuery asks for a page of sessions, the newest first.
 type SessionQuery struct {
 	// Agent is the ID of the agent whose sessions to list. Without one,

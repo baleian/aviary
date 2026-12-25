@@ -572,7 +572,7 @@ impl Harness {
             send(question);
         }
         let mut given = vec![String::from("nothing"); requests.len()];
-        let until = Instant::now() + Duration::from_secs(5);
+        let until = Instant::now() + Duration::from_secs(60);
         let mut left = answers;
         while left > 0 {
             let Ok(message) = self

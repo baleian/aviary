@@ -1,12 +1,17 @@
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, expect, test, vi } from "vitest";
+import { afterEach, beforeAll, expect, test, vi } from "vitest";
 import { messageOf } from "../../client/a2a.ts";
 import type { Excerpt, Item, Message, Turn } from "../../client/api.ts";
 import { exampleFetch } from "../../example/fetch.ts";
 import { sessions } from "../../example/sessions.ts";
 import { surface } from "../../example/surfaces.ts";
 import { open, sidebar } from "../../testing.tsx";
+
+// The renderer of surfaces is read before a test waits for what it draws.
+beforeAll(async () => {
+  await import("../../a2ui/Surface.tsx");
+}, 60_000);
 
 const session = sessions.find((s) => s.title === "Sign-ups this month")!;
 const path = "/s/research/chat/" + session.id;

@@ -25,8 +25,12 @@ const ACTIVITY =
 const A2UI = "https://a2ui.org/a2a-extension/a2ui/v1.0";
 
 // How long an agent takes between two things that it tells, in
-// milliseconds. A test that needs a turn to last gives it time.
-export const pacing = { ms: import.meta.env.MODE === "test" ? 0 : 45 };
+// milliseconds, and whether its turns are held before they end. A test that
+// needs a turn to last gives it time, or holds it.
+export const pacing = {
+  ms: import.meta.env.MODE === "test" ? 0 : 45,
+  held: false,
+};
 
 // The turns that were told to stop, for each session the turn that runs,
 // which the next one waits for, and the streams of each turn: each is told
@@ -47,6 +51,7 @@ function track(work: Promise<void>) {
 
 export async function resetTurns() {
   pacing.ms = 0;
+  pacing.held = false;
   while (pending.size) await Promise.all(pending);
   running.clear();
   stopped.clear();
@@ -553,6 +558,7 @@ async function run(turn: string, said: string, before?: Promise<void>) {
     }
     happen(turn, type, data);
   }
+  while (pacing.held && !stopped.has(turn)) await pause(5);
   takeWork(session, turn);
   // The example's one caller is who stops a turn.
   if (stopped.has(turn)) {

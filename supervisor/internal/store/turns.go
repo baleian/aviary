@@ -609,16 +609,6 @@ func (s *Store) Name(ctx context.Context, person Person) (string, error) {
 	return name, err
 }
 
-// TurnMessage returns the message that began the turn, as the client sent
-// it, or nil if the store does not have it.
-func (s *Store) TurnMessage(ctx context.Context, id uuid.UUID) (json.RawMessage, error) {
-	message, err := s.queries.GetTurnMessage(ctx, id)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, nil
-	}
-	return message, err
-}
-
 // TurnItems returns the saved items in the order they began.
 func (s *Store) TurnItems(ctx context.Context, id uuid.UUID) ([]json.RawMessage, error) {
 	items, err := s.ItemsOf(ctx, []uuid.UUID{id})

@@ -24,6 +24,7 @@ use agent_client_protocol::v1::schema::{
 };
 use agent_client_protocol::{AcpAgent, Agent, ByteStreams, Client};
 use futures::channel::{mpsc, oneshot};
+use futures::future::{AbortHandle, AbortRegistration, Abortable};
 use futures::{FutureExt, StreamExt};
 use serde_json::{Value, json};
 use tokio::process::{Child, Command};
@@ -210,6 +211,7 @@ async fn run_harness(
     instruct(&first.start.instructions)?;
     let session_events = first.start.session_events;
     let limit = session_events.then(|| runner.attach()).transpose()?;
+    let given_up = limit.as_ref().map(AbortRegistration::handle);
     let surfaces = first.start.surfaces;
     let drawing = drawing(surfaces)?;
     // Spawned here rather than by AcpAgent, to notice a harness that exits
@@ -294,8 +296,9 @@ async fn run_harness(
                 },
             };
             *assigned = true;
-            // It can close its output before its exit is noticed.
-            if harness.is_closed() {
+            // It can close its output before its exit is noticed, or still be
+            // telling of something after it was given up for a new one.
+            if harness.is_closed() || given_up.as_ref().is_some_and(AbortHandle::is_aborted) {
                 left = Some(Order {
                     start,
                     told,
@@ -420,16 +423,18 @@ async fn run_harness(
                 .await
         }
     };
-    match limit {
-        Some(limit) => futures::future::Abortable::new(connection, limit)
-            .await
-            .map_err(|_| Failure::limit())?,
-        None => connection.await,
+    let ended = match limit {
+        Some(limit) => Abortable::new(connection, limit).await,
+        None => Ok(connection.await),
+    };
+    match ended {
+        Ok(result) => result.map_err(|error| match unready.take() {
+            Some(failure) => failure,
+            None => Failure::answered(error),
+        })?,
+        Err(_) if left.is_some() => {}
+        Err(_) => return Err(Failure::limit()),
     }
-    .map_err(|error| match unready.take() {
-        Some(failure) => failure,
-        None => Failure::answered(error),
-    })?;
     Ok(left)
 }
 

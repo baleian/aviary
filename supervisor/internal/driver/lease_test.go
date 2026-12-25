@@ -72,7 +72,7 @@ func (i *installation) left(d *Driver, id uuid.UUID) {
 }
 
 func TestDispatchAndSweepClaimATurnOnce(t *testing.T) {
-	i := install(t)
+	i := install(t, func(c *Config) { c.Sweep = time.Minute })
 	claiming, resume := make(chan struct{}), make(chan struct{})
 	var claims atomic.Int32
 	d := i.driverWithLog(onClaim{i.log, func(ctx context.Context, turn, follower uuid.UUID, lease time.Duration) (bool, error) {

@@ -113,13 +113,19 @@ async fn a_shared_show_call_cannot_be_assigned_to_an_overlapping_prompt() {
     let home = Home::new();
     let runner = start(with_subagents(&home)).await;
     let call = json!({"ui":"<a2ui>\nsurface(\"runs\")\nroot = Stat(\"Runs\", 3)\n</a2ui>"});
-    let script = format!("{RUN} ; show {call} ; {IDLE} ; show {call}");
+    // The runner takes the messages of the harness in order, but not its calls
+    // of show, which come another way: it has seen the subagent idle once it
+    // passes the question on.
+    let script = format!("{RUN} ; show {call} ; {IDLE} ; ask ; show {call}");
     let turn = runner
         .turn_with(
             1,
             json!({"prompt": prompt(&script), "surfaces":true,"session_events":true}),
         )
         .await;
+    let mut events = runner.replay(&turn, 0).await;
+    events.until("approval.requested").await;
+    runner.answer(&turn, "1", "once").await;
     let log = runner.events(&turn).await;
     assert!(said(&log).contains("Cannot identify"), "{}", said(&log));
     assert_eq!(
@@ -1245,7 +1251,10 @@ async fn a_failed_prompt_keeps_the_work_of_an_earlier_one() {
 async fn a_supervisor_that_lost_track_gets_a_new_harness_that_remembers() {
     let home = Home::new();
     let runner = start(with_subagents(&home)).await;
-    let first = submit(&runner, 1, &format!("{RUN} ; say one")).await;
+    // The harness still has much to tell as it is given up.
+    let telling = "word ".repeat(5000);
+    let script = format!("{RUN} ; say one ; after on foreign say {telling}");
+    let first = submit(&runner, 1, &script).await;
     let log = runner.events(&first).await;
     let old = writer(&log[0], 1);
     let mut stream = follow(&runner, &old, 0).await;
@@ -1258,7 +1267,8 @@ async fn a_supervisor_that_lost_track_gets_a_new_harness_that_remembers() {
     let new = writer(&log[0], 1);
     assert_ne!(new["stream_id"], old["stream_id"]);
     assert_eq!(ending(&log).data["session_stream"]["through"], 0);
-    assert!(stream.next().await.is_none());
+    // What the old one told until then is on its stream, which ends.
+    while stream.next().await.is_some() {}
     refused(&runner, read(&old, 0), "execution_mismatch").await;
 
     // The next turn goes on with the harness and what it does by then.

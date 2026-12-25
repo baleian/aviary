@@ -519,7 +519,8 @@ func TestFollowUpWithManyPictures(t *testing.T) {
 
 	at := "/v1/sessions/" + turn.ContextID
 	var turns v1.Turns
-	eventually(t, "the response ends", func() bool {
+	// The race detector takes many seconds for this many bytes.
+	eventuallyWithin(t, time.Minute, "the response ends", func() bool {
 		turns = v1.Turns{}
 		s.request(http.MethodGet, at+"/turns", "", &turns)
 		listed := turns.Turns[0].FollowUps

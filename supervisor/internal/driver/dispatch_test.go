@@ -361,7 +361,7 @@ func TestDispatchWaitsForAnotherWake(t *testing.T) {
 }
 
 func TestDispatchRecordsQueueTime(t *testing.T) {
-	i := install(t)
+	i := install(t, func(c *Config) { c.Sweep = time.Minute })
 	d := i.driverWithLog(i.log)
 	turn := i.send(d, i.session(store.Agent{}), "hello")
 	d.dispatch(t.Context())

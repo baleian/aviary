@@ -655,6 +655,7 @@ func TestAnotherSupervisorRetriesTheEndOfATurn(t *testing.T) {
 			// its last event. Only the second Supervisor gets to retry it.
 			storetest.Exec(t, i.database, "alter table turns add constraint refuse_end check (ended_at is null)")
 			first := New(i.config, i.service, i.store, i.events, metrics.New(nil))
+			first.config.Sweep = time.Minute
 			session := i.session(store.Agent{})
 			turn := i.send(first, session, "hello")
 			first.dispatch(t.Context())
@@ -804,6 +805,7 @@ func TestBusyOnlyStopsAnEarlierEndedTurn(t *testing.T) {
 	leave()
 	i.left(original, first.ID)
 	d := i.driverWithLog(i.log)
+	d.config.Sweep = time.Second
 	held, err := i.store.FollowTurn(ctx, first.ID)
 	if err != nil {
 		t.Fatal(err)

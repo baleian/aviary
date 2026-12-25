@@ -2552,17 +2552,6 @@ func (q *Queries) GetTurnInput(ctx context.Context, id uuid.UUID) (GetTurnInputR
 	return i, err
 }
 
-const getTurnMessage = `-- name: GetTurnMessage :one
-select message from turn_messages where turn_id = $1
-`
-
-func (q *Queries) GetTurnMessage(ctx context.Context, turnID uuid.UUID) ([]byte, error) {
-	row := q.db.QueryRow(ctx, getTurnMessage, turnID)
-	var message []byte
-	err := row.Scan(&message)
-	return message, err
-}
-
 const getTurnPosition = `-- name: GetTurnPosition :one
 select t.session_id, t.seq from turns t join sessions s on s.id = t.session_id
 where t.id = $1 and s.agent_id = $2

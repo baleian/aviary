@@ -7,7 +7,7 @@ import {
   within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { expect, onTestFinished, test, vi } from "vitest";
+import { beforeAll, expect, onTestFinished, test, vi } from "vitest";
 import { decide, pacing, say } from "../../example/a2a.ts";
 import { me } from "../../example/installation.ts";
 import { exampleFetch } from "../../example/fetch.ts";
@@ -15,6 +15,11 @@ import { sessions, turns } from "../../example/sessions.ts";
 import type { Fetch } from "../../platform/platform.ts";
 import { device, listWhose, open, sidebar } from "../../testing.tsx";
 import styles from "./Conversation.module.css";
+
+// The renderer of surfaces is read before a test waits for what it draws.
+beforeAll(async () => {
+  await import("../../a2ui/Surface.tsx");
+}, 60_000);
 
 // No PDF is read in a test: one has its pages, with nothing drawn on them.
 vi.mock("./files/pdf.ts");
@@ -454,7 +459,7 @@ test("leaves the person in the field when they send and stop", async () => {
 
 test("says why a turn did not stop, for as long as the turn goes on", async () => {
   const user = userEvent.setup();
-  pacing.ms = 40;
+  pacing.held = true;
   let refuse = true;
   open(`/s/default/chat/${lunch.id}`, {
     send: async (input, init) =>
@@ -484,6 +489,7 @@ test("says why a turn did not stop, for as long as the turn goes on", async () =
   refuse = true;
   await press("Stop");
   await waitFor(() => expect(why()).toBe("Not stopped: try again later"));
+  pacing.held = false;
   expect(await within(session).findByText(/^You said: “하나”/)).toBeTruthy();
   await waitFor(() => expect(why()).toBeUndefined());
 });

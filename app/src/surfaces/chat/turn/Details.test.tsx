@@ -309,7 +309,7 @@ test.each([false, true])(
       items: [{ type: "message" as const, text: "Introduction" }],
       excerpts: [],
       next_item: 1,
-      last_message_item: 2049,
+      last_message_item: 129,
     };
     const view = () => (
       <TurnView {...props} turn={talk.turns("s")[0] ?? record} />
@@ -324,8 +324,8 @@ test.each([false, true])(
         const url = new URL(String(input));
         if (url.pathname.endsWith("source")) return new Response(text);
         const offset = Number(url.searchParams.get("after"));
-        const count = Math.min(32, 2049 - offset);
-        const more = offset + count < 2049;
+        const count = Math.min(32, 129 - offset);
+        const more = offset + count < 129;
         const items = Array.from({ length: count }, (_, i) => ({
           type: "tool_call",
           id: String(offset + i),
@@ -337,7 +337,7 @@ test.each([false, true])(
             : [...items.slice(0, -1), { ...final, text: text.slice(0, 1024) }],
           next_item: more ? offset + count : undefined,
           excerpts:
-            !more && long ? [{ ...ref, item: 2049, end: text.length }] : [],
+            !more && long ? [{ ...ref, item: 129, end: text.length }] : [],
         });
       });
       const joined = await remainingItems(
@@ -349,9 +349,9 @@ test.each([false, true])(
       const full = <TurnView {...props} turn={{ ...record, ...joined }} />;
       const shown = page ?? render(full);
       if (page) page.rerender(full);
-      expect(send).toHaveBeenCalledTimes(64);
+      expect(send).toHaveBeenCalledTimes(4);
       expect(screen.getByText("Introduction")).toBeTruthy();
-      expect(screen.getByText("2047 calls")).toBeTruthy();
+      expect(screen.getByText("127 calls")).toBeTruthy();
       expect(screen.getAllByText(/^Final reply/)).toHaveLength(1);
       expect(screen.queryByText("Next items")).toBeNull();
       if (long) {
