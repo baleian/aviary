@@ -7,6 +7,7 @@ use std::fmt::Write;
 use std::fs;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
+use std::task::{Context, Poll};
 use std::time::Duration;
 
 use agent_client_protocol::v1::schema::{
@@ -15,14 +16,16 @@ use agent_client_protocol::v1::schema::{
 };
 use agent_client_protocol::{Error as AcpError, Responder, V1};
 use futures::channel::mpsc;
+use futures::task::AtomicWaker;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
+use sha2::{Digest, Sha256};
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 use tokio::sync::{oneshot, watch};
 use uuid::NonNilUuid;
 
-use crate::control::{Execution, Input, SessionWriter};
+use crate::control::{Execution, Input, Rejection, SessionWriter};
 use crate::event;
 use crate::mcp;
 use crate::resources;
@@ -32,8 +35,14 @@ use crate::surfaces::{self, Acted, Show};
 mod activity;
 mod execution;
 mod generation;
+mod log;
 pub use execution::Outcome;
 use execution::{Blocked, Reservation};
+use log::Log;
+
+/// How much of what the harness said may wait for the Supervisor to save it.
+/// Past that the runner reads nothing more from the harness, which then waits.
+const UNSAVED: usize = 8 << 20;
 
 // The events that start and end a turn.
 pub const STARTED: &str = "started";
@@ -152,6 +161,25 @@ pub struct Event {
     pub data: Arc<str>,
 }
 
+impl Event {
+    fn size(&self) -> usize {
+        self.name.len() + self.data.len()
+    }
+
+    /// Returns the digest of a history through this event, its number `seq`,
+    /// from the digest before it. The Supervisor computes the same.
+    fn extend(&self, digest: &[u8; 32], seq: usize) -> [u8; 32] {
+        Sha256::new()
+            .chain_update(digest)
+            .chain_update((seq as u64).to_be_bytes())
+            .chain_update((self.name.len() as u64).to_be_bytes())
+            .chain_update(self.name)
+            .chain_update(self.data.as_bytes())
+            .finalize()
+            .into()
+    }
+}
+
 /// The state shared by the HTTP handlers and the harness loop.
 pub struct Runner {
     session: Mutex<Session>,
@@ -159,6 +187,8 @@ pub struct Runner {
     changed: watch::Sender<()>,
     /// Sends started turns to the harness loop.
     orders: mpsc::UnboundedSender<Order>,
+    /// Who reads the harness, while there is no room for more.
+    reader: AtomicWaker,
 }
 
 #[derive(Default)]
@@ -174,8 +204,9 @@ struct Turn {
     id: String,
     execution: Execution,
     fingerprint: [u8; 32],
-    /// An event's number is its index plus one.
-    events: Vec<Event>,
+    log: Log,
+    /// The digest of the events that the log has dropped.
+    digest: [u8; 32],
     generated: generation::Meter,
     limit: generation::Limit,
     exhausted: bool,
@@ -337,7 +368,7 @@ impl Turn {
             0
         };
         let bytes = (name.len() + self.scratch.len()) as u64;
-        if self.events.len() + 1 + pending + usize::from(running) > self.limit.events
+        if self.log.through() + 1 + pending + usize::from(running) > self.limit.events
             || self.generated.bytes + bytes + reserved + tail > self.limit.bytes
         {
             self.exhaust();
@@ -379,15 +410,22 @@ impl Turn {
         const MAX_REUSE: usize = 64 * 1024;
         self.generated.add(name.len() + self.scratch.len());
         debug_assert!(
-            self.generated.bytes <= self.limit.bytes && self.events.len() < self.limit.events
+            self.generated.bytes <= self.limit.bytes && self.log.through() < self.limit.events
         );
-        self.events.push(Event {
+        self.log.push(Event {
             name,
             data: Arc::from(self.scratch.as_str()),
         });
         if self.scratch.capacity() > MAX_REUSE || self.phase == Phase::Ended {
             self.scratch = String::new();
         }
+    }
+
+    fn confirm(&mut self, through: usize) -> Result<(), Rejection> {
+        let digest = &mut self.digest;
+        self.log.confirm(through, |seq, event| {
+            *digest = event.extend(digest, seq);
+        })
     }
 
     fn tell(&mut self, told: Told) {
@@ -482,6 +520,7 @@ impl Runner {
             session: Mutex::new(Session::default()),
             changed: watch::Sender::new(()),
             orders,
+            reader: AtomicWaker::new(),
         };
         (Arc::new(runner), ordered)
     }
@@ -517,7 +556,8 @@ impl Runner {
             id,
             execution,
             fingerprint,
-            events: Vec::new(),
+            log: Log::default(),
+            digest: [0; 32],
             generated: generation::Meter::new(),
             limit: start.output_limit,
             exhausted: false,
@@ -630,6 +670,7 @@ impl Runner {
                     turn.shown = mcp::ShowCalls::default();
                     turn.phase = Phase::Ended;
                     keep(&turn.before());
+                    self.reader.wake();
                 }
                 _ => {}
             }
@@ -819,11 +860,11 @@ impl Runner {
         turn.report();
         // Publish the complete drawing and its wait together, or neither.
         let before = turn.generated.clone();
-        let start = turn.events.len();
+        let start = turn.log.through();
         for (surface, message) in drawn {
             if !turn.push(SURFACE_UPDATE, &json!({"id": surface, "message": message})) {
                 turn.generated = before;
-                turn.events.truncate(start);
+                turn.log.truncate(start);
                 return Err("The turn exceeded its output limit.".to_owned());
             }
         }
@@ -843,7 +884,7 @@ impl Runner {
                 if !turn.push(SURFACE_WAITING, &data) {
                     turn.waiting = None;
                     turn.generated = before;
-                    turn.events.truncate(start);
+                    turn.log.truncate(start);
                     return Err("The turn exceeded its output limit.".to_owned());
                 }
                 keep(&turn.before());
@@ -976,6 +1017,21 @@ impl Runner {
         }
     }
 
+    /// Is ready while there is room for more of what the harness says. A turn
+    /// that has ended says no more, so it takes none.
+    pub fn poll_room(&self, cx: &Context<'_>) -> Poll<()> {
+        self.reader.register(cx.waker());
+        let session = self.session.lock().expect("session lock poisoned");
+        let turn = session.current.as_ref().filter(|t| t.phase != Phase::Ended);
+        let unsaved = turn.map_or(0, |turn| turn.log.room())
+            + session.activity.as_ref().map_or(0, |a| a.unsaved());
+        if unsaved < UNSAVED {
+            Poll::Ready(())
+        } else {
+            Poll::Pending
+        }
+    }
+
     fn stream(self: &Arc<Self>, turn: &Turn, after: usize) -> Events {
         Events {
             runner: Arc::clone(self),
@@ -1012,7 +1068,7 @@ impl Events {
                             .current
                             .as_ref()
                             .filter(|turn| turn.execution == execution)?;
-                        let next = turn.events.get(self.after);
+                        let next = turn.log.next(self.after).ok()?;
                         if next.is_none() && turn.phase == Phase::Ended {
                             return None;
                         }
@@ -1087,5 +1143,21 @@ fn keep(last: &Before) {
         .and_then(|()| fs::rename(&written, &file));
     if let Err(error) = kept {
         eprintln!("keep the last turn: {error}");
+    }
+}
+
+#[test]
+fn a_history_has_the_digest_that_the_supervisor_computes() {
+    let examples: Value =
+        serde_json::from_str(include_str!("../../test/turn-control/examples.json")).unwrap();
+    let mut digest = [0; 32];
+    for (n, example) in examples["history"].as_array().unwrap().iter().enumerate() {
+        let event = Event {
+            name: example["name"].as_str().unwrap().to_owned().leak(),
+            data: Arc::from(example["data"].as_str().unwrap()),
+        };
+        digest = event.extend(&digest, n + 1);
+        let digits: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+        assert_eq!(digits, example["digest"], "through event {}", n + 1);
     }
 }

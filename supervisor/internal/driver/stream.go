@@ -41,18 +41,26 @@ func eventWeight(event sandbox.Event) int64 {
 
 var errOutputLimit = errors.New("the turn exceeded its output limit")
 
-func replay(ctx context.Context, runner *sandbox.Runner, execution sandbox.Execution) stream {
+func replay(ctx context.Context, runner *sandbox.Runner, status sandbox.ExecutionStatus, saved store.TurnCheckpoint) stream {
 	return readStream(ctx, func(ctx context.Context, send func(sandbox.Event) error) error {
-		return runner.Replay(ctx, execution, 0, limitedOutput(send))
+		err := runner.Replay(ctx, status.Execution, status.After, limitedOutput(saved, send))
+		if refused(err, sandbox.ReplayGap) {
+			// A confirmation that this writer had given up on arrived after
+			// the status. The next status tells whether anything is missing.
+			return errDisconnected
+		}
+		return err
 	})
 }
 
-// Each replay starts at zero. Check the actual stream before enqueueing,
-// independently of the totals reported by the Runner.
-func limitedOutput(send func(sandbox.Event) error) func(sandbox.Event) error {
-	var bytes int64
+// Check the actual stream before enqueueing, independently of the totals
+// reported by the Runner. What it repeats is counted already.
+func limitedOutput(saved store.TurnCheckpoint, send func(sandbox.Event) error) func(sandbox.Event) error {
+	bytes := saved.GeneratedBytes
 	return func(e sandbox.Event) error {
-		bytes += int64(eventSize(e))
+		if e.Seq > saved.RecordedSeq {
+			bytes += int64(eventSize(e))
+		}
 		terminal := e.Name == "finished" || e.Name == "failed"
 		if e.Seq > store.MaxTurnEvents || bytes > store.MaxTurnBytes ||
 			!terminal && (e.Seq == store.MaxTurnEvents || bytes == store.MaxTurnBytes) {
@@ -110,7 +118,7 @@ func (d *Driver) apply(ctx context.Context, c *connection) (*store.Turn, error) 
 		out := c.outputs[0]
 		c.outputs[0] = events.Output{}
 		c.outputs = c.outputs[1:]
-		return nil, d.publish(ctx, c.recording, out)
+		return nil, d.publish(ctx, c, out)
 	}
 	event := c.next
 	c.next = sandbox.Event{}
@@ -118,8 +126,11 @@ func (d *Driver) apply(ctx context.Context, c *connection) (*store.Turn, error) 
 	// hold one more event while this one is being saved or published.
 	defer c.stream.release(event)
 	change, err := c.accept(ctx, event, time.Now())
-	if err != nil || change.replayed {
+	if err != nil {
 		return nil, err
+	}
+	if change.replayed {
+		return nil, c.confirm(ctx)
 	}
 	turn := c.recording.owner.turn
 	if change.waited > 0 {
@@ -149,19 +160,26 @@ func (d *Driver) apply(ctx context.Context, c *connection) (*store.Turn, error) 
 	if err != nil {
 		slog.WarnContext(ctx, "publish session observation", "turn", turn.ID, "error", err)
 	}
-	if change.output != nil {
-		return nil, d.publish(ctx, c.recording, *change.output)
+	if change.ended != nil {
+		return change.ended, nil
 	}
-	return change.ended, nil
+	if change.output != nil {
+		if err := d.publish(ctx, c, *change.output); err != nil {
+			return nil, err
+		}
+	}
+	return nil, c.confirm(ctx)
 }
 
-func (d *Driver) publish(ctx context.Context, rec *turnRecorder, out events.Output) error {
+func (d *Driver) publish(ctx context.Context, c *connection, out events.Output) error {
+	rec := c.recording
 	// After a missed publication, resume only when the database covers
 	// the missing output. A log outage must not turn every delta into a write.
 	if rec.missed && !out.PrevSaved {
 		return nil
 	}
 	id := rec.owner.turn.ID
+	out.Keep = c.window.Add(out)
 	err := d.events.Publish(ctx, id, rec.writer, out)
 	rec.missed = err != nil
 	switch {

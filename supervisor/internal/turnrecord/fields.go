@@ -2,6 +2,7 @@ package turnrecord
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"encoding/json/jsontext"
@@ -34,6 +35,21 @@ const (
 	Blocks = "blocks"
 	Binary = "binary"
 )
+
+// blockData is the field beside content that has the bytes of its pictures.
+const blockData = "content.data"
+
+// Stored tells what the database has in a field, by which a writer knows the
+// value when it comes again.
+type Stored struct {
+	Format string
+	End    int64
+	Digest [sha256.Size]byte
+}
+
+func (s Stored) is(f Field) bool {
+	return s.Format == f.Format && s.End == int64(len(f.Data)) && s.Digest == sha256.Sum256(f.Data)
+}
 
 // BlockHints describes a tool result without reading its body again.
 func (f Field) BlockHints() (noDiff, media bool, preview string) {
@@ -107,11 +123,11 @@ func (c Change) Validate() (string, error) {
 				return "", ErrConflict
 			}
 		case Blocks:
-			if name != "content" || (message == "" && header.Type != itemToolCall) || validateBlocks(f.Data, c.Fields["content.data"].Data) != nil {
+			if name != "content" || (message == "" && header.Type != itemToolCall) || validateBlocks(f.Data, c.Fields[blockData].Data) != nil {
 				return "", ErrConflict
 			}
 		case Binary:
-			if name != "content.data" || c.Fields["content"].Format != Blocks || len(f.Data) == 0 {
+			if name != blockData || c.Fields["content"].Format != Blocks || len(f.Data) == 0 {
 				return "", ErrConflict
 			}
 		default:
@@ -128,7 +144,7 @@ func messageFields(fields map[string]Field) bool {
 	if fields["content"].Format != Blocks {
 		return false
 	}
-	return len(fields) == 1 || len(fields) == 2 && fields["content.data"].Format == Binary
+	return len(fields) == 1 || len(fields) == 2 && fields[blockData].Format == Binary
 }
 
 func (r *Record) ChangedItems() ([]Change, error) {
@@ -167,33 +183,23 @@ func (it *item) change(start int, offset int64, edit bool) (Change, error) {
 		}
 	}
 	for name, raw := range it.fields {
-		if name == "" || strings.ContainsRune(name, 0) || name == "content.data" {
+		switch {
+		case name == "type":
+		case inHeader(name):
 			header[name] = raw
-			continue
-		}
-		switch name {
-		case "type":
-			continue
-		case "id", "status", "kind", "started_at", "ended_at", "outcome", "option_id", "surface", "request":
-			header[name] = raw
-			continue
-		}
-		if c.Partial && !it.changedFields[name] {
-			continue
-		}
-		if name == "content" && it.kind == itemToolCall {
-			var blocks []json.RawMessage
-			if json.Unmarshal(raw, &blocks) == nil && len(blocks) > 0 {
-				c.blocks(blocks)
-				continue
+		case !c.Partial || it.changedFields[name]:
+			if err := c.add(it.kind, name, raw); err != nil {
+				return Change{}, err
 			}
 		}
-		field, err := value(raw)
-		if err != nil {
-			return Change{}, err
-		}
-		c.Fields[name] = field
 	}
+	if it.fields != nil {
+		it.writing = make(map[string]Stored, len(c.Fields))
+		for name, f := range c.Fields {
+			it.writing[name] = Stored{f.Format, int64(len(f.Data)), sha256.Sum256(f.Data)}
+		}
+	}
+	// The messages of a surface stay, since each write has all of them.
 	if it.kind == itemSurface {
 		if !c.Partial || it.changedFields["messages"] {
 			messages, err := json.Marshal(it.messages)
@@ -209,6 +215,29 @@ func (it *item) change(start int, offset int64, edit bool) (Change, error) {
 	var err error
 	c.Header, err = json.Marshal(header)
 	return c, err
+}
+
+// inHeader reports whether the field is written with every change of its item.
+func inHeader(name string) bool {
+	switch name {
+	case "", "id", "status", "kind", "started_at", "ended_at", "outcome", "option_id", "surface", "request", blockData:
+		return true
+	}
+	return strings.ContainsRune(name, 0)
+}
+
+// add adds the fields that store a value of an item.
+func (c *Change) add(kind, name string, raw json.RawMessage) error {
+	if name == "content" && kind == itemToolCall {
+		var blocks []json.RawMessage
+		if json.Unmarshal(raw, &blocks) == nil && len(blocks) > 0 {
+			c.blocks(blocks)
+			return nil
+		}
+	}
+	field, err := value(raw)
+	c.Fields[name] = field
+	return err
 }
 
 func value(raw json.RawMessage) (Field, error) {
@@ -233,7 +262,7 @@ func (c *Change) blocks(blocks []json.RawMessage) {
 	}
 	c.Fields["content"] = Field{Blocks, lines}
 	if len(data) > 0 {
-		c.Fields["content.data"] = Field{Binary, data}
+		c.Fields[blockData] = Field{Binary, data}
 	}
 }
 
@@ -243,7 +272,7 @@ func splitBlock(block json.RawMessage) ([]byte, []byte) {
 	if end == 0 || line[start] != '"' {
 		return line, nil
 	}
-	// Re-encoding must reproduce the runner's string for replay. Preserve
+	// Re-encoding must reproduce the runner's string. Preserve
 	// noncanonical data in the block, including any embedded line breaks.
 	encoded := line[start+1 : end-1]
 	if bytes.IndexByte(encoded, '\\') >= 0 {
@@ -348,7 +377,7 @@ func decodeItem(seq int, messageID string, header []byte, fields map[string]Fiel
 	if err := it.identify(messageID); err != nil {
 		return nil, err
 	}
-	if media, ok := fields["content.data"]; ok && (media.Format != Binary || fields["content"].Format != Blocks) {
+	if media, ok := fields[blockData]; ok && (media.Format != Binary || fields["content"].Format != Blocks) {
 		return nil, ErrConflict
 	}
 	if kind == itemMessage || kind == itemThought {
@@ -361,7 +390,7 @@ func decodeItem(seq int, messageID string, header []byte, fields map[string]Fiel
 		}
 		content := fields["content"]
 		var err error
-		it.blocks, err = decodeBlocks(content.Data, fields["content.data"].Data, true)
+		it.blocks, err = decodeBlocks(content.Data, fields[blockData].Data, true)
 		it.blockEnd = int64(len(content.Data))
 		return it, err
 	}
@@ -375,13 +404,13 @@ func decodeItem(seq int, messageID string, header []byte, fields map[string]Fiel
 			if name != "content" || kind != itemToolCall {
 				return nil, ErrConflict
 			}
-			blocks, e := decodeBlocks(field.Data, fields["content.data"].Data, true)
+			blocks, e := decodeBlocks(field.Data, fields[blockData].Data, true)
 			if e != nil {
 				return nil, e
 			}
 			values[name], err = json.Marshal(blocks)
 		case Binary:
-			if name != "content.data" {
+			if name != blockData {
 				return nil, ErrConflict
 			}
 		case UTF8:

@@ -1,6 +1,9 @@
 package runnertest
 
 import (
+	"crypto/sha256"
+	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"net/http"
 	"time"
@@ -59,6 +62,7 @@ func (rn *Runner) command(w http.ResponseWriter, r *http.Request) {
 		Request      string
 		Option       string `json:"option_id"`
 		After        int
+		Through      int
 		KillAfter    int64 `json:"kill_after_milliseconds"`
 	}
 	if json.Unmarshal(raw, &cmd) != nil {
@@ -163,7 +167,8 @@ func (rn *Runner) command(w http.ResponseWriter, r *http.Request) {
 			rn.runners.mu.Unlock()
 		}
 	}
-	state, through, generated := "prepared", 0, 0
+	state, after, through, generated := "prepared", 0, 0, 0
+	var digest [sha256.Size]byte
 	waiting := []string{}
 	if op == "stop" && c.held != nil {
 		c.held, c.aborted = nil, true
@@ -178,11 +183,23 @@ func (rn *Runner) command(w http.ResponseWriter, r *http.Request) {
 		through = len(t.events)
 		switch op {
 		case "events":
+			if cmd.After < t.confirmed {
+				conflict("replay_gap")
+				return
+			}
 			if cmd.After > through {
 				conflict("replay_ahead")
 				return
 			}
 			stream = t
+			return
+		case "confirm":
+			if cmd.Through > through {
+				conflict("replay_ahead")
+				return
+			}
+			t.confirm(cmd.Through)
+			w.WriteHeader(204)
 			return
 		case "stop":
 			t.stops++
@@ -196,6 +213,7 @@ func (rn *Runner) command(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(204)
 			return
 		}
+		after, digest = t.confirmed, t.digest
 		for _, e := range t.events {
 			generated += len(e.name) + len(e.data)
 		}
@@ -210,7 +228,18 @@ func (rn *Runner) command(w http.ResponseWriter, r *http.Request) {
 			waiting = append(waiting, t.waiting...)
 		}
 	}
-	answer(w, 200, map[string]any{"execution": c.execution, "state": state, "after": 0, "through": through, "generation": map[string]int{"bytes": generated}, "waiting": waiting})
+	answer(w, 200, map[string]any{"execution": c.execution, "state": state, "after": after, "digest": hex.EncodeToString(digest[:]), "through": through, "generation": map[string]int{"bytes": generated}, "waiting": waiting})
+}
+
+// confirm drops the events through a position, of which the runner keeps only
+// the digest. The caller holds t.mu.
+func (t *Turn) confirm(through int) {
+	for ; t.confirmed < through; t.confirmed++ {
+		e := t.events[t.confirmed]
+		history := binary.BigEndian.AppendUint64(t.digest[:], uint64(t.confirmed+1))
+		history = binary.BigEndian.AppendUint64(history, uint64(len(e.name)))
+		t.digest = sha256.Sum256(append(append(history, e.name...), e.data...))
+	}
 }
 
 // stopEarlier stops what the runner still has of the session's turns before

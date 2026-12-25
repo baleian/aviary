@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"aviary/supervisor/internal/store/internal/db"
+	"aviary/supervisor/internal/turnrecord"
 )
 
 // CreateSession opens a session and queues its owner's first message.
@@ -612,13 +613,29 @@ func (s *Store) Name(ctx context.Context, person Person) (string, error) {
 
 // TurnItems returns the saved items in the order they began.
 func (s *Store) TurnItems(ctx context.Context, id uuid.UUID) ([]json.RawMessage, error) {
-	items, err := s.ItemsOf(ctx, []uuid.UUID{id})
-	return items[id], err
+	saved, err := s.ItemsOf(ctx, []uuid.UUID{id})
+	var items []json.RawMessage
+	for _, item := range saved[id] {
+		items = append(items, item.Item)
+	}
+	return items, err
 }
 
 // ItemsOf returns the saved items grouped by turn.
-func (s *Store) ItemsOf(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID][]json.RawMessage, error) {
-	return itemsOf(ctx, s.pool, ids)
+func (s *Store) ItemsOf(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID][]turnrecord.Item, error) {
+	items := make(map[uuid.UUID][]turnrecord.Item, len(ids))
+	err := readItems(ctx, s.pool, ids, 0, func(saved storedItem) error {
+		item, err := saved.item()
+		if err != nil {
+			return err
+		}
+		items[saved.turn] = append(items[saved.turn], item)
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 // Remembered is what the harness of a session remembers, as the runner tells

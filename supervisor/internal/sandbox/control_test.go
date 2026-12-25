@@ -20,6 +20,10 @@ type controlExamples struct {
 		Status int
 		Body   json.RawMessage
 	}
+	History []struct {
+		Name, Data string
+		Digest     Digest
+	}
 	Replay []struct {
 		After  int64
 		Reason Rejection
@@ -71,6 +75,7 @@ func TestControlCommands(t *testing.T) {
 		{AnswerApproval: &approvalAnswer{next, "2", "once"}},
 		{AnswerSurface: &surfaceAnswer{next, "10", json.RawMessage(`{"text":"Send","action":{"name":"send"}}`)}},
 		{Stop: &executionStop{next, 15_000}},
+		{Confirm: &confirmation{next, 12}},
 		{StopEarlier: &earlierTurns{next.Owner.SessionID, next.Owner.TurnSeq + 1, 15_000}},
 	}
 	writer := SessionWriter{first.Owner.SessionID, uuid.MustParse("44444444-4444-4444-8444-444444444444"), first.Owner.ControlSeq}
@@ -115,12 +120,14 @@ func TestControlCommands(t *testing.T) {
 func TestControlStatus(t *testing.T) {
 	cases := examples(t)
 	first, next := executions()
+	// The digest of three events stands for that of any.
+	some := cases.History[2].Digest
 	want := []ExecutionStatus{
-		{first, Prepared, 0, 0, Generation{}, []string{}},
-		{next, Active, 4, 21, Generation{Bytes: 672, Peak: Rate{21, 672}}, []string{"2", "10"}},
-		{next, Stopping, 4, 23, Generation{Bytes: 736, Peak: Rate{23, 736}}, []string{}},
-		{next, Finished, 4, 24, Generation{Bytes: 768, Peak: Rate{24, 768}}, []string{}},
-		{first, Aborted, 0, 0, Generation{}, []string{}},
+		{first, Prepared, 0, 0, Digest{}, Generation{}, []string{}},
+		{next, Active, 4, 21, some, Generation{Bytes: 672, Peak: Rate{21, 672}}, []string{"2", "10"}},
+		{next, Stopping, 4, 23, some, Generation{Bytes: 736, Peak: Rate{23, 736}}, []string{}},
+		{next, Finished, 4, 24, some, Generation{Bytes: 768, Peak: Rate{24, 768}}, []string{}},
+		{first, Aborted, 0, 0, Digest{}, Generation{}, []string{}},
 	}
 	if len(want) != len(cases.Statuses) {
 		t.Fatal("status examples are incomplete")
@@ -153,6 +160,16 @@ func TestControlStatus(t *testing.T) {
 	}
 }
 
+func TestHistoryDigest(t *testing.T) {
+	var digest Digest
+	for i, e := range examples(t).History {
+		digest = digest.Extend(Event{Seq: uint64(i + 1), Name: e.Name, Data: json.RawMessage(e.Data)})
+		if digest != e.Digest {
+			t.Fatalf("digest through event %d = %x, want %x", i+1, digest, e.Digest)
+		}
+	}
+}
+
 func TestControlRejectsInconsistentStatus(t *testing.T) {
 	first, next := executions()
 	cases := examples(t)
@@ -167,6 +184,7 @@ func TestControlRejectsInconsistentStatus(t *testing.T) {
 		{"extra", "true"}, {"after", ""}, {"after", "null"}, {"after", "-1"},
 		{"generation", ""}, {"generation", `{"bytes":-1}`}, {"generation", `{"bytes":0}`},
 		{"through", "3"}, {"through", "9223372036854775808"},
+		{"digest", ""}, {"digest", "null"}, {"digest", `"00"`}, {"digest", `"` + strings.Repeat("0", 64) + `"`}, {"digest", `"` + strings.Repeat("x", 64) + `"`},
 		{"waiting", `["2","2"]`}, {"waiting", `["2","1"]`}, {"waiting", `["01"]`},
 		{"waiting", `["22"]`}, {"waiting", `[""]`}, {"waiting", "null"},
 	} {

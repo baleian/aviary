@@ -719,8 +719,9 @@ the latest `resources` event after the first `session` event.
 To reconnect, send the last event ID in `Last-Event-ID`. The stream
 starts with the current session and its background work, then returns
 later `task`, `context`, `title`, `sandbox` and `resources` events still
-in the [event log](../configuration.md#event-log). If events are missing,
-check `last_turn` and read the session's [turns](#turns) again.
+in the [event log](../configuration.md#event-log). Of each kind but `task`,
+the log may keep only the newest. If events are missing, check `last_turn`
+and read the session's [turns](#turns) again.
 
 The stream sends comments during quiet periods. Reconnect when it closes.
 It closes after about five minutes to recheck the caller's token, or

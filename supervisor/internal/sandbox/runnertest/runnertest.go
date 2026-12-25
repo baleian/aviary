@@ -161,8 +161,12 @@ type Turn struct {
 	fingerprint [sha256.Size]byte
 	mu          sync.Mutex
 	events      []event
-	ended       bool
-	waiting     []string
+	// The runner has only the events after those confirmed, and the digest of
+	// these.
+	confirmed int
+	digest    [sha256.Size]byte
+	ended     bool
+	waiting   []string
 	// stops counts the cancellations, answers holds the request and the
 	// option of each answer, and replies the request and the body of each
 	// answer on a surface. seenStops, seenAnswers and seenReplies count those
@@ -390,6 +394,13 @@ func (t *Turn) Cut() {
 	defer t.mu.Unlock()
 	t.cuts++
 	t.change()
+}
+
+// Confirmed returns how many events of the turn the runner has dropped.
+func (t *Turn) Confirmed() int {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.confirmed
 }
 
 // Left reports whether the runner was told to stop the turn after its record

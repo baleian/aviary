@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -508,7 +509,7 @@ func TestSurfaceInputWithLostReplies(t *testing.T) {
 				return
 			}
 			json.NewEncoder(w).Encode(map[string]any{
-				"execution": execution, "state": status.State, "after": 0, "through": status.Through,
+				"execution": execution, "state": status.State, "after": 0, "digest": strings.Repeat("0", 64), "through": status.Through,
 				"generation": status.Generation, "waiting": status.Waiting,
 			})
 		case command["answer_surface"] != nil:
@@ -766,7 +767,7 @@ func checkStreamShutdown(t *testing.T, count int) {
 	e := sandbox.Execution{Owner: sandbox.Owner{SessionID: uuid.New(), TurnID: uuid.New(), TurnSeq: 1, ControlSeq: 1}, ExecutionID: uuid.New()}
 	reading, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	s := replay(reading, sandbox.RunnerAt(server.URL), e)
+	s := replay(reading, sandbox.RunnerAt(server.URL), sandbox.ExecutionStatus{Execution: e}, store.TurnCheckpoint{})
 	select {
 	case event := <-s.events:
 		if event.Seq != 1 {

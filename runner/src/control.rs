@@ -1,7 +1,7 @@
 //! Supervisor commands for a particular turn and its reserved execution.
 
 use axum::http::StatusCode;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, Serializer};
 use serde_json::value::RawValue;
 use sha2::{Digest, Sha256};
 use uuid::NonNilUuid;
@@ -75,6 +75,11 @@ pub enum Command {
         execution: Execution,
         kill_after_milliseconds: u64,
     },
+    /// Tells that the events through a position are saved.
+    Confirm {
+        execution: Execution,
+        through: i64,
+    },
     /// Tells that the turns of the session before `turn_seq` have all ended,
     /// and stops what still runs of them, as when the sandbox comes back from
     /// a snapshot. Any Supervisor may send it: what has ended stays so.
@@ -137,11 +142,19 @@ impl Command {
             Self::AnswerSurface { request, .. } if request_number(request).is_none() => {
                 return Err(Rejection::InvalidRequest);
             }
-            Self::Events { after, .. } if *after < 0 => return Err(Rejection::InvalidRequest),
+            Self::Events {
+                after: position, ..
+            }
+            | Self::Confirm {
+                through: position, ..
+            } if *position < 0 => return Err(Rejection::InvalidRequest),
             Self::Activate(target)
             | Self::Inspect(target)
             | Self::Adopt(target)
             | Self::Stop {
+                execution: target, ..
+            }
+            | Self::Confirm {
                 execution: target, ..
             }
             | Self::AnswerApproval {
@@ -221,9 +234,17 @@ pub struct Status {
     pub state: State,
     /// Events in (after, through] are available for replay.
     pub after: i64,
+    /// Tells the history through `after` from another.
+    #[serde(serialize_with = "hexadecimal")]
+    pub digest: [u8; 32],
     pub through: i64,
     pub generation: Generation,
     pub waiting: Vec<String>,
+}
+
+fn hexadecimal<S: Serializer>(digest: &[u8; 32], to: S) -> Result<S::Ok, S::Error> {
+    let digits: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+    to.serialize_str(&digits)
 }
 
 impl Status {

@@ -2,6 +2,7 @@ package memory
 
 import (
 	"context"
+	"slices"
 	"sort"
 	"time"
 
@@ -52,11 +53,13 @@ func (l *Log) Publish(_ context.Context, id, follower uuid.UUID, output events.O
 		}
 	}
 	l.add(id, t, e)
+	keep := events.OutputID(output.Keep)
+	t.events = slices.DeleteFunc(t.events, func(e events.Event) bool { return before(e.ID, keep) })
 	l.expire(id, t, ttl.Truncate(time.Millisecond))
 	return nil
 }
 
-func (l *Log) AppendSession(_ context.Context, id uuid.UUID, eventType, data string, ttl time.Duration) error {
+func (l *Log) AppendSession(_ context.Context, id uuid.UUID, eventType, data string, replaces bool, ttl time.Duration) error {
 	if ttl < time.Millisecond {
 		return events.ErrTTL
 	}
@@ -67,6 +70,14 @@ func (l *Log) AppendSession(_ context.Context, id uuid.UUID, eventType, data str
 		t = l.of(id)
 	} else if t.expiry == nil {
 		return events.ErrPersistent
+	}
+	if replaces {
+		for i := len(t.events) - 1; i >= max(0, len(t.events)-events.Recent); i-- {
+			if t.events[i].Type == eventType {
+				t.events = slices.Delete(t.events, i, i+1)
+				break
+			}
+		}
 	}
 	l.add(id, t, events.Event{Type: eventType, Data: data})
 	l.expire(id, t, ttl.Truncate(time.Millisecond))

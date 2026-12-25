@@ -292,23 +292,6 @@ func (s *Store) WaitingRequestIDs(ctx context.Context, ids []uuid.UUID) (map[uui
 	return waiting, nil
 }
 
-func itemsOf(ctx context.Context, conn db.DBTX, ids []uuid.UUID) (map[uuid.UUID][]json.RawMessage, error) {
-	items := make(map[uuid.UUID][]json.RawMessage, len(ids))
-	err := readItems(ctx, conn, ids, 0, func(saved storedItem) error {
-		id := saved.turn
-		item, err := saved.item()
-		if err != nil {
-			return err
-		}
-		items[id] = append(items[id], item.Item)
-		return nil
-	})
-	if err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 // PublicMessages reads a page of field references, never tool calls,
 // private thoughts or the bytes that the references identify.
 func (s *Store) PublicMessages(ctx context.Context, session, id uuid.UUID, after, before int) ([][]v1.Excerpt, error) {

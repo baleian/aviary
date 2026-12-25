@@ -2,12 +2,15 @@
 
 mod support;
 
+use std::time::Duration;
+
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 use support::{
     Event, Following, Home, Session, ending, names, owner, prompt, refused, runner, said, start,
     status, stop_within,
 };
+use tokio::time::timeout;
 
 const REGISTER: &str = r#"update {"sessionUpdate":"subagent_update","sessionId":"worker"}"#;
 const RUN: &str = r#"update {"sessionUpdate":"subagent_update","sessionId":"worker","state":{"state":"running"}}"#;
@@ -106,6 +109,66 @@ async fn only_the_parent_prompt_updates_the_turn() {
     assert_eq!(ending(&log).data["context"]["used"], 18);
     assert!(log[0].data.get("session_stream").is_none());
     assert!(!names(&log).contains(&"approval.requested"));
+}
+
+#[tokio::test]
+async fn background_output_waits_until_enough_of_it_is_saved() {
+    let much = ["on worker big 1000000"; 12].join(" ; ");
+    waits_until_saved(&much, "tool.update", 12).await;
+}
+
+/// Few bytes take room too if they come in many events.
+#[tokio::test]
+async fn small_background_output_waits_until_enough_of_it_is_saved() {
+    let much = format!("on worker say {}", "w ".repeat(33_000));
+    waits_until_saved(&much, "message.delta", 33_000).await;
+}
+
+/// A turn that has ended holds nothing back, also if nobody saves it.
+#[tokio::test]
+async fn background_output_does_not_wait_for_a_turn_that_has_ended() {
+    let home = Home::new();
+    let runner = start(with_subagents(&home)).await;
+    let much = ["on worker big 1000000"; 4].join(" ; ");
+    let script = format!("{RUN} ; big 7900000 ; after {much}");
+    let turn = submit(&runner, 1, &script).await;
+    let log = runner.events(&turn).await;
+    assert_eq!(ending(&log).name, "finished");
+    let mut events = follow(&runner, &writer(&log[0], 1), 0).await;
+    for _ in 0..4 {
+        events.until("tool.update").await;
+    }
+}
+
+async fn waits_until_saved(output: &str, name: &str, times: usize) {
+    let home = Home::new();
+    let runner = start(with_subagents(&home)).await;
+    let script = format!("{RUN} ; say done ; after {output}");
+    let turn = submit(&runner, 1, &script).await;
+    let log = runner.events(&turn).await;
+    let session = writer(&log[0], 1);
+    let mut events = follow(&runner, &session, 0).await;
+    let (mut said, mut seen) = (0, 0);
+    // A few can be on their way when there is no more room.
+    let quiet = Duration::from_millis(500);
+    loop {
+        let event = match timeout(quiet, events.next()).await {
+            Ok(event) => event.unwrap(),
+            Err(_) if said < times / 2 => continue,
+            Err(_) => break,
+        };
+        assert_ne!(event.name, "harness.ended", "after {said}: {}", event.data);
+        seen = event.seq;
+        said += usize::from(event.name == name);
+    }
+    assert!(said < times, "{said} events that nobody saved");
+    let saved = json!({"confirm_session":{"writer":session,"through":seen}});
+    let answer = runner.control(saved).await;
+    assert_eq!(answer.status(), StatusCode::NO_CONTENT);
+    while said < times {
+        let event = events.next().await.unwrap();
+        said += usize::from(event.name == name);
+    }
 }
 
 #[tokio::test]
@@ -919,6 +982,37 @@ async fn v2_idle_can_precede_insertion_ack_and_foreground_output_stays_on_the_to
     assert_eq!(tool.data["id"], "C");
     assert_eq!(tool.data["content"][0]["text"], "hi");
     assert_eq!(ending(&log).data["session_stream"]["through"], 0);
+}
+
+// What a command says leaves the runner only once the command has ended, so
+// saving cannot make room for it, and it does not count as unsaved.
+#[tokio::test]
+async fn v2_command_can_say_more_than_may_wait_unsaved() {
+    let home = Home::new();
+    let mut command = runner(&home);
+    command.env("AVIARY_ACP_VERSION", "2");
+    let runner = start(command).await;
+    let script = [
+        r#"update {"sessionUpdate":"terminal_update","terminalId":"T","command":"build"}"#,
+        r#"update {"sessionUpdate":"tool_call_update","toolCallId":"C","title":"Run","content":[{"type":"terminal","terminalId":"T"}]}"#,
+        &["output T 300"; 10].join(" ; "),
+        r#"update {"sessionUpdate":"terminal_update","terminalId":"T","exitStatus":{"exitCode":0}}"#,
+        "say done",
+    ]
+    .join(" ; ");
+    let turn = submit(&runner, 1, &script).await;
+    let mut events = runner.replay(&turn, 0).await;
+    let output = loop {
+        let event = events.until("tool.update").await;
+        if event.data["content"][0]["type"] == "text" {
+            break event;
+        }
+    };
+    let text = output.data["content"][0]["text"].as_str().unwrap();
+    assert_eq!(text.len(), 9_000_000);
+    // Now it does count, and saving it makes room.
+    runner.confirm(&turn, output.seq).await;
+    assert_eq!(said(&events.rest().await), "done");
 }
 
 #[tokio::test]

@@ -96,6 +96,7 @@ end
 redis.call('SET', KEYS[2], 'check', 'XX', 'PX', 1)
 redis.call('PEXPIRE', KEYS[2], 1)
 redis.call('XADD', KEYS[1], 'NOMKSTREAM', '*', 'type', 'check')
+redis.call('XDEL', KEYS[1], '0-1')
 redis.call('PEXPIRE', KEYS[1], 1)
 return 1
 `)

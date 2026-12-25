@@ -12,7 +12,8 @@ import (
 )
 
 // An execution and its control sequence can both survive a snapshot
-// rewind. Check the prefix on the very stream that supplies the suffix.
+// rewind. Check what the runner still has of the saved history on the very
+// stream that goes on from it.
 func (c *connection) openRecord(ctx context.Context, d *Driver, r *run, runner *sandbox.Runner, status sandbox.ExecutionStatus, ttl time.Duration) error {
 	if status.Execution != r.execution() {
 		return fmt.Errorf("%w: different execution", turnrecord.ErrConflict)
@@ -34,7 +35,7 @@ func (c *connection) openRecord(ctx context.Context, d *Driver, r *run, runner *
 	if err := status.CheckReplay(int64(previous.Through)); err != nil {
 		return err
 	}
-	if err := status.CheckReplay(0); err != nil {
+	if err := status.CheckReplay(int64(rec.saved.RecordedSeq)); err != nil {
 		return err
 	}
 	rec.observe(status)
@@ -42,16 +43,45 @@ func (c *connection) openRecord(ctx context.Context, d *Driver, r *run, runner *
 	if rec.target != previous && (previous.Finished || rec.target.Through == previous.Through) {
 		return fmt.Errorf("%w: terminal status changed at event %d", turnrecord.ErrConflict, previous.Through)
 	}
-	if rec.saved.RecordedSeq != 0 {
-		rec.prefix = &assembly{record: rec.current.record.Replay()}
-	}
+	rec.repeated = &history{uint64(status.After), status.Digest}
 	if err := rec.beginReplay(read); err != nil {
 		return err
+	}
+	if rec.repeated.through == rec.saved.RecordedSeq {
+		if err := rec.verified(read); err != nil {
+			return err
+		}
 	}
 	c.recording = rec
 	c.input = c.input || rec.saved.RecordedSeq != 0
 	c.runner = runner
-	c.stream = replay(ctx, runner, status.Execution)
+	c.confirmed = store.TurnCheckpoint{}
+	c.stream = replay(ctx, runner, status, rec.saved)
+	return nil
+}
+
+const (
+	// confirmBytes is how much of what is saved a runner keeps, so that not
+	// every save costs another request.
+	confirmBytes = 1 << 20
+	// eventBytes is what an event counts beside its name and data. The runner
+	// counts the same to hold its harness back.
+	eventBytes = 256
+)
+
+// confirm has the runner drop what is saved. A runner that cannot be told
+// holds its harness back in the end, so it counts as disconnected.
+func (c *connection) confirm(ctx context.Context) error {
+	rec := c.recording
+	saved, told := rec.saved, c.confirmed
+	kept := saved.GeneratedBytes - told.GeneratedBytes + eventBytes*int64(saved.RecordedSeq-told.RecordedSeq)
+	if rec.repeated != nil || kept < confirmBytes {
+		return nil
+	}
+	if err := c.runner.Confirm(ctx, rec.execution, int64(saved.RecordedSeq)); err != nil {
+		return err
+	}
+	c.confirmed = saved
 	return nil
 }
 
@@ -64,22 +94,22 @@ func (r *turnRecorder) observe(status sandbox.ExecutionStatus) {
 // Don't republish replayed events. Continue from the database copy, which
 // also contains answers accepted independently of runner events.
 func (r *turnRecorder) verify(ctx context.Context, event sandbox.Event) error {
-	a := r.prefix
-	if _, err := a.add(event); err != nil {
-		return fmt.Errorf("%w: replay event %d: %w", turnrecord.ErrConflict, event.Seq, err)
+	h := r.repeated
+	if event.Seq != h.through+1 {
+		return fmt.Errorf("%w: event %d after %d", turnrecord.ErrConflict, event.Seq, h.through)
 	}
-	if a.through < r.saved.RecordedSeq {
+	h.through, h.digest = event.Seq, h.digest.Extend(event)
+	if h.through < r.saved.RecordedSeq {
 		return nil
 	}
-	if a.digest != r.saved.Digest || a.generatedBytes != r.saved.GeneratedBytes ||
-		a.output != r.saved.LastOutputSeq || a.started != r.current.started {
-		return fmt.Errorf("%w: different history through event %d", turnrecord.ErrConflict, a.through)
+	return r.verified(ctx)
+}
+
+func (r *turnRecorder) verified(ctx context.Context) error {
+	if r.repeated.digest != r.saved.Digest {
+		return fmt.Errorf("%w: different history through event %d", turnrecord.ErrConflict, r.saved.RecordedSeq)
 	}
-	if err := r.current.record.CheckReplay(a.record); err != nil {
-		return err
-	}
-	r.current.record.ReleaseSavedText()
-	r.prefix = nil
+	r.repeated = nil
 	// When there is no suffix, no new checkpoint can release the deadline.
 	if r.saved.RecordedSeq == r.target.Through && r.owner.turn.Clock.Replay.Through != 0 {
 		write, cancel := context.WithTimeout(ctx, storeTimeout)
@@ -125,7 +155,7 @@ func (r *turnRecorder) completeVerified(ctx context.Context, from store.TurnChec
 }
 
 func (r *turnRecorder) caughtUp() bool {
-	return r.err == nil && r.prefix == nil && r.current.through >= r.target.Through
+	return r.err == nil && r.repeated == nil && r.current.through >= r.target.Through
 }
 
 // Recovery covers the whole advertised range, including verification of an

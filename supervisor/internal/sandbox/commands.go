@@ -51,6 +51,15 @@ func (r *Runner) Stop(ctx context.Context, e Execution, killAfter time.Duration)
 	return r.command(ctx, e, command{Stop: &executionStop{e, max(0, killAfter.Milliseconds())}})
 }
 
+// Confirm tells the runner that the events through a position are saved. It
+// drops them, and holds back a harness of whose output too much is not.
+func (r *Runner) Confirm(ctx context.Context, e Execution, through int64) error {
+	if !e.valid() || through < 0 {
+		return &ControlError{Reason: InvalidRequest}
+	}
+	return r.acknowledge(ctx, command{Confirm: &confirmation{e, through}})
+}
+
 // StopEarlier tells the runner that the session's turns before seq have all
 // ended, and has it stop what it still runs of them, as Stop does. A snapshot
 // can bring that back. Repeating this is safe at any time, and for any

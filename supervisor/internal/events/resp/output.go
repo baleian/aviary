@@ -18,7 +18,8 @@ import (
 var publish = valkey.NewLuaScript(`
 local ttl, kind, data = ARGV[1], ARGV[2], ARGV[3]
 local writer, id, prev, saved = ARGV[4], ARGV[5], ARGV[6], ARGV[7]
-local begins = ARGV[8]
+local begins, keep = ARGV[8], ARGV[9]
+local replaces, recent = ARGV[4], ARGV[5]
 local stream = KEYS[1]
 if KEYS[2] and redis.call('GET', KEYS[2]) ~= writer then return -1 end
 local t = redis.call('TYPE', stream).ok
@@ -46,16 +47,24 @@ end
 if redis.acl_check_cmd and not redis.acl_check_cmd('PEXPIRE', stream, ttl) then
     return redis.error_reply('cannot expire stream')
 end
+local old
 if KEYS[2] then
     if begins == '1' then
-        redis.call('XADD', stream, id, 'type', kind, 'data', data, 'prev', prev, 'begins', begins)
+        redis.call('XADD', stream, 'MINID', '~', keep, id, 'type', kind, 'data', data, 'prev', prev, 'begins', begins)
     else
-        redis.call('XADD', stream, id, 'type', kind, 'data', data, 'prev', prev)
+        redis.call('XADD', stream, 'MINID', '~', keep, id, 'type', kind, 'data', data, 'prev', prev)
     end
 else
+    if replaces == '1' then
+        for _, entry in ipairs(redis.call('XREVRANGE', stream, '+', '-', 'COUNT', recent)) do
+            if entry[2][2] == kind then old = entry[1] break end
+        end
+    end
     redis.call('XADD', stream, '*', 'type', kind, 'data', data)
 end
-return redis.call('PEXPIRE', stream, ttl)
+redis.call('PEXPIRE', stream, ttl)
+if old then redis.call('XDEL', stream, old) end
+return 1
 `)
 
 func (l *log) Publish(ctx context.Context, turnID, follower uuid.UUID, output events.Output, ttl time.Duration) error {
@@ -74,11 +83,15 @@ func (l *log) Publish(ctx context.Context, turnID, follower uuid.UUID, output ev
 	if e.Begins {
 		begins = "1"
 	}
-	return l.write(ctx, []string{key(turnID), followerKey(turnID)}, ttl, e.Type, e.Data, follower.String(), e.ID, e.Prev, saved, begins)
+	return l.write(ctx, []string{key(turnID), followerKey(turnID)}, ttl, e.Type, e.Data, follower.String(), e.ID, e.Prev, saved, begins, events.OutputID(output.Keep))
 }
 
-func (l *log) AppendSession(ctx context.Context, id uuid.UUID, eventType, data string, ttl time.Duration) error {
-	return l.write(ctx, []string{key(id)}, ttl, eventType, data)
+func (l *log) AppendSession(ctx context.Context, id uuid.UUID, eventType, data string, replaces bool, ttl time.Duration) error {
+	taken := "0"
+	if replaces {
+		taken = "1"
+	}
+	return l.write(ctx, []string{key(id)}, ttl, eventType, data, taken, strconv.Itoa(events.Recent))
 }
 
 func (l *log) write(ctx context.Context, keys []string, ttl time.Duration, args ...string) error {

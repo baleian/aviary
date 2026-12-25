@@ -37,7 +37,7 @@ func TestRunnerControlHTTP(t *testing.T) {
 		case 0:
 			w.Write(cases.Statuses[0])
 		case 1, 2:
-			json.NewEncoder(w).Encode(map[string]any{"execution": first, "state": Active, "after": 0, "through": 0, "generation": Generation{}, "waiting": []string{}})
+			json.NewEncoder(w).Encode(map[string]any{"execution": first, "state": Active, "after": 0, "digest": strings.Repeat("0", 64), "through": 0, "generation": Generation{}, "waiting": []string{}})
 		case 3:
 			w.Write(cases.Statuses[1])
 		case 4:
@@ -46,7 +46,7 @@ func TestRunnerControlHTTP(t *testing.T) {
 			}
 			w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
 			fmt.Fprint(w, ": ping\n\nid: 13\nevent: message.delta\ndata: {}\n\n")
-		case 5, 6:
+		case 5, 6, 8, 9:
 			w.WriteHeader(204)
 		case 7:
 			w.Write(cases.Statuses[2])
@@ -80,6 +80,12 @@ func TestRunnerControlHTTP(t *testing.T) {
 	}
 	if s, err := r.Stop(ctx, next, 15*time.Second); err != nil || s.State != Stopping {
 		t.Fatalf("stop: %v", err)
+	}
+	if err := r.Confirm(ctx, next, 12); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.StopEarlier(ctx, next.Owner.SessionID, 8, 15*time.Second); err != nil {
+		t.Fatal(err)
 	}
 }
 

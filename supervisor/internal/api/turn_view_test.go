@@ -229,8 +229,9 @@ func TestToolPreviewDuringHistoryRead(t *testing.T) {
 }
 
 func TestTurnReadSubscription(t *testing.T) {
-	for _, missing := range []bool{false, true} {
-		t.Run(map[bool]string{false: "missed final notice", true: "missing suffix"}[missing], func(t *testing.T) {
+	const missing, behind = "missing suffix", "log without what comes next"
+	for _, tc := range []string{"missed final notice", missing, behind} {
+		t.Run(tc, func(t *testing.T) {
 			ctx, st, turn, cp := newRecordedTurn(t)
 			ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 			defer cancel()
@@ -253,12 +254,22 @@ func TestTurnReadSubscription(t *testing.T) {
 				switch e := event.(type) {
 				case *a2a.Task:
 					got = e.Artifacts[0].Parts[0].Text()
-					final := messageProgress(5, 0, "AB")
+					final := messageProgress(5, 0, "ABC")
 					if _, err := st.FinishTurnRecord(ctx, writer, cp, &final, store.Outcome{StopReason: "end_turn"}); err != nil {
 						t.Fatal(err)
 					}
-					if !missing {
-						if err := h.events.Publish(ctx, turn.ID, writer, events.Output{Seq: 5, Prev: 2, Type: "message.delta", Data: `{"text":"B"}`}); err != nil {
+					suffix := []events.Output{{Seq: 5, Prev: 2, Type: "message.delta", Data: `{"text":"BC"}`}}
+					switch tc {
+					case missing:
+						suffix = nil
+					case behind:
+						suffix = []events.Output{
+							{Seq: 4, Prev: 2, Type: "message.delta", Data: `{"text":"B"}`},
+							{Seq: 5, Prev: 4, Type: "message.delta", Data: `{"text":"C"}`, Keep: 5},
+						}
+					}
+					for _, out := range suffix {
+						if err := h.events.Publish(ctx, turn.ID, writer, out); err != nil {
 							t.Fatal(err)
 						}
 					}
@@ -275,15 +286,15 @@ func TestTurnReadSubscription(t *testing.T) {
 				}
 				return true
 			})
-			if missing {
+			if tc == missing || tc == behind {
 				if !errors.Is(lost, events.ErrGap) || last == a2a.TaskStateCompleted || got != "A" {
 					t.Fatal(got, last, lost)
 				}
-			} else if lost != nil || last != a2a.TaskStateCompleted || got != "AB" {
+			} else if lost != nil || last != a2a.TaskStateCompleted || got != "ABC" {
 				t.Fatal(got, last, lost)
 			}
 			task, _, err := h.snapshot(ctx, turn, nil)
-			if err != nil || task.Status.State != a2a.TaskStateCompleted || task.Artifacts[0].Parts[0].Text() != "AB" {
+			if err != nil || task.Status.State != a2a.TaskStateCompleted || task.Artifacts[0].Parts[0].Text() != "ABC" {
 				t.Fatal(task, err)
 			}
 			if len(h.watching.turns) != 0 {
@@ -693,8 +704,10 @@ func TestSessionSnapshotBound(t *testing.T) {
 		publish(i)
 	}
 	log.tail = func() { publish(10) }
+	// The tenth takes the place of the ninth, whose position a reader of the
+	// snapshot already has. It comes next.
 	after, held, err := streams.SessionSnapshot(ctx, id)
-	if err != nil || len(held) != 1 || held[events.SessionContext].Data != `{"used":9}` {
+	if err != nil || len(held) != 0 {
 		t.Fatal(held, err)
 	}
 	next, err := streams.ReadSession(ctx, id, after, 0)

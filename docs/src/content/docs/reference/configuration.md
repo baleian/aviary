@@ -46,7 +46,7 @@ seconds or bytes is a whole number.
 | --- | --- | --- |
 | `harnesses` | `{}` | The harnesses that agents can use, by name, each with its `image` by digest, such as `registry.example.com/aviary-harness-opencode@sha256:…`, and optionally `resources`, which replace `sandbox.resources` for its sandboxes. Changes apply to new sessions. |
 | `runner.image` | `""` | The runner's image, by digest. Every sandbox runs the runner from it. Required with harnesses. |
-| `runner.batchMilliseconds` | `0` | Milliseconds to group text or thought fragments into one event. `0` sends each fragment as it arrives. |
+| `runner.batchMilliseconds` | `50` | Milliseconds to group text or thought fragments into one event. `0` sends each fragment as it arrives. |
 | `sandbox.resources` | `limits: {cpu: "2", memory: 2Gi}` | The size of a sandbox on its worker, by its CPU and memory limits, both required. |
 | `sandbox.idleSeconds` | `300` | Seconds before an idle sandbox can sleep, including time waiting for approval. `0` disables idle sleep. A sandbox can still sleep to free worker capacity or while waiting on a [surface](./api/a2a.md#surfaces). |
 | `sandbox.retentionSeconds` | `0` | Seconds of inactivity before a session ends and its sandbox is deleted. The period starts when the session opens and resets with each new message. Background work does not extend it. `0` disables expiration. |

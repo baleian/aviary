@@ -2,9 +2,13 @@ package turnrecord
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
+	"maps"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -239,7 +243,7 @@ func TestRecord(t *testing.T) {
 			name: "large numbers and explicit nulls survive tool updates",
 			events: []event{
 				{toolCall, `{"id":"t","input":{"n":9007199254740992,"x":null},"meta":null}`},
-				{toolUpdate, `{"id":"t","input":{"x":null, "n":9007199254740992}}`},
+				{toolUpdate, `{"id":"t","input":{"n": 9007199254740992, "x":null}}`},
 				{toolUpdate, `{"id":"t","input":{"n":9007199254740993,"x":null}}`},
 				{toolUpdate, `{"id":"t","output":null}`},
 			},
@@ -279,23 +283,44 @@ func TestRecord(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			turn, resumed := New(), New()
+			// One record keeps everything, one is a writer that goes on, and
+			// one a writer that takes over after every event.
+			turn, writer, resumed := New(), New(), New()
 			var saved []Item
+			var database savedItems
 			for _, event := range test.events {
 				want, err := apply(turn, event)
 				if err != nil {
 					t.Fatalf("add %s %v: %v", event.kind, event.data, err)
 				}
-				got, err := apply(resumed, event)
-				if err != nil || !reflect.DeepEqual(got, want) {
-					t.Fatalf("resume with %s %v = %+v, %v, want %+v", event.kind, event.data, got, err, want)
+				for _, r := range []*Record{writer, resumed} {
+					if got, err := apply(r, event); err != nil || !reflect.DeepEqual(got, want) {
+						t.Fatalf("go on with %s %v = %+v, %v, want %+v", event.kind, event.data, got, err, want)
+					}
 				}
-				saved = checkChanges(t, turn, resumed, saved)
-				resumed, err = Restore(saved, resumed.Requests())
+				changes, err := turn.ChangedItems()
 				if err != nil {
 					t.Fatal(err)
 				}
-				checkRecord(t, turn, resumed)
+				for _, r := range []*Record{writer, resumed} {
+					if got, err := r.ChangedItems(); err != nil || !reflect.DeepEqual(got, changes) {
+						t.Fatalf("changes of a writer = %+v, %v, want %+v", got, err, changes)
+					}
+				}
+				writer.Release()
+				database.save(t, changes)
+				resumed = database.resume(t, turn.Requests())
+				if got := writer.Requests(); !reflect.DeepEqual(got, turn.Requests()) {
+					t.Fatalf("requests of a writer = %+v, want %+v", got, turn.Requests())
+				}
+
+				saved = checkChanges(t, turn, saved)
+				shown, err := Restore(saved, turn.Requests())
+				if err != nil {
+					t.Fatal(err)
+				}
+				checkRecord(t, turn, shown)
+				checkRequests(t, turn, resumed)
 			}
 			encoded, err := turn.Items()
 			if err != nil {
@@ -312,9 +337,56 @@ func TestRecord(t *testing.T) {
 	}
 }
 
+// savedItems is what a writer reads of the items that were saved, as the
+// store keeps them.
+type savedItems []struct {
+	head, messages []byte
+	messageID      string
+	stored         map[string]Stored
+}
+
+func (s *savedItems) save(t *testing.T, changes []Change) {
+	t.Helper()
+	for _, c := range changes {
+		if c.Seq == len(*s)+1 {
+			*s = append(*s, savedItems{{}}...)
+		}
+		it := &(*s)[c.Seq-1]
+		it.head, it.messageID = c.Header, c.MessageID
+		if !c.Partial && c.Offset == 0 || it.stored == nil {
+			it.stored = map[string]Stored{}
+		}
+		if c.Fields["content"].Data != nil {
+			delete(it.stored, blockData)
+		}
+		for name, f := range c.Fields {
+			it.stored[name] = Stored{f.Format, c.Offset + int64(len(f.Data)), sha256.Sum256(f.Data)}
+		}
+		if messages, ok := c.Fields["messages"]; ok {
+			it.messages = messages.Data
+		}
+	}
+}
+
+func (s savedItems) resume(t *testing.T, requests []Request) *Record {
+	t.Helper()
+	r := NewRestorer()
+	for i, it := range s {
+		if err := r.AppendStored(i+1, it.messageID, it.head, maps.Clone(it.stored), it.messages); err != nil {
+			t.Fatal(err)
+		}
+	}
+	record, err := r.Finish(requests)
+	if err != nil {
+		t.Fatal(err)
+	}
+	record.Release()
+	return record
+}
+
 // Compare the incremental writes with the full record at every event
 // boundary, including events that only change a request.
-func checkChanges(t *testing.T, record, resumed *Record, saved []Item) []Item {
+func checkChanges(t *testing.T, record *Record, saved []Item) []Item {
 	t.Helper()
 	all, err := record.Items()
 	if err != nil {
@@ -329,9 +401,6 @@ func checkChanges(t *testing.T, record, resumed *Record, saved []Item) []Item {
 	changes, err := record.ChangedItems()
 	if err != nil {
 		t.Fatal(err)
-	}
-	if got, err := resumed.ChangedItems(); err != nil || !reflect.DeepEqual(got, changes) {
-		t.Fatalf("resumed changes = %+v, %v, want %+v", got, err, changes)
 	}
 	if len(changes) != len(want) {
 		t.Fatalf("changes = %+v, want positions %v", changes, want)
@@ -375,7 +444,7 @@ func checkChanges(t *testing.T, record, resumed *Record, saved []Item) []Item {
 	return saved
 }
 
-func checkRecord(t *testing.T, turn, resumed *Record) {
+func checkRequests(t *testing.T, turn, resumed *Record) {
 	t.Helper()
 	if changes, err := resumed.ChangedItems(); err != nil || len(changes) != 0 {
 		t.Fatalf("changes just after restore = %+v, %v", changes, err)
@@ -383,6 +452,11 @@ func checkRecord(t *testing.T, turn, resumed *Record) {
 	if got, want := resumed.Requests(), turn.Requests(); !reflect.DeepEqual(got, want) {
 		t.Fatalf("restored requests = %+v, want %+v", got, want)
 	}
+}
+
+func checkRecord(t *testing.T, turn, resumed *Record) {
+	t.Helper()
+	checkRequests(t, turn, resumed)
 	want, err := turn.Items()
 	if err != nil {
 		t.Fatal(err)
@@ -571,33 +645,69 @@ func TestRecordTellsWhatTheAgentSays(t *testing.T) {
 	}
 }
 
-func TestReleaseSavedText(t *testing.T) {
+// A writer keeps of a saved item what a later change of it needs, however
+// large its values were.
+func TestRelease(t *testing.T) {
 	r := New()
-	addEvent(t, r, toolCall, `{"id":"t"}`)
+	save := func() []Change {
+		t.Helper()
+		changes, err := r.ChangedItems()
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.Release()
+		if _, err := r.Items(); err == nil {
+			t.Fatal("returned partial history")
+		}
+		return changes
+	}
+	long := strings.Repeat("a", 1<<20)
+	picture := `[{"type":"image","data":"` + base64.StdEncoding.EncodeToString([]byte(long)) + `"}]`
+	addEvent(t, r, toolCall, `{"id":"t","title":"draw","input":{"prompt":"`+long+`"}}`)
 	addEvent(t, r, thoughtDelta, `{"content":{"type":"image","data":"A"}}`)
 	addEvent(t, r, messageDelta, `{"text":"a"}`)
-	r.MarkSaved()
-	r.ReleaseSavedText()
-	if r.items[1] != nil {
-		t.Fatal("closed body retained")
-	}
-	if _, err := r.Items(); err == nil {
-		t.Fatal("returned partial history")
-	}
-	if err := r.CheckReplay(r); err == nil {
-		t.Fatal("verified partial history")
-	}
+	addEvent(t, r, planUpdate, `{"entries":["`+long+`"]}`)
+	addEvent(t, r, SurfaceUpdate, `{"id":"s","message":{"n":1}}`)
 	addEvent(t, r, messageDelta, `{"text":"b"}`)
-	addEvent(t, r, toolUpdate, `{"id":"t","status":"completed"}`)
-	addEvent(t, r, thoughtDelta, `{"text":"next"}`)
-	r.ReleaseSavedText()
-	changes, err := r.ChangedItems()
-	if err != nil || len(changes) != 3 || changes[0].Seq != 1 || changes[1].Seq != 3 || changes[1].Offset != 1 || string(changes[1].Fields["text"].Data) != "b" || changes[2].Seq != 4 {
-		t.Fatalf("changes = %+v, %v", changes, err)
+	save()
+	addEvent(t, r, toolUpdate, `{"id":"t","status":"completed","content":`+picture+`,"output":"`+long+`"}`)
+	save()
+	var held int
+	for _, it := range r.items {
+		if it != nil {
+			for name, value := range it.fields {
+				held += len(name) + len(value)
+			}
+		}
 	}
-	r.MarkSaved()
-	r.ReleaseSavedText()
-	if r.items[2] != nil || r.items[3] == nil {
-		t.Fatal("wrong continuation")
+	if held > 100 || r.items[1] != nil || r.items[2] != nil {
+		t.Fatalf("a writer holds %d bytes of fields, and %+v", held, r.items)
+	}
+
+	// The same values again are no change, also one after another.
+	for range 2 {
+		addEvent(t, r, toolUpdate, `{"id":"t","title":"draw","output":"`+long+`"}`)
+		addEvent(t, r, toolUpdate, `{"id":"t","content":`+picture+`,"input":{"prompt": "`+long+`"}}`)
+		addEvent(t, r, planUpdate, `{"entries":["`+long+`"]}`)
+	}
+	if changes := save(); len(changes) != 0 {
+		t.Fatalf("wrote what did not change: %d items", len(changes))
+	}
+
+	// Others are, also where only the bytes of a picture differ.
+	addEvent(t, r, toolUpdate, `{"id":"t","content":[{"type":"image","data":"`+base64.StdEncoding.EncodeToString([]byte("b"+long[1:]))+`"}]}`)
+	addEvent(t, r, planUpdate, `{"entries":[]}`)
+	addEvent(t, r, SurfaceUpdate, `{"id":"s","message":{"n":2}}`)
+	addEvent(t, r, messageDelta, `{"text":"c"}`)
+	changes := save()
+	if len(changes) != 4 || len(changes[0].Fields) != 2 || changes[0].Fields[blockData].Data[0] != 'b' || string(changes[1].Fields["entries"].Data) != "[]" ||
+		string(changes[2].Fields["messages"].Data) != `[{"n":1},{"n":2}]` || changes[3].Seq != 6 || changes[3].Offset != 1 || string(changes[3].Fields["text"].Data) != "c" {
+		t.Fatalf("changes = %+v", changes)
+	}
+	for _, content := range []string{`[{"type":"image","data":1048576}]`, `[]`, `[{"type":"text","text":"done"}]`} {
+		addEvent(t, r, toolUpdate, `{"id":"t","content":`+content+`}`)
+		if changes := save(); len(changes) != 1 || len(changes[0].Fields) != 1 {
+			t.Fatalf("content without a picture = %+v", changes)
+		}
 	}
 }

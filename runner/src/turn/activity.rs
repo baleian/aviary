@@ -1,7 +1,7 @@
 //! Output that outlives a prompt. One cursor per running session, independent
 //! of the per-turn logs. The caller confirms only a durably stored prefix.
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use crate::harness::Peer;
@@ -17,7 +17,7 @@ use tokio::sync::watch;
 use uuid::{NonNilUuid, Uuid};
 
 use super::{
-    Approval, Event, Origin, Phase, REQUESTED, RESOLVED, Runner, Session, SessionWriter,
+    Approval, Event, Log, Origin, Phase, REQUESTED, RESOLVED, Runner, Session, SessionWriter,
     generation::Limit,
 };
 use crate::control::Rejection;
@@ -62,9 +62,9 @@ pub(super) struct Activity {
     writer: SessionWriter,
     changed: watch::Sender<()>,
     harness_id: NonNilUuid,
-    after: usize,
-    events: VecDeque<Event>,
-    bytes: usize,
+    log: Log,
+    /// What else counts towards the limit: open work and questions.
+    held: usize,
     limit: Limit,
     harness: Option<Peer>,
     parent: Option<Parent>,
@@ -88,9 +88,8 @@ impl Activity {
             },
             changed: watch::Sender::new(()),
             harness_id: identifier(),
-            after: 0,
-            events: VecDeque::new(),
-            bytes: 0,
+            log: Log::default(),
+            held: 0,
             limit: Limit::default(),
             parent: None,
             children: HashMap::new(),
@@ -105,12 +104,12 @@ impl Activity {
         json!({
             "id": self.writer.stream_id,
             "harness_id": self.harness_id,
-            "through": self.through(),
+            "through": self.log.through(),
         })
     }
 
-    fn through(&self) -> usize {
-        self.after + self.events.len()
+    pub(super) fn unsaved(&self) -> usize {
+        self.log.room()
     }
 
     pub(super) fn authorize(&self, writer: SessionWriter) -> Result<(), Rejection> {
@@ -138,10 +137,10 @@ impl Activity {
             Ok(()) | Err(Rejection::AdoptRequired) => {}
             Err(reason) => return Err(reason),
         }
-        if after < self.after {
+        if after < self.log.after() {
             return Err(Rejection::ReplayGap);
         }
-        if after > self.through() {
+        if after > self.log.through() {
             return Err(Rejection::ReplayAhead);
         }
         if self.writer != writer {
@@ -152,25 +151,15 @@ impl Activity {
     }
 
     pub(super) fn confirm(&mut self, through: usize) -> Result<(), Rejection> {
-        if through > self.through() {
-            return Err(Rejection::ReplayAhead);
-        }
-        while self.after < through {
-            let event = self.events.pop_front().expect("confirmed event");
-            self.bytes -= event.name.len() + event.data.len();
-            self.after += 1;
-        }
-        Ok(())
+        self.log.confirm(through, |_, _| {})
     }
 
     pub(super) fn next(&self, after: usize) -> Result<Option<&Event>, Rejection> {
-        let index = after.checked_sub(self.after).ok_or(Rejection::ReplayGap)?;
-        Ok(self.events.get(index))
+        self.log.next(after)
     }
 
     fn append(&mut self, name: &'static str, data: String) {
-        self.bytes += name.len() + data.len();
-        self.events.push_back(Event {
+        self.log.push(Event {
             name,
             data: Arc::from(data),
         });
@@ -187,10 +176,10 @@ impl Activity {
     fn forget_work(&mut self) {
         self.parent = None;
         for ((session, id), terminal) in self.terminals.drain() {
-            self.bytes -= session.0.len() + id.0.len() + terminal.size();
+            self.held -= session.0.len() + id.0.len() + terminal.size();
         }
         for (id, child) in self.children.drain() {
-            self.bytes -= id.0.len() + child.parent.0.len();
+            self.held -= id.0.len() + child.parent.0.len();
         }
     }
 
@@ -207,7 +196,7 @@ impl Activity {
         }
         self.forget_work();
         for (_, question) in std::mem::take(&mut self.questions) {
-            self.bytes -= question.reserved;
+            self.held -= question.reserved;
             let _ = question.approval.cancel();
         }
         self.append(
@@ -243,7 +232,7 @@ impl Activity {
         })
         .expect("encode session event");
         // Outstanding approvals reserve a resolution even after confirmation.
-        // One loss record closes the generation if the consumer falls behind.
+        // One loss record closes the generation if open work takes too much.
         if !self.fits(name.len() + body.len()) {
             return false;
         }
@@ -252,8 +241,8 @@ impl Activity {
     }
 
     fn fits(&mut self, extra: usize) -> bool {
-        if self.bytes + extra + 256 > self.limit.bytes as usize
-            || self.events.len()
+        if self.log.bytes() + self.held + extra + 256 > self.limit.bytes as usize
+            || self.log.len()
                 + self.terminals.len()
                 + self.children.len()
                 + self.questions.len()
@@ -291,10 +280,10 @@ impl Activity {
             return false;
         }
         let id = &update.session_id;
-        let start = self.through() + 1;
+        let start = self.log.through() + 1;
         let turn_id = origin.or_else(|| self.children.get(from)?.work?.turn_id);
         let child = self.children.entry(id.clone()).or_insert_with(|| {
-            self.bytes += id.0.len() + from.0.len();
+            self.held += id.0.len() + from.0.len();
             Child {
                 parent: from.clone(),
                 cancel: false,
@@ -428,7 +417,7 @@ impl Activity {
         {
             child.asked_before_state = true;
         }
-        let id = self.through() + 1;
+        let id = self.log.through() + 1;
         data["id"] = json!(id.to_string());
         // Even after confirmation the responder retains its options and
         // needs room for its eventual resolution.
@@ -436,7 +425,7 @@ impl Activity {
             + serde_json::to_string(&(&session, &approval.options))
                 .expect("encode approval choices")
                 .len();
-        self.bytes += reserved;
+        self.held += reserved;
         self.questions.insert(
             id,
             Question {
@@ -467,7 +456,7 @@ impl Activity {
             return;
         }
         let question = self.questions.remove(&id).expect("pending question");
-        self.bytes -= question.reserved;
+        self.held -= question.reserved;
         let outcome = match choice {
             Some(choice) => {
                 RequestPermissionOutcome::Selected(SelectedPermissionOutcome::new(choice))
@@ -504,7 +493,7 @@ impl Runner {
             .session_id;
         let (stop, registration) = AbortHandle::new_pair();
         if let Some(activity) = &mut session.activity {
-            if activity.stop.is_aborted() && !activity.events.is_empty() {
+            if activity.stop.is_aborted() && activity.log.len() > 0 {
                 return Err(crate::harness::Failure::limit());
             }
             activity.harness_id = identifier();
@@ -540,7 +529,7 @@ impl Runner {
             return true;
         };
         let work = Work {
-            start: a.through() + 1,
+            start: a.log.through() + 1,
             turn_id: None,
         };
         a.parent = Some(Parent {
@@ -619,7 +608,7 @@ mod tests {
     fn terminal_failure_fits_with_the_largest_cursor() {
         let (stop, _) = AbortHandle::new_pair();
         let mut a = Activity::new(identifier(), stop);
-        a.after = usize::MAX;
+        a.log = Log::from(usize::MAX);
         let mut failure = crate::harness::Failure::limit().to_json();
         failure["session_stream"] = a.position();
         assert!(FAILED.len() + failure.to_string().len() <= FAILURE_BYTES as usize);
@@ -643,14 +632,14 @@ mod tests {
             a.limit = limit;
             assert!(a.output(&parent, "message.delta", json!({"text":"one"})));
             a.confirm(1).unwrap();
-            assert_eq!(a.bytes, 0);
+            assert_eq!(a.log.bytes() + a.held, 0);
             assert!(a.output(&parent, "message.delta", json!({"text":"two"})));
             assert!(a.output(&parent, "message.delta", json!({"text":"three"})));
             assert!(!a.output(&parent, "message.delta", json!({"text":"four".repeat(100)})));
             assert!(a.stop.is_aborted());
             assert!(!a.output(&parent, "message.delta", json!({})));
-            assert_eq!(a.through(), 4);
-            assert!(a.bytes <= limit.bytes as usize);
+            assert_eq!(a.log.through(), 4);
+            assert!(a.log.bytes() + a.held <= limit.bytes as usize);
             let last = a.next(3).unwrap().unwrap();
             assert_eq!(last.name, "harness.ended");
             assert_eq!(
@@ -659,7 +648,7 @@ mod tests {
             );
             assert_eq!(a.confirm(5), Err(Rejection::ReplayAhead));
             a.confirm(4).unwrap();
-            assert_eq!(a.bytes, 0);
+            assert_eq!(a.log.bytes() + a.held, 0);
         }
     }
 }

@@ -1,6 +1,9 @@
 package sandbox
 
 import (
+	"crypto/sha256"
+	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	jsonv2 "encoding/json/v2"
 	"errors"
@@ -43,6 +46,7 @@ type command struct {
 	Inspect               *Execution      `json:"inspect,omitempty"`
 	Adopt                 *Execution      `json:"adopt,omitempty"`
 	Stop                  *executionStop  `json:"stop,omitempty"`
+	Confirm               *confirmation   `json:"confirm,omitempty"`
 	StopEarlier           *earlierTurns   `json:"stop_earlier,omitempty"`
 	AnswerApproval        *approvalAnswer `json:"answer_approval,omitempty"`
 	AnswerSurface         *surfaceAnswer  `json:"answer_surface,omitempty"`
@@ -58,6 +62,11 @@ type preparation struct {
 type executionStop struct {
 	Execution Execution `json:"execution"`
 	KillAfter int64     `json:"kill_after_milliseconds"`
+}
+
+type confirmation struct {
+	Execution Execution `json:"execution"`
+	Through   int64     `json:"through"`
 }
 
 type earlierTurns struct {
@@ -107,13 +116,42 @@ type Rate struct {
 }
 
 // ExecutionStatus describes a single observation. Events in (After, Through]
-// are available for replay. Waiting lists open requests in issuance order.
+// are available for replay. Digest is that of the events through After.
+// Waiting lists open requests in issuance order.
 type ExecutionStatus struct {
 	Execution      Execution
 	State          ExecutionState
 	After, Through int64
+	Digest         Digest
 	Generation     Generation
 	Waiting        []string
+}
+
+// Digest tells one history of a turn's events from another. Its zero value is
+// that of no events.
+type Digest [sha256.Size]byte
+
+// Extend returns the digest of the history with the event, which is its next.
+// It covers the JSON as the runner sent it, and events that are not shown.
+func (d Digest) Extend(event Event) Digest {
+	h := sha256.New()
+	h.Write(d[:])
+	var header [16]byte
+	binary.BigEndian.PutUint64(header[:8], event.Seq)
+	binary.BigEndian.PutUint64(header[8:], uint64(len(event.Name)))
+	h.Write(header[:])
+	h.Write([]byte(event.Name))
+	h.Write(event.Data)
+	h.Sum(d[:0])
+	return d
+}
+
+func (d *Digest) UnmarshalText(text []byte) error {
+	if len(text) != hex.EncodedLen(len(d)) {
+		return errInvalidControl
+	}
+	_, err := hex.Decode(d[:], text)
+	return err
 }
 
 var errInvalidControl = errors.New("invalid runner control response")
@@ -126,6 +164,7 @@ func readStatus(body []byte, want Execution) (ExecutionStatus, error) {
 		State      ExecutionState `json:"state"`
 		After      *int64         `json:"after"`
 		Through    *int64         `json:"through"`
+		Digest     *Digest        `json:"digest"`
 		Generation *Generation    `json:"generation"`
 		Waiting    []string       `json:"waiting"`
 	}
@@ -133,11 +172,12 @@ func readStatus(body []byte, want Execution) (ExecutionStatus, error) {
 		!reply.Execution.valid() || reply.Execution.Owner != want.Owner ||
 		(want.ExecutionID != uuid.Nil && reply.Execution.ExecutionID != want.ExecutionID) ||
 		reply.After == nil || reply.Through == nil || *reply.After < 0 || *reply.After > *reply.Through ||
+		reply.Digest == nil || (*reply.Digest == Digest{}) != (*reply.After == 0) ||
 		reply.Generation == nil || reply.Generation.Bytes < *reply.Through ||
 		*reply.Through == 0 && reply.Generation.Bytes != 0 || reply.Waiting == nil {
 		return ExecutionStatus{}, errInvalidControl
 	}
-	s := ExecutionStatus{reply.Execution, reply.State, *reply.After, *reply.Through, *reply.Generation, reply.Waiting}
+	s := ExecutionStatus{reply.Execution, reply.State, *reply.After, *reply.Through, *reply.Digest, *reply.Generation, reply.Waiting}
 	switch s.State {
 	case Prepared, Aborted:
 		if s.Through != 0 {

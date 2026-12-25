@@ -42,8 +42,7 @@ const (
 // Record keeps items in the order they began and requests in the order
 // the runner opened them. Later events can edit earlier items in place.
 type Record struct {
-	items    []*item
-	replayOf *Record
+	items []*item
 	// New items are the suffix after saved. Only edits to older items
 	// need tracking, so readers never have to build this index.
 	saved     int
@@ -85,10 +84,12 @@ type item struct {
 	blocks        []json.RawMessage
 	blockEnd      int64
 	discarded     int64
-	verified      int
 	changedFields map[string]bool
-	// fields is set for all other kinds.
-	fields map[string]json.RawMessage
+	// fields is set for all other kinds. stored tells of the values that only
+	// the database still has, and writing of those that the last write had.
+	fields  map[string]json.RawMessage
+	stored  map[string]Stored
+	writing map[string]Stored
 	// messages and asked are set for surfaces.
 	messages []json.RawMessage
 	asked    bool
@@ -174,15 +175,6 @@ func (r *Record) Add(eventType, data string) (Delta, error) {
 			call.fields = map[string]json.RawMessage{}
 			r.tools[id] = call
 		}
-		if r.replayOf != nil {
-			if saved := r.replayOf.tools[id]; saved != nil {
-				for key, value := range fields {
-					if sameValue(saved.fields[key], value) {
-						fields[key] = saved.fields[key]
-					}
-				}
-			}
-		}
 		r.merge(call, fields)
 		boundary := eventType == toolCall || final(fields["status"])
 		return Delta{ToolItem: call.seq, ToolID: id, ToolBoundary: boundary}, nil
@@ -190,8 +182,8 @@ func (r *Record) Add(eventType, data string) (Delta, error) {
 		if r.plan == nil {
 			r.plan = r.begin(itemPlan)
 		}
-		if r.changed(r.plan) || !maps.EqualFunc(r.plan.fields, fields, sameValue) {
-			r.plan.fields = fields
+		if r.changed(r.plan) || !r.plan.holds(fields) {
+			r.plan.fields, r.plan.stored = fields, nil
 			r.edited(r.plan)
 		}
 	case itemMcpUnsupported, itemSubagent:
@@ -236,11 +228,7 @@ func (r *Record) say(kind string, fields map[string]json.RawMessage) (Delta, err
 		last.messageID = messageID
 		said.Begins = true
 	}
-	if r.replayOf != nil {
-		if err := r.verifyPiece(last, said); err != nil {
-			return Delta{}, err
-		}
-	} else if said.Block != nil {
+	if said.Block != nil {
 		last.blocks = append(last.blocks, said.Block)
 		last.blockEnd = 0
 	} else {
@@ -296,11 +284,55 @@ func (r *Record) merge(it *item, fields map[string]json.RawMessage) {
 		return
 	}
 	for name, value := range fields {
-		if !sameValue(it.fields[name], value) {
+		if !it.has(name, value) {
 			it.fields[name] = value
+			delete(it.stored, name)
 			r.edited(it, name)
 		}
 	}
+}
+
+// has reports whether the value is what the item has in the field, also if
+// only the database still has it.
+func (it *item) has(name string, value json.RawMessage) bool {
+	if held, ok := it.fields[name]; ok {
+		return sameValue(held, value)
+	}
+	if _, ok := it.stored[name]; !ok {
+		return false
+	}
+	c := Change{Fields: make(map[string]Field)}
+	if err := c.add(it.kind, name, value); err != nil {
+		return false
+	}
+	if _, media := it.stored[blockData]; name == "content" && media != (c.Fields[blockData].Data != nil) {
+		return false
+	}
+	for name, field := range c.Fields {
+		if !it.stored[name].is(field) {
+			return false
+		}
+	}
+	return true
+}
+
+// holds reports whether the item has these fields and no others.
+func (it *item) holds(fields map[string]json.RawMessage) bool {
+	n := len(it.fields)
+	for name := range it.stored {
+		if name != blockData {
+			n++
+		}
+	}
+	if n != len(fields) {
+		return false
+	}
+	for name, value := range fields {
+		if !it.has(name, value) {
+			return false
+		}
+	}
+	return true
 }
 
 func (r *Record) changed(it *item) bool {
@@ -358,9 +390,17 @@ func (r *Record) MarkSaved() {
 	}
 }
 
-// ReleaseSavedText keeps only the identity and position needed to extend
-// the last saved body. Full history and replay checks need a fresh snapshot.
-func (r *Record) ReleaseSavedText() {
+// Release is MarkSaved for a writer. Of what the database has, it keeps only
+// what a later change needs: the heads of the items, what tells a value that
+// comes again, the messages of the surfaces, and where the last text ends.
+func (r *Record) Release() {
+	for seq := range r.edits {
+		r.items[seq-1].release()
+	}
+	for _, it := range r.items[r.saved:] {
+		it.release()
+	}
+	r.MarkSaved()
 	for r.released < r.saved-1 {
 		i := r.released
 		switch r.items[i].kind {
@@ -369,7 +409,7 @@ func (r *Record) ReleaseSavedText() {
 		}
 		r.released++
 	}
-	if r.savedBody > 0 && !r.edits[r.saved] {
+	if r.savedBody > 0 {
 		last := r.items[r.saved-1]
 		last.discarded = r.savedEnd
 		r.savedBody = 0
@@ -380,12 +420,29 @@ func (r *Record) ReleaseSavedText() {
 	}
 }
 
+// release leaves the values of the last write to the database.
+func (it *item) release() {
+	if len(it.writing) != 0 && it.stored == nil {
+		it.stored = make(map[string]Stored, len(it.writing))
+	}
+	if _, ok := it.writing["content"]; ok {
+		delete(it.stored, blockData)
+	}
+	for name, stored := range it.writing {
+		it.stored[name] = stored
+		if !inHeader(name) {
+			delete(it.fields, name)
+		}
+	}
+	it.writing = nil
+}
+
 // Items returns the items of the events so far.
 func (r *Record) Items() ([]json.RawMessage, error) {
 	encoded := make([]json.RawMessage, len(r.items))
 	for i, item := range r.items {
-		if item == nil || item.discarded != 0 {
-			return nil, errors.New("turn text already released")
+		if item == nil || item.discarded != 0 || len(item.stored) != 0 {
+			return nil, errors.New("turn already released")
 		}
 		var err error
 		if encoded[i], err = item.encode(); err != nil {

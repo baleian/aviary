@@ -21,7 +21,9 @@ func TestReplayByteLimit(t *testing.T) {
 	for _, name := range []string{"finished", "failed", "hidden"} {
 		for _, extra := range []int{0, 1} {
 			var sent uint64
-			receive := limitedOutput(func(e sandbox.Event) error { sent = e.Seq; return nil })
+			// What is repeated of the saved history counts once.
+			saved := store.TurnCheckpoint{RecordedSeq: 2, GeneratedBytes: 2 << 20}
+			receive := limitedOutput(saved, func(e sandbox.Event) error { sent = e.Seq; return nil })
 			const last = store.MaxTurnBytes >> 20
 			for seq := uint64(1); seq < last; seq++ {
 				if err := receive(sandbox.Event{Seq: seq, Name: "hidden", Data: block}); err != nil {

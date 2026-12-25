@@ -192,11 +192,7 @@ func TestSourceBlocks(t *testing.T) {
 	link := `{"type":"resource_link","uri":"` + strings.Repeat("가", 24000) + `"}`
 	record := turnrecord.New()
 	var first v1.Source
-	replay := turnrecord.New()
 	for n, block := range []string{image, link, image} {
-		if _, err := replay.Add("thought.delta", `{"content":`+block+`}`); err != nil {
-			t.Fatal(err)
-		}
 		if _, err := record.Add("thought.delta", `{"content":`+block+`}`); err != nil {
 			t.Fatal(err)
 		}
@@ -213,10 +209,9 @@ func TestSourceBlocks(t *testing.T) {
 		}
 		st.readBytes(first, 65535, 65537, raw[65535:65537])
 		saved, restored, err := st.another().RestoreTurn(ctx, id)
-		if err != nil || saved.Checkpoint != cp || restored.CheckReplay(replay) != nil {
+		if err != nil || saved.Checkpoint != cp {
 			t.Fatalf("block %d: %v", n, err)
 		}
-		restored.ReleaseSavedText()
 		record = restored
 	}
 	line := `{"type":"image","data":80000,"mimeType":"image/png"}` + "\n"

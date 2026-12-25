@@ -285,7 +285,7 @@ func TestTurnCheckpointPositions(t *testing.T) {
 	}
 }
 
-// A reader must not combine the position of one save with the text of the next.
+// A writer must not combine the position of one save with the text of the next.
 func TestTurnCheckpointSnapshot(t *testing.T) {
 	t.Parallel()
 	st := open(t)
@@ -293,9 +293,6 @@ func TestTurnCheckpointSnapshot(t *testing.T) {
 	from := st.claim(id, writer)
 	reader := st.another()
 	piece := strings.Repeat("x", 32)
-	item := func(seq uint64) turnrecord.Item {
-		return turnrecord.Item{Seq: 1, Item: json.RawMessage(`{"type":"message","text":"` + strings.Repeat(piece, int(seq)) + `"}`)}
-	}
 	atOnce(2, func(i int) {
 		if i == 0 {
 			for seq := uint64(1); seq <= 40; seq++ {
@@ -310,17 +307,18 @@ func TestTurnCheckpointSnapshot(t *testing.T) {
 			return
 		}
 		for range 40 {
-			record, err := storetest.ReadRecord(ctx, reader.Store, id)
+			saved, record, err := reader.RestoreTurn(ctx, id)
 			if err != nil {
 				t.Error(err)
 				return
 			}
-			got, items := record.Checkpoint, record.Items
-			if got.RecordedSeq == 0 && len(items) == 0 {
-				continue
+			if _, err := record.Add("message.delta", `{"text":"next"}`); err != nil {
+				t.Error(err)
+				return
 			}
-			if len(items) != 1 || !reflect.DeepEqual(items[0], item(got.RecordedSeq)) {
-				t.Errorf("mixed snapshot: %+v, %+v", got, items)
+			changes, err := record.ChangedItems()
+			if err != nil || len(changes) != 1 || changes[0].Offset != int64(saved.Checkpoint.RecordedSeq)*int64(len(piece)) {
+				t.Errorf("mixed snapshot: %+v, %+v, %v", saved.Checkpoint, changes, err)
 				return
 			}
 		}
@@ -662,8 +660,8 @@ func TestTurnCheckpointContinuation(t *testing.T) {
 		t.Fatal("preview", err)
 	}
 	st.readBytes(original, 3, original.End, []byte(prefix[3:]+"bc"))
-	items, err := st.ItemsOf(ctx, []uuid.UUID{turn.ID})
-	if err != nil || !reflect.DeepEqual(items[turn.ID], want) {
+	items, err := st.TurnItems(ctx, turn.ID)
+	if err != nil || !reflect.DeepEqual(items, want) {
 		t.Fatalf("saved items: %v, %v", items, err)
 	}
 	if _, err := st.EndSession(ctx, session, ""); err != nil {
@@ -896,6 +894,11 @@ func TestHistoryRejectsPartialRead(t *testing.T) {
 	if saved, err := storetest.ReadRecord(ctx, st.Store, id); !errors.Is(err, turnrecord.ErrConflict) || saved.Items != nil {
 		t.Fatalf("checkpoint = %+v, %v", saved, err)
 	}
+	// A writer goes on with the last text, and does not read the others.
+	if _, _, err := st.RestoreTurn(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	storetest.Exec(t, st.database, `delete from turn_segments where turn_id=$1 and seq=3`, id)
 	if _, record, err := st.RestoreTurn(ctx, id); !errors.Is(err, turnrecord.ErrConflict) || record != nil {
 		t.Fatalf("restored = %+v, %v", record, err)
 	}

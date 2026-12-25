@@ -182,7 +182,7 @@ func TestSupervisorSettings(t *testing.T) {
 			"AVIARY_AUTH_CLI":                    `{"clientId":"","issuer":"","scopes":["openid","offline_access"]}`,
 			"AVIARY_HARNESSES":                   "{}",
 			"AVIARY_RUNNER_IMAGE":                "",
-			"AVIARY_RUNNER_BATCH_MILLISECONDS":   "0",
+			"AVIARY_RUNNER_BATCH_MILLISECONDS":   "50",
 			"AVIARY_SANDBOX_ATESPACE":            "aviary",
 			"AVIARY_SANDBOX_POOL":                `{"aviary.io/pool":"aviary-system"}`,
 			"AVIARY_SANDBOX_IDLE_SECONDS":        "300",

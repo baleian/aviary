@@ -16,6 +16,7 @@ func TestRecordContinuations(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			full, writer := New(), New()
 			var field Field
+			var database savedItems
 			for i := range 64 {
 				addEvent(t, full, test.kind, test.data)
 				addEvent(t, writer, test.kind, test.data)
@@ -30,8 +31,7 @@ func TestRecordContinuations(t *testing.T) {
 				}
 				field.Format = piece.Format
 				field.Data = append(field.Data, piece.Data...)
-				writer.MarkSaved()
-				writer.ReleaseSavedText()
+				writer.Release()
 				if _, err := writer.Items(); err == nil {
 					t.Fatal("released text exposed")
 				}
@@ -39,12 +39,12 @@ func TestRecordContinuations(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				restored, err := Restore([]Item{item}, nil)
-				if err != nil || restored.CheckReplay(full) != nil {
-					t.Fatalf("restore %d: %v", i, err)
+				if want, err := full.Snapshot(); err != nil || !reflect.DeepEqual([]Item{item}, want) {
+					t.Fatalf("saved %d: %s, want %s", i, item.Item, want[0].Item)
 				}
+				database.save(t, changes)
 				if i%2 == 1 {
-					writer = restored
+					writer = database.resume(t, nil)
 				}
 			}
 		})
@@ -131,27 +131,6 @@ func TestBlockFraming(t *testing.T) {
 	}
 }
 
-func TestReplayComparesPieces(t *testing.T) {
-	r := New()
-	addEvent(t, r, messageDelta, `{"text":"가\u0000xyz"}`)
-	addEvent(t, r, thoughtDelta, `{"content":{"type":"audio","data":"AAE="}}`)
-	replay := r.Replay()
-	addEvent(t, replay, messageDelta, `{"text":"가\u0000"}`)
-	if r.CheckReplay(replay) == nil {
-		t.Fatal("accepted a prefix")
-	}
-	addEvent(t, replay, messageDelta, `{"text":"xyz"}`)
-	addEvent(t, replay, thoughtDelta, `{"content":{"data":"AAE=","type":"audio"}}`)
-	if err := r.CheckReplay(replay); err != nil || len(replay.items[0].text) != 0 {
-		t.Fatal("duplicate text or inconsistent replay", err)
-	}
-	for _, bad := range []string{`{"text":"가\u0000xyZ"}`, `{"text":"가\u0000xyz!"}`, `{"content":{"id":1}}`} {
-		if _, err := r.Replay().Add(messageDelta, bad); err == nil {
-			t.Fatal("accepted", bad)
-		}
-	}
-}
-
 func TestFramedMediaOffset(t *testing.T) {
 	for _, prepare := range []bool{false, true} {
 		r := New()
@@ -168,9 +147,10 @@ func TestFramedMediaOffset(t *testing.T) {
 					}
 				}
 			}
-			r.MarkSaved()
 			if i == 1 {
-				r.ReleaseSavedText()
+				r.Release()
+			} else {
+				r.MarkSaved()
 			}
 		}
 	}

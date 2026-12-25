@@ -16,28 +16,22 @@ import (
 	"aviary/supervisor/internal/turnrecord"
 )
 
-// Compare an uninterrupted record, a restart after every transaction,
-// and the runner's replay without the independently accepted messages.
+// Compare an uninterrupted record with a restart after every transaction.
 func TestTurnRequestRestore(t *testing.T) {
 	t.Parallel()
 	st := open(t)
 	id, writer := st.running(st.sessionAs(requestOwner)).ID, uuid.New()
 	cp := st.claim(id, writer)
-	live, resumed, replay := turnrecord.New(), turnrecord.New(), turnrecord.New()
+	live, resumed := turnrecord.New(), turnrecord.New()
 	restore := func(seq, output uint64) {
 		t.Helper()
-		saved := st.record(id)
-		if saved.Checkpoint.RecordedSeq != seq || saved.Checkpoint.LastOutputSeq != output || !reflect.DeepEqual(saved.Requests, live.Requests()) {
-			t.Fatalf("at %d: checkpoint %+v requests %+v, want %+v", seq, saved.Checkpoint, saved.Requests, live.Requests())
-		}
-		cp = saved.Checkpoint
-		var err error
-		resumed, err = turnrecord.Restore(saved.Items, saved.Requests)
+		saved, record, err := st.RestoreTurn(ctx, id)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := resumed.CheckReplay(replay); err != nil {
-			t.Fatalf("at %d: %v", seq, err)
+		cp, resumed = saved.Checkpoint, record
+		if cp.RecordedSeq != seq || cp.LastOutputSeq != output || !reflect.DeepEqual(saved.Requests, live.Requests()) || !reflect.DeepEqual(resumed.Requests(), live.Requests()) {
+			t.Fatalf("at %d: checkpoint %+v requests %+v, want %+v", seq, cp, resumed.Requests(), live.Requests())
 		}
 		if edits, err := resumed.ChangedItems(); err != nil || len(edits) != 0 {
 			t.Fatalf("restored edits: %+v, %v", edits, err)
@@ -46,16 +40,14 @@ func TestTurnRequestRestore(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got, err := resumed.Items(); err != nil || !reflect.DeepEqual(got, want) {
+		if got, err := st.TurnItems(ctx, id); err != nil || !reflect.DeepEqual(got, want) {
 			t.Fatalf("at %d: items %s, %v, want %s", seq, got, err, want)
 		}
 	}
 	event := func(kind, data string) {
 		t.Helper()
-		for _, r := range []*turnrecord.Record{live, replay} {
-			if _, err := r.Add(kind, data); err != nil {
-				t.Fatal(err)
-			}
+		if _, err := live.Add(kind, data); err != nil {
+			t.Fatal(err)
 		}
 		delta, err := resumed.Add(kind, data)
 		if err != nil {

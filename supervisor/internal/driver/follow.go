@@ -92,6 +92,10 @@ type connection struct {
 	cancelNotice bool
 	next         sandbox.Event
 	outputs      []events.Output
+	// confirmed is what the runner was last told is saved. A connection
+	// begins with nothing, since it does not know.
+	confirmed store.TurnCheckpoint
+	window    events.Window
 }
 
 func (c *connection) disconnect() {

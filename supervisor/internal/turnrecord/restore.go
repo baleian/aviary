@@ -5,7 +5,6 @@ import (
 	"encoding/json/jsontext"
 	"errors"
 	"fmt"
-	"maps"
 )
 
 // Restore resumes a turn from its saved items in sequence order and
@@ -40,18 +39,42 @@ func (builder *Restorer) Append(saved Item) error {
 	return nil
 }
 
-// AppendFields restores directly from the verified bytes. In particular,
-// a long text never makes a round trip through its JSON representation.
-func (builder *Restorer) AppendFields(seq int, messageID string, header []byte, fields map[string]Field) error {
+// AppendStored restores an item for a writer. stored tells what the database
+// has in its fields. Of their bodies the writer needs only the messages of a
+// surface.
+func (builder *Restorer) AppendStored(seq int, messageID string, header []byte, stored map[string]Stored, messages []byte) error {
 	r := builder.record
-	if seq != len(r.items)+1 {
+	var values map[string]json.RawMessage
+	var kind string
+	if seq != len(r.items)+1 || json.Unmarshal(header, &values) != nil || json.Unmarshal(values["type"], &kind) != nil {
 		return ErrConflict
 	}
-	it, err := decodeItem(seq, messageID, header, fields)
-	if err != nil {
+	delete(values, "type")
+	it := &item{seq: seq, kind: kind}
+	if err := it.identify(messageID); err != nil {
 		return err
 	}
 	r.items = append(r.items, it)
+	if kind == itemMessage || kind == itemThought {
+		text, isText := stored["text"]
+		content, isContent := stored["content"]
+		if len(values) != 0 || isText == isContent {
+			return ErrConflict
+		}
+		it.discarded = text.End + content.End
+		if isContent {
+			it.blocks, it.blockEnd = []json.RawMessage{}, content.End
+		}
+		return nil
+	}
+	it.fields, it.stored = values, stored
+	if kind == itemSurface {
+		delete(stored, "messages")
+		values["messages"] = messages
+		if err := it.restoreSurface(); err != nil {
+			return err
+		}
+	}
 	return r.index(it)
 }
 
@@ -108,7 +131,7 @@ func (builder *Restorer) Finish(requests []Request) (*Record, error) {
 				return nil, fmt.Errorf("invalid surface answer at %d", it.seq)
 			}
 			q := r.requests[request]
-			if !answers[request] || q.ItemSeq >= it.seq || q.Surface != surface || !q.matchesMessage(it.fields["answer"]) {
+			if !answers[request] || q.ItemSeq >= it.seq || q.Surface != surface || !q.isAnsweredBy(it) {
 				return nil, conflict(request)
 			}
 			delete(answers, request)
@@ -153,7 +176,7 @@ func (r *Record) restoreRequest(q Request) error {
 		if it.kind != itemApproval || id != q.ID || q.Reply != nil {
 			return conflict(q.ID)
 		}
-		if !q.matchesApproval(it.fields) {
+		if !q.matchesApproval(it) {
 			return conflict(q.ID)
 		}
 	}
@@ -169,7 +192,17 @@ func (q Request) matchesMessage(message json.RawMessage) bool {
 	return err == nil && id == q.AnswerMessageID
 }
 
-func (q Request) matchesApproval(fields map[string]json.RawMessage) bool {
+// isAnsweredBy reports whether the item shows the answer that the resolved
+// request got. A writer reads only whether it shows one.
+func (q Request) isAnsweredBy(it *item) bool {
+	if _, ok := it.stored["answer"]; ok {
+		return q.AnswerMessageID != ""
+	}
+	return q.matchesMessage(it.fields["answer"])
+}
+
+func (q Request) matchesApproval(it *item) bool {
+	fields := it.fields
 	if !q.Resolved {
 		if fields["outcome"] != nil || fields["option_id"] != nil {
 			return false
@@ -179,9 +212,9 @@ func (q Request) matchesApproval(fields map[string]json.RawMessage) bool {
 			return false
 		}
 		q.show(expected)
-		return maps.EqualFunc(expected, fields, sameValue)
+		return it.holds(expected)
 	}
-	if !q.matchesMessage(fields["answer"]) {
+	if !q.isAnsweredBy(it) {
 		return false
 	}
 	if q.Cancelled {

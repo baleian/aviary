@@ -38,7 +38,7 @@ fn commands_target_one_execution_across_handoff() {
     let next = execution(FIRST + 1);
     let examples = examples();
     let commands = examples["commands"].as_array().unwrap();
-    assert_eq!(commands.len(), 9);
+    assert_eq!(commands.len(), 10);
     for body in commands {
         match Command::parse(body.to_string().as_bytes()).unwrap() {
             Command::StopWork { .. }
@@ -61,6 +61,9 @@ fn commands_target_one_execution_across_handoff() {
                 execution,
                 kill_after_milliseconds,
             } => assert_eq!((execution, kill_after_milliseconds), (next, 15_000)),
+            Command::Confirm { execution, through } => {
+                assert_eq!((execution, through), (next, 12));
+            }
             Command::StopEarlier {
                 session_id,
                 turn_seq,
@@ -163,8 +166,10 @@ fn malformed_commands_cannot_change_the_target_or_supply_a_reservation() {
         (6, "/answer_surface", "reply", json!({"text": 42})),
         (7, "/stop/execution/owner", "future", json!(true)),
         (7, "/stop", "kill_after_milliseconds", json!(-1)),
-        (8, "/stop_earlier", "turn_seq", json!(0)),
-        (8, "/stop_earlier", "future", json!(true)),
+        (8, "/confirm", "through", json!(-1)),
+        (8, "/confirm", "through", Value::Null),
+        (9, "/stop_earlier", "turn_seq", json!(0)),
+        (9, "/stop_earlier", "future", json!(true)),
     ] {
         let mut example = commands[n].clone();
         example.pointer_mut(path).unwrap()[field] = value;
@@ -185,10 +190,16 @@ fn malformed_commands_cannot_change_the_target_or_supply_a_reservation() {
 fn statuses_describe_replay_and_open_requests() {
     let first = execution(FIRST);
     let next = execution(FIRST + 1);
+    let mut some = [0; 32];
+    let last = examples()["history"][2]["digest"].clone();
+    for (n, byte) in some.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(&last.as_str().unwrap()[2 * n..][..2], 16).unwrap();
+    }
     let status = |execution, state, after, through, waiting| Status {
         execution,
         state,
         after,
+        digest: if after == 0 { [0; 32] } else { some },
         through,
         generation: Generation {
             bytes: through as u64 * 32,

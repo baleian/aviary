@@ -25,6 +25,7 @@ to run. The Supervisor must commit that decision before activation.
 | `inspect` | 200 status for the named execution and owner, without changing either. |
 | `adopt` | 200 status. Supply the same execution ID with the new writer's sequence. Repeating the same adoption is harmless. |
 | `stop` | 200 status. Revoke an unused reservation or request cancellation of that execution. Wait for completion if activation won. If the execution has not ended after `kill_after_milliseconds`, the Runner ends the harness with all that runs in it. Repeating a stop can bring that forward, never put it off. |
+| `confirm` | 204, empty body. The events through `through` are saved. The Runner drops them and keeps their digest. Repeating it, or confirming less, changes nothing. |
 | `stop_earlier` | 204, empty body. The turns of the session before `turn_seq` have all ended in the record. Stop what the Runner still has of them, as `stop` does. It names no writer: any Supervisor can send it, also late, since what has ended stays so. |
 | `answer_approval`, `answer_surface` | 204, empty body. Only the matching resolution event confirms the outcome. |
 | `events` | 200 event stream, resuming strictly after the supplied position. Validate the execution and cursor before opening the stream. |
@@ -48,7 +49,8 @@ command is excluded. The `retries` examples compare against the first
 command. Preserve the formatting inside each input when editing this file.
 
 The Runner keeps one reservation and the most recent started execution in
-memory. Only activation replaces that execution's replay buffer. Restarting
+memory. Only activation replaces that execution's replay buffer, which has
+the events that are not confirmed. Restarting
 with just the files loses both identities. A delayed activation cannot
 recreate a reservation.
 
@@ -146,7 +148,22 @@ The contiguous replay range is `(after, through]`. Both bounds are required,
 nonnegative signed 64-bit integers. A saved cursor may equal either bound.
 A prepared or revoked reservation has no stream. The `replay` examples
 use the active status. A matching range alone cannot
-establish that a restored history matches the database.
+establish that a restored history matches the database. The digest does.
+
+`digest` covers the history through `after`, in hexadecimal. The digest
+through an event is the SHA-256 of the digest before it, the event's number
+and the length of its name as 8 big-endian bytes each, the name, and the data
+as it is sent. Before the first event it is 32 zero bytes. The `history`
+examples follow one another. A writer that takes over starts from `after`,
+extends the digest over the events through its saved position, and goes on
+only if the result is the digest that it saved there.
+
+Send `confirm` only after committing a contiguous prefix. While more than
+8 MiB of events, of the turn and of the session together, are not confirmed,
+the Runner reads nothing more from the harness, which then waits. Each event
+counts 256 bytes more than its name and data. A writer that does not confirm
+every save counts the same way, and confirms well before that. A turn that
+has ended holds nothing back.
 
 `through` also counts generated events. `generation.bytes` sums the UTF-8
 bytes of their names and serialized JSON after batching, including hidden

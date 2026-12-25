@@ -11,6 +11,7 @@
 //!   update <json>      sends a session update as given
 //!   tool <command>     calls a tool, then reports the call completed
 //!   big <bytes>        calls a tool that returns that many bytes
+//!   output <id> <n>    sends n times 3000 bytes of the terminal's output
 //!   plan <entry>       sends a plan with the entry
 //!   context <n> <size> tells that the context holds n tokens of a window of
 //!                      size tokens
@@ -747,6 +748,14 @@ impl Harness {
                             "sessionUpdate": "tool_call_update", "toolCallId": call,
                             "status": "completed", "rawOutput": {"output": output},
                         }),
+                    );
+                }
+                "output" => {
+                    let (terminal, times) = rest.split_once(' ').unwrap();
+                    let data = "eHh4".repeat(1000 * times.parse::<usize>().unwrap());
+                    self.update(
+                        session,
+                        json!({"sessionUpdate": "terminal_output_chunk", "terminalId": terminal, "data": data}),
                     );
                 }
                 "context" => {

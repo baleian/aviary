@@ -24,9 +24,17 @@ import (
 //go:embed items.sql
 var listItems string
 
+// listStored lists what a writer reads of a turn: the head and the manifest of
+// each item, and of the bodies only those that it goes on with. These are the
+// messages of the surfaces, and the last item's if that is a text.
+//
+//go:embed stored.sql
+var listStored string
+
 type storedItem struct {
 	turn      uuid.UUID
 	seq       int
+	kind      string
 	header    []byte
 	messageID string
 	versions  map[string]fieldVersion
@@ -42,8 +50,17 @@ func (i *storedItem) item() (turnrecord.Item, error) {
 	return turnrecord.Assemble(i.seq, i.messageID, i.header, i.fields)
 }
 
-// Read the manifest first, then verify each field in order. A missing
-// final segment is a conflict even if every preceding offset matches.
+// stored tells what the database has in each field.
+func (i *storedItem) stored() map[string]turnrecord.Stored {
+	fields := make(map[string]turnrecord.Stored, len(i.versions))
+	for name, v := range i.versions {
+		f := turnrecord.Stored{Format: v.Format, End: v.End}
+		copy(f.Digest[:], v.Digest)
+		fields[name] = f
+	}
+	return fields
+}
+
 func readItems(ctx context.Context, conn db.DBTX, ids []uuid.UUID, only int32, consume func(storedItem) error) error {
 	if len(ids) == 0 {
 		return nil
@@ -52,6 +69,22 @@ func readItems(ctx context.Context, conn db.DBTX, ids []uuid.UUID, only int32, c
 	if err != nil {
 		return err
 	}
+	return scanItems(rows, true, only == 0, consume)
+}
+
+// readStored is readItems for the turn's writer. It hashes the text that goes
+// on without holding it.
+func readStored(ctx context.Context, conn db.DBTX, id uuid.UUID, consume func(storedItem) error) error {
+	rows, err := conn.Query(ctx, listStored, id)
+	if err != nil {
+		return err
+	}
+	return scanItems(rows, false, true, consume)
+}
+
+// Read the manifest first, then verify each field in order. A missing
+// final segment is a conflict even if every preceding offset matches.
+func scanItems(rows pgx.Rows, whole, contiguous bool, consume func(storedItem) error) error {
 	var turn pgtype.UUID
 	var seq int32
 	var header, manifest []byte
@@ -61,13 +94,22 @@ func readItems(ctx context.Context, conn db.DBTX, ids []uuid.UUID, only int32, c
 	var current storedItem
 	var h hash.Hash
 	var field string
-	finish := func() error {
+	// How much of each field was read, and the beginning of the last one.
+	var ends map[string]int64
+	var head []byte
+	finish := func(last bool) error {
 		if current.seq == 0 {
 			return nil
 		}
 		for key, v := range current.versions {
 			f := current.fields[key]
-			if v.End != int64(len(f.Data)) || f.Format != v.Format || v.Generation < 1 {
+			if f.Format != v.Format || v.Generation < 1 || len(v.Digest) != sha256.Size {
+				return turnrecord.ErrConflict
+			}
+			if !whole && !(current.kind == "surface" && key == "messages") && !(current.prefix.kind != "" && last) {
+				continue // Its body was not asked for.
+			}
+			if v.End != ends[key] {
 				return turnrecord.ErrConflict
 			}
 			if v.End == 0 && (v.Format != turnrecord.UTF8 || !bytes.Equal(v.Digest, sha256.New().Sum(nil))) {
@@ -79,13 +121,13 @@ func readItems(ctx context.Context, conn db.DBTX, ids []uuid.UUID, only int32, c
 		}
 		return consume(current)
 	}
-	_, err = pgx.ForEachRow(rows, []any{&turn, &seq, &header, &messageID, &manifest, &name, &generation, &at, &body, &digest}, func() error {
+	_, err := pgx.ForEachRow(rows, []any{&turn, &seq, &header, &messageID, &manifest, &name, &generation, &at, &body, &digest}, func() error {
 		id := uuid.UUID(turn.Bytes)
 		if name == "" {
-			if err := finish(); err != nil {
+			if err := finish(id != current.turn); err != nil {
 				return err
 			}
-			if only == 0 && (id == current.turn && int(seq) != current.seq+1 || id != current.turn && seq != 1) {
+			if contiguous && (id == current.turn && int(seq) != current.seq+1 || id != current.turn && seq != 1) {
 				return turnrecord.ErrConflict
 			}
 			current = storedItem{turn: id, seq: int(seq), messageID: messageID, header: header}
@@ -93,6 +135,7 @@ func readItems(ctx context.Context, conn db.DBTX, ids []uuid.UUID, only int32, c
 			if json.Unmarshal(manifest, &current.versions) != nil || json.Unmarshal(header, &meta) != nil {
 				return turnrecord.ErrConflict
 			}
+			current.kind = meta.Type
 			current.fields = make(map[string]turnrecord.Field, len(current.versions))
 			for k, v := range current.versions {
 				current.fields[k] = turnrecord.Field{Format: v.Format}
@@ -100,33 +143,36 @@ func readItems(ctx context.Context, conn db.DBTX, ids []uuid.UUID, only int32, c
 			if meta.Type == "message" || meta.Type == "thought" {
 				current.prefix = prefix{kind: meta.Type, messageID: messageID}
 			}
-			field = ""
+			field, ends = "", make(map[string]int64, len(current.versions))
 			return nil
 		}
 		v, ok := current.versions[name]
-		f := current.fields[name]
-		if id != current.turn || int(seq) != current.seq || !ok || generation != v.Generation || at != int64(len(f.Data)) ||
+		if id != current.turn || int(seq) != current.seq || !ok || generation != v.Generation || at != ends[name] ||
 			!v.validSegment(int(seq), name, at, body, digest) {
 			return fmt.Errorf("%w: item %d field %q at %d", turnrecord.ErrConflict, seq, name, at)
 		}
 		if name != field {
 			h = sha256.New()
-			field = name
+			field, head = name, head[:0]
 		}
 		h.Write(body)
-		if at == 0 && v.End > int64(len(body)) {
-			// Never let a damaged length allocate an unbounded buffer.
-			f.Data = make([]byte, 0, min(v.End, 8<<20))
+		ends[name] += int64(len(body))
+		head = append(head, body[:min(len(body), InlineBytes-len(head))]...)
+		if whole || current.kind == "surface" {
+			f := current.fields[name]
+			if at == 0 && v.End > int64(len(body)) {
+				// Never let a damaged length allocate an unbounded buffer.
+				f.Data = make([]byte, 0, min(v.End, 8<<20))
+			}
+			f.Data = append(f.Data, body...)
+			current.fields[name] = f
 		}
-		f.Data = append(f.Data, body...)
-		current.fields[name] = f
-		if int64(len(f.Data)) == v.End {
+		if ends[name] == v.End {
 			if !bytes.Equal(v.Digest, h.Sum(nil)) {
 				return turnrecord.ErrConflict
 			}
 			if current.prefix.kind != "" {
-				n := previewLength(v.Format, v.End)
-				if !bytes.Equal(f.Data[:n], v.Head) {
+				if !bytes.Equal(head[:previewLength(v.Format, v.End)], v.Head) {
 					return turnrecord.ErrConflict
 				}
 				sum := fieldHash{v.Format, hashState(h), string(v.Head), v.End}
@@ -142,7 +188,7 @@ func readItems(ctx context.Context, conn db.DBTX, ids []uuid.UUID, only int32, c
 	if err != nil {
 		return err
 	}
-	return finish()
+	return finish(true)
 }
 
 var ErrSourceExpired = errors.New("turn field version unavailable")

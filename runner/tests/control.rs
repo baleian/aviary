@@ -4,9 +4,10 @@ mod support;
 
 use reqwest::StatusCode;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use support::{
-    Home, ending, names, on, open_call, prepare, refused, reserve, runner, said, start, status,
-    stop, stop_earlier,
+    Event, Home, confirm, ending, names, on, open_call, prepare, refused, reserve, runner, said,
+    start, status, stop, stop_earlier, stop_within,
 };
 use uuid::Uuid;
 
@@ -199,6 +200,133 @@ async fn replay_preserves_mixed_payloads_across_handoff() {
     let checked = status(&runner, json!({"inspect":next})).await;
     assert_eq!(checked["generation"]["bytes"], bytes);
     assert_eq!(checked["generation"]["peak"], adopted["generation"]["peak"]);
+}
+
+fn digest(events: &[Event]) -> String {
+    let mut digest = [0; 32];
+    for event in events {
+        digest = Sha256::new()
+            .chain_update(digest)
+            .chain_update(event.seq.to_be_bytes())
+            .chain_update((event.name.len() as u64).to_be_bytes())
+            .chain_update(&event.name)
+            .chain_update(event.data.to_string())
+            .finalize()
+            .into();
+    }
+    digest.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+#[tokio::test]
+async fn what_is_confirmed_is_dropped_and_known_by_its_digest() {
+    let home = Home::new();
+    let runner = start(runner(&home)).await;
+    let reserved = reserve(&runner, prepare(1, 1, "say one ; ask ; say two")).await;
+    refused(&runner, confirm(&reserved, 0), "not_active").await;
+    let first = reserved;
+    status(&runner, json!({"activate":first})).await;
+    let mut stream = runner.replay(&first, 0).await;
+    let mut events = Vec::new();
+    while events
+        .last()
+        .is_none_or(|e: &Event| e.name != "approval.requested")
+    {
+        events.push(stream.next().await.unwrap());
+    }
+    let through = events.len() as u64;
+    let before = status(&runner, json!({"inspect":first})).await;
+    assert_eq!(
+        (&before["after"], &before["digest"]),
+        (&json!(0), &json!("0".repeat(64)))
+    );
+
+    // The last event is not saved. Saying less again changes nothing.
+    for saved in [through - 1, through - 1, 1] {
+        runner.confirm(&first, saved).await;
+    }
+    let after = status(&runner, json!({"inspect":first})).await;
+    let mut want = before.clone();
+    want["after"] = json!(through - 1);
+    want["digest"] = json!(digest(&events[..events.len() - 1]));
+    assert_eq!(after, want);
+    let gap = json!({"events":{"execution":first,"after":through - 2}});
+    refused(&runner, gap, "replay_gap").await;
+    refused(&runner, confirm(&first, through + 1), "replay_ahead").await;
+    let again = runner.replay(&first, through - 1).await.next().await;
+    assert_eq!(again.as_ref(), events.last());
+
+    // Only the writer knows what is saved.
+    let second = handoff(&first, 2);
+    refused(&runner, confirm(&second, through), "adopt_required").await;
+    assert_eq!(
+        status(&runner, json!({"adopt":second})).await["digest"],
+        want["digest"]
+    );
+    refused(&runner, confirm(&first, through), "stale_control").await;
+    runner.answer(&second, "1", "once").await;
+    events.extend(runner.replay(&second, through).await.rest().await);
+    let end = ending(&events).seq;
+    runner.confirm(&second, end).await;
+    let ended = status(&runner, json!({"inspect":second})).await;
+    assert_eq!(ended["state"], "finished");
+    assert_eq!(
+        (&ended["after"], &ended["through"]),
+        (&json!(end), &json!(end))
+    );
+    assert_eq!(ended["digest"], digest(&events));
+    assert!(runner.replay(&second, end).await.next().await.is_none());
+    assert_eq!(
+        said(&runner.run(2, "recall").await),
+        "say one ; ask ; say two"
+    );
+}
+
+/// Twelve results of a megabyte.
+fn much() -> String {
+    ["big 1000000"; 12].join(" ; ")
+}
+
+const ENOUGH: u64 = 8 << 20;
+
+#[tokio::test]
+async fn a_harness_waits_until_enough_of_what_it_said_is_saved() {
+    let home = Home::new();
+    let runner = start(runner(&home)).await;
+    let turn = runner.turn(1, &much()).await;
+    let waiting = runner.stuck(&turn, ENOUGH).await;
+    let (through, bytes) = (&waiting["through"], &waiting["generation"]["bytes"]);
+    assert_eq!(waiting["state"], "active");
+    assert!(bytes.as_u64() < Some(ENOUGH + (2 << 20)), "{bytes} bytes");
+
+    // Reading alone makes no room, and neither does another writer.
+    let mut events = runner.replay(&turn, 0).await;
+    let mut seen = Vec::new();
+    for _ in 0..through.as_u64().unwrap() {
+        seen.push(events.next().await.unwrap());
+    }
+    let next = handoff(&turn, 2);
+    status(&runner, json!({"adopt":next})).await;
+    assert_eq!(runner.stuck(&next, ENOUGH).await["through"], *through);
+
+    runner.confirm(&next, seen.last().unwrap().seq).await;
+    seen.extend(runner.replay(&next, seen.len() as u64).await.rest().await);
+    assert_eq!(ending(&seen).name, "finished");
+    let results = seen.iter().filter(|e| e.data.to_string().len() > 1_000_000);
+    assert_eq!(results.count(), 12);
+}
+
+#[tokio::test]
+async fn a_harness_that_waits_can_be_ended() {
+    let home = Home::new();
+    let runner = start(runner(&home)).await;
+    let turn = runner.turn(1, &much()).await;
+    let waiting = runner.stuck(&turn, ENOUGH).await;
+    status(&runner, stop_within(&turn, 100)).await;
+    let events = runner.replay(&turn, 0).await.rest().await;
+    assert_eq!(ending(&events).name, "failed");
+    assert!(ending(&events).seq > waiting["through"].as_u64().unwrap());
+    // Nobody confirms the rest of a turn that has ended. It takes no room.
+    assert_eq!(said(&runner.run(2, "say next").await), "next");
 }
 
 #[tokio::test]

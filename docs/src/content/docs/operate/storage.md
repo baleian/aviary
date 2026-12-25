@@ -27,10 +27,11 @@ failover, use [an external Valkey or Redis](./installation.md#your-own-event-log
 Restrict access to the log. It carries live output and holds
 [encrypted user tokens](./sign-in.md#users-tokens) where enabled.
 
-Size memory for active turns and recently ended turns. Each new entry extends the
+Size memory for active turns and recently ended turns. The log keeps about
+the last 4 MiB of a turn's output, however long the turn runs. Each new
+entry extends the
 [retention period](../reference/configuration.md#event-log) of the whole
-stream. [Batching text](../reference/configuration.md#harnesses-and-sandboxes)
-reduces the number of entries. Keep spare capacity and disable key eviction.
+stream. Keep spare capacity and disable key eviction.
 Eviction can drop turn leases, and a full log can reject writes.
 
 If the log loses data, clients may need to

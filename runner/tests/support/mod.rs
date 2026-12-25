@@ -181,6 +181,11 @@ pub fn stop_earlier(execution: &Value, turn_seq: u64) -> Value {
     }})
 }
 
+/// A command that tells that the events through a position are saved.
+pub fn confirm(execution: &Value, through: u64) -> Value {
+    json!({"confirm":{"execution":execution,"through":through}})
+}
+
 /// A command that stops the execution, and ends its harness if it has not
 /// stopped after the milliseconds.
 pub fn stop_within(execution: &Value, milliseconds: u64) -> Value {
@@ -237,6 +242,27 @@ impl Session {
             stopped["state"].as_str(),
             Some("stopping" | "finished")
         ));
+    }
+
+    pub async fn confirm(&self, execution: &Value, through: u64) {
+        let answer = self.control(confirm(execution, through)).await;
+        assert_eq!(answer.status(), StatusCode::NO_CONTENT);
+    }
+
+    /// Waits until the turn has so many bytes of events, then for the harness
+    /// to say more, and returns the status.
+    pub async fn stuck(&self, execution: &Value, bytes: u64) -> Value {
+        let inspect = json!({"inspect":execution});
+        let deadline = time::Instant::now() + PATIENCE;
+        while status(self, inspect.clone()).await["generation"]["bytes"].as_u64() < Some(bytes) {
+            assert!(
+                time::Instant::now() < deadline,
+                "the harness says too little"
+            );
+            time::sleep(Duration::from_millis(10)).await;
+        }
+        time::sleep(Duration::from_millis(500)).await;
+        status(self, inspect).await
     }
 
     pub async fn answer(&self, execution: &Value, request: &str, option: &str) {
@@ -444,7 +470,7 @@ pub async fn reserve(runner: &Session, command: Value) -> Value {
     assert_eq!(
         prepared,
         json!({
-            "execution":execution, "state":"prepared", "after":0, "through":0, "waiting":[],
+            "execution":execution, "state":"prepared", "after":0, "digest":"0".repeat(64), "through":0, "waiting":[],
             "generation":{"bytes":0,"last_second":{"events":0,"bytes":0},"peak":{"events":0,"bytes":0}},
         })
     );

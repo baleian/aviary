@@ -29,8 +29,7 @@ func (s supervisor) record(id uuid.UUID) storetest.Record {
 // Resume from the database at each request boundary, without an event log.
 func (s supervisor) request(id, writer uuid.UUID, input ...string) store.TurnCheckpoint {
 	s.t.Helper()
-	saved := s.record(id)
-	record, err := turnrecord.Restore(saved.Items, saved.Requests)
+	saved, record, err := s.RestoreTurn(ctx, id)
 	if err != nil {
 		s.t.Fatal(err)
 	}

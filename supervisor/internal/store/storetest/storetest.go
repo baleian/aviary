@@ -126,11 +126,21 @@ type Record struct {
 	Items []turnrecord.Item
 }
 
+// ReadRecord reads what the database has of the turn, with the whole items,
+// which a writer does not restore.
 func ReadRecord(ctx context.Context, st *store.Store, id uuid.UUID) (Record, error) {
-	snapshot, r, err := st.RestoreTurn(ctx, id)
-	if err != nil {
-		return Record{}, err
+	for {
+		snapshot, _, err := st.RestoreTurn(ctx, id)
+		if err != nil {
+			return Record{}, err
+		}
+		items, err := st.ItemsOf(ctx, []uuid.UUID{id})
+		if err != nil {
+			return Record{}, err
+		}
+		// The turn can go on between the two.
+		if again, _, err := st.RestoreTurn(ctx, id); err != nil || again.Checkpoint == snapshot.Checkpoint {
+			return Record{snapshot, items[id]}, err
+		}
 	}
-	items, err := r.Snapshot()
-	return Record{snapshot, items}, err
 }

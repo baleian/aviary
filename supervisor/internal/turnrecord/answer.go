@@ -153,7 +153,7 @@ func (a Answer) ApplyApproval(id string, question json.RawMessage, saved Change)
 	}
 	got, err := itemID(it.fields)
 	q := Request{ID: id, Question: question}
-	if err != nil || got != id || !q.matchesApproval(it.fields) {
+	if err != nil || got != id || !q.matchesApproval(it) {
 		return Change{}, fmt.Errorf("%w: approval item", ErrConflict)
 	}
 	a.show(it.fields)

@@ -122,9 +122,10 @@ runner:
   # harnesses. Changes apply to new sessions.
   image: ""
   # Milliseconds for which the runner gathers what an agent says or thinks
-  # before it reports it as one event. Larger batches reduce the number
-  # of live updates. 0 reports each piece as it comes.
-  batchMilliseconds: 0
+  # before it reports it as one event, so that an agent that says a letter at
+  # a time costs no more than one that says a line. Larger batches reduce the
+  # number of live updates. 0 reports each piece as it comes.
+  batchMilliseconds: 50
 
 # Each session runs in a sandbox of its own: a Substrate actor that runs the
 # agent's harness in gVisor, with its own home at /home.

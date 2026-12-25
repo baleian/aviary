@@ -24,6 +24,10 @@ type Event struct {
 	Begins bool   // The writer started a new message or thought.
 }
 
+// Recent is how many of the newest events of a session's stream AppendSession
+// looks through for the one to replace.
+const Recent = 16
+
 // Log keeps the events of turns while clients read them, and carries
 // announcements between Supervisors. A session's stream is kept the same way
 // as a turn's, under the session's ID. All Supervisors of an installation
@@ -32,12 +36,14 @@ type Log interface {
 	// CheckWrites checks whether the log accepts leases and stream writes
 	// without taking a lease or creating a stream.
 	CheckWrites(context.Context) error
-	// Publish writes a turn output under its follower's lease. Only a new
-	// entry extends the lifetime of the stream.
+	// Publish writes a turn output under its follower's lease, and drops
+	// those that the output says need not be kept. Only a new entry extends
+	// the lifetime of the stream.
 	Publish(ctx context.Context, turnID, follower uuid.UUID, output Output, ttl time.Duration) error
 	// AppendSession assigns the next automatic ID and expires the stream
-	// in the same operation.
-	AppendSession(ctx context.Context, sessionID uuid.UUID, eventType, data string, ttl time.Duration) error
+	// in the same operation. With replaces, the event takes the place of the
+	// last one of its type if that is among the newest events.
+	AppendSession(ctx context.Context, sessionID uuid.UUID, eventType, data string, replaces bool, ttl time.Duration) error
 	// Tail returns the last stream ID or Start for an empty stream.
 	Tail(ctx context.Context, id uuid.UUID) (string, error)
 

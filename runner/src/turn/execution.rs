@@ -40,6 +40,7 @@ impl Reservation {
                 State::Aborted
             },
             after: 0,
+            digest: [0; 32],
             through: 0,
             generation: Default::default(),
             waiting: Vec::new(),
@@ -57,8 +58,9 @@ impl Turn {
         Status {
             execution: self.execution,
             state,
-            after: 0,
-            through: self.events.len() as i64,
+            after: self.log.after() as i64,
+            digest: self.digest,
+            through: self.log.through() as i64,
             generation: self.generated.read(self.phase == Phase::Ended),
             waiting: Vec::new(),
         }
@@ -251,6 +253,9 @@ impl Runner {
 
     pub fn control(self: &Arc<Self>, command: Command) -> Result<Outcome, Rejection> {
         let mut session = self.session.lock().expect("session lock poisoned");
+        // Whatever is confirmed or replaced can make room. The reader looks
+        // once this has the lock no more.
+        self.reader.wake();
         let blocked = session.blocked.is_some();
         let status = match command {
             Command::SessionEvents { writer, after } => {
@@ -353,6 +358,13 @@ impl Runner {
                     Target::Current(turn) => self.stop(turn, kill_after_milliseconds),
                 }
                 target.status()
+            }
+            Command::Confirm { execution, through } => {
+                let Target::Current(turn) = session.target(execution, false)? else {
+                    return Err(Rejection::NotActive);
+                };
+                turn.confirm(through as usize)?;
+                return Ok(Outcome::Accepted);
             }
             Command::StopEarlier {
                 session_id,

@@ -63,6 +63,13 @@
       },
       "kill_after_milliseconds": 15000
     }},
+    {"confirm": {
+      "execution": {
+        "owner": {"session_id":"11111111-1111-4111-8111-111111111111","turn_seq":7,"turn_id":"22222222-2222-4222-8222-222222222222","control_seq":9007199254740994},
+        "execution_id": "33333333-3333-4333-8333-333333333333"
+      },
+      "through": 12
+    }},
     {"stop_earlier": {
       "session_id": "11111111-1111-4111-8111-111111111111",
       "turn_seq": 8,
@@ -75,7 +82,7 @@
         "owner": {"session_id":"11111111-1111-4111-8111-111111111111","turn_seq":7,"turn_id":"22222222-2222-4222-8222-222222222222","control_seq":9007199254740993},
         "execution_id": "33333333-3333-4333-8333-333333333333"
       },
-      "state": "prepared", "after": 0, "through": 0, "generation": {"bytes": 0, "last_second": {"events": 0, "bytes": 0}, "peak": {"events": 0, "bytes": 0}},
+      "state": "prepared", "after": 0, "digest": "0000000000000000000000000000000000000000000000000000000000000000", "through": 0, "generation": {"bytes": 0, "last_second": {"events": 0, "bytes": 0}, "peak": {"events": 0, "bytes": 0}},
       "waiting": []
     },
     {
@@ -83,7 +90,7 @@
         "owner": {"session_id":"11111111-1111-4111-8111-111111111111","turn_seq":7,"turn_id":"22222222-2222-4222-8222-222222222222","control_seq":9007199254740994},
         "execution_id": "33333333-3333-4333-8333-333333333333"
       },
-      "state": "active", "after": 4, "through": 21, "generation": {"bytes": 672, "last_second": {"events": 0, "bytes": 0}, "peak": {"events": 21, "bytes": 672}},
+      "state": "active", "after": 4, "digest": "3191c9c0176034aac52dae7ae3f72269257e939d6aadde68b27af8cc32784166", "through": 21, "generation": {"bytes": 672, "last_second": {"events": 0, "bytes": 0}, "peak": {"events": 21, "bytes": 672}},
       "waiting": ["2","10"]
     },
     {
@@ -91,7 +98,7 @@
         "owner": {"session_id":"11111111-1111-4111-8111-111111111111","turn_seq":7,"turn_id":"22222222-2222-4222-8222-222222222222","control_seq":9007199254740994},
         "execution_id": "33333333-3333-4333-8333-333333333333"
       },
-      "state": "stopping", "after": 4, "through": 23, "generation": {"bytes": 736, "last_second": {"events": 0, "bytes": 0}, "peak": {"events": 23, "bytes": 736}},
+      "state": "stopping", "after": 4, "digest": "3191c9c0176034aac52dae7ae3f72269257e939d6aadde68b27af8cc32784166", "through": 23, "generation": {"bytes": 736, "last_second": {"events": 0, "bytes": 0}, "peak": {"events": 23, "bytes": 736}},
       "waiting": []
     },
     {
@@ -99,7 +106,7 @@
         "owner": {"session_id":"11111111-1111-4111-8111-111111111111","turn_seq":7,"turn_id":"22222222-2222-4222-8222-222222222222","control_seq":9007199254740994},
         "execution_id": "33333333-3333-4333-8333-333333333333"
       },
-      "state": "finished", "after": 4, "through": 24, "generation": {"bytes": 768, "last_second": {"events": 0, "bytes": 0}, "peak": {"events": 24, "bytes": 768}},
+      "state": "finished", "after": 4, "digest": "3191c9c0176034aac52dae7ae3f72269257e939d6aadde68b27af8cc32784166", "through": 24, "generation": {"bytes": 768, "last_second": {"events": 0, "bytes": 0}, "peak": {"events": 24, "bytes": 768}},
       "waiting": []
     },
     {
@@ -107,7 +114,7 @@
         "owner": {"session_id":"11111111-1111-4111-8111-111111111111","turn_seq":7,"turn_id":"22222222-2222-4222-8222-222222222222","control_seq":9007199254740993},
         "execution_id": "33333333-3333-4333-8333-333333333333"
       },
-      "state": "aborted", "after": 0, "through": 0, "generation": {"bytes": 0, "last_second": {"events": 0, "bytes": 0}, "peak": {"events": 0, "bytes": 0}},
+      "state": "aborted", "after": 0, "digest": "0000000000000000000000000000000000000000000000000000000000000000", "through": 0, "generation": {"bytes": 0, "last_second": {"events": 0, "bytes": 0}, "peak": {"events": 0, "bytes": 0}},
       "waiting": []
     }
   ],
@@ -130,6 +137,14 @@
     {"status":409, "body":{"reason":"cancel_unsupported"}},
     {"status":409, "body":{"reason":"replay_gap"}},
     {"status":409, "body":{"reason":"replay_ahead"}}
+  ],
+  "history": [
+    {"name":"started", "data":"{\"harness_session_id\":\"s-1\"}",
+     "digest":"eb3c5b51cc2a55850f4b8d62349be1ae66aa8de6bfcbbfe3888ecaaf2e7e62e2"},
+    {"name":"message.delta", "data":"{\"message_id\":\"m\",\"text\":\"가\\u0000<&>\"}",
+     "digest":"f96cbc1c981e101047b49a1c15da9c5988f7251693916a7b9a06a8c6406828c4"},
+    {"name":"x.internal", "data":"{}",
+     "digest":"3191c9c0176034aac52dae7ae3f72269257e939d6aadde68b27af8cc32784166"}
   ],
   "replay": [
     {"after":-1, "reason":"invalid_request"},

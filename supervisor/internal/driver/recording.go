@@ -2,8 +2,6 @@ package driver
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -30,24 +28,14 @@ type assembly struct {
 	record          *turnrecord.Record
 	through, output uint64
 	generatedBytes  int64
-	digest          [sha256.Size]byte
+	digest          sandbox.Digest
 	started         bool
 }
 
-// A snapshot can rewind a tool update that a later edit overwrites. The
-// runner replays the original serialized JSON, so include even hidden events.
-func extendDigest(previous [sha256.Size]byte, event sandbox.Event) [sha256.Size]byte {
-	h := sha256.New()
-	h.Write(previous[:])
-	var header [16]byte
-	binary.BigEndian.PutUint64(header[:8], event.Seq)
-	binary.BigEndian.PutUint64(header[8:], uint64(len(event.Name)))
-	h.Write(header[:])
-	h.Write([]byte(event.Name))
-	h.Write(event.Data)
-	var digest [sha256.Size]byte
-	h.Sum(digest[:0])
-	return digest
+// history is how far a runner told again what the record has.
+type history struct {
+	through uint64
+	digest  sandbox.Digest
 }
 
 type boundary struct {
@@ -118,7 +106,7 @@ func (a *assembly) add(event sandbox.Event) (boundary, error) {
 			a.output = event.Seq
 		}
 	}
-	a.digest = extendDigest(a.digest, event)
+	a.digest = a.digest.Extend(event)
 	a.through = event.Seq
 	a.generatedBytes += size
 	return b, nil
@@ -140,7 +128,7 @@ type turnRecorder struct {
 	execution  sandbox.Execution
 	saved      store.TurnCheckpoint
 	current    assembly
-	prefix     *assembly
+	repeated   *history
 	target     store.ReplayTarget
 	stopping   bool
 	progressAt time.Time
@@ -188,7 +176,7 @@ func (r *turnRecorder) append(ctx context.Context, event sandbox.Event, now time
 		}
 		r.progressAt = now
 	}
-	if r.prefix != nil {
+	if r.repeated != nil {
 		return boundary{}, r.verify(ctx, event)
 	}
 	b, err := r.current.add(event)
@@ -216,7 +204,7 @@ func (c *connection) accept(ctx context.Context, event sandbox.Event, now time.T
 	if r.err != nil {
 		return recordChange{}, r.err
 	}
-	replayed := r.prefix != nil
+	replayed := r.repeated != nil
 	prev := r.current.output
 	b, err := r.append(ctx, event, now)
 	if err != nil || replayed {
@@ -344,8 +332,7 @@ func (r *turnRecorder) save(ctx context.Context, b boundary) (recordChange, erro
 		r.err = err
 		return recordChange{}, err
 	}
-	r.current.record.MarkSaved()
-	r.current.record.ReleaseSavedText()
+	r.current.record.Release()
 	clear(r.batch)
 	r.batch = r.batch[:0]
 	clear(r.tools)

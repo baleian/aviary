@@ -5,6 +5,7 @@ import (
 	"errors"
 	"math"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -179,6 +180,81 @@ func streams(t *testing.T, open func(*testing.T) events.Log) {
 			if seq, err := e.SequenceAfter(uint64(i)); err != nil || seq != uint64(i+1) {
 				t.Fatal(e, err)
 			}
+		}
+	})
+	t.Run("outputs that need not be kept", func(t *testing.T) {
+		t.Parallel()
+		log, id, writer := open(t), uuid.New(), uuid.New()
+		follow(t, log, id, writer)
+		out := events.Output{Type: "message.delta", Data: strings.Repeat("x", 8<<10)}
+		for out.Seq = 1; out.Seq <= 40; out.Seq++ {
+			out.Prev, out.Keep = out.Seq-1, 0
+			if out.Seq > 20 {
+				out.Keep = out.Seq - 9
+			}
+			if err := log.Publish(ctx, id, writer, out, time.Minute); err != nil {
+				t.Fatal(err)
+			}
+		}
+		got := all(t, log, id)
+		if len(got) < 10 || len(got) > 20 || got[len(got)-1].ID != "40-0" {
+			t.Fatalf("kept %d outputs, want the last ten and few more", len(got))
+		}
+		for i, e := range got[1:] {
+			if _, err := e.SequenceAfter(uint64(40 - len(got) + 1 + i)); err != nil {
+				t.Fatal("a gap within what is kept", e.ID, e.Prev)
+			}
+		}
+		// A reader finds out that it fell behind.
+		if behind, err := log.Read(ctx, id, events.OutputID(5), 0); err != nil || len(behind) == 0 {
+			t.Fatal(behind, err)
+		} else if _, err := behind[0].SequenceAfter(5); !errors.Is(err, events.ErrGap) {
+			t.Fatal("missed the gap", behind[0].ID, err)
+		}
+		// The newest one can still be told again.
+		out.Seq, out.Prev = 40, 39
+		if err := log.Publish(ctx, id, writer, out, time.Minute); err != nil {
+			t.Fatal(err)
+		}
+	})
+	t.Run("only the newest of what is told again", func(t *testing.T) {
+		t.Parallel()
+		log, session := open(t), uuid.New()
+		s := events.New(log, time.Minute)
+		tell := func(err error) {
+			t.Helper()
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		tell(s.TellTitle(ctx, session, events.TitleTold{Title: "first"}))
+		tell(s.TellContext(ctx, session, events.ContextTold{Used: 1}))
+		seen, err := log.Tail(ctx, session)
+		tell(err)
+		tell(s.TellContext(ctx, session, events.ContextTold{Used: 2}))
+		tell(s.TellSession(ctx, session, events.SessionTold{Seq: 1}))
+		tell(s.TellSession(ctx, session, events.SessionTold{Seq: 2}))
+		for n := range 100 {
+			var told events.ResourcesTold
+			told.Memory.Used = uint64(n)
+			tell(s.TellResources(ctx, session, told))
+		}
+		tell(s.TellTitle(ctx, session, events.TitleTold{Title: "second"}))
+		var kinds []string
+		for _, e := range all(t, log, session) {
+			kinds = append(kinds, e.Type)
+		}
+		if want := []string{events.SessionContext, events.SessionTurn, events.SessionTurn, events.SessionResources, events.SessionTitle}; !slices.Equal(kinds, want) {
+			t.Fatalf("kept %q, want %q", kinds, want)
+		}
+		// The place of a reader does not depend on the event that it saw last.
+		if next, err := s.ReadSession(ctx, session, seen, 0); err != nil || len(next) != 5 || !strings.Contains(next[0].Data, "2") {
+			t.Fatal(next, err)
+		}
+		_, newest, err := s.SessionSnapshot(ctx, session)
+		if err != nil || len(newest) != 3 || !strings.Contains(newest[events.SessionTitle].Data, "second") ||
+			!strings.Contains(newest[events.SessionContext].Data, "2") || !strings.Contains(newest[events.SessionResources].Data, "99") {
+			t.Fatal(newest, err)
 		}
 	})
 	t.Run("expiry", func(t *testing.T) { expiry(t, open) })

@@ -97,7 +97,7 @@ func TestSupervisorCrash(t *testing.T) {
 	}
 	for _, point := range []string{
 		"prepared", "granted", "before claim", "before adopt", "activated",
-		"started", "first item", "unsaved suffix", "tool", "byte limit", "event limit", "time limit",
+		"started", "first item", "unsaved suffix", "tool", "byte limit", "event limit", "time limit", "saved", "confirmed",
 		"waiting", "answer accepted", "answer sent", "answer confirmed", "finished", "committed",
 		"lost", "cancelled and lost",
 	} {
@@ -160,9 +160,11 @@ func (r *crashRunner) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	switch {
 	case r.point == "prepared" && cmd["prepare"] != nil,
 		r.point == "activated" && cmd["activate"] != nil,
+		r.point == "confirmed" && cmd["confirm"] != nil,
 		r.point == "answer sent" && cmd["answer_approval"] != nil:
 		r.target.ServeHTTP(httptest.NewRecorder(), req)
 	case (r.point == "granted" || r.point == "before claim" || r.point == "before adopt") && cmd["activate"] != nil,
+		r.point == "saved" && cmd["confirm"] != nil,
 		r.point == "answer accepted" && cmd["answer_approval"] != nil:
 		r.delayed = body
 	default:
@@ -312,6 +314,7 @@ func crashAt(t *testing.T, point string) {
 	crash("unsaved suffix", 2)
 	seq := uint64(3)
 	text := "one two"
+	var dropped int
 	switch point {
 	case "time limit":
 		i.eventually("idle output is saved", func() bool { return i.turn(turn.ID).LastOutputSeq == seq })
@@ -330,6 +333,14 @@ func crashAt(t *testing.T, point string) {
 		}
 		text += strings.Repeat("z", checkpointEvents-1)
 		seq += checkpointEvents - 1
+	case "saved", "confirmed":
+		for range 15 {
+			given.Tell("message.delta", map[string]string{"text": longPiece})
+			text += longPiece
+			seq++
+		}
+		i.eventually("confirmation is in flight", r.blocked.Load)
+		dropped = int(seq)
 	}
 	if seq > 3 {
 		waitFor(seq)
@@ -346,8 +357,11 @@ func crashAt(t *testing.T, point string) {
 	if request, option := given.Answered(t); request != "1" || option != "once" {
 		t.Fatal(request, option)
 	}
-	if point == "answer accepted" {
+	if point == "answer accepted" || point == "saved" {
 		r.release(409, "stale_control")
+	}
+	if n := given.Confirmed(); n < dropped || dropped == 0 && n != 0 {
+		t.Fatalf("the runner dropped %d events, want %d", n, dropped)
 	}
 	given.Tell("approval.resolved", map[string]string{"id": "1", "outcome": "selected", "option_id": "once"})
 	close(r.resolved)

@@ -99,7 +99,7 @@ func Run(t *testing.T, open func(t *testing.T) events.Log) {
 		t.Parallel()
 		log, turn, said := open(t), uuid.New(), words(1, 2500)
 		for _, word := range said {
-			if err := log.AppendSession(ctx, turn, "message.delta", word, time.Hour); err != nil {
+			if err := log.AppendSession(ctx, turn, "message.delta", word, false, time.Hour); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -131,7 +131,7 @@ func Run(t *testing.T, open func(t *testing.T) events.Log) {
 		// even through another connection.
 		go func() {
 			time.Sleep(50 * time.Millisecond)
-			if err := open(t).AppendSession(ctx, turn, "turn.completed", "{}", time.Hour); err != nil {
+			if err := open(t).AppendSession(ctx, turn, "turn.completed", "{}", false, time.Hour); err != nil {
 				t.Error(err)
 			}
 		}()

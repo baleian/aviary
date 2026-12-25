@@ -537,7 +537,7 @@ func TestMessagesAndItemsOfTurns(t *testing.T) {
 		}
 	}
 	read, err := st.ItemsOf(ctx, ids)
-	if err != nil || len(read) != 1 || len(read[first.ID]) != 2 || !sameJSON(read[first.ID][0], items[0]) || !sameJSON(read[first.ID][1], items[1]) {
+	if err != nil || len(read) != 1 || len(read[first.ID]) != 2 || !sameJSON(read[first.ID][0].Item, items[0]) || !sameJSON(read[first.ID][1].Item, items[1]) {
 		t.Errorf("ItemsOf = %v, %v, want the first turn's items in order", read, err)
 	}
 }

@@ -89,7 +89,7 @@ impl Runner {
             && t.tool.is_none()
         {
             t.tool = Some(tool.clone());
-            a.bytes += tool.0.len();
+            a.held += tool.0.len();
         }
         a.fits(0)
     }
@@ -117,7 +117,7 @@ impl Runner {
             .terminals
             .remove(&key)
             .inspect(|t| {
-                a.bytes -= keys + t.size();
+                a.held -= keys + t.size();
             })
             .unwrap_or_else(|| Terminal {
                 origin: turn.or_else(|| a.children.get(session)?.work?.turn_id),
@@ -168,7 +168,7 @@ impl Runner {
             }
         }
         if !exited {
-            a.bytes += keys + t.size();
+            a.held += keys + t.size();
             a.terminals.insert(key, t);
         }
         a.fits(0)
@@ -188,7 +188,7 @@ impl Runner {
             return true;
         };
         let mut starts = Vec::new();
-        let next = a.through() + 1;
+        let next = a.log.through() + 1;
         a.terminals.retain(|(owner, id), t| {
             if owner != from || t.work.is_some() {
                 return true;
@@ -201,7 +201,7 @@ impl Runner {
                 // An explicit inventory at idle discards only unpromoted
                 // foreground state. Open work still needs its own exit.
                 if idle {
-                    a.bytes -= owner.0.len() + id.0.len() + t.size();
+                    a.held -= owner.0.len() + id.0.len() + t.size();
                 }
                 return !idle;
             }
@@ -218,7 +218,7 @@ impl Runner {
                 data["output"] = json!({"data":STANDARD.encode(&t.output)});
             }
             starts.push((work, data));
-            a.bytes -= t.size();
+            a.held -= t.size();
             t.command = None;
             t.tool = None;
             t.output = Vec::new();

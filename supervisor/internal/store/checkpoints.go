@@ -40,7 +40,8 @@ type TurnSnapshot struct {
 	Requests   []turnrecord.Request
 }
 
-// RestoreTurn rebuilds a writer from a single verified database snapshot.
+// RestoreTurn rebuilds a writer from a single database snapshot. The record
+// has what the writer needs to go on, and not the bodies that are saved.
 func (s *Store) RestoreTurn(ctx context.Context, turnID uuid.UUID) (TurnSnapshot, *turnrecord.Record, error) {
 	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
@@ -58,9 +59,9 @@ func (s *Store) RestoreTurn(ctx context.Context, turnID uuid.UUID) (TurnSnapshot
 	row := current.Turn
 	builder := turnrecord.NewRestorer()
 	cp := checkpointOf(row, 0, prefix{})
-	err = readItems(ctx, tx, []uuid.UUID{turnID}, 0, func(saved storedItem) error {
+	err = readStored(ctx, tx, turnID, func(saved storedItem) error {
 		cp.count, cp.prefix = saved.seq, saved.prefix
-		if err := builder.AppendFields(saved.seq, saved.messageID, saved.header, saved.fields); err != nil {
+		if err := builder.AppendStored(saved.seq, saved.messageID, saved.header, saved.stored(), saved.fields["messages"].Data); err != nil {
 			return fmt.Errorf("%w: restore item: %w", turnrecord.ErrConflict, err)
 		}
 		return nil
@@ -83,6 +84,7 @@ func (s *Store) RestoreTurn(ctx context.Context, turnID uuid.UUID) (TurnSnapshot
 	if err != nil {
 		return TurnSnapshot{}, nil, fmt.Errorf("%w: restore turn: %w", turnrecord.ErrConflict, err)
 	}
+	record.Release()
 	snapshot := TurnSnapshot{Clock: clockOf(row), Turn: turnFromAt(row, current.ObservedAt), Checkpoint: cp, Requests: asked}
 	return snapshot, record, nil
 }

@@ -13,6 +13,7 @@ use std::process::Stdio;
 use std::str::FromStr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
+use std::task::Context;
 
 use agent_client_protocol::schema::ProtocolVersion;
 use agent_client_protocol::v1::ConnectionTo;
@@ -233,7 +234,10 @@ async fn run_harness(
     let mut process = spawn(&first.start)?;
     let harness = ByteStreams::new(
         process.stdin.take().expect("no stdin").compat_write(),
-        pace::Output::new(process.stdout.take().expect("no stdout").compat()),
+        pace::Output::new(process.stdout.take().expect("no stdout").compat(), {
+            let runner = Arc::clone(runner);
+            move |cx: &Context<'_>| runner.poll_room(cx)
+        }),
     );
     let ended = process.wait().fuse();
     futures::pin_mut!(ended);

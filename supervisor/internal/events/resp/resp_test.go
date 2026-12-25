@@ -69,7 +69,7 @@ func TestCheckWrites(t *testing.T) {
 				}
 			}
 			acl("SETUSER", "on", ">"+password, "~turn:*", "~{turn:*}:follower", "+@connection", "+cluster",
-				"+eval", "+evalsha", "+get", "+type", "+set", "+pexpire", "+xadd")
+				"+eval", "+evalsha", "+get", "+type", "+set", "+pexpire", "+xadd", "+xdel")
 			defer acl("DELUSER")
 			endpoint, err := url.Parse(address)
 			if err != nil {
@@ -84,7 +84,7 @@ func TestCheckWrites(t *testing.T) {
 			if err := log.CheckWrites(ctx); err != nil {
 				t.Fatal(err)
 			}
-			for _, command := range []string{"set", "pexpire", "xadd"} {
+			for _, command := range []string{"set", "pexpire", "xadd", "xdel"} {
 				acl("SETUSER", "-"+command)
 				if err := log.CheckWrites(ctx); err == nil {
 					t.Errorf("ready without %s", command)
@@ -208,7 +208,7 @@ func TestReadFailsWithoutTheServer(t *testing.T) {
 	}
 	t.Cleanup(log.Close)
 	turn := uuid.New()
-	if err := log.AppendSession(ctx, turn, "message.delta", `{"text":"hello"}`, time.Hour); err != nil {
+	if err := log.AppendSession(ctx, turn, "message.delta", `{"text":"hello"}`, false, time.Hour); err != nil {
 		t.Fatal(err)
 	}
 	if recorded, err := log.Read(ctx, turn, events.Start, 0); err != nil || len(recorded) != 1 {

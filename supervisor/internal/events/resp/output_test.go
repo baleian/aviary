@@ -60,14 +60,14 @@ func TestStreamKeys(t *testing.T) {
 			if _, err := log.Read(ctx, id, events.Start, 0); err != nil {
 				t.Fatal(err)
 			}
-			if err := log.AppendSession(ctx, session, events.SessionResources, "{}", time.Minute); err != nil {
+			if err := log.AppendSession(ctx, session, events.SessionResources, "{}", true, time.Minute); err != nil {
 				t.Fatal(err)
 			}
 			sessionAt := deadline(sessionKey)
 			if deadline(key) != at {
 				t.Fatal("a retry, lease renewal, read or session event extended the turn")
 			}
-			if err := log.AppendSession(ctx, session, events.SessionContext, "{}", time.Hour); err != nil {
+			if err := log.AppendSession(ctx, session, events.SessionContext, "{}", true, time.Hour); err != nil {
 				t.Fatal(err)
 			}
 			if deadline(sessionKey) <= sessionAt {
@@ -90,7 +90,7 @@ func TestStreamKeys(t *testing.T) {
 			if tails, err := streams.ReadTails(ctx, page, 1024); err == nil || tails != nil {
 				t.Fatal("returned a partial page for a failed read", tails, err)
 			}
-			if err := log.AppendSession(ctx, session, events.SessionSandbox, "{}", time.Hour); err == nil || deadline(sessionKey) != before {
+			if err := log.AppendSession(ctx, session, events.SessionSandbox, "{}", true, time.Hour); err == nil || deadline(sessionKey) != before {
 				t.Fatal("modified the wrong type")
 			}
 			// An unexpected persistent stream is visible to the caller.

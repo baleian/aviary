@@ -2132,9 +2132,22 @@ func TestTheTitleGoesToTheSession(t *testing.T) {
 	turn := i.send(driver, session, "hello")
 	given := i.service.Turn(t)
 	given.Tell("started", map[string]any{"harness_session_id": "s", "session_stream": pos})
+	told := func(want string) {
+		t.Helper()
+		i.eventually("the title is told", func() bool {
+			_, newest, err := i.events.SessionSnapshot(ctx, session.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return newest[events.SessionTitle].Data == `{"title":"`+want+`"}`
+		})
+	}
 	given.Tell("session.update", map[string]string{"title": "Greetings"})
+	// Nothing is told for a title that is none.
 	given.Tell("session.update", map[string]string{})
+	told("Greetings")
 	output <- fmt.Sprintf("id: 1\nevent: session.update\ndata: "+`{"harness_id":%q,"session_id":"s","data":{"title":"Farewells"}}`+"\n\n", pos.Harness)
+	told("Farewells")
 	pos.Through = 1
 	given.Tell("finished", map[string]any{"stop_reason": "end_turn", "session_stream": pos})
 	if ended := i.ended(turn.ID); ended.State != store.TurnCompleted {
@@ -2143,20 +2156,6 @@ func TestTheTitleGoesToTheSession(t *testing.T) {
 	if told := i.toldAll(turn.ID); !slices.Equal(told, []string{events.TurnStarted, events.TurnCompleted}) {
 		t.Errorf("the turn's events = %v", told)
 	}
-	i.eventually("both titles told, and nothing for a title that is none", func() bool {
-		held, err := i.events.ReadSession(ctx, session.ID, events.Start, 0)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var told []string
-		for _, event := range held {
-			if event.Type == events.SessionTitle {
-				told = append(told, event.Data)
-			}
-		}
-		slices.Sort(told)
-		return slices.Equal(told, []string{`{"title":"Farewells"}`, `{"title":"Greetings"}`})
-	})
 	if title := i.sessionOf(session.ID).Title; title != "" {
 		t.Errorf("title = %q, want none", title)
 	}

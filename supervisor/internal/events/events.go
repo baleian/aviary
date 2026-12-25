@@ -139,39 +139,42 @@ type ResourcesTold struct {
 
 // TellSession tells the session's stream that the turn was queued.
 func (s *Streams) TellSession(ctx context.Context, sessionID uuid.UUID, told SessionTold) error {
-	return s.tell(ctx, sessionID, SessionTurn, told)
+	return s.tell(ctx, sessionID, SessionTurn, false, told)
 }
+
+// The following tell how something is now. The stream keeps only the newest
+// of each, however often it is told.
 
 // TellContext tells the session's stream how full the context of the
 // session's harness is.
 func (s *Streams) TellContext(ctx context.Context, sessionID uuid.UUID, told ContextTold) error {
-	return s.tell(ctx, sessionID, SessionContext, told)
+	return s.tell(ctx, sessionID, SessionContext, true, told)
 }
 
 // TellTitle tells the session's stream the title that the session's harness
 // gives the conversation.
 func (s *Streams) TellTitle(ctx context.Context, sessionID uuid.UUID, told TitleTold) error {
-	return s.tell(ctx, sessionID, SessionTitle, told)
+	return s.tell(ctx, sessionID, SessionTitle, true, told)
 }
 
 // TellSandbox tells the session's stream how its sandbox is readied for a
 // turn.
 func (s *Streams) TellSandbox(ctx context.Context, sessionID uuid.UUID, told SandboxTold) error {
-	return s.tell(ctx, sessionID, SessionSandbox, told)
+	return s.tell(ctx, sessionID, SessionSandbox, true, told)
 }
 
 // TellResources tells the session's stream how much of the CPU and memory of
 // the session's sandbox is in use.
 func (s *Streams) TellResources(ctx context.Context, sessionID uuid.UUID, told ResourcesTold) error {
-	return s.tell(ctx, sessionID, SessionResources, told)
+	return s.tell(ctx, sessionID, SessionResources, true, told)
 }
 
-func (s *Streams) tell(ctx context.Context, sessionID uuid.UUID, eventType string, data any) error {
+func (s *Streams) tell(ctx context.Context, sessionID uuid.UUID, eventType string, replaces bool, data any) error {
 	encoded, err := json.Marshal(data)
 	if err != nil {
 		return err
 	}
-	return s.log.AppendSession(ctx, sessionID, eventType, string(encoded), s.kept)
+	return s.log.AppendSession(ctx, sessionID, eventType, string(encoded), replaces, s.kept)
 }
 
 // ReadSession returns the events of the session's stream after the position
