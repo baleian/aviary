@@ -4,7 +4,7 @@
   display: flex;
   flex-direction: column;
   outline: 0;
-  background: rgb(9 13 22 / 94%);
+  background: rgb(13 14 16 / 95%);
   color: var(--ink-1);
   inset: 0;
   transition: opacity var(--medium) var(--ease);
@@ -20,8 +20,8 @@
   flex: none;
   align-items: center;
   gap: 4px;
-  height: 56px;
-  padding: 0 12px 0 20px;
+  height: 60px;
+  padding: 0 16px 0 24px;
 }
 
 .title {
@@ -32,7 +32,7 @@
 
   & b {
     overflow: hidden;
-    font-weight: 500;
+    font-weight: 600;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
@@ -71,13 +71,20 @@
   & > * {
     margin: auto;
   }
+
+  /* What goes to the others is over the file where there is little room. */
+  @media (width < 700px) {
+    padding-inline: 12px;
+  }
 }
 
+/* Said once it takes a while, not between two pictures. */
 .state {
   display: flex;
   align-items: center;
   gap: 8px;
   color: var(--ink-2);
+  animation: appear var(--fast) var(--ease) 250ms both;
 }
 
 .picture {
@@ -128,7 +135,7 @@
     height: auto;
     border-radius: 4px;
     background: #fff;
-    box-shadow: var(--shadow-card);
+    box-shadow: 0 0 0 1px var(--line);
   }
 }
 
@@ -138,7 +145,7 @@
   overflow: auto;
   border-radius: var(--r-card);
   background: var(--sheet);
-  box-shadow: var(--shadow-card);
+  box-shadow: 0 0 0 1px var(--line);
 
   & pre {
     width: max-content;
@@ -171,9 +178,9 @@
   left: 16px;
   display: grid;
   place-items: center;
-  width: 36px;
-  height: 36px;
-  margin-top: -18px;
+  width: 40px;
+  height: 40px;
+  margin-top: -20px;
   padding: 0;
   border: 0;
   border-radius: 50%;
@@ -192,5 +199,28 @@
   &:hover {
     background: color-mix(in srgb, var(--raised), var(--ink-1) 6%);
     color: var(--ink-1);
+  }
+
+  /* One that leads nowhere is not seen, but is still what a press there
+     meets, which would close the window beside the file. */
+  &[aria-disabled] {
+    opacity: 0;
+    cursor: default;
+  }
+
+  /* That something is still read shows as late. */
+  &[aria-busy] > * {
+    grid-area: 1 / 1;
+    animation: appear var(--fast) var(--ease) 250ms both;
+  }
+
+  &[aria-busy] > svg {
+    animation-direction: reverse;
+  }
+}
+
+@keyframes appear {
+  from {
+    opacity: 0;
   }
 }

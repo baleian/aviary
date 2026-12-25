@@ -86,7 +86,7 @@ func (c Change) Validate() (string, error) {
 			return "", ErrConflict
 		}
 	case itemToolCall, itemApproval, itemSurface:
-	case itemPlan, itemMcpUnsupported, itemAnswer:
+	case itemPlan, itemMcpUnsupported, itemSubagent, itemAnswer:
 		if c.Partial {
 			return "", ErrConflict
 		}
@@ -174,7 +174,7 @@ func (it *item) change(start int, offset int64, edit bool) (Change, error) {
 		switch name {
 		case "type":
 			continue
-		case "id", "status", "kind", "outcome", "option_id", "surface", "request":
+		case "id", "status", "kind", "started_at", "ended_at", "outcome", "option_id", "surface", "request":
 			header[name] = raw
 			continue
 		}

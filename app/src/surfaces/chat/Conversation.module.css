@@ -16,114 +16,133 @@
   display: flex;
   flex: none;
   align-items: center;
-  gap: 8px;
-  height: var(--panel-head-height, 56px);
+  gap: 13px;
+  height: var(--panel-head-height, 60px);
+  padding: 0 14px 0 20px;
   border-bottom: 1px solid var(--line);
-  padding: 0 16px;
   white-space: nowrap;
+  user-select: none;
+
+  &[data-moves] {
+    cursor: grab;
+    touch-action: none;
+  }
 
   & h1 {
     min-width: 0;
     margin: 0;
     overflow: hidden;
-    font: var(--text);
-    font-weight: 580;
+    font: var(--subheading);
+    letter-spacing: -0.014em;
     text-overflow: ellipsis;
   }
-}
 
-.avatar {
-  margin-right: 2px;
-}
-
-.identity {
-  flex: 1;
-  min-width: 0;
-}
-.title,
-.subtitle,
-.live {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-.subtitle {
-  height: 18px;
-  font: var(--text-small);
-  color: var(--ink-3);
-}
-.agent,
-.live span {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.agent {
-  flex: 0 1 auto;
-}
-.live {
-  flex: none;
-  max-width: 70%;
-  height: 20px;
-  padding: 0 4px;
-  border: 0;
-  background: none;
-  color: var(--sky-deep);
-  border-radius: var(--r-chip);
-  font: inherit;
-  font-weight: 550;
-  gap: 6px;
-  &:hover {
-    background: var(--sky-wash);
+  & > button:first-child {
+    margin: 0 -6px 0 -10px;
   }
-  &[data-waiting] {
-    color: var(--canary-ink);
-    &:hover {
-      background: var(--canary-wash);
+}
+
+/* What the session is about, over who is at it. */
+.title {
+  display: grid;
+  flex: 1;
+  gap: 0;
+  min-width: 0;
+
+  & > div {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    height: 22px;
+  }
+}
+
+.agent {
+  display: flex;
+  gap: 6px;
+  width: fit-content;
+  max-width: 100%;
+  color: var(--ink-3);
+  font: var(--text-small);
+  text-decoration: none;
+
+  & > span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  & > small {
+    flex: 0 1 auto;
+    overflow: hidden;
+    color: var(--ink-4);
+    font: inherit;
+    text-overflow: ellipsis;
+
+    &::before {
+      margin-right: 6px;
+      content: "·";
     }
   }
-  & span {
-    color: var(--ink-2);
-    font-weight: 400;
-  }
-}
 
-/* How much goes on beside the turns: it opens the panel that shows it. */
-.beside {
-  display: flex;
-  flex: none;
-  align-items: center;
-  gap: 6px;
-  height: 20px;
-  padding: 0 4px;
-  border: 0;
-  border-radius: var(--r-chip);
-  background: none;
-  color: var(--ink-2);
-  font: inherit;
-  font-variant-numeric: tabular-nums;
-  &:hover {
-    background: var(--fill);
+  &:hover > span {
     color: var(--ink-1);
+    text-decoration: underline;
+    text-decoration-color: var(--ink-4);
+    text-underline-offset: 3px;
   }
 }
 
 /* What opens the panels beside the conversation, at the end of the head. */
 .tools {
   display: flex;
-  gap: 2px;
+  flex: none;
   align-items: center;
-  margin-right: -6px;
-  &::before {
-    content: "";
-    width: 1px;
-    height: 18px;
-    background: var(--line);
-    margin-right: 5px;
+  gap: 3px;
+}
+
+.toggle {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  min-width: 32px;
+  height: 32px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 9px;
+  background: none;
+  color: var(--ink-3);
+  font: var(--text-row);
+  font-weight: 500;
+  transition:
+    background var(--fast) var(--ease),
+    color var(--fast) var(--ease),
+    scale var(--fast) var(--ease);
+
+  &[data-counts] {
+    padding: 0 10px;
+    color: var(--ink-2);
   }
-  & > button[aria-pressed="true"] {
-    background: var(--sky-wash);
-    color: var(--sky-deep);
+
+  & > b {
+    color: var(--ink-3);
+    font-weight: 500;
+    font-variant-numeric: tabular-nums;
+  }
+
+  &:hover {
+    background: var(--fill-2);
+    color: var(--ink-1);
+  }
+
+  &:active {
+    scale: 0.95;
+  }
+
+  &[aria-pressed="true"] {
+    background: var(--fill-2);
+    color: var(--ink-1);
   }
 }
 
@@ -132,28 +151,65 @@
   display: flex;
   min-height: 0;
   flex: 1;
-}
-.latest {
-  z-index: 2;
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  position: absolute;
-  left: 50%;
-  translate: -50% 0;
-  bottom: 12px;
-  padding: 7px 12px;
-  border-radius: 18px;
-  border: 0;
-  font: var(--text-small);
-  font-weight: 550;
-  color: var(--ink-1);
-  background: var(--raised);
-  box-shadow: var(--shadow-popover);
-  &:hover {
-    color: var(--sky-deep);
+
+  /* What is said goes out of sight before the composer, not at its edge. */
+  &::after {
+    position: absolute;
+    right: 14px;
+    bottom: 0;
+    left: 0;
+    height: 28px;
+    background: linear-gradient(transparent, var(--sheet));
+    content: "";
+    pointer-events: none;
   }
 }
+
+/* What is out of view, and goes to it. */
+.latest {
+  position: absolute;
+  z-index: 2;
+  bottom: 12px;
+  left: 50%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: min(420px, 100% - 32px);
+  height: 36px;
+  padding: 0 15px;
+  translate: -50% 0;
+  border: 0;
+  border-radius: 18px;
+  background: var(--raised);
+  box-shadow: var(--shadow-popover);
+  color: var(--ink-1);
+  font: var(--text-row);
+  font-weight: 600;
+  white-space: nowrap;
+  animation: rise var(--slow) var(--ease);
+
+  & > span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  & > svg {
+    flex: none;
+    color: var(--ink-3);
+  }
+
+  &:hover > svg {
+    color: var(--ink-1);
+  }
+}
+
+@keyframes rise {
+  from {
+    opacity: 0;
+    translate: -50% 10px;
+  }
+}
+
 .thread {
   flex: 1;
   min-width: 0;
@@ -169,16 +225,17 @@
   max-width: calc(var(--column) - 64px);
   margin: 0 auto 8px;
   color: var(--red-ink);
-  font: var(--text-small);
-}
-.refused button {
-  margin-left: 8px;
-  padding: 0;
-  border: 0;
-  background: none;
-  color: inherit;
-  font: inherit;
-  text-decoration: underline;
+  font: var(--text-row);
+
+  & button {
+    margin-left: 8px;
+    padding: 0;
+    border: 0;
+    background: none;
+    color: inherit;
+    font: inherit;
+    text-decoration: underline;
+  }
 }
 
 /* What is said reads in a column, however wide the sheet. */
@@ -187,7 +244,7 @@
   flex-direction: column;
   max-width: var(--column);
   margin: 0 auto;
-  padding: 4px 32px 40px;
+  padding: 14px 32px 36px;
 }
 
 /* What work beside the turns asks, after all that was said. */
@@ -218,61 +275,80 @@
 
 .earlier {
   align-self: center;
-  height: 28px;
+  height: 30px;
   margin-top: 8px;
-  padding: 0 10px;
+  padding: 0 12px;
   border: 0;
-  border-radius: var(--r-control);
+  border-radius: 9px;
   background: none;
   color: var(--ink-3);
   font: var(--text-small);
+  font-weight: 500;
 
   &:hover {
     background: var(--fill);
     color: var(--ink-1);
   }
 }
-@container conversation (max-width:620px) {
-  .head {
-    padding: 0 10px;
-    gap: 4px;
+
+/* Why nothing is written here, in the place of what would be. */
+.closed {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 2px 14px;
+  width: calc(100% - 64px);
+  max-width: calc(var(--column) - 64px);
+  margin: 0 auto 18px;
+  padding: 14px 18px;
+  border-radius: 16px;
+  background: var(--desk);
+  color: var(--ink-2);
+  font: var(--text-row);
+
+  & a {
+    color: var(--ink-1);
+    font-weight: 600;
+    text-decoration-color: var(--ink-4);
+    text-underline-offset: 3px;
+
+    &:hover {
+      text-decoration-color: currentcolor;
+    }
   }
+}
+
+@container conversation (width < 760px) {
+  .toggle > span {
+    display: none;
+  }
+
+  .toggle[data-counts] {
+    padding: 0 8px;
+  }
+}
+
+@container conversation (width < 680px) {
+  .agent > small {
+    display: none;
+  }
+
   .column {
-    padding: 4px 16px 28px;
+    padding: 8px 18px 28px;
   }
-  .tools {
-    margin-right: 0;
-    gap: 0;
-  }
-  .tools > button:first-child,
-  .live span,
-  .subtitle:has(.live):has(.beside) .agent {
-    display: none;
-  }
-  .avatar {
-    margin-right: 5px;
+
+  .refused,
+  .closed {
+    width: calc(100% - 24px);
+    margin-bottom: 12px;
   }
 }
-@container conversation (max-width:500px) {
-  .avatar,
-  .beside,
-  .tools::before {
-    display: none;
-  }
-  .subtitle {
-    gap: 4px;
-  }
-}
-@container conversation (max-width:380px) {
-  .subtitle:has(.live) .agent {
-    display: none;
-  }
-  .live {
-    max-width: 100%;
-    padding: 0;
-  }
+
+@container conversation (width < 480px) {
   .head {
-    gap: 0;
-    padding: 0 6px;
+    gap: 9px;
+    padding: 0 6px 0 14px;
   }
 }

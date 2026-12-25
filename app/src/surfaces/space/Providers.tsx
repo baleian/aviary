@@ -5,6 +5,7 @@ import {
   useNavigate,
   useParams,
 } from "@tanstack/react-router";
+import { Cpu } from "lucide-react";
 import { useState } from "react";
 import type {
   Agent,
@@ -12,7 +13,6 @@ import type {
   ProviderDraft,
   Versioned,
 } from "../../client/api.ts";
-import { among } from "../../shell/among.ts";
 import { useApi, useMe, useSpace } from "../../shell/queries.ts";
 import { editsIn } from "../../shell/roles.ts";
 import { Field, TextInput } from "../../ui/Field.tsx";
@@ -49,7 +49,8 @@ export function Providers() {
     <Registry
       title="Model providers"
       listed="models"
-      none="No model providers"
+      none="No model providers yet"
+      about="Agents think with the models of a provider: OpenAI's API, a gateway, or a model server of your own."
       finding="Find a provider"
       items={providers}
       known={(provider) => [provider.name, provider.url]}
@@ -59,7 +60,6 @@ export function Providers() {
           ? linkOptions({
               to: "/s/$space/manage/providers/new",
               params: { space },
-              ...among,
             })
           : undefined
       }
@@ -67,14 +67,10 @@ export function Providers() {
         to: linkOptions({
           to: "/s/$space/manage/providers/$provider",
           params: { space, provider: provider.id },
-          ...among,
         }),
-        what: (
-          <>
-            <code>{provider.url}</code> ·{" "}
-            {brief(provider.api_key, provider.auth)}
-          </>
-        ),
+        glyph: Cpu,
+        where: provider.url,
+        carries: brief(provider.api_key, provider.auth),
         users: usersOf(provider, agents),
         check: edits ? providerCheckQuery(api, provider) : undefined,
       })}
@@ -126,7 +122,6 @@ function ProviderView({ provider }: { provider: Provider }) {
         void navigate({
           to: "/s/$space/manage/providers",
           params: { space: provider.space },
-          ...among,
         })
       }
       users={usersOf(provider, agents)}
@@ -221,14 +216,12 @@ function ProviderForm({ read }: { read?: Versioned<Provider> }) {
         navigate({
           to: "/s/$space/manage/providers",
           params: { space: space.name },
-          ...among,
         })
       }
       toOne={(id) =>
         navigate({
           to: "/s/$space/manage/providers/$provider",
           params: { space: space.name, provider: id },
-          ...among,
         })
       }
       users={users}
@@ -241,11 +234,16 @@ function ProviderForm({ read }: { read?: Versioned<Provider> }) {
           <Field name="Name" wrong={tried ? wrong.name : undefined}>
             <TextInput
               aria-invalid={(tried && !!wrong.name) || undefined}
+              placeholder="e.g. openai"
               value={name}
               onChange={({ currentTarget }) => setName(currentTarget.value)}
             />
           </Field>
-          <Field name="URL" wrong={tried ? wrong.url : undefined}>
+          <Field
+            name="URL"
+            wrong={tried ? wrong.url : undefined}
+            note="The base URL. Harnesses add the path of their API, such as /chat/completions."
+          >
             <TextInput
               aria-invalid={(tried && !!wrong.url) || undefined}
               placeholder="https://api.openai.com/v1"
@@ -257,6 +255,7 @@ function ProviderForm({ read }: { read?: Versioned<Provider> }) {
             value={key}
             onChange={setKey}
             was={was && filledOf(was.api_key, was.auth).kind}
+            moved={!!was && url.trim() !== was.url}
             store={store}
             tried={tried}
           />

@@ -1,6 +1,7 @@
 import {
   type InfiniteData,
   infiniteQueryOptions,
+  type Query,
   type QueryClient,
   queryOptions,
   useQuery,
@@ -29,9 +30,9 @@ interface Page {
 // or both.
 export type Which = "open" | "ended" | "both";
 
-// The sessions of a space, a page at a time, those that got a message last
-// first: with agents, the sessions of those agents alone. A list has the
-// sessions that have not ended unless which says otherwise.
+// The sessions of a space, a page at a time: with agents, the sessions of
+// those agents alone. A list has the sessions that have not ended unless
+// which says otherwise.
 export const sessionsQuery = (
   api: Api,
   space: string,
@@ -47,7 +48,11 @@ export const sessionsQuery = (
       status: [...new Set(filters.status)].sort(),
     }),
     ...(filters.needsResponse && { needsResponse: true }),
+    ...(filters.order && { order: filters.order }),
   };
+  // Apart from the filters: a session tells this itself, so the events of the
+  // space keep the list.
+  const { called } = filters;
   return infiniteQueryOptions({
     // The agents of a list are in the order of their IDs, in whatever
     // order they were chosen.
@@ -57,6 +62,7 @@ export const sessionsQuery = (
         space,
         mine,
         which,
+        ...(called !== undefined && { called }),
         ...(agents.length > 0 && { agents: agents.toSorted() }),
         ...(Object.keys(filter).length > 0 && { filter }),
       },
@@ -66,6 +72,7 @@ export const sessionsQuery = (
         space,
         {
           ...filter,
+          called,
           before: pageParam,
           mine,
           agents,
@@ -83,6 +90,19 @@ export const sessionsQuery = (
   });
 };
 
+// How many open sessions of a scope are in each state.
+export const countsQuery = (
+  api: Api,
+  space: string,
+  mine: boolean,
+  agents: readonly string[] = [],
+) =>
+  queryOptions({
+    queryKey: ["response-count", space, mine, agents.toSorted()],
+    queryFn: ({ signal }) => api.sessionCounts(space, mine, agents, signal),
+    retry: false,
+  });
+
 // A short last page already gives the exact count. Only ask for a total
 // when a full page may hide more. An unavailable or inconsistent count
 // leaves the action usable without suggesting how many requests remain.
@@ -95,19 +115,11 @@ export function useResponseCount(
   more: boolean,
 ) {
   const stats = useQuery({
-    queryKey: ["response-count", space, mine, agents.toSorted()],
-    queryFn: ({ signal }) => api.responseCount(space, mine, agents, signal),
+    ...countsQuery(api, space, mine, agents),
     enabled: more,
-    retry: false,
   });
-  if (
-    more &&
-    !stats.isError &&
-    stats.data !== undefined &&
-    stats.data >= loaded
-  )
-    return stats.data;
-  return undefined;
+  const count = stats.isError ? undefined : stats.data?.needs_response;
+  return more && count !== undefined && count >= loaded ? count : undefined;
 }
 
 // A session can move while the next page is in flight. Keep its newest entry.
@@ -196,10 +208,10 @@ export const farTurnQuery = (api: Api, session: string, id?: string) =>
   });
 
 // The few sessions of an agent that got a message last, of those that
-// have not ended.
+// have not ended and no agent opened.
 export const recentQuery = (api: Api, agent: string, mine: boolean) =>
   queryOptions({
-    queryKey: ["sessions", { agent, mine, which: "open" }],
+    queryKey: ["sessions", { agent, mine, which: "open", called: false }],
     queryFn: ({ signal }) => api.recent(agent, mine, signal),
   });
 
@@ -208,6 +220,33 @@ export const sessionQuery = (api: Api, id: string) =>
     queryKey: ["session", id],
     queryFn: ({ signal }) => api.session(id, signal),
   });
+
+// Sessions of the space, each as sessionQuery has it. Those that are read at
+// the same moment share a request. One that its answer lacks is read alone,
+// which tells whether it is gone.
+export const sessionQueries = (
+  api: Api,
+  space: string,
+  ids: readonly string[],
+) => {
+  const wanted: string[] = [];
+  let answer: Promise<Session[]>;
+  return ids.map((id) =>
+    queryOptions({
+      ...sessionQuery(api, id),
+      queryFn: async ({ signal }) => {
+        if (wanted.push(id) === 1)
+          answer = Promise.resolve()
+            .then(() =>
+              api.sessionsNamed(space, wanted.splice(0).slice(0, 100)),
+            )
+            .catch(() => []);
+        const read = (await answer).find((session) => session.id === id);
+        return read ?? api.session(id, signal);
+      },
+    }),
+  );
+};
 
 // The turns of a session, a page at a time, newest first.
 export const turnsQuery = (api: Api, session: string) =>
@@ -226,6 +265,18 @@ export const turnsQuery = (api: Api, session: string) =>
     },
   });
 
+// Changes what was read as the server tells. A read that is on its way may
+// bring what there was before, which is then changed the same.
+function change<T>(
+  queryClient: QueryClient,
+  { queryKey, promise }: Query,
+  to: (read: T | undefined) => T | undefined,
+) {
+  const write = () => void queryClient.setQueryData<T>(queryKey, to);
+  write();
+  void promise?.then(write, () => {});
+}
+
 // Keeps a session of the space as the server tells that it is now: in
 // what was read of it, and in the lists that were read, where it belongs
 // in each.
@@ -235,41 +286,39 @@ export function keepSession(
   me: Me,
   session: Session,
 ) {
-  if (queryClient.getQueryState(["session", session.id])) {
-    queryClient.setQueryData(["session", session.id], session);
-  }
+  const cache = queryClient.getQueryCache();
+  const read = cache.find({ queryKey: ["session", session.id] });
+  if (read) change(queryClient, read, () => session);
   const own = owns(me, session);
-  for (const { queryKey } of queryClient
-    .getQueryCache()
-    .findAll({ queryKey: ["sessions"] })) {
-    const of = queryKey[1] as {
+  for (const query of cache.findAll({ queryKey: ["sessions"] })) {
+    const of = query.queryKey[1] as {
       space?: string;
       agent?: string;
       agents?: string[];
       mine: boolean;
       which: Which;
+      called?: boolean;
       filter?: SessionFilters;
     };
     // Only the server knows which sessions match a search or may be
-    // answered. The space stream refreshes these lists together.
-    if (of.filter) continue;
+    // answered. The space stream refreshes these lists together. One that
+    // has ended is in none of those that are open.
+    if (of.filter && !(session.ended_at && of.which === "open")) continue;
     if (of.space !== undefined && of.space !== space) continue;
     const listed =
       (of.agent === undefined || of.agent === session.agent_id) &&
       (of.agents === undefined || of.agents.includes(session.agent_id)) &&
       (!of.mine || own) &&
+      (of.called === undefined || of.called === !!session.parent_session) &&
       (of.which === "both" ||
         (of.which === "ended") === (session.ended_at !== undefined));
-    queryClient.setQueryData<InfiniteData<Page> | Session[]>(
-      queryKey,
-      (read) => {
-        if (!read) return read;
-        if (Array.isArray(read)) {
-          return among(read, session, listed, false).slice(0, pageSize.recent);
-        }
-        return { ...read, pages: paged(read.pages, session, listed) };
-      },
-    );
+    change<InfiniteData<Page> | Session[]>(queryClient, query, (read) => {
+      if (!read) return read;
+      if (Array.isArray(read)) {
+        return among(read, session, listed, false).slice(0, pageSize.recent);
+      }
+      return { ...read, pages: paged(read.pages, session, listed) };
+    });
   }
 }
 
@@ -312,12 +361,13 @@ export function refreshFilters(
 // Forgets a session whose record is deleted: in the lists that were read,
 // and what was read of it.
 export function dropSession(queryClient: QueryClient, id: string) {
-  queryClient.setQueriesData<InfiniteData<Page> | Session[]>(
-    { queryKey: ["sessions"] },
-    (read) => {
+  const without = (sessions: Session[]) =>
+    sessions.filter((session) => session.id !== id);
+  for (const query of queryClient
+    .getQueryCache()
+    .findAll({ queryKey: ["sessions"] })) {
+    change<InfiniteData<Page> | Session[]>(queryClient, query, (read) => {
       if (!read) return read;
-      const without = (sessions: Session[]) =>
-        sessions.filter((session) => session.id !== id);
       if (Array.isArray(read)) return without(read);
       return {
         ...read,
@@ -326,8 +376,8 @@ export function dropSession(queryClient: QueryClient, id: string) {
           sessions: without(page.sessions),
         })),
       };
-    },
-  );
+    });
+  }
   for (const read of [
     "session",
     "turns",

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -260,6 +261,48 @@ func TestTurnRequests(t *testing.T) {
 	if got := st.record(id); !got.Requests[2].Cancelled || !got.Requests[2].Resolved || st.turn(id).WaitingSince != nil {
 		t.Fatalf("cancelled surface = %+v", got)
 	}
+}
+
+// A list tells in short what a turn asks first, and what it asks next once
+// that has an answer.
+func TestWhatATurnAsks(t *testing.T) {
+	t.Parallel()
+	st := open(t)
+	session := st.sessionAs(requestOwner)
+	id, writer := st.running(session).ID, uuid.New()
+	st.claim(id, writer)
+	asks := func(when string, want *store.Asked) {
+		t.Helper()
+		last, err := st.LastTurns(ctx, []uuid.UUID{session})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := last[session].Asked; !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: asks %+v, want %+v", when, got, want)
+		}
+	}
+	asks("before it asked", nil)
+	// PostgreSQL has no NUL in a text, and the title is of any length.
+	st.request(id, writer, turnrecord.ApprovalRequested,
+		`{"id":"1","tool_call":{"kind":"exe\u0000cute","title":"`+strings.Repeat("새", 300)+`","input":{"description":"Count the birds"}},"options":[{"id":"once"}]}`)
+	first := &store.Asked{ToolKind: "execute", Title: strings.Repeat("새", 200), Description: "Count the birds"}
+	asks("an approval", first)
+	st.request(id, writer,
+		turnrecord.SurfaceUpdate, `{"id":"mail","message":{"version":"1.0"}}`,
+		turnrecord.SurfaceWaiting, `{"id":"mail","request":"2"}`)
+	asks("another request", first)
+	// A harness need not name what it asks leave for.
+	storetest.Exec(t, st.database, "update turn_requests set tool_kind = null, title = null, description = null")
+	asks("an approval without a name", &store.Asked{})
+	if _, _, err := st.AnswerTurnRequest(ctx, id, "1", namedChoice("m1")); err != nil {
+		t.Fatal(err)
+	}
+	asks("the first answered", &store.Asked{Surface: true})
+	reply := turnrecord.Answer{Message: json.RawMessage(`{"messageId":"m2"}`), Reply: json.RawMessage(`{"text":"Send"}`), By: namedChoice("m1").By}
+	if _, _, err := st.AnswerTurnRequest(ctx, id, "2", reply); err != nil {
+		t.Fatal(err)
+	}
+	asks("both answered", nil)
 }
 
 func TestTurnRequestRetries(t *testing.T) {

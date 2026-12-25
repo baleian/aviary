@@ -21,7 +21,7 @@ seccompiler = "0.5.0"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = { version = "1.0.154", features = ["raw_value"] }
 sha2 = "0.11.3"
-time = { version = "0.3.55", default-features = false, features = ["std"] }
+time = { version = "0.3.55", default-features = false, features = ["formatting", "std"] }
 tokio = { version = "1.54.1", features = ["io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
 tokio-util = { version = "0.7.20", features = ["compat", "io", "io-util"] }
 tower-http = { version = "0.7.1", default-features = false, features = ["fs"] }
@@ -32,6 +32,7 @@ zip = { version = "9.8.2", default-features = false, features = ["deflate-flate2
 [dev-dependencies]
 reqwest = { version = "0.13.5", default-features = false, features = ["json", "stream"] }
 tempfile = "3.27.0"
+time = { version = "0.3.55", features = ["parsing"] }
 tokio = { version = "1.54.1", features = ["io-util", "macros", "time", "test-util"] }
 tokio-tungstenite = "0.29.0"
 

@@ -4,7 +4,6 @@ import { Dialog } from "@base-ui/react/dialog";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { useNavigate, useParams } from "@tanstack/react-router";
 import {
-  Archive,
   ArrowDown,
   ArrowUp,
   CornerDownLeft,
@@ -20,12 +19,14 @@ import { useApi, useMe } from "../../shell/queries.ts";
 import { actsIn } from "../../shell/roles.ts";
 import { useSettings } from "../../shell/settings.ts";
 import { Icon } from "../../ui/Icon.tsx";
+import { IconButton } from "../../ui/IconButton.tsx";
 import menu from "../../ui/menu.module.css";
 import { Mark } from "../../ui/Mark.tsx";
 import { Segmented } from "../../ui/Segmented.tsx";
 import { dayAndTime } from "../../ui/when.ts";
 import { agentsQuery } from "../agents/queries.ts";
-import { sessionTitle, stateOf } from "../overview/counts.ts";
+import { asks, since, stateOf } from "../overview/counts.ts";
+import { CalledMark } from "./Caller.tsx";
 import { listedSessions, sessionsQuery, useResponseCount } from "./queries.ts";
 import { StatusLabel } from "./SessionState.tsx";
 import styles from "./SessionFinder.module.css";
@@ -36,12 +37,13 @@ const filters = [
   { value: "needs", name: "Needs you" },
   { value: "active", name: "Active" },
   { value: "failed", name: "Failed" },
-  { value: "ended", name: "Archived" },
+  { value: "ended", name: "Ended" },
 ] as const;
 const more = [
   { value: "open", name: "Open" },
   { value: "waiting", name: "Waiting" },
   { value: "running", name: "Running" },
+  { value: "background", name: "In background" },
   { value: "queued", name: "Queued" },
   { value: "idle", name: "Idle" },
 ] as const;
@@ -56,24 +58,25 @@ function criteria(filter: Filter): SessionFilters {
     case "ended":
       return {};
     case "needs":
-      return { needsResponse: true };
+      return { needsResponse: true, order: "waiting" };
     case "active":
-      return { status: ["running", "queued"] };
+      return { status: ["running", "background", "queued"] };
     default:
       return { status: [filter] };
   }
 }
 
-// A temporary view of this space. Searching other agents or owners here
-// leaves the person's sidebar filters and scroll position intact.
+// A temporary view of this space, which a button or the keys open. Searching
+// other agents or owners here leaves the filters of the person's list and
+// where it is scrolled to intact. side is where the button is named.
 export function SessionFinder({
   space,
-  collapsed,
   handle,
+  side,
 }: {
   handle: Dialog.Handle<SessionSearch>;
   space: string;
-  collapsed: boolean;
+  side: "bottom" | "right";
 }) {
   const field = useRef<HTMLInputElement>(null);
   const previous = useRef<HTMLElement | null>(null);
@@ -118,19 +121,16 @@ export function SessionFinder({
       {({ payload }) => (
         <>
           <Dialog.Trigger
-            className={styles.trigger}
-            data-rail={collapsed || undefined}
-            aria-label="Find a session"
-            aria-keyshortcuts="Control+K Meta+K"
-            title={collapsed ? `Find a session (${shortcut})` : undefined}
-          >
-            <Icon glyph={Search} />
-            {!collapsed && (
-              <>
-                Find a session <kbd>{shortcut}</kbd>
-              </>
-            )}
-          </Dialog.Trigger>
+            render={
+              <IconButton
+                label="Find a session"
+                glyph={Search}
+                keys={shortcut}
+                side={side}
+                aria-keyshortcuts="Control+K Meta+K"
+              />
+            }
+          />
           <Dialog.Portal>
             <Dialog.Backdrop className={styles.shade} />
             <Dialog.Popup
@@ -166,6 +166,7 @@ function Results({
 }) {
   const api = useApi();
   const me = useMe();
+  const anyone = me.kind === "anyone";
   const [settings] = useSettings();
   const [whose, setWhose] = useState(settings.sessions);
   const signedIn = me.kind === "person";
@@ -230,16 +231,16 @@ function Results({
       filter={null}
       value={text}
       onValueChange={search}
-      itemToStringValue={sessionTitle}
+      itemToStringValue={(session: Session) => session.title}
     >
       <div className={styles.input}>
-        <Icon glyph={Search} size={19} />
+        <Icon glyph={Search} />
         <Autocomplete.Input
           ref={field}
           aria-label="Search session history"
           onCompositionStart={() => setComposing(true)}
           onCompositionEnd={() => setComposing(false)}
-          placeholder="Title, agent, owner or session ID"
+          placeholder={`Title, agent${anyone ? "" : ", owner"} or session ID`}
         />
         {text && (
           <button
@@ -273,7 +274,6 @@ function Results({
                 field.current?.focus();
               }}
             >
-              {value === "ended" && <Icon glyph={Archive} size={14} />}
               {name}
             </button>
           ))}
@@ -285,11 +285,7 @@ function Results({
               {extra?.name ?? "More"} <Icon glyph={ChevronDown} size={13} />
             </Menu.Trigger>
             <Menu.Portal>
-              <Menu.Positioner
-                sideOffset={5}
-                align="end"
-                className={styles.options}
-              >
+              <Menu.Positioner sideOffset={5} align="end">
                 <Menu.Popup className={menu.popup} finalFocus={field}>
                   {more.map(({ value, name }) => (
                     <Menu.Item
@@ -322,35 +318,30 @@ function Results({
         )}
       </div>
       <div className={styles.scope}>
-        <span>
-          <span>{space}</span> ·
-          {chosen.length ? (
-            <button
-              type="button"
-              className={styles.agents}
-              title={chosen
-                .map((id) => names.get(id) ?? "Unknown agent")
-                .join(", ")}
-              aria-label="Clear agent filter"
-              onClick={() => {
-                setChosen([]);
-                field.current?.focus();
-              }}
-            >
-              <span>
-                {chosen.length === 1
-                  ? (names.get(chosen[0]!) ?? "Unknown agent")
-                  : `${chosen.length} agents`}
-              </span>
-              <Icon glyph={X} size={12} />
-            </button>
-          ) : (
-            <span>All agents</span>
-          )}
-        </span>
+        {chosen.length > 0 && (
+          <button
+            type="button"
+            className={styles.agents}
+            title={chosen
+              .map((id) => names.get(id) ?? "Unknown agent")
+              .join(", ")}
+            aria-label="Clear agent filter"
+            onClick={() => {
+              setChosen([]);
+              field.current?.focus();
+            }}
+          >
+            <span>
+              {chosen.length === 1
+                ? (names.get(chosen[0]!) ?? "Unknown agent")
+                : `${chosen.length} agents`}
+            </span>
+            <Icon glyph={X} size={12} />
+          </button>
+        )}
         <span role="status">
           {loading
-            ? "Searching…"
+            ? "Searching"
             : sessions.isError && !matches.length
               ? "Search unavailable"
               : countRequests && total === undefined
@@ -365,6 +356,8 @@ function Results({
       >
         {(session: Session, index: number) => {
           const agent = names.get(session.agent_id) ?? "Unknown agent";
+          const state = status(session);
+          const asked = asks(session);
           return (
             <Autocomplete.Item
               key={session.id}
@@ -373,24 +366,34 @@ function Results({
               className={styles.result}
               onClick={() => visit(session)}
             >
-              <Mark name={agent} />
+              <Mark size={18} name={agent} />
               <span className={styles.details}>
-                <span className={styles.name}>{sessionTitle(session)}</span>
-                <span className={styles.meta}>
-                  {agent}
-                  {session.owner?.name && ` · ${session.owner.name}`}
-                  {session.title?.trim() && (
-                    <code> · {session.id.slice(-8)}</code>
+                <span className={styles.name}>
+                  {session.parent_session && (
+                    <CalledMark className={styles.called} />
                   )}
+                  {session.title}
+                </span>
+                <span className={styles.meta}>
+                  {asked && (
+                    <span className={styles.asks} data-state={state}>
+                      {asked}
+                    </span>
+                  )}
+                  <span>
+                    {agent}
+                    {session.owner?.name && ` · ${session.owner.name}`}
+                    <code> · {session.id.slice(-8)}</code>
+                  </span>
                 </span>
               </span>
               <span className={styles.info}>
-                <StatusLabel state={status(session)} />
+                <StatusLabel state={state} />
                 {current === session.id ? (
                   <span className={styles.current}>Current</span>
                 ) : (
-                  <time dateTime={session.active_at}>
-                    {dayAndTime(session.active_at)}
+                  <time dateTime={since(session)}>
+                    {dayAndTime(since(session))}
                   </time>
                 )}
               </span>
@@ -425,7 +428,9 @@ function Results({
               Search all sessions in {space}
             </button>
           ) : q ? (
-            <span>Try another title, agent, owner or session ID.</span>
+            <span>
+              Try another title, agent{anyone ? "" : ", owner"} or session ID.
+            </span>
           ) : null}
         </div>
       )}

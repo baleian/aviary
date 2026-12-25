@@ -5,31 +5,39 @@ import {
   ArrowRight,
   ArrowRightToLine,
   Ellipsis,
-  GripVertical,
   Maximize2,
   Minimize2,
-  PanelsTopLeft,
   RotateCcw,
   X,
 } from "lucide-react";
+import type { ReactNode } from "react";
 import { Icon } from "../../ui/Icon.tsx";
 import { IconButton } from "../../ui/IconButton.tsx";
 import menu from "../../ui/menu.module.css";
 import { useArrangement } from "./arrangement.ts";
-import { beside, shown, under, written } from "./layout.ts";
+import { beside, shown, stepFrom, under, written } from "./layout.ts";
 import styles from "./PanelTools.module.css";
 
-export function PanelTools({ name }: { name: string }) {
+// What is done with a panel, in a menu at the end of its head: where it is
+// among the others and how large, after what the panel has of its own,
+// children. A panel other than the main one closes there too.
+export function PanelTools({
+  name,
+  children,
+}: {
+  name: string;
+  children?: ReactNode;
+}) {
   const {
     main,
     layout,
     titles,
+    visible,
     arrange,
-    drag,
     close,
     maximized,
     maximize,
-    cycle,
+    focusPanel,
     compact,
     reset,
   } = useArrangement();
@@ -55,23 +63,20 @@ export function PanelTools({ name }: { name: string }) {
             })),
         ].filter(({ next }) => written(next) !== written(layout))
       : [];
+  // Going to a panel that shows already would look like nothing.
+  const steps = [
+    { label: "Previous panel", glyph: ArrowLeft, keys: "←", step: -1 },
+    { label: "Next panel", glyph: ArrowRight, keys: "→", step: 1 },
+  ]
+    .map((item) => ({ ...item, to: stepFrom(layout, name, item.step) }))
+    .filter(({ to }) => !visible.includes(to));
   return (
-    <span className={styles.controls} data-primary={primary || undefined}>
-      {canMove && (
-        <span
-          className={styles.grip}
-          aria-hidden
-          onPointerDown={(event) => drag(name, event)}
-        >
-          <Icon glyph={GripVertical} />
-        </span>
-      )}
-      {(canMove || maximized) && (
+    <span className={styles.controls}>
+      {maximized && (
         <IconButton
           label={zoom}
           glyph={Zoom}
           aria-keyshortcuts="Alt+Shift+Enter"
-          data-zoom=""
           onClick={() => maximize(name)}
         />
       )}
@@ -79,14 +84,20 @@ export function PanelTools({ name }: { name: string }) {
         <Menu.Trigger
           render={
             <IconButton
-              label={primary ? "Panel layout" : "Move"}
-              glyph={primary ? PanelsTopLeft : Ellipsis}
+              label={primary ? "View options" : "Panel options"}
+              glyph={Ellipsis}
             />
           }
         />
         <Menu.Portal>
           <Menu.Positioner align="end" sideOffset={6}>
             <Menu.Popup className={menu.popup}>
+              {children && (
+                <>
+                  {children}
+                  <div className={menu.line} />
+                </>
+              )}
               {places.map(({ label, glyph, next }) => (
                 <Menu.Item
                   key={label}
@@ -107,43 +118,29 @@ export function PanelTools({ name }: { name: string }) {
                   </kbd>
                 </Menu.Item>
               )}
-              {multiple && (
-                <>
-                  <Menu.Item
-                    className={menu.item}
-                    onClick={() => cycle(name, -1)}
-                  >
-                    <Icon glyph={ArrowLeft} />
-                    Previous panel
-                    <kbd aria-hidden className={menu.aside}>
-                      Alt Shift ←
-                    </kbd>
-                  </Menu.Item>
-                  <Menu.Item
-                    className={menu.item}
-                    onClick={() => cycle(name, 1)}
-                  >
-                    <Icon glyph={ArrowRight} />
-                    Next panel
-                    <kbd aria-hidden className={menu.aside}>
-                      Alt Shift →
-                    </kbd>
-                  </Menu.Item>
-                  {!primary && (
-                    <Menu.Item
-                      className={menu.item}
-                      onClick={() => close(name)}
-                    >
-                      <Icon glyph={X} />
-                      Close panel
-                      <kbd aria-hidden className={menu.aside}>
-                        Alt Shift W
-                      </kbd>
-                    </Menu.Item>
-                  )}
-                  <div className={menu.line} />
-                </>
+              {steps.map(({ label, glyph, keys, to }) => (
+                <Menu.Item
+                  key={label}
+                  className={menu.item}
+                  onClick={() => focusPanel(to)}
+                >
+                  <Icon glyph={glyph} />
+                  {label}
+                  <kbd aria-hidden className={menu.aside}>
+                    Alt Shift {keys}
+                  </kbd>
+                </Menu.Item>
+              ))}
+              {!primary && (
+                <Menu.Item className={menu.item} onClick={() => close(name)}>
+                  <Icon glyph={X} />
+                  Close panel
+                  <kbd aria-hidden className={menu.aside}>
+                    Alt Shift W
+                  </kbd>
+                </Menu.Item>
               )}
+              {multiple && <div className={menu.line} />}
               <Menu.Item className={menu.item} onClick={reset}>
                 <Icon glyph={RotateCcw} />
                 Reset layout

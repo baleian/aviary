@@ -25,7 +25,7 @@ use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 use tokio::time;
 
-use support::{Event, Following, Session, reserve, said, status};
+use support::{Event, Following, Session, at, reserve, said, status};
 use uuid::Uuid;
 
 /// How long a test waits for a container to start or for the next event of a
@@ -653,6 +653,13 @@ impl Ended {
             .unwrap()
             .to_owned()
     }
+
+    /// Returns the subagents that the turn gave work to, by ID.
+    fn subagents(&self) -> Vec<&Value> {
+        let started = |event: &&Event| event.name == "subagent.started";
+        let events = self.events.iter().filter(started);
+        events.map(|event| &event.data["id"]).collect()
+    }
 }
 
 /// Runs `check` for every harness image concurrently, each on a bench of its
@@ -742,6 +749,25 @@ async fn session_continues_from_its_home() {
 
         let elsewhere = bench.session().await;
         elsewhere.say("recall").await.completed().says("nothing");
+    })
+    .await;
+}
+
+// The runner takes the times of a call from when the harness tells of it, so
+// a harness has to tell of one as it begins, not only once it has ended.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the harness images"]
+async fn tool_call_takes_as_long_as_its_command() {
+    each(|bench| async move {
+        let session = bench.session().await;
+        let turn = session.say("run sleep 3").await;
+        turn.completed();
+        let told = |field: &str| turn.events.iter().find_map(|event| event.data.get(field));
+        let (Some(began), Some(ended)) = (told("started_at"), told("ended_at")) else {
+            panic!("{}: no times: {:?}", turn.image, turn.events)
+        };
+        let took = (at(ended) - at(began)).as_seconds_f64();
+        assert!(took > 2.0, "{}: {took} s", turn.image);
     })
     .await;
 }
@@ -1907,13 +1933,15 @@ async fn cancel_streaming_child(session: &Sitting) {
     let (writer, mut stream) = session.activity(&first).await;
     // The registration, running state and cancellation capability
     // arrive in separate updates.
-    let work = loop {
+    let (child, work) = loop {
         let event = stream.until("subagent.update").await;
         if event.data["data"]["capabilities"]["cancel"].is_object() {
-            break event.data["work"].clone();
+            let child = event.data["data"]["sessionId"].clone();
+            break (child, event.data["work"].clone());
         }
     };
     assert!(work["start"].is_number());
+    assert_eq!(first.subagents(), [&child]);
     loop {
         let event = stream.until("message.delta").await;
         if event.data["data"]["text"]
@@ -1983,6 +2011,11 @@ echo "$1-done"
     let first_child = &children["Child 1"];
     let a = &first_child["data"]["sessionId"];
     let b = &children["Child 2"]["data"]["sessionId"];
+    let told = first.subagents();
+    assert!(
+        told.len() == 2 && told.contains(&a) && told.contains(&b),
+        "{told:?}"
+    );
 
     let mut turn = session
         .start(Message {

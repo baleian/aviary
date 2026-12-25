@@ -1,7 +1,7 @@
 .backdrop {
   position: fixed;
   inset: 0;
-  background: rgb(9 13 22 / 32%);
+  background: var(--shade);
   transition: opacity var(--medium) var(--ease);
 
   &[data-starting-style],
@@ -12,14 +12,14 @@
 
 .dialog {
   position: fixed;
-  top: 50%;
+  top: 46%;
   left: 50%;
-  width: min(400px, 100vw - 32px);
-  padding: 20px;
-  border-radius: var(--r-sheet);
+  width: min(420px, 100vw - 32px);
+  padding: 24px;
+  border-radius: 18px;
+  outline: 0;
   background: var(--raised);
   box-shadow: var(--shadow-popover);
-  outline: 0;
   translate: -50% -50%;
   transition:
     opacity var(--medium) var(--ease),
@@ -28,23 +28,24 @@
   &[data-starting-style],
   &[data-ending-style] {
     opacity: 0;
-    scale: 0.98;
+    scale: 0.96;
   }
 }
 
 .title {
   margin: 0;
-  font: var(--text);
-  font-weight: 500;
+  font: var(--heading);
+  letter-spacing: -0.018em;
+  overflow-wrap: anywhere;
 }
 
 .says {
-  margin: 6px 0 0;
+  margin: 8px 0 0;
   color: var(--ink-2);
 }
 
 .refused {
-  margin: 12px 0 0;
+  margin: 14px 0 0;
   color: var(--red-ink);
 }
 
@@ -52,5 +53,5 @@
   display: flex;
   justify-content: flex-end;
   gap: 8px;
-  margin-top: 20px;
+  margin-top: 24px;
 }

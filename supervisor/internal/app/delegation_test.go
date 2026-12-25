@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -66,6 +67,47 @@ func TestDelegationAcrossContexts(t *testing.T) {
 	sent := saying(first.ContextID, "follow up")
 	next := tell(t, remote, sent)
 	checkDelegation(t, s, next, child, first)
+
+	// Each session lists what its own agent began, by the calling turn, also
+	// in a session that was open before.
+	again := tell(t, s.sandboxRemote(b, actor), saying("", "another session"))
+	called := func(session, query string) [][3]string {
+		t.Helper()
+		var listed v1.Calls
+		if status := s.request("GET", "/v1/sessions/"+session+"/calls"+query, "", &listed); status != http.StatusOK {
+			t.Fatalf("GET the calls of %s: status %d", session, status)
+		}
+		calls := [][3]string{}
+		for _, call := range listed.Calls {
+			calls = append(calls, [3]string{call.Turn.ParentTurn, call.Turn.ID, call.Session.ID})
+		}
+		return calls
+	}
+	of := func(caller, call *a2a.Task) [3]string {
+		return [3]string{string(caller.ID), string(call.ID), call.ContextID}
+	}
+	if got, want := called(first.ContextID, ""), [][3]string{of(first, child)}; !slices.Equal(got, want) {
+		t.Errorf("the calls of the first session = %v, want %v", got, want)
+	}
+	if got, want := called(child.ContextID, ""), [][3]string{of(child, again), of(child, next)}; !slices.Equal(got, want) {
+		t.Errorf("the calls of the session that it called = %v, want %v", got, want)
+	}
+	if got, want := called(child.ContextID, "?limit=1&before="+string(again.ID)), [][3]string{of(child, next)}; !slices.Equal(got, want) {
+		t.Errorf("the next page of them = %v, want %v", got, want)
+	}
+	if got := called(again.ContextID, ""); len(got) != 0 {
+		t.Errorf("the calls of an agent that made none = %v", got)
+	}
+	var listed v1.Turns
+	if status := s.request("GET", "/v1/sessions/"+first.ContextID+"/turns", "", &listed); status != http.StatusOK || len(listed.Turns) != 2 {
+		t.Fatalf("GET the turns of the first session: status %d, %+v", status, listed.Turns)
+	}
+	if got := listed.Turns[0]; got.ParentTurn != string(child.ID) || got.ParentSession != child.ContextID {
+		t.Errorf("the turn that an agent began is from %q in %q, want %s in %s", got.ParentTurn, got.ParentSession, child.ID, child.ContextID)
+	}
+	if got := listed.Turns[1]; got.ParentTurn != "" || got.ParentSession != "" {
+		t.Errorf("the turn that a client began is from %q in %q", got.ParentTurn, got.ParentSession)
+	}
 	runner.Tell("finished", finished)
 
 	// A new send from the same session has a new root. Retrying the
@@ -81,6 +123,19 @@ func TestDelegationAcrossContexts(t *testing.T) {
 	other := tell(t, remote, saying(first.ContextID, "new follow up"))
 	checkDelegation(t, s, other, independent, independent)
 	later.Tell("finished", finished)
+
+	// The session that called can be deleted before the turn that it began.
+	eventually(t, "the session that called ends", func() bool {
+		return s.request("DELETE", "/v1/sessions/"+child.ContextID, "", nil) == http.StatusOK
+	})
+	if status := s.request("DELETE", "/v1/sessions/"+child.ContextID+"/record", "", nil); status != http.StatusNoContent {
+		t.Fatalf("DELETE the record of the session that called: status %d", status)
+	}
+	listed = v1.Turns{}
+	if status := s.request("GET", "/v1/sessions/"+first.ContextID+"/turns?turn="+string(next.ID), "", &listed); status != http.StatusOK || len(listed.Turns) != 1 ||
+		listed.Turns[0].ParentTurn != string(child.ID) || listed.Turns[0].ParentSession != "" {
+		t.Errorf("the turn from a deleted session: status %d, %+v, want its parent turn alone", status, listed.Turns)
+	}
 }
 
 func TestDelegationLimitAndRetry(t *testing.T) {

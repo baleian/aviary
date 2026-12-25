@@ -7,7 +7,7 @@
   }
 
   & > * + * {
-    margin-top: 10px;
+    margin-top: 13px;
   }
 
   & h1,
@@ -15,23 +15,53 @@
   & h3,
   & h4 {
     font: inherit;
-    font-weight: 500;
+    font-weight: 600;
+  }
+
+  & h1 {
+    font-size: 1.34em;
+    font-weight: 700;
+    line-height: 1.4;
+    letter-spacing: -0.022em;
+  }
+
+  & h2 {
+    font-size: 1.16em;
+    font-weight: 700;
+    line-height: 1.45;
+    letter-spacing: -0.016em;
+  }
+
+  & * + h1,
+  & * + h2 {
+    margin-top: 26px;
+  }
+
+  & * + h3 {
+    margin-top: 20px;
   }
 
   & strong {
-    font-weight: 500;
+    font-weight: 600;
   }
 
   & a {
-    color: var(--sky-deep);
+    color: inherit;
+    font-weight: 500;
     text-decoration: underline;
-    text-decoration-color: color-mix(in srgb, var(--sky-deep) 40%, transparent);
-    text-underline-offset: 3px;
+    text-decoration-color: var(--ink-4);
+    text-decoration-thickness: 1px;
+    text-underline-offset: 3.5px;
+    transition: text-decoration-color var(--fast) var(--ease);
+
+    &:hover {
+      text-decoration-color: currentcolor;
+    }
   }
 
   & ul,
   & ol {
-    padding-left: 20px;
+    padding-left: 22px;
 
     & ul,
     & ol {
@@ -40,7 +70,7 @@
   }
 
   & li + li {
-    margin-top: 4px;
+    margin-top: 5px;
   }
 
   & li::marker {
@@ -48,8 +78,8 @@
   }
 
   & blockquote {
-    padding-left: 14px;
-    border-left: 1.5px solid var(--line-2);
+    padding-left: 16px;
+    border-left: 2.5px solid var(--line-2);
     color: var(--ink-2);
   }
 
@@ -60,24 +90,27 @@
   }
 
   & code {
-    padding: 2px 5px;
-    border-radius: 5px;
-    background: var(--fill);
+    padding: 2px 6px;
+    border-radius: 6px;
+    background: var(--fill-2);
     font: var(--text-code);
+    font-size: 0.87em;
     letter-spacing: 0;
   }
 
   & pre {
     margin: 0;
-    padding: 0 12px 12px;
+    padding: 0 16px 14px;
     overflow-x: auto;
     color: var(--ink-2);
+    font: var(--text-code);
     tab-size: 4;
 
     & code {
       padding: 0;
       background: none;
-      line-height: 20px;
+      font-size: inherit;
+      line-height: 21px;
     }
   }
 
@@ -85,18 +118,27 @@
     width: 100%;
     border-collapse: collapse;
     font-variant-numeric: tabular-nums;
+    /* A column is as wide as its longest word, such as the name of a file. */
+    overflow-wrap: break-word;
+
+    /* Korean breaks after any letter, and a column could be as narrow as one:
+       it breaks between words here. */
+    & :lang(ko) {
+      word-break: keep-all;
+    }
   }
 
   & th {
-    padding: 0 16px 6px 0;
+    padding: 0 18px 7px 0;
     border-bottom: 1px solid var(--line-2);
     color: var(--ink-3);
     font: var(--text-small);
+    font-weight: 500;
     text-align: left;
   }
 
   & td {
-    padding: 7px 16px 7px 0;
+    padding: 8px 18px 8px 0;
     border-bottom: 1px solid var(--line);
     line-height: 22px;
   }
@@ -107,7 +149,7 @@
 
   & img {
     max-width: 100%;
-    border-radius: var(--r-control);
+    border-radius: var(--r-card);
   }
 }
 
@@ -116,39 +158,66 @@
 .code {
   overflow: hidden;
   border-radius: var(--r-card);
-  background: var(--fill);
+  background: var(--desk);
+
+  & code {
+    background: none;
+  }
+}
+
+.wide {
+  overflow-x: auto;
 }
 
 .named {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  height: 32px;
-  padding: 0 2px 0 12px;
+  height: 36px;
+  padding: 0 5px 0 16px;
   color: var(--ink-3);
   font: var(--text-small);
-}
-
-/* The parts of code, in three tones: what the language gives, what is
-   written out, and what is said beside the code. What a change adds and
-   removes has the colors of a change. */
-.code :global(.hljs-keyword),
-.code :global(.hljs-built_in),
-.code :global(.hljs-type),
-.code :global(.hljs-literal),
-.code :global(.hljs-selector-tag),
-.code :global(.hljs-name),
-.code :global(.hljs-section) {
-  color: var(--ink-1);
   font-weight: 500;
 }
 
+/* What copies code of no named language is beside its first line. */
+.code:not([data-named]) {
+  position: relative;
+
+  & .named {
+    position: absolute;
+    top: 3px;
+    right: 0;
+    padding: 0 5px 0 0;
+  }
+
+  & pre {
+    padding: 11px 44px 11px 16px;
+  }
+}
+
+/* The parts of code, which are told apart as in a file that is open. What a
+   change adds and removes has the colors of a change. */
+.code :global(.hljs-keyword),
+.code :global(.hljs-built_in),
+.code :global(.hljs-type),
+.code :global(.hljs-selector-tag),
+.code :global(.hljs-name),
+.code :global(.hljs-section) {
+  color: var(--code-key);
+}
+
 .code :global(.hljs-string),
-.code :global(.hljs-number),
 .code :global(.hljs-regexp),
 .code :global(.hljs-symbol),
 .code :global(.hljs-link) {
-  color: var(--sky-deep);
+  color: var(--code-text);
+}
+
+.code :global(.hljs-number),
+.code :global(.hljs-literal),
+.code :global(.hljs-attr) {
+  color: var(--code-value);
 }
 
 .code :global(.hljs-comment),

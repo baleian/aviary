@@ -217,7 +217,13 @@ func (i *installation) supervisorOn(on ports) *supervisor {
 // if that takes longer than patience.
 func eventually(t *testing.T, what string, holds func() bool) {
 	t.Helper()
-	for deadline := time.Now().Add(patience); !holds(); time.Sleep(5 * time.Millisecond) {
+	eventuallyWithin(t, patience, what, holds)
+}
+
+// eventuallyWithin is eventually for what takes longer than the rest.
+func eventuallyWithin(t *testing.T, limit time.Duration, what string, holds func() bool) {
+	t.Helper()
+	for deadline := time.Now().Add(limit); !holds(); time.Sleep(5 * time.Millisecond) {
 		if time.Now().After(deadline) {
 			t.Fatalf("timed out waiting until %s", what)
 		}

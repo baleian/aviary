@@ -3,6 +3,8 @@ import { ListOrdered, Search } from "lucide-react";
 import { useRef, useState } from "react";
 import type { Turn } from "../../client/api.ts";
 import { Icon } from "../../ui/Icon.tsx";
+import { IconButton } from "../../ui/IconButton.tsx";
+import { useSeen } from "../../ui/seen.ts";
 import { dayAndTime, lasted } from "../../ui/when.ts";
 import menu from "../../ui/menu.module.css";
 import styles from "./TurnIndex.module.css";
@@ -27,8 +29,9 @@ function request(turn: Turn) {
   );
 }
 
-// Use the thread's own pages. Searching never fetches an unbounded history
-// and a request can be selected as soon as its page is available.
+// Use the thread's own pages, which are read on as the list is scrolled to
+// its end. Searching never fetches an unbounded history and a request can
+// be selected as soon as its page is available.
 export function TurnIndex({
   turns,
   more,
@@ -49,12 +52,10 @@ export function TurnIndex({
   const field = useRef<HTMLInputElement>(null);
   const selected = useRef(false);
   const list = useRef<HTMLDivElement>(null);
-  const latest = turns.at(-1);
-  if (!latest) return null;
-  const count =
-    latest.seq ||
-    (turns.findLast((turn) => turn.seq > 0)?.seq ?? 0) +
-      turns.filter((turn) => !turn.seq).length;
+  const end = useSeen(() => {
+    if (!loading) earlier();
+  });
+  if (turns.length === 0) return null;
   const needle = query.trim().toLowerCase();
   const byNumber = /^#\d+$/.test(needle);
   const previews =
@@ -92,15 +93,8 @@ export function TurnIndex({
       }}
     >
       <Popover.Trigger
-        className={styles.trigger}
-        aria-label="Jump to turn"
-        title="Jump to turn"
-      >
-        <Icon glyph={ListOrdered} size={16} />
-        <span>
-          {count} {count === 1 ? "turn" : "turns"}
-        </span>
-      </Popover.Trigger>
+        render={<IconButton label="Jump to turn" glyph={ListOrdered} />}
+      />
       <Popover.Portal>
         <Popover.Positioner align="end" sideOffset={8} collisionPadding={10}>
           <Popover.Popup
@@ -194,24 +188,27 @@ export function TurnIndex({
                       : "No matching requests"}
                 </p>
               )}
+              {more && (
+                <button
+                  // Seen anew after each page, in case it is still in view.
+                  key={turns.length}
+                  ref={needle || failed ? undefined : end}
+                  type="button"
+                  className={styles.load}
+                  disabled={loading}
+                  onClick={() => {
+                    field.current?.focus();
+                    earlier();
+                  }}
+                >
+                  {loading
+                    ? "Loading earlier turns…"
+                    : failed
+                      ? "Couldn’t load earlier turns · Retry"
+                      : "Load earlier turns"}
+                </button>
+              )}
             </div>
-            {more && (
-              <button
-                type="button"
-                className={styles.load}
-                disabled={loading}
-                onClick={() => {
-                  field.current?.focus();
-                  earlier();
-                }}
-              >
-                {loading
-                  ? "Loading earlier turns…"
-                  : failed
-                    ? "Couldn’t load earlier turns · Retry"
-                    : "Load earlier turns"}
-              </button>
-            )}
           </Popover.Popup>
         </Popover.Positioner>
       </Popover.Portal>

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -552,7 +553,7 @@ func agentsCommand(o *options) *cobra.Command {
 	})
 	for _, replace := range []bool{false, true} {
 		var file, name, description, harness, instructions, instructionsFile, provider, model string
-		var servers []string
+		var servers, examples []string
 		var a2ui bool
 		edit := &cobra.Command{
 			Use:   "create (-f FILE | --name NAME --harness HARNESS --provider PROVIDER --model MODEL [flags])",
@@ -565,7 +566,8 @@ servers. Talk to it with aviary chat, or over A2A at /a2a/agents/<ID>.`,
 			edit.Use = "update AGENT (-f FILE | [flags])"
 			edit.Short = "Change an agent"
 			edit.Long = `Change an agent. Its harness does not change. Without -f, what no flag
-changes stays. --mcp replaces all of the agent's MCP servers.`
+changes stays. --mcp replaces all of the agent's MCP servers, and --example all
+of its examples.`
 			edit.Args = cobra.ExactArgs(1)
 		}
 		edit.RunE = func(command *cobra.Command, args []string) error {
@@ -610,14 +612,14 @@ changes stays. --mcp replaces all of the agent's MCP servers.`
 					}
 					agent.Instructions = string(content)
 				}
-				if flags.Changed("mcp") {
-					agent.McpServers = nil
-					for _, server := range servers {
-						if server != "" {
-							agent.McpServers = append(agent.McpServers, server)
-						}
+				// An empty value leaves none.
+				given := func(flag string, field *[]string, values []string) {
+					if flags.Changed(flag) {
+						*field = slices.DeleteFunc(slices.Clone(values), func(value string) bool { return value == "" })
 					}
 				}
+				given("mcp", &agent.McpServers, servers)
+				given("example", &agent.Examples, examples)
 				// The API takes IDs, of which the flags and the file may give
 				// the beginnings or the names.
 				var err error
@@ -655,6 +657,7 @@ changes stays. --mcp replaces all of the agent's MCP servers.`
 		flags.StringVar(&provider, "provider", "", "the model provider of the agent's model")
 		flags.StringVar(&model, "model", "", "the provider's name for the agent's model")
 		flags.StringArrayVar(&servers, "mcp", nil, "an MCP server that the agent uses; repeatable")
+		flags.StringArrayVar(&examples, "example", nil, "a message with which a person may begin, for clients to offer; repeatable")
 		flags.BoolVar(&a2ui, "a2ui", false, "let the agent draw A2UI surfaces, such as charts and forms, for clients that show them")
 		edit.MarkFlagsMutuallyExclusive("instructions", "instructions-file")
 		command.AddCommand(edit)

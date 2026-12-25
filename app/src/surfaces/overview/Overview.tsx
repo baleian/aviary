@@ -4,47 +4,57 @@ import {
   useQueryClient,
   useSuspenseQuery,
 } from "@tanstack/react-query";
-import { useParams } from "@tanstack/react-router";
-import {
-  Activity as Pulse,
-  CircleAlert,
-  MessagesSquare,
-  Inbox,
-  RefreshCw,
-  type LucideIcon,
-} from "lucide-react";
-import { useRef } from "react";
+import { Link, useParams } from "@tanstack/react-router";
+import { Plus, RefreshCw } from "lucide-react";
 import type { Session } from "../../client/api.ts";
 import { Heading } from "../../shell/Heading.tsx";
-import { useApi, useMe } from "../../shell/queries.ts";
-import { actsIn } from "../../shell/roles.ts";
-import { Icon } from "../../ui/Icon.tsx";
+import page from "../../shell/Page.module.css";
+import { useApi, useMe, useSpace } from "../../shell/queries.ts";
+import { actsIn, editsIn } from "../../shell/roles.ts";
 import { Button } from "../../ui/Button.tsx";
+import { Icon } from "../../ui/Icon.tsx";
+import { IconButton } from "../../ui/IconButton.tsx";
+import { looks } from "../../ui/looks.ts";
 import { when } from "../../ui/when.ts";
-import { useWorkload } from "../agents/workload.ts";
-import { agentsQuery } from "../agents/queries.ts";
+import { agentsQuery, byAgent, countsQuery } from "../agents/queries.ts";
 import { listedSessions, sessionsQuery } from "../chat/queries.ts";
+import { Usage } from "../usage/Usage.tsx";
+import { useUsage } from "../usage/useUsage.ts";
 import { Activity } from "./Activity.tsx";
 import { AgentTicks } from "./AgentTicks.tsx";
 import { counted } from "./counts.ts";
+import { Now } from "./Figures.tsx";
+import { Flock } from "./Flock.tsx";
+import { headline } from "./headline.ts";
 import { Needing } from "./Needing.tsx";
 import styles from "./Overview.module.css";
 
+const all = new Intl.ListFormat("en");
+
+// What goes on in the space, told in a sentence over its agents on a wire:
+// how many sessions are in each state now, what waits for the person, each
+// agent with its latest sessions, what was asked of them in a period, and
+// what happened last.
 export function Overview() {
   const { space } = useParams({ from: "/window/s/$space/overview" });
   const api = useApi();
   const me = useMe();
   const agents = useSuspenseQuery(agentsQuery(api, space));
   const client = useQueryClient();
-  const workload = useWorkload(space);
+  const counts = useQuery(countsQuery(api, space));
+  const usage = useUsage(space);
   const recent = useQuery({
     queryKey: ["recent-sessions", space],
     queryFn: ({ signal }) => api.recentSessions(space, signal),
     staleTime: 15000,
   });
-  const total = workload.stats?.total;
+  const stats = counts.isError ? undefined : counts.data;
+  const total = stats?.total;
   const requests = useInfiniteQuery(
-    sessionsQuery(api, space, false, [], "open", { needsResponse: true }),
+    sessionsQuery(api, space, false, [], "open", {
+      needsResponse: true,
+      order: "waiting",
+    }),
   );
   const needing = listedSessions(requests.data);
   // A complete inbox reflects answers immediately, before stats refresh.
@@ -54,156 +64,123 @@ export function Overview() {
       : total && total.needs_response >= needing.length
         ? total.needs_response
         : undefined;
-  const attention = useRef<HTMLDivElement>(null);
+  // The route found the space.
+  const edits = editsIn(me, useSpace()!);
   const acts = (session: Session) => actsIn(me, session);
   const rows = counted(
     agents.data,
-    workload.byAgent,
+    byAgent(counts),
+    usage.byAgent,
     recent.isError ? [] : (recent.data ?? []),
   );
   const names = new Map(agents.data.map((agent) => [agent.id, agent.name]));
   const refresh = () => {
     void agents.refetch();
-    void workload.query.refetch();
+    void counts.refetch();
+    void usage.query.refetch();
     void recent.refetch();
     void client.invalidateQueries({ queryKey: ["sessions", { space }] });
   };
-  const others = total && total.waiting - total.needs_response;
   const unavailable = [
     agents.isError && "agent list",
-    workload.query.isError && "workload statistics",
+    counts.isError && "session counts",
     recent.isError && "recent sessions",
     requests.isError && "pending requests",
-  ].filter(Boolean);
+  ].filter((what) => what !== false);
+  const empty = rows.length === 0;
   return (
-    <section className={styles.overview} aria-label="Overview">
-      <div className={styles.content}>
-        <Heading
-          title="Overview"
-          subtitle={
-            <>
-              Live session status in <strong>{space}</strong>
-              {workload.stats && (
-                <> · Updated {when(workload.stats.observed_at, workload.now)}</>
-              )}
-            </>
-          }
-          tools={
-            <Button
-              disabled={
-                recent.isFetching ||
-                workload.query.isFetching ||
-                agents.isFetching ||
-                requests.isFetching
-              }
-              onClick={refresh}
-            >
-              <Icon glyph={RefreshCw} size={14} />
-              Refresh
-            </Button>
-          }
-        />
-        {unavailable.length > 0 && (
-          <p role="alert" className={styles.error}>
-            Could not load {unavailable.join(", ")}. Refresh to try again.
-          </p>
-        )}
-        <div className={styles.stats}>
-          <Stat
-            name="Open sessions"
-            count={total?.open}
-            glyph={MessagesSquare}
-            tone="open"
-            note={total ? `${total.idle} idle` : ""}
-          />
-          <Stat
-            name="Running"
-            count={total?.running}
-            glyph={Pulse}
-            tone="running"
-            note={total ? `${total.queued} queued` : ""}
-          />
-          <Stat
-            name="Awaiting you"
-            count={pending}
-            glyph={Inbox}
-            tone="needs"
-            note={others ? `${others} waiting on others` : "Pending replies"}
-            review={
-              needing.length
-                ? () => {
-                    attention.current?.scrollIntoView({ block: "start" });
-                    attention.current?.focus({ preventScroll: true });
+    <section className={page.page} aria-label="Overview">
+      <div className={`${page.scroll} ${styles.whole}`}>
+        <div className={styles.hero}>
+          <Heading
+            // Nothing is said of the agents before it is known.
+            title={
+              empty || stats ? headline(rows) : counts.isError ? "Overview" : ""
+            }
+            tools={
+              <>
+                {stats && (
+                  <span className={styles.updated}>
+                    Updated {when(stats.observed_at, usage.now)}
+                  </span>
+                )}
+                <IconButton
+                  label="Refresh"
+                  glyph={RefreshCw}
+                  disabled={
+                    recent.isFetching ||
+                    counts.isFetching ||
+                    usage.query.isFetching ||
+                    agents.isFetching ||
+                    requests.isFetching
                   }
-                : undefined
+                  onClick={refresh}
+                />
+              </>
             }
           />
-          <Stat
-            name="Failed"
-            count={total?.failed}
-            glyph={CircleAlert}
-            tone="failed"
-            note="Latest turn failed"
-          />
+          {empty ? (
+            <div className={styles.empty}>
+              <p>
+                {edits
+                  ? "Give one a model, the tools it may use and what it is for. It will land on this wire."
+                  : "An editor of the space adds them."}
+              </p>
+              {edits && (
+                <Link
+                  to="/s/$space/agents/new"
+                  params={{ space }}
+                  {...looks("primary")}
+                >
+                  <Icon glyph={Plus} />
+                  New agent
+                </Link>
+              )}
+            </div>
+          ) : (
+            <div className={styles.now}>
+              <Now space={space} counts={total} needs={pending} />
+            </div>
+          )}
+          <Flock space={space} rows={rows} now={usage.now} />
         </div>
-        <AgentTicks rows={rows} workload={workload} />
-        <div className={styles.beside}>
-          {needing.length > 0 && (
-            <div tabIndex={-1} ref={attention}>
-              <Needing
-                key={space}
+        {unavailable.length > 0 && (
+          <p role="alert" className={styles.error}>
+            Could not load the {all.format(unavailable)}
+            <Button small onClick={refresh}>
+              Try again
+            </Button>
+          </p>
+        )}
+        <div className={styles.content} data-empty={empty || undefined}>
+          {!empty && (
+            <div className={styles.main}>
+              {needing.length > 0 && (
+                <Needing
+                  key={`needs ${space}`}
+                  space={space}
+                  sessions={needing}
+                  names={names}
+                  count={pending}
+                />
+              )}
+              <AgentTicks rows={rows} />
+            </div>
+          )}
+          {/* The sessions of a deleted agent stay. */}
+          {(!empty || !!recent.data?.length) && (
+            <div className={styles.side}>
+              {!empty && <Usage usage={usage} />}
+              <Activity
+                key={`activity ${space}`}
                 space={space}
-                sessions={needing}
+                acts={acts}
                 names={names}
-                count={pending}
-                more={
-                  requests.hasNextPage && pending !== needing.length
-                    ? () => requests.fetchNextPage()
-                    : undefined
-                }
-                fetching={requests.isFetching}
               />
             </div>
           )}
-          <Activity key={space} space={space} acts={acts} names={names} />
         </div>
       </div>
     </section>
-  );
-}
-
-function Stat({
-  name,
-  count,
-  glyph,
-  tone,
-  note,
-  review,
-}: {
-  name: string;
-  count?: number;
-  glyph: LucideIcon;
-  tone: string;
-  note: string;
-  review?: () => void;
-}) {
-  return (
-    <div className={styles.stat} data-tone={tone}>
-      <span>
-        <Icon glyph={glyph} size={18} />
-      </span>
-      <strong>{count ?? "—"}</strong>
-      <span>{name}</span>
-      <small>{count === undefined ? "" : note}</small>
-      {review && (
-        <button
-          type="button"
-          onClick={review}
-          aria-label="Review pending requests"
-        >
-          Review
-        </button>
-      )}
-    </div>
   );
 }

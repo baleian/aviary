@@ -1,0 +1,19 @@
+.both {
+  display: flex;
+  flex: 1;
+  gap: 8px;
+  min-width: 0;
+  min-height: 0;
+
+  /* The page of one takes the place of the list. */
+  &[data-pages] > :first-child:has(+ *) {
+    display: none;
+  }
+}
+
+/* So does what would be beside the list, where there is no room for both. */
+@container work (width < 900px) {
+  .both > :first-child:has(+ *) {
+    display: none;
+  }
+}

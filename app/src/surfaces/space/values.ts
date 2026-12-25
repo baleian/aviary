@@ -74,7 +74,7 @@ export function brief(value?: Value, auth?: string): string {
   const { kind, text } = filledOf(value, auth);
   if (kind === "sender") return "Sender's token";
   if (kind === "none") return "No key";
-  if (kind === "key") return `Store key ${text}`;
+  if (kind === "key") return `Secret store · ${text}`;
   if (kind === "stored") return "Stored secret";
   return "Plain text";
 }

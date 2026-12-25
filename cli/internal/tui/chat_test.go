@@ -163,29 +163,16 @@ func atReviewer(t *testing.T, responses map[string]any, agent *fakeAgent) (*api,
 	return fake, a
 }
 
-// A new session begins with its first message, which titles it until the
-// harness gives a title, and the conversation shows the agent's turn as it
-// streams.
+// A new session begins with its first message, for which the API titles it,
+// and the conversation shows the agent's turn as it streams.
 func TestANewSession(t *testing.T) {
 	responses := installation()
 	sessions(responses)
-	session := v1.Session{Owner: ada, ID: "s9", AgentID: "a1", Sandbox: "awake"}
-	responses["GET /v1/sessions/s9"] = session
-	var titles []string
-	responses["PUT /v1/sessions/s9"] = func(body string) any {
-		// As the API does, the session takes the title.
-		var titled struct{ Title string }
-		_ = json.Unmarshal([]byte(body), &titled)
-		titles = append(titles, titled.Title)
-		session.Title = titled.Title
-		responses["GET /v1/sessions/s9"] = session
-		return session
-	}
+	responses["GET /v1/sessions/s9/events"] = sessionSaid(t, v1.Session{Owner: ada, ID: "s9", AgentID: "a1", Title: "The date", Sandbox: "awake"})
 	agent := newFakeAgent(map[string][]a2a.Event{
 		"What day is it?": {
 			taskOf("t9", "s9", 1, a2a.TaskStateSubmitted, "What day is it?", "ada"),
 			statusOf("t9", "s9", a2a.TaskStateWorking, "turn.started", nil),
-			statusOf("t9", "s9", a2a.TaskStateWorking, "session.update", map[string]any{"title": "The date"}),
 			statusOf("t9", "s9", a2a.TaskStateWorking, "thought.delta", map[string]any{"text": "The date", "begins": true}),
 			statusOf("t9", "s9", a2a.TaskStateWorking, "thought.delta", map[string]any{"text": " first."}),
 			statusOf("t9", "s9", a2a.TaskStateWorking, "tool.call", map[string]any{"id": "c1", "title": "date", "status": "pending"}),
@@ -200,7 +187,7 @@ func TestANewSession(t *testing.T) {
 			statusOf("t10", "s9", a2a.TaskStateCompleted, "turn.completed", nil),
 		},
 	})
-	fake, a := atReviewer(t, responses, agent)
+	_, a := atReviewer(t, responses, agent)
 	press(t, a, "n")
 	shows(t, a, "reviewer · New session", "A new session with reviewer: the first message begins it, and titles it.", "› Write a message")
 
@@ -208,12 +195,6 @@ func TestANewSession(t *testing.T) {
 	press(t, a, "enter")
 	shows(t, a, "reviewer · The date", "● awake", "ada › What day is it?", "∴ The date first.",
 		"● date", "└ Sunday", "It is Sunday.")
-	fake.mu.Lock()
-	given := slices.Clone(titles)
-	fake.mu.Unlock()
-	if !slices.Equal(given, []string{"What day is it?", "The date"}) {
-		t.Errorf("the titles that the screen gave the session = %q, want its first message's, then the harness's", given)
-	}
 	if sent := agent.messages(); len(sent) != 1 || sent[0].ContextID != "" {
 		t.Errorf("the first message continues a session: %+v", sent)
 	}
@@ -893,17 +874,18 @@ func TestFollowingSurfaceToolSources(t *testing.T) {
 		return statusOf("t3", "s1", a2a.TaskStateWorking, kind, data)
 	}
 	surface := event("surface.update", map[string]any{"id": "chart", "message": map[string]any{"createSurface": map[string]any{"surfaceId": "chart"}}})
+	subagent := event("subagent.started", map[string]any{"id": "worker"})
 	draw := event("tool.call", map[string]any{"id": "draw", "title": "Draw"})
 	refs := []v1.Excerpt{
-		{Source: v1.Source{TurnID: "t3", Item: 2, Field: "content", Generation: 1, End: 100}},
-		{Source: v1.Source{TurnID: "t3", Item: 2, Field: "content.data", Generation: 1, End: 80000}},
+		{Source: v1.Source{TurnID: "t3", Item: 3, Field: "content", Generation: 1, End: 100}},
+		{Source: v1.Source{TurnID: "t3", Item: 3, Field: "content.data", Generation: 1, End: 80000}},
 	}
 	draw.Metadata[chat.Activity].(map[string]any)["excerpts"] = refs
 	inline := func(kind, id string) *a2a.TaskStatusUpdateEvent {
 		return event(kind, map[string]any{"id": id, "content": []any{map[string]string{"type": "text", "text": "small"}}})
 	}
 	agent := newFakeAgent(map[string][]a2a.Event{
-		"follow t3": {taskOf("t3", "s1", 3, a2a.TaskStateWorking, "Show chart", "mia"), surface, draw, inline("tool.call", "other"), nil},
+		"follow t3": {taskOf("t3", "s1", 3, a2a.TaskStateWorking, "Show chart", "mia"), surface, subagent, draw, inline("tool.call", "other"), nil},
 	})
 	_, a := atReviewer(t, responses, agent)
 	press(t, a, "enter")

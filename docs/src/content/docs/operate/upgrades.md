@@ -10,8 +10,8 @@ snapshots from incompatible builds.
 For compatible releases, run `helm upgrade`. The chart applies database
 migrations before the new Supervisors start.
 
-If the migrations fail with `predates this build's migrations`, the release
-cannot use the database: give it an empty schema. Helm refuses values that
+If the migrations fail with `start with an empty Aviary schema`, the release
+cannot use the database: an earlier build made it. Helm refuses values that
 the chart no longer has, so remove them first.
 
 ## How the migrations run
@@ -55,10 +55,12 @@ target release.
 ```bash
 url=$(kubectl --namespace aviary-system get secret aviary-database --output jsonpath='{.data.aviary}' | base64 --decode)
 kubectl --namespace aviary-system run aviary-migrate --rm --attach --restart=Never \
+  --labels=app.kubernetes.io/name=aviary,app.kubernetes.io/component=state-metrics \
   --image=<image of the newer release> --env=AVIARY_DATABASE_URL="$url" -- migrate <target version>
 ```
 
-First stop the Supervisors that need a newer version than the target.
+The labels let the pod reach the chart's database. First stop the Supervisors
+that need a newer version than the target.
 
 [Database migrations](../contribute/database-migrations.md) has the rules
 that keep a migration safe for the release before it.

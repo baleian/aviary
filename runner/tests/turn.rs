@@ -12,7 +12,7 @@ use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::time;
 
 use support::{
-    Event, Home, PATIENCE, Session, ending, names, on_path, owner, prepare, prompt, refused,
+    Event, Home, PATIENCE, Session, at, ending, names, on_path, owner, prepare, prompt, refused,
     runner, said, start, status,
 };
 
@@ -20,13 +20,14 @@ use support::{
 async fn idle_reports_cannot_exhaust_a_turn_waiting_for_approval() {
     let home = Home::new();
     let runner = start(runner(&home)).await;
+    // Room for a second of reports, as they go on until the harness asks.
     let input = json!({"prompt":prompt("ask"),"resources_milliseconds":20,
-        "output_limit":{"events":12,"bytes":8192}});
+        "output_limit":{"events":50,"bytes":65536}});
     let execution = runner.turn_with(1, input).await;
     let mut log = runner.replay(&execution, 0).await;
     log.until("approval.requested").await;
     // More reporting intervals than the entire event allowance.
-    time::sleep(Duration::from_millis(400)).await;
+    time::sleep(Duration::from_millis(1200)).await;
     let status = status(&runner, json!({"inspect":execution})).await;
     assert_eq!(status["waiting"], json!(["1"]));
     runner.answer(&execution, "1", "once").await;
@@ -117,14 +118,14 @@ async fn text_is_gathered_for_the_batch_of_a_turn() {
     assert_eq!(events[5].data, json!({"text": ". Done now"}));
 
     // What nothing follows is reported once the batch has passed.
-    let script = "say Hello there ; sleep 1500 ; say . Done";
+    let script = "say Hello ; sleep 1500 ; say Done";
     let waits = json!({"prompt": prompt(script), "batch_milliseconds": 50});
     let execution = runner.turn_with(2, waits).await;
     let mut following = runner.replay(&execution, 0).await;
     let began = time::Instant::now();
     assert_eq!(
         following.until("message.delta").await.data,
-        json!({"text": "Hello there"})
+        json!({"text": "Hello"})
     );
     assert!(
         began.elapsed() < Duration::from_secs(1),
@@ -169,17 +170,22 @@ async fn turn_events_are_streamed_in_order() {
     let session = events[0].data["harness_session_id"].as_str().unwrap();
     assert!(session.starts_with("session-"), "{session}");
     assert_eq!(events[1].data, json!({"text": "so"}));
+    let (began, ended) = (&events[4].data["started_at"], &events[5].data["ended_at"]);
     assert_eq!(
         events[4].data,
         json!({
             "id": "call-1", "title": "ls -a", "kind": "execute", "status": "in_progress",
-            "input": {"command": "ls -a"},
+            "input": {"command": "ls -a"}, "started_at": began,
         })
     );
     assert_eq!(
         events[5].data,
-        json!({"id": "call-1", "status": "completed", "output": {"output": "ran ls -a"}})
+        json!({
+            "id": "call-1", "status": "completed", "output": {"output": "ran ls -a"},
+            "ended_at": ended,
+        })
     );
+    assert!(at(began) <= at(ended));
     assert_eq!(
         events[6].data,
         json!({"entries": [{"content": "answer", "priority": "medium", "status": "pending"}]})
@@ -192,6 +198,44 @@ async fn turn_events_are_streamed_in_order() {
             "context": {"used": 18},
         })
     );
+}
+
+// A call takes from when the harness first told of it until it told that the
+// call had ended, whatever it told of it between.
+#[tokio::test(flavor = "multi_thread")]
+async fn tool_calls_have_the_times_of_their_start_and_end() {
+    let home = Home::new();
+    let runner = start(runner(&home)).await;
+    let update = |kind: &str, id: &str, status: &str| json!({"sessionUpdate": kind, "toolCallId": id, "title": id, "status": status});
+    let script = [
+        format!("update {}", update("tool_call", "slow", "pending")),
+        "sleep 150".to_owned(),
+        format!(
+            "update {}",
+            update("tool_call_update", "slow", "in_progress")
+        ),
+        format!("update {}", update("tool_call", "refused", "failed")),
+        "sleep 150".to_owned(),
+        format!("update {}", update("tool_call_update", "slow", "completed")),
+    ];
+    let events = runner.run(1, &script.join(" ; ")).await;
+    let times = |nth: usize| {
+        let data = &events[nth].data;
+        (data.get("started_at").map(at), data.get("ended_at").map(at))
+    };
+    let (Some(began), None) = times(1) else {
+        panic!("a call that began: {:?}", events[1])
+    };
+    assert_eq!(times(2), (None, None));
+    let (Some(refused), Some(left)) = times(3) else {
+        panic!("a call that failed at once: {:?}", events[3])
+    };
+    assert!(refused <= left);
+    let (None, Some(ended)) = times(4) else {
+        panic!("a call that ended: {:?}", events[4])
+    };
+    // As long as one wait at the least, however late the runner heard of it.
+    assert!((ended - began).whole_milliseconds() >= 150);
 }
 
 #[tokio::test(flavor = "multi_thread")]

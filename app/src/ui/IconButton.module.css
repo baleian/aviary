@@ -2,25 +2,35 @@
   display: grid;
   flex: none;
   place-items: center;
-  width: 28px;
-  height: 28px;
+  width: 30px;
+  height: 30px;
   padding: 0;
   border: 0;
-  border-radius: var(--r-control);
+  border-radius: 9px;
   background: none;
-  color: var(--ink-2);
+  color: var(--ink-3);
   transition:
     background var(--fast) var(--ease),
-    color var(--fast) var(--ease);
+    color var(--fast) var(--ease),
+    scale var(--fast) var(--ease);
 
   &:hover,
-  &[aria-pressed="true"],
   &[data-popup-open] {
-    background: var(--fill);
+    background: var(--fill-2);
     color: var(--ink-1);
   }
 
-  &:active {
+  &[aria-pressed="true"] {
     background: var(--fill-2);
+    color: var(--ink-1);
+  }
+
+  &:active:enabled {
+    scale: 0.92;
+  }
+
+  &:disabled {
+    background: none;
+    color: var(--ink-4);
   }
 }

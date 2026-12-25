@@ -142,6 +142,31 @@ func (s *Store) SaveTurnRequest(ctx context.Context, writer uuid.UUID, from Turn
 	return next, waited, nil
 }
 
+// Asked is what a session asks a person first, in short.
+type Asked struct {
+	// Surface reports that the agent waits for an answer on a surface. It
+	// asks for leave to call a tool otherwise.
+	Surface bool
+	// ToolKind and Title are the harness's kind of the tool and title of the
+	// call, and Description what the agent says that the call is for. Each is
+	// cut to 200 characters. A harness need not tell them.
+	ToolKind, Title, Description string
+}
+
+// asksFor returns what the request asks leave for.
+func asksFor(request json.RawMessage) Asked {
+	var asks struct {
+		ToolCall struct {
+			Kind, Title string
+			Input       struct{ Description string }
+		} `json:"tool_call"`
+	}
+	// The input is any value, and what can be read of the rest is read.
+	_ = json.Unmarshal(withoutNUL(request), &asks)
+	call := asks.ToolCall
+	return Asked{ToolKind: call.Kind, Title: call.Title, Description: call.Input.Description}
+}
+
 // Only the transaction closing the last open question reports a wait.
 func updateWait(ctx context.Context, q *db.Queries, id uuid.UUID, requestID string) (time.Duration, error) {
 	duration, err := q.UpdateRequestWait(ctx, db.UpdateRequestWaitParams{TurnID: id, RequestID: requestID})
@@ -163,9 +188,11 @@ func saveRequest(ctx context.Context, q *db.Queries, next TurnCheckpoint, reques
 			ResolvedSeq: int64(next.RecordedSeq), Cancelled: request.Cancelled,
 		})
 	} else {
+		asks := asksFor(request.Question)
 		changed, err = q.CreateTurnRequest(ctx, db.CreateTurnRequestParams{
 			TurnID: next.turnID, RequestID: request.ID, SurfaceID: request.Surface, ItemSeq: int32(request.ItemSeq),
 			RequestSeq: int64(next.RecordedSeq), Request: request.Question,
+			ToolKind: asks.ToolKind, Title: asks.Title, Description: asks.Description,
 		})
 	}
 	if err != nil {

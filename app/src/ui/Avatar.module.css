@@ -2,12 +2,17 @@
   display: grid;
   flex: none;
   place-items: center;
-  width: 30px;
-  height: 30px;
+  width: 24px;
+  height: 24px;
   border-radius: 50%;
-  background: linear-gradient(140deg, #2e90fa, #0a5fd6);
-  color: #fff;
-  font: var(--text-small);
-  font-weight: 600;
+  background: var(--fill-3);
+  color: var(--ink-1);
+  font: 600 10px/1 var(--sans);
   letter-spacing: 0;
+
+  &[data-large] {
+    width: 34px;
+    height: 34px;
+    font-size: 12px;
+  }
 }

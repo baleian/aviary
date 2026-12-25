@@ -218,7 +218,11 @@ type Agent struct {
 	McpServerNames []string
 	// A2UI reports whether the agent draws A2UI surfaces for the clients
 	// that show them.
-	A2UI      bool
+	A2UI bool
+	// Look is how clients draw the agent. The store gives it no meaning.
+	Look string
+	// Examples are messages with which a person may begin.
+	Examples  []string
 	CreatedAt time.Time
 	// UpdatedAt is when the agent was last replaced.
 	UpdatedAt time.Time
@@ -236,6 +240,9 @@ type Session struct {
 	// ActiveAt starts at CreatedAt and advances when a message arrives.
 	ActiveAt time.Time
 	EndedAt  *time.Time
+	// WaitingSince is set in a list ordered by it: when the session began to
+	// wait for an answer.
+	WaitingSince *time.Time
 	// EndReason is EndExpired or EndAgentDeleted if the session ended for
 	// that reason. It is empty if a caller ended the session, or the session
 	// has not ended.

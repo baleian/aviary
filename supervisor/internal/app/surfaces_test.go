@@ -210,6 +210,10 @@ func TestSurfacesThatWait(t *testing.T) {
 		!slices.Equal(listed.Turns[0].SurfaceRequests, []v1.SurfaceRequest{{ID: "mail", Request: "1"}}) {
 		t.Errorf("the listed turns = %+v", listed.Turns)
 	}
+	var session v1.Session
+	if s.request("GET", "/v1/sessions/"+asked.ContextID, "", &session); !reflect.DeepEqual(session.WaitingFor, &v1.WaitingFor{Kind: v1.WaitingForSurface}) {
+		t.Errorf("the session waits for %+v", session.WaitingFor)
+	}
 	eventually(t, "the sandbox of the waiting turn sleeps", func() bool {
 		return s.service.State(given.Sandbox) == sandbox.Asleep
 	})

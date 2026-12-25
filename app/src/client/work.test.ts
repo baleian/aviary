@@ -50,6 +50,37 @@ test("reads what a subagent said and did, between the messages it got and sent",
   }
 });
 
+test("tells when the calls of a subagent began and ended, by their events", () => {
+  const at = (second: number) => `2026-12-01T09:00:0${second}Z`;
+  const [stretch] = continued(
+    [],
+    [
+      event("tool.call", { id: "a", status: "pending" }, { at: at(1) }),
+      event("tool.update", { id: "a", title: "ls" }, { at: at(6) }),
+      event("tool.update", { id: "a", status: "failed" }, { at: at(7) }),
+      // A harness may tell of a call only once it is over.
+      event("tool.update", { id: "b", status: "completed" }, { at: at(8) }),
+    ],
+  );
+  expect(stretch!.turn.items).toEqual([
+    {
+      type: "tool_call",
+      id: "a",
+      title: "ls",
+      status: "failed",
+      started_at: at(1),
+      ended_at: at(7),
+    },
+    {
+      type: "tool_call",
+      id: "b",
+      status: "completed",
+      started_at: at(8),
+      ended_at: at(8),
+    },
+  ]);
+});
+
 test("leaves the place of what a list left out of a call", () => {
   const call = event(
     "tool.update",
@@ -72,19 +103,22 @@ test("goes on from the page that was read, and keeps the end of a long output", 
       .map((one) => new TextDecoder().decode(printed(one)?.bytes))
       .join("|");
   const page = [output("one"), output("two")];
-  const read = toldBy({
-    events: page,
-    first: page[0]!.seq,
-    last: page[1]!.seq,
-    more: true,
-  });
-  const next = joined(read, toldBy({ events: [], more: false }));
+  const read = toldBy(
+    {
+      events: page,
+      first: page[0]!.seq,
+      last: page[1]!.seq,
+      more: true,
+    },
+    "/work",
+  );
+  const next = joined(read, toldBy({ events: [], more: false }, "/work"));
   expect(next).toBe(read);
 
   // The command cleared what it had printed: nothing before that shows.
   const cleared = joined(
     read,
-    toldBy({ events: [anew("three"), output("four")], last: 99 }),
+    toldBy({ events: [anew("three"), output("four")], last: 99 }, "/work"),
   );
   expect(shown(recent(cleared).events)).toBe("three|four");
   expect(recent(cleared).earlier).toBe(false);
@@ -93,9 +127,42 @@ test("goes on from the page that was read, and keeps the end of a long output", 
 
   const long = joined(
     { ...read, earlier: false },
-    toldBy({ events: [output("three")], last: 99 }),
+    toldBy({ events: [output("three")], last: 99 }, "/work"),
   );
   const kept = recent(long, 12);
   expect(shown(kept.events)).toBe("two|three");
   expect(kept).toMatchObject({ first: page[1]!.seq, earlier: true });
+});
+
+test("gives each file of an event the address that it is read from", () => {
+  const image = { type: "image", mimeType: "image/png" };
+  const events = [
+    event("tool.update", {
+      id: "draw",
+      content: [
+        { type: "text", text: "Saved" },
+        // There is nothing to read of what was not kept.
+        { ...image, size: 200_000, dropped: true },
+        { ...image, size: 300_000 },
+        // This one is only where another file is.
+        { type: "resource_link", uri: "file:///a", size: 9 },
+        { type: "resource", resource: { uri: "file:///b.pdf" }, size: 7 },
+      ],
+    }),
+    event("message.delta", { content: { ...image, data: "AAAA" } }),
+    said("Done.", "a"),
+  ];
+  const [draw, piece, rest] = toldBy({ events }, "/work").events;
+  const urls = (draw!.data.content as { url?: string }[]).map(({ url }) => url);
+  const media = (seq: number, nth: number) =>
+    `/work/events/${seq}/media/${nth}`;
+  expect(urls).toEqual([
+    undefined,
+    undefined,
+    media(events[0]!.seq, 1),
+    undefined,
+    media(events[0]!.seq, 2),
+  ]);
+  expect(piece!.data.content).toMatchObject({ url: media(piece!.seq, 1) });
+  expect(rest).toBe(events[2]);
 });

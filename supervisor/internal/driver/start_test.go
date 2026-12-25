@@ -244,7 +244,7 @@ func TestRunnerActivationReplyLost(t *testing.T) {
 }
 
 func TestRunnerStartNeedsACommit(t *testing.T) {
-	i := install(t)
+	i := install(t, func(c *Config) { c.Sweep = time.Minute })
 	storetest.Exec(t, i.database, "alter table turns add constraint refuse_start check (state <> 'running')")
 	d := i.driverWithLog(i.log)
 	turn := i.send(d, i.session(store.Agent{}), "wait for the database")

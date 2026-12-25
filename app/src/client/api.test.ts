@@ -1,6 +1,6 @@
 // @vitest-environment node
-import { expect, test } from "vitest";
-import { Api, ApiError, titleOf } from "./api.ts";
+import { expect, test, vi } from "vitest";
+import { Api, ApiError, fresh, titleOf, together } from "./api.ts";
 
 // answering is a fetch that answers every request with the response, and
 // keeps the requests that it got.
@@ -22,6 +22,27 @@ test("asks the API at its address", async () => {
   expect(requests.map((request) => request.url)).toEqual([
     "https://aviary.example.com/v1/me",
   ]);
+});
+
+test("tells the tokens that were new to the model, of one or of many together", () => {
+  const usage = {
+    total_tokens: 1000,
+    input_tokens: 80,
+    output_tokens: 20,
+    cached_read_tokens: 900,
+  };
+  expect(fresh(usage)).toBe(100);
+  expect(fresh({ total_tokens: 300 })).toBe(300);
+  expect(fresh({ input_tokens: 300 })).toBeUndefined();
+  expect(fresh()).toBeUndefined();
+  expect(together([usage, { total_tokens: 300, thought_tokens: 7 }])).toEqual({
+    ...usage,
+    total_tokens: 1300,
+    thought_tokens: 7,
+  });
+  // What is not known of one is not known of all.
+  expect(together([usage, undefined])).toBeUndefined();
+  expect(together([usage, { input_tokens: 5 }])).toBeUndefined();
 });
 
 test("lists the spaces", async () => {
@@ -60,6 +81,7 @@ test("lists the sessions of a space a page at a time", async () => {
     {
       id: "0193a8b0-4f1c-7b22-8e6d-91a3c5f7e2b4",
       agent_id: "0193a8b0-3e4f-7051-8c6d-7e8f9a0b1c2d",
+      title: "Clean the build.",
       created_at: "2026-12-01T09:00:01Z",
       active_at: "2026-12-01T09:00:12.48Z",
     },
@@ -87,6 +109,7 @@ test("passes literal search text, repeated statuses and the response filter befo
     id: "last",
     active_at: "2026-12-15T11:00:00Z",
     agent_id: "review",
+    title: "Review the queue",
     created_at: "2026-12-15T10:00:00Z",
   };
   await api.sessions("team a", {
@@ -104,7 +127,40 @@ test("passes literal search text, repeated statuses and the response filter befo
   expect(url.searchParams.getAll("agent")).toEqual(["review", "docs"]);
   expect(url.searchParams.get("q")).toBe("한글 %_&+");
   expect(url.searchParams.get("needs_response")).toBe("true");
+  expect(url.searchParams.get("order")).toBe("active");
   expect(url.searchParams.get("before")).toBe(before.active_at + ",last");
+
+  // The longest waiting go on from since when the last of them waits.
+  const waiting_since = "2026-12-14T08:00:00.123456Z";
+  await api.sessions("team a", {
+    before: { ...before, waiting_since },
+    needsResponse: true,
+    order: "waiting",
+  });
+  const longest = new URL(requests[1]!.url).searchParams;
+  expect(longest.get("needs_response")).toBe("true");
+  expect(longest.get("order")).toBe("waiting");
+  expect(longest.get("before")).toBe(waiting_since + ",last");
+
+  // Those with the most tokens go on from those that were new to the model,
+  // which a session that took none has 0 of.
+  await api.sessions("team a", {
+    before: { ...before, usage: { total_tokens: 90, cached_read_tokens: 60 } },
+    order: "tokens",
+  });
+  await api.sessions("team a", { before, order: "tokens" });
+  await api.sessions("team a", { before, order: "inactive" });
+  const pages = requests.slice(2).map(({ url }) => new URL(url).searchParams);
+  expect(pages.map((page) => page.get("order"))).toEqual([
+    "tokens",
+    "tokens",
+    "inactive",
+  ]);
+  expect(pages.map((page) => page.get("before"))).toEqual([
+    "30,last",
+    "0,last",
+    before.active_at + ",last",
+  ]);
 });
 
 test("counts actionable sessions in the same space, ownership and agent scope", async () => {
@@ -112,14 +168,17 @@ test("counts actionable sessions in the same space, ownership and agent scope", 
     Response.json({ total: { waiting: 81, needs_response: 58 } }),
   );
   const api = new Api("http://api.test", send);
-  expect(await api.responseCount("team a", true, ["review", "docs"])).toBe(58);
+  expect(
+    (await api.sessionCounts("team a", true, ["review", "docs"]))
+      .needs_response,
+  ).toBe(58);
   const url = new URL(requests[0]!.url);
   expect(url.pathname).toBe("/v1/spaces/team%20a/sessions/stats");
   expect(url.searchParams.getAll("agent")).toEqual(["review", "docs"]);
   expect(url.searchParams.get("mine")).toBe("true");
 });
 
-test("reads period totals and the latest twenty sessions per agent separately", async () => {
+test("reads what is now, what was asked in a period and the latest twenty sessions per agent separately", async () => {
   const since = "2026-12-01T00:00:00+09:00";
   const sessions = [
     {
@@ -134,11 +193,19 @@ test("reads period totals and the latest twenty sessions per agent separately", 
     Response.json({ sessions, since }),
   );
   const api = new Api("http://api.test", send);
-  expect((await api.sessionStats("team a", since)).since).toBe(since);
+  await api.sessionStats("team a");
+  const usage = await api.usage("team a", { since, bucket: "1d" }, "reviewer");
+  expect(usage.since).toBe(since);
   expect(await api.recentSessions("team a")).toEqual(sessions);
-  const [stats, preview] = requests.map((r) => new URL(r.url));
-  expect(stats!.pathname).toBe("/v1/spaces/team%20a/sessions/stats");
-  expect(stats!.searchParams.get("since")).toBe(since);
+  const [stats, asked, preview] = requests.map((r) => new URL(r.url));
+  expect(stats!.href).toMatch(/\/v1\/spaces\/team%20a\/sessions\/stats$/);
+  expect(asked!.pathname).toBe("/v1/spaces/team%20a/sessions/stats");
+  expect(Object.fromEntries(asked!.searchParams)).toEqual({
+    since,
+    bucket: "1d",
+    time_zone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+    agent: "reviewer",
+  });
   expect(preview!.pathname).toBe("/v1/spaces/team%20a/sessions/recent");
   expect(preview!.search).toBe("?limit=20");
 });
@@ -171,13 +238,24 @@ test("lists the turns of a session a page at a time", async () => {
   );
 });
 
-test("gives a session the title of its first message", async () => {
-  expect(titleOf("\n  \n  Clean the build.  \nAnd test it.")).toBe(
+test("tells the title that a session has from its first message", () => {
+  const file = { filename: "plan.pdf", url: "/v1/files/a" };
+  const of = (...texts: string[]) =>
+    titleOf({ parts: [file, ...texts.map((text) => ({ text }))] });
+  expect(of("\n  \n  Clean the build.  \nAnd test it.")).toBe(
     "Clean the build.",
   );
-  expect(titleOf("  ")).toBe("");
-  expect([...titleOf("가".repeat(300))]).toHaveLength(200);
+  expect([...of("가".repeat(300))]).toHaveLength(200);
+  expect(of(" ", "Read this")).toBe("Read this");
+  expect(of(" \n")).toBe("plan.pdf");
+  // As TestTitleOf of the server has them.
+  expect(of("\x1b\n\x1b[31mError:\tno disk\x1b[0m")).toBe(
+    "[31mError: no disk[0m",
+  );
+  expect(of("Total\u00a0cost\t42")).toBe("Total cost 42");
+});
 
+test("gives a session a title", async () => {
   const session = { id: "a-session", title: "Clean the build." };
   const { send, requests } = answering(() => Response.json(session));
   const api = new Api("http://api.test", send);
@@ -485,8 +563,9 @@ test("follows the events of a session, from the last that a stream before told",
           `id: 8-0\nevent: sandbox\ndata: {"task": "a-task", "state": "waking"}\n\n`,
           `id: 9-0\nevent: context\ndata: {"used": 18342, "size": 258400}\n\n`,
           `id: 10-0\nevent: resources\ndata: {"cpu": {"used": 0.42, "limit": 2}, "memory": {"used": 1288490188, "limit": 2147483648}}\n\n`,
+          `id: 11-0\nevent: title\ndata: {"title": "Greetings"}\n\n`,
           // An event of a kind that the app does not know.
-          `id: 11-0\nevent: later\ndata: {}\n\n`,
+          `id: 12-0\nevent: later\ndata: {}\n\n`,
         ].join(""),
         { headers: { "content-type": "text/event-stream" } },
       ),
@@ -514,6 +593,7 @@ test("follows the events of a session, from the last that a stream before told",
         memory: { used: 1288490188, limit: 2147483648 },
       },
     },
+    { type: "title", id: "11-0", title: "Greetings" },
   ]);
   // A stream that does not go on from another names no event.
   await api.sessionEvents("a-session", undefined, new AbortController().signal);
@@ -546,20 +626,24 @@ test("lists the sessions of an agent that were active last", async () => {
   expect(await api.recent("an-agent", true)).toEqual([]);
   const url = new URL(requests[0]!.url);
   expect(url.pathname + url.search).toBe(
-    "/v1/agents/an-agent/sessions?order=active&limit=5&ended=false&mine=true",
+    "/v1/agents/an-agent/sessions?order=active&limit=5&ended=false&called=false&mine=true",
   );
 });
 
-test("lists the sessions that have ended, or those that have not, apart", async () => {
+test("lists the sessions that have ended, those that agents opened, and those that it names, apart", async () => {
   const { send, requests } = answering(() => Response.json({ sessions: [] }));
   const api = new Api("http://api.test", send);
   await api.sessions("platform", { ended: false });
   await api.sessions("platform", { ended: true, mine: true });
+  await api.sessions("platform", { called: false });
   await api.sessions("platform");
+  await api.sessionsNamed("platform", ["one", "another"]);
   expect(requests.map((request) => new URL(request.url).search)).toEqual([
     "?order=active&limit=50&ended=false",
     "?order=active&limit=50&mine=true&ended=true",
+    "?order=active&limit=50&called=false",
     "?order=active&limit=50",
+    "?id=one&id=another",
   ]);
 });
 
@@ -614,4 +698,46 @@ test("stops a request that is no longer wanted", async () => {
   const asked = new Api("http://api.test", send).me(stopped.signal);
   stopped.abort(new Error("stopped"));
   await expect(asked).rejects.toThrow("stopped");
+});
+
+test("reads a few files at once, and again when the API has no room", async () => {
+  vi.useFakeTimers();
+  try {
+    let reading = 0;
+    let most = 0;
+    const tries = new Map<string, number>();
+    const api = new Api("http://api.test", async (input) => {
+      const { pathname } = new URL(String(input));
+      const tried = (tries.get(pathname) ?? 0) + 1;
+      tries.set(pathname, tried);
+      most = Math.max(most, ++reading);
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      reading--;
+      const busy = pathname === "/full" || (pathname === "/3" && tried < 3);
+      return busy
+        ? Response.json(
+            { code: "request_busy", message: "retry later" },
+            { status: 429 },
+          )
+        : new Response(pathname);
+    });
+    const paths = Array.from({ length: 9 }, (_, at) => `/${at}`);
+    const read = Promise.all(
+      paths.map(async (path) => (await api.read(path)).bytes.text()),
+    );
+    await vi.runAllTimersAsync();
+    expect(await read).toEqual(paths);
+    expect(most).toBe(4);
+    expect(tries.get("/3")).toBe(3);
+
+    // It does not try for ever.
+    const refused = expect(api.read("/full")).rejects.toMatchObject({
+      code: "request_busy",
+    });
+    await vi.runAllTimersAsync();
+    await refused;
+    expect(tries.get("/full")).toBe(5);
+  } finally {
+    vi.useRealTimers();
+  }
 });

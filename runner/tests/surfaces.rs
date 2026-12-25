@@ -171,7 +171,9 @@ async fn output_limit_never_draws_a_question_without_its_wait() {
 #[tokio::test(flavor = "multi_thread")]
 async fn output_limit_cancels_a_surface_instead_of_delivering_an_unrecordable_reply() {
     let home = Home::new();
-    let runner = start(runner(&home)).await;
+    let mut command = runner(&home);
+    command.env("AVIARY_MCP_TOOL_TITLE", "{server}: {tool}");
+    let runner = start(command).await;
     let call = json!({"ui":DRAFT,"waits":"mail"});
     let input = json!({"prompt":prompt(&format!("show {call}")), "surfaces":true,
         "output_limit":{"events":64,"bytes":4096}});

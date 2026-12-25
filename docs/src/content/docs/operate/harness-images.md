@@ -51,14 +51,19 @@ drives it over the [Agent Client Protocol](https://agentclientprotocol.com)
   After a failed turn the runner restarts the harness and resumes the
   session, unless background work is active and the harness still runs.
 - **Events.** Send messages and thoughts as chunks, tool calls and their
-  updates, plans, titles and context usage through `session/update`.
+  updates, plans, titles and context usage through `session/update`. Clients
+  are [told of a title](../reference/api/sessions.md#events) in a turn or
+  after it, and may give it to the session. Tell of a tool call as it begins
+  and as soon as it ends, by which the turn has its times.
   Include token usage in the v1 prompt response or the v2 idle update.
 - **Background work.** The runner tracks
   [v1 subagents](https://agentclientprotocol.com/protocol/v1/subagents)
   when enabled. With ACP v2 it tracks child sessions and
   [background terminals](https://agentclientprotocol.com/protocol/v2/prompt-lifecycle#background-work).
   Send a subagent's `title` and a terminal's `command`, by which people
-  tell them apart. Report a terminal with `terminal_update` before a tool
+  tell them apart. Report a subagent as `running` when the agent gives it
+  work, which is where the turn shows it.
+  Report a terminal with `terminal_update` before a tool
   call refers to it, and keep reporting it until its
   `terminal_update` includes `exitStatus`, even after the tool returns or
   another turn starts. Send the last output before reporting the exit.

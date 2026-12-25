@@ -1,4 +1,4 @@
-import type { Excerpt, Turn, WorkEvent, WorkEvents } from "./api.ts";
+import type { Block, Excerpt, Turn, WorkEvent, WorkEvents } from "./api.ts";
 import { after } from "./turn.ts";
 
 // What was read of the events of a work: those from the position first to
@@ -10,9 +10,48 @@ export interface Told {
   earlier: boolean;
 }
 
-// The last events of a work, or those before a position, as they were read.
-export function toldBy({ events, first, last, more }: WorkEvents): Told {
-  return { events, first, last, earlier: more === true };
+// The last events of the work at the path, or those before a position, as they
+// were read.
+export function toldBy(
+  { events, first, last, more }: WorkEvents,
+  work: string,
+): Told {
+  return {
+    events: events.map((event) => addressed(event, work)),
+    first,
+    last,
+    earlier: more === true,
+  };
+}
+
+// The event of the work at the path, with the address of each file in its
+// content.
+export function addressed(event: WorkEvent, work: string): WorkEvent {
+  const { content } = event.data;
+  const blocks = [content].flat() as (Block | null | undefined)[];
+  if (!blocks.some(isFile)) return event;
+  let nth = 0;
+  const all = blocks.map((block) =>
+    isFile(block)
+      ? { ...block, url: `${work}/events/${event.seq}/media/${++nth}` }
+      : block,
+  );
+  return {
+    ...event,
+    data: { ...event.data, content: Array.isArray(content) ? all : all[0] },
+  };
+}
+
+// Whether the block has a file that can be read, or in a list the size of one.
+function isFile(block?: Block | null): block is Block {
+  if (block?.dropped) return false;
+  if (block?.type === "image" || block?.type === "audio") {
+    return !!block.data || block.size !== undefined;
+  }
+  return (
+    block?.type === "resource" &&
+    (block.resource?.text ?? block.resource?.blob ?? block.size) !== undefined
+  );
 }
 
 // Both, of which the second goes on where the first ends.
@@ -32,6 +71,8 @@ export function joined(before: Told, next: Told): Told {
 export interface Stretch {
   message?: { id: string; text: string; sent: boolean };
   turn: Turn;
+  // The event that each of the turn's items began with.
+  began: readonly number[];
   // The message that the last piece of text is of.
   piece?: string;
 }
@@ -51,7 +92,8 @@ export function continued(
   events: readonly WorkEvent[],
   self?: string,
 ): readonly Stretch[] {
-  const all = stretches.length > 0 ? [...stretches] : [{ turn: blank }];
+  const all =
+    stretches.length > 0 ? [...stretches] : [{ turn: blank, began: [] }];
   for (const event of events) {
     const { type, data } = event;
     if (type === "session.message" || type === "session.message_chunk") {
@@ -64,25 +106,43 @@ export function continued(
       ? all.findLastIndex((one) => callAt(one.turn, data.id) >= 0)
       : -1;
     const at = place < 0 ? all.length - 1 : place;
-    const { turn, piece, ...stretch } = all[at]!;
+    const { turn, began, piece, ...stretch } = all[at]!;
     const text = type === "message.delta" || type === "thought.delta";
     const id = text ? (data.message_id as string | undefined) : piece;
+    const next = after(
+      turn,
+      {
+        type,
+        data: {
+          ...data,
+          // A piece of another message begins an item.
+          ...(text && id !== piece && { begins: true }),
+          ...(tool && timed(event, place < 0)),
+        },
+        excerpts: tool ? left(turn, event) : undefined,
+      },
+      event.at,
+    );
     all[at] = {
       ...stretch,
       piece: id,
-      turn: after(
-        turn,
-        {
-          type,
-          // A piece of another message begins an item.
-          data: text && id !== piece ? { ...data, begins: true } : data,
-          excerpts: tool ? left(turn, event) : undefined,
-        },
-        event.at,
-      ),
+      turn: next,
+      began:
+        (next.items?.length ?? 0) > began.length
+          ? [...began, event.seq]
+          : began,
     };
   }
   return all;
+}
+
+// The times that a turn has with its calls. Those of a work are when its
+// events were told.
+function timed({ at, data: { status } }: WorkEvent, begins: boolean) {
+  return {
+    ...(begins && { started_at: at }),
+    ...((status === "completed" || status === "failed") && { ended_at: at }),
+  };
 }
 
 function callAt(turn: Turn, id: unknown): number {
@@ -91,18 +151,22 @@ function callAt(turn: Turn, id: unknown): number {
   );
 }
 
-// What the list left out of a call, as a turn has it: the event with the
-// whole field is the generation.
-function left(turn: Turn, { seq, data, omitted }: WorkEvent): Excerpt[] {
+// What a call is told without, as a turn has it: the event with the whole
+// field, if that was kept, is the generation.
+function left(
+  turn: Turn,
+  { seq, data, omitted, dropped }: WorkEvent,
+): Excerpt[] {
   const at = callAt(turn, data.id);
   const item = (at < 0 ? (turn.items?.length ?? 0) : at) + 1;
-  return Object.entries(omitted ?? {}).map(([field, size]) => ({
+  return Object.entries({ ...omitted, ...dropped }).map(([field, size]) => ({
     turn_id: turn.id,
     item,
     field,
     generation: seq,
     end: size,
     format: "json",
+    dropped: dropped !== undefined && field in dropped,
   }));
 }
 
@@ -117,7 +181,7 @@ function converse(all: Stretch[], { type, data }: WorkEvent, self?: string) {
   const at = all.findLastIndex((one) => one.message?.id === id);
   if (at < 0) {
     const sent = self !== undefined && data.senderSessionId === self;
-    all.push({ message: { id, text, sent }, turn: blank });
+    all.push({ message: { id, text, sent }, turn: blank, began: [] });
     return;
   }
   const { message, ...stretch } = all[at]!;

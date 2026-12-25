@@ -20,6 +20,8 @@ aviary agents create --name reviewer --harness codex --provider models --model g
 - `--instructions` or `--instructions-file` give the instructions that the
   agent gets before every turn.
 - `--description` says what the agent does, on its Agent Card.
+- `--example` gives a message with which a person may begin. Repeat it for
+  each example.
 - `--mcp` names an [MCP server](./mcp-servers.md) whose tools the agent
   uses. Repeat it for each server.
 - `--a2ui` lets the agent draw
@@ -40,6 +42,8 @@ model: gpt-5.2
 instructions: |
   Review the change that you are given, and say what you would change.
 mcp_servers: [search]
+examples:
+  - Review the open pull request
 ```
 
 Over the API, see [Agents](../reference/api/registry.md#agents) in the API

@@ -35,13 +35,44 @@
 
   & h3 {
     margin: 0;
-    padding: 12px 8px 4px;
-    color: var(--ink-3);
     font: var(--text-small);
-    font-weight: 550;
+
+    & button {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      width: 100%;
+      min-height: 32px;
+      padding: 0 8px;
+      border: 0;
+      border-radius: var(--r-control);
+      background: none;
+      color: var(--ink-3);
+      font: inherit;
+      font-weight: 550;
+      text-align: left;
+
+      &:hover {
+        color: var(--ink-1);
+      }
+      &:focus-visible {
+        outline-offset: -2px;
+      }
+      & > span {
+        font-weight: 400;
+        font-variant-numeric: tabular-nums;
+      }
+      & > svg {
+        color: var(--ink-4);
+        transition: rotate var(--fast) var(--ease);
+      }
+      &[aria-expanded="true"] > svg {
+        rotate: 90deg;
+      }
+    }
   }
-  & section:first-child h3 {
-    padding-top: 4px;
+  & section + section {
+    margin-top: 6px;
   }
 }
 
@@ -58,7 +89,7 @@
     background: var(--fill);
   }
   &[aria-current] {
-    background: var(--sky-wash);
+    background: var(--fill-2);
   }
 
   & > button:first-child {
@@ -82,9 +113,6 @@
     &:focus-visible {
       outline-offset: -2px;
     }
-  }
-  &[aria-current] > button:first-child > svg {
-    color: var(--sky-deep);
   }
   & > button:not(:first-child) {
     margin-right: 6px;
@@ -146,7 +174,9 @@
     font: inherit;
 
     &:hover {
-      color: var(--sky-deep);
+      color: var(--ink-1);
+      text-decoration: underline;
+      text-underline-offset: 3px;
     }
   }
 }
@@ -214,11 +244,18 @@
   display: flex;
   flex: none;
   gap: 2px;
+}
 
-  & > button[aria-pressed="true"] {
-    background: var(--sky-wash);
-    color: var(--sky-deep);
-  }
+/* The command, under what it is for: read whole, a few lines at a time. */
+.command {
+  max-height: 68px;
+  margin: 0;
+  overflow-y: auto;
+  color: var(--ink-2);
+  font: var(--text-code);
+  letter-spacing: 0;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
 }
 
 .more {
@@ -278,18 +315,23 @@
   translate: -50% 0;
   display: flex;
   align-items: center;
-  gap: 6px;
-  padding: 7px 12px;
+  gap: 8px;
+  height: 32px;
+  padding: 0 14px;
   border: 0;
-  border-radius: 18px;
+  border-radius: 16px;
   background: var(--raised);
   box-shadow: var(--shadow-popover);
   color: var(--ink-1);
-  font: var(--text-small);
-  font-weight: 550;
+  font: var(--text-row);
+  font-weight: 500;
 
-  &:hover {
-    color: var(--sky-deep);
+  & > svg {
+    color: var(--ink-3);
+  }
+
+  &:hover > svg {
+    color: var(--ink-1);
   }
 }
 

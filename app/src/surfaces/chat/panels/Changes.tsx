@@ -17,10 +17,12 @@ import {
   Pin,
   Search,
   SquareArrowOutUpRight,
+  SquareSplitHorizontal,
   WrapText,
 } from "lucide-react";
 import {
   type ReactNode,
+  useCallback,
   useEffect,
   useLayoutEffect,
   useRef,
@@ -33,11 +35,13 @@ import { useSettings } from "../../../shell/settings.ts";
 import { usePanel } from "../../../shell/workspace/arrangement.ts";
 import { Icon } from "../../../ui/Icon.tsx";
 import { IconButton } from "../../../ui/IconButton.tsx";
+import { useRoom } from "../../../ui/room.ts";
 import menu from "../../../ui/menu.module.css";
 import { dayAndTime } from "../../../ui/when.ts";
-import { sessionQuery } from "../queries.ts";
+import { usePointed } from "../pointed.ts";
+import { farTurnQuery, sessionQuery } from "../queries.ts";
 import { useOpenFile } from "../sandbox/openFiles.ts";
-import { above, nameOf } from "../sandbox/paths.ts";
+import { above, inWorkspace, nameOf } from "../sandbox/paths.ts";
 import {
   type Changed,
   changedIn,
@@ -63,9 +67,12 @@ export function Changes() {
 function Review({ id }: { id: string }) {
   const { turns, shown } = useTurns(id);
   const edits = changedTurns(shown);
-  const [pinned, pin] = useState<string>();
-  const selected = edits.find((turn) => turn.id === pinned);
+  const [pinned, pin] = usePointed(id, "changes");
   const api = useApi();
+  // One that the person was shown can be far before those that were read.
+  const listed = edits.find((turn) => turn.id === pinned);
+  const alone = useQuery(farTurnQuery(api, id, listed ? undefined : pinned));
+  const selected = listed ?? alone.data ?? undefined;
   // Stop at the first confirmed edit. Older turns are read only if chosen.
   const candidates = selected ? [selected] : edits;
   const known = candidates.findIndex((turn) => !needsReview(turn));
@@ -105,7 +112,7 @@ function Review({ id }: { id: string }) {
   const reviewing =
     turn?.id ?? (checking && !review.isError ? following : undefined);
   const [settings, change] = useSettings();
-  const listed = !settings.folded.includes(away);
+  const filed = !settings.folded.includes(away);
   const [wrap, setWrap] = useState(true);
   const earlier = turns.hasNextPage && (
     <button
@@ -137,17 +144,16 @@ function Review({ id }: { id: string }) {
     <Panel
       name="changes"
       title="Changes"
-      glyph={FileDiff}
       count={files.length || undefined}
       tools={
         turn && (
           <IconButton
             label="Files"
             glyph={List}
-            pressed={listed}
+            pressed={filed}
             onClick={() =>
               change({
-                folded: listed
+                folded: filed
                   ? [...settings.folded, away]
                   : settings.folded.filter((name) => name !== away),
               })
@@ -192,7 +198,7 @@ function Review({ id }: { id: string }) {
             session={id}
             files={files}
             checking={checking}
-            listed={listed}
+            listed={filed}
             wrap={wrap}
             toggleWrap={() => setWrap(!wrap)}
             history={history}
@@ -305,6 +311,10 @@ function Files({
   ).data;
   const editor = useOpenFile();
   const [showing, show] = usePanel("file");
+  const [settings, change] = useSettings();
+  // Two columns need room, whatever the person chose.
+  const [area, roomy] = useRoom(640);
+  const split = roomy && settings.diff === "split";
   const [query, setQuery] = useState("");
   const searchable = listed && files.length >= 6;
   const needle = searchable ? query.trim().toLowerCase() : "";
@@ -324,6 +334,13 @@ function Files({
     });
   const expanded = visible.some((file) => !folded.has(file.path));
   const changes = useRef<HTMLDivElement>(null);
+  const changed = useCallback(
+    (element: HTMLDivElement | null) => {
+      changes.current = element;
+      return area(element);
+    },
+    [area],
+  );
   const [reached, setReached] = useState<string>();
   const top = visible.some((file) => file.path === reached)
     ? reached
@@ -371,12 +388,23 @@ function Files({
           )
         )}
         <div className={styles.controls}>
-          <IconButton
-            label="Wrap lines"
-            glyph={WrapText}
-            pressed={wrap}
-            onClick={toggleWrap}
-          />
+          {roomy && (
+            <IconButton
+              label="Side by side"
+              glyph={SquareSplitHorizontal}
+              pressed={split}
+              onClick={() => change({ diff: split ? "unified" : "split" })}
+            />
+          )}
+          {/* The lines beside others always wrap. */}
+          {!split && (
+            <IconButton
+              label="Wrap lines"
+              glyph={WrapText}
+              pressed={wrap}
+              onClick={toggleWrap}
+            />
+          )}
           <IconButton
             label={expanded ? "Collapse all" : "Expand all"}
             glyph={expanded ? ChevronsDownUp : ChevronsUpDown}
@@ -432,7 +460,7 @@ function Files({
           </div>
         )}
         <div
-          ref={changes}
+          ref={changed}
           className={styles.changed}
           key={needle}
           onScroll={({ currentTarget: area }) => {
@@ -458,8 +486,7 @@ function Files({
           )}
           {visible.map((file) => {
             const path = file.path;
-            // Harnesses report paths relative to the workspace or rooted at it.
-            const relative = path.replace(/^(?:\/home\/workspace\/|\.\/)/, "");
+            const relative = inWorkspace(path);
             const canOpen =
               !ended_at &&
               sandbox &&
@@ -486,7 +513,7 @@ function Files({
                   {!folded.has(path) && (
                     <div className={styles.lines}>
                       {file.parts.length || file.summary ? (
-                        <Diff {...file} flat wrap={wrap} />
+                        <Diff {...file} flat wrap={wrap} split={split} />
                       ) : (
                         <p>No net line changes</p>
                       )}
@@ -526,7 +553,7 @@ function Named({
     <>
       <span className={styles.name}>{nameOf(path)}</span>
       <span className={styles.folder} dir="rtl">
-        <bdi>{above(path)}</bdi>
+        <bdi>{above(inWorkspace(path))}</bdi>
       </span>
       {!incomplete && <Counts added={added} removed={removed} />}
     </>

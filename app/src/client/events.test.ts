@@ -7,6 +7,7 @@ import { accessToken } from "../example/provider.ts";
 import { sessions } from "../example/sessions.ts";
 import { Api, ApiError, type SessionEvent } from "./api.ts";
 import { again, follow } from "./events.ts";
+import { view } from "./sight.ts";
 
 beforeEach(() => void (again.ms = 1));
 afterEach(() => void (again.ms = 1000));
@@ -67,6 +68,34 @@ test("opens a stream again that was lost, later and later", async () => {
     2000, 4000, 8000,
   ]);
   expect(opened).toHaveBeenCalledTimes(1);
+});
+
+test("holds no stream while nobody sees the window", async () => {
+  const aborter = new AbortController();
+  const signals: AbortSignal[] = [];
+  const opened = vi.fn();
+  void follow(
+    async (signal) => {
+      signals.push(signal);
+      // A stream that stays open until it is let go.
+      return (async function* () {
+        yield "open";
+        await new Promise((_, lost) =>
+          signal.addEventListener("abort", () => lost(signal.reason)),
+        );
+      })();
+    },
+    { opened, told: () => {}, signal: aborter.signal },
+  );
+  await vi.waitFor(() => expect(opened).toHaveBeenCalledTimes(1));
+  view.set(false);
+  expect(signals[0]!.aborted).toBe(true);
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  expect(signals).toHaveLength(1);
+  view.set(true);
+  await vi.waitFor(() => expect(opened).toHaveBeenCalledTimes(2));
+  aborter.abort();
+  expect(signals[1]!.aborted).toBe(true);
 });
 
 test("follows no stream that the server refuses", async () => {

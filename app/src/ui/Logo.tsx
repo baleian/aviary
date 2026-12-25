@@ -1,59 +1,66 @@
-import { useId } from "react";
+import { type ReactNode, useId } from "react";
+import styles from "./Logo.module.css";
 
-// The icon of Aviary: an A, and the wing that crosses it.
-export function Logo({ size = 22 }: { size?: number }) {
-  const id = useId().replaceAll(":", "");
-  const wing = "M9 39Q18 25 44 22.5Q33 39.5 9 39Z";
+// The wing that crosses the A, in the units of the name.
+const wing = "M12.6 127.4Q34.9 92.7 99.3 86.4Q72.1 128.5 12.6 127.4Z";
+
+// The icon of the app: the A of its name, on its navy.
+export function Tile({ size = 40 }: { size?: number }) {
   return (
-    <svg
-      width={size}
-      height={size}
-      viewBox="0 0 48 48"
-      role="img"
-      aria-label="Aviary"
-    >
-      <defs>
-        <linearGradient id={`${id}-sky`} x1="0" y1="0" x2="1" y2="1">
-          <stop offset="0" stopColor="#2E90FA" />
-          <stop offset="1" stopColor="#0A5FD6" />
-        </linearGradient>
-        <mask
-          id={`${id}-cut`}
-          maskUnits="userSpaceOnUse"
-          x="0"
-          y="0"
-          width="48"
-          height="48"
-        >
-          <rect width="48" height="48" fill="#fff" />
-          <path
-            d={wing}
-            fill="#000"
-            stroke="#000"
-            strokeWidth="3.4"
-            strokeLinejoin="round"
-          />
-        </mask>
-      </defs>
-      <rect width="48" height="48" rx="13" fill={`url(#${id}-sky)`} />
-      <svg x="8.5" y="8" width="30" height="30" viewBox="0 0 48 48">
-        <path
-          d="M24 9 40 40"
-          fill="none"
-          stroke="#fff"
-          strokeWidth="8"
-          strokeLinecap="round"
-          mask={`url(#${id}-cut)`}
-        />
-        <path d={wing} fill="#FFC53D" />
-        <path
-          d="M8 40 24 9"
-          fill="none"
-          stroke="#fff"
-          strokeWidth="8"
-          strokeLinecap="round"
-        />
-      </svg>
+    <span className={styles.tile} style={{ width: size, height: size }}>
+      <Drawn viewBox="-2 38 107 104" height={size * 0.54} />
+    </span>
+  );
+}
+
+// The name, in strokes like those of its A.
+export function Wordmark({ height = 23 }: { height?: number }) {
+  return (
+    <Drawn viewBox="-2 36 437 142" height={height}>
+      <path d="M113.8 80L139.6 130L165.4 80M195.4 80L195.4 130M282.4 80L282.4 130M322.4 80L322.4 130M322.4 105A23 23 0 0 1 345.4 80h3M371.4 80L397.2 130M423 80L397.2 130L378.6 166" />
+      <circle cx="257.4" cy="105" r="25" />
+      <circle cx="195.4" cy="49" r="11.5" fill="currentColor" stroke="none" />
+    </Drawn>
+  );
+}
+
+// The A, with what is after it. Its wing comes from behind the left leg
+// and breaks through the right one, which is cut around it.
+function Drawn({
+  viewBox,
+  height,
+  children,
+}: {
+  viewBox: string;
+  height: number;
+  children?: ReactNode;
+}) {
+  const cut = useId().replaceAll(":", "");
+  return (
+    <svg viewBox={viewBox} height={height} role="img" aria-label="Aviary">
+      <mask
+        id={cut}
+        maskUnits="userSpaceOnUse"
+        x="-2"
+        y="2"
+        width="437"
+        height="176"
+      >
+        <rect x="-2" y="2" width="437" height="176" fill="#fff" />
+        <path d={wing} stroke="#000" strokeWidth="8.8" strokeLinejoin="round" />
+      </mask>
+      <g
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="20"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      >
+        <path d="M51.3 50L92.6 130" mask={`url(#${cut})`} />
+        <path d={wing} fill="#ffc53d" stroke="none" />
+        <path d="M10 130L51.3 50" />
+        {children}
+      </g>
     </svg>
   );
 }

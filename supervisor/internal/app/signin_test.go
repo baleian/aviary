@@ -600,18 +600,20 @@ func TestSessionAnswersAndCancellation(t *testing.T) {
 	check := func(who, token, query string, want int) {
 		t.Helper()
 		var listed v1.Sessions
-		status, _ := s.requestAs(token, "GET", "/v1/spaces/default/sessions?order=active&"+query, "", &listed)
+		status, _ := s.requestAs(token, "GET", "/v1/spaces/default/sessions?"+query, "", &listed)
 		if status != http.StatusOK || len(listed.Sessions) != want ||
 			(want == 1 && (listed.Sessions[0].ID != first.ContextID || listed.Sessions[0].WaitingTurnID != string(sent.ID))) {
 			t.Errorf("%s lists %s: %d, %+v, want %d waiting", who, query, status, listed.Sessions, want)
 		}
 	}
-	check("reader", reader, "status=waiting", 1)
-	check("reader", reader, "needs_response=true", 0)
-	check("owner", owner, "needs_response=true&status=waiting&status=running", 1)
-	check("owner", owner, "status=running", 0)
-	check("administrator", admin, "needs_response=true", 0)
-	check("administrator", admin, "needs_response=true&mine=true", 0)
+	for _, order := range []string{"order=active&", "order=waiting&"} {
+		check("reader", reader, order+"status=waiting", 1)
+		check("reader", reader, order+"needs_response=true", 0)
+		check("owner", owner, order+"needs_response=true&status=waiting&status=running", 1)
+		check("administrator", admin, order+"needs_response=true", 0)
+		check("administrator", admin, order+"needs_response=true&mine=true", 0)
+	}
+	check("owner", owner, "order=active&status=running", 0)
 	for _, test := range []struct {
 		token, query   string
 		waiting, needs int64

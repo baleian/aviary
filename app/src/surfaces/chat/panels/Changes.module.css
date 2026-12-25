@@ -17,8 +17,7 @@
 .earlier,
 .choice {
   color: var(--ink-2);
-  font: var(--text-small);
-  font-weight: 550;
+  font: var(--text-row);
   border: 0;
   border-radius: var(--r-control);
   background: none;
@@ -36,11 +35,11 @@
   color: var(--ink-1);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
-  background: var(--fill);
-  &:hover,
+  & > svg {
+    color: var(--ink-3);
+  }
   &[data-popup-open] {
-    color: var(--sky-deep);
-    background: var(--sky-wash);
+    background: var(--fill);
   }
 }
 .bar > span {
@@ -58,10 +57,6 @@
   align-items: center;
   gap: 2px;
   margin-left: auto;
-  & button[aria-pressed="true"] {
-    color: var(--sky-deep);
-    background: var(--sky-wash);
-  }
 }
 
 .history.history {
@@ -91,26 +86,21 @@
   & strong {
     grid-column: 1;
     overflow: hidden;
-    font: var(--text);
-    font-size: 13px;
+    font: var(--text-row);
     font-weight: 500;
     color: var(--ink-1);
     text-overflow: ellipsis;
     white-space: nowrap;
   }
-  &[aria-pressed="true"] {
-    background: var(--sky-wash);
-    &,
-    & strong {
-      color: var(--sky-deep);
-    }
+  &[aria-pressed="true"] > svg {
+    color: var(--ink-1);
   }
 }
 .earlier {
   flex: none;
   min-height: 30px;
   padding: 0 10px;
-  color: var(--sky-deep);
+  color: var(--ink-1);
 }
 
 /* The file list shares the width of a wide review, or the height of a
@@ -134,7 +124,7 @@
   flex-direction: column;
   min-height: 0;
   flex: none;
-  max-height: min(32%, 210px);
+  max-height: min(36%, 360px);
   border-bottom: 1px solid var(--line);
   padding: 6px 8px;
   gap: 5px;
@@ -152,7 +142,7 @@
   font: var(--text-small);
   font-variant-numeric: tabular-nums;
   &:focus-within {
-    box-shadow: inset 0 0 0 1.5px var(--sky);
+    box-shadow: inset 0 0 0 1.5px var(--focus);
   }
   & input {
     flex: 1;
@@ -198,11 +188,8 @@
       color: var(--ink-3);
     }
     &[aria-current] {
-      background: var(--sky-wash);
-      color: var(--sky-deep);
-      & > svg {
-        color: inherit;
-      }
+      background: var(--fill-2);
+      color: var(--ink-1);
     }
   }
 }
@@ -218,7 +205,7 @@
   white-space: nowrap;
 }
 .name {
-  font-weight: 550;
+  font-weight: 500;
 }
 .folder {
   flex: 1 1 0;

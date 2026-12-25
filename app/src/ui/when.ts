@@ -8,6 +8,42 @@ const date = new Intl.DateTimeFormat("en-US", {
   month: "short",
   day: "numeric",
 });
+const dateAndYear = new Intl.DateTimeFormat("en-US", {
+  month: "short",
+  day: "numeric",
+  year: "numeric",
+});
+const weekdayAndDate = new Intl.DateTimeFormat("en-US", {
+  weekday: "short",
+  month: "short",
+  day: "numeric",
+});
+
+// The time of day: 14:17.
+export const clockTime = (time: Date) => clock.format(time);
+
+// The day with that of the week: Mon, Dec 22.
+export const weekday = (day: Date) => weekdayAndDate.format(day);
+
+// The days from one until another: Dec 5, or Dec 1 – 7. Those of another
+// year have it.
+export function dates(from: Date, to: Date, now = new Date()): string {
+  const year = now.getFullYear();
+  const near = from.getFullYear() === year && to.getFullYear() === year;
+  return (near ? date : dateAndYear).formatRange(from, to);
+}
+
+// The day by its digits, in the order of the days: 2026-12-05.
+export function dayOf(time: Date): string {
+  const two = (number: number) => String(number).padStart(2, "0");
+  return `${time.getFullYear()}-${two(time.getMonth() + 1)}-${two(time.getDate())}`;
+}
+
+// The midnight that begins the day of those digits.
+export function midnight(day: string): Date {
+  const [year, month, date] = day.split("-").map(Number);
+  return new Date(year!, month! - 1, date);
+}
 
 // The midnight that began the day of the time, on this device.
 function day(time: Date): number {
@@ -39,12 +75,14 @@ export function dayAndTime(time: string, now = new Date()): string {
   return `${date.format(new Date(time))}, ${at}`;
 }
 
-// How long something took: 48s, 1m 12s, or 3h 5m.
-export function lasted(from: string, to: string): string {
-  const seconds = Math.max(
-    0,
-    Math.round((Date.parse(to) - Date.parse(from)) / 1000),
-  );
+// How long something took, from one time until another.
+export const lasted = (from: string, to: string) =>
+  duration(Date.parse(to) - Date.parse(from));
+
+// So many milliseconds: <1s, 48s, 1m 12s, or 3h 5m.
+export function duration(ms: number): string {
+  const seconds = Math.max(0, Math.round(ms / 1000));
+  if (seconds === 0) return "<1s";
   if (seconds < 60) return `${seconds}s`;
   const minutes = Math.floor(seconds / 60);
   return minutes < 60
@@ -52,11 +90,15 @@ export function lasted(from: string, to: string): string {
     : `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
 }
 
-// A number of tokens: 920, 18.4k, 258k, or 1.2M.
+// A number of tokens: 920, 18.4k, 258k, 1.2M, or 43.5B.
 export function amount(tokens: number): string {
   if (tokens < 1000) return String(tokens);
   const [value, unit] =
-    tokens < 999_950 ? [tokens / 1000, "k"] : [tokens / 1_000_000, "M"];
+    tokens < 999_950
+      ? [tokens / 1000, "k"]
+      : tokens < 999_950_000
+        ? [tokens / 1_000_000, "M"]
+        : [tokens / 1_000_000_000, "B"];
   return `${value.toFixed(1).replace(/\.0$/, "")}${unit}`;
 }
 

@@ -144,7 +144,7 @@ const least = (part: Layout, row: boolean): number =>
         8 * (part.parts.length - 1)
       : Math.max(...part.parts.map((one) => least(one, row)));
 
-test("sizes the parts as the panels in them were, and the panel that moved as it asks", () => {
+test("sizes the parts as the panels in them were, and one that comes among them as it asks", () => {
   const was = {
     chat: { left: 0, top: 0, width: 1220, height: 1000 },
     session: { left: 1228, top: 0, width: 372, height: 600 },
@@ -202,17 +202,38 @@ test("sizes the parts as the panels in them were, and the panel that moved as it
     "h:session": 600,
     "h:files": 392,
   });
-  // What a panel leaves goes to the main panel.
-  expect(
-    fitted(read("chat|session"), 1600, 1000, {
-      was: {
-        chat: { left: 0, top: 0, width: 580, height: 1000 },
-        changes: { left: 588, top: 0, width: 632, height: 1000 },
-        session: { left: 1228, top: 0, width: 372, height: 1000 },
-      },
+});
+
+test("keeps the sizes of the others as a panel moves, which takes along the room that it left", () => {
+  const was = {
+    chat: { left: 0, top: 0, width: 580, height: 1000 },
+    changes: { left: 588, top: 0, width: 632, height: 1000 },
+    session: { left: 1228, top: 0, width: 372, height: 1000 },
+  };
+  const fit = (layout: string, name: string, shares?: string) =>
+    fitted(read(layout), 1600, 1000, {
+      was,
+      moved: { name, wants: () => 320, shares },
       least,
       main: "chat",
       gap: 8,
-    }),
-  ).toEqual({ "w:chat": 1220, "w:session": 372 });
+    });
+  // Along its row, whether between the others or on one of them.
+  const same = { "w:chat": 580, "w:changes": 632, "w:session": 372 };
+  expect(fit("changes|chat|session", "changes", "chat")).toEqual(same);
+  expect(fit("chat|session|changes", "session")).toEqual(same);
+  // Into a column, with the panel that it shares the room of.
+  expect(fit("chat|session,changes", "session", "changes")).toEqual({
+    "w:chat": 580,
+    "w:session+changes": 1012,
+    "h:session": 496,
+    "h:changes": 496,
+  });
+  // Out of the row, where the room goes to the main panel.
+  expect(fit("changes,(chat|session)", "changes")).toEqual({
+    "h:changes": 320,
+    "h:chat+session": 672,
+    "w:chat": 1220,
+    "w:session": 372,
+  });
 });

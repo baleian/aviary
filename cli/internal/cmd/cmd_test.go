@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -66,6 +67,7 @@ func (r *registry) ServeHTTP(w http.ResponseWriter, request *http.Request) {
 	case "GET /v1/agents/01a2-4444":
 		json.NewEncoder(w).Encode(v1.Agent{
 			ID: "01a2-4444", Name: "reviewer", Harness: "opencode", Provider: "01a2-1111", Model: "a-model", UpdatedAt: time.UnixMicro(1733480000123456),
+			Examples: []string{"Say hello"}, Look: "wren",
 		})
 	case "PUT /v1/agents/01a2-4444":
 		body, _ := io.ReadAll(request.Body)
@@ -145,13 +147,14 @@ func TestRegistering(t *testing.T) {
 	// The provider and the MCP servers are named by their names or the
 	// beginnings of their IDs.
 	out, err := run(t, server.URL, "agents", "create", "--name", "a", "--harness", "opencode", "--provider", "models",
-		"--model", "a-model", "--mcp", "files", "--mcp", "01a2-33", "-o", "json")
+		"--model", "a-model", "--mcp", "files", "--mcp", "01a2-33", "--example", "Review this, please", "--example", "Say hello", "-o", "json")
 	if err != nil {
 		t.Fatal(err)
 	}
 	var agent v1.Agent
 	json.Unmarshal(fake.body("/v1/agents"), &agent)
-	if agent.Provider != "01a2-1111" || strings.Join(agent.McpServers, ",") != "01a2-2222,01a2-3333" || !strings.Contains(out, `"model": "a-model"`) {
+	if agent.Provider != "01a2-1111" || strings.Join(agent.McpServers, ",") != "01a2-2222,01a2-3333" || !strings.Contains(out, `"model": "a-model"`) ||
+		!slices.Equal(agent.Examples, []string{"Review this, please", "Say hello"}) {
 		t.Errorf("agent sent = %s, output %s", fake.body("/v1/agents"), out)
 	}
 
@@ -236,6 +239,17 @@ func TestUpdatingWhatWasRead(t *testing.T) {
 	fake.mu.Unlock()
 	if agent.Name != "renamed" || agent.Model != "a-model" || matched != `"1733480000123456"` {
 		t.Errorf("agent sent = %s with If-Match %q, want the agent as read, renamed, with its version", sent, matched)
+	}
+	if !slices.Equal(agent.Examples, []string{"Say hello"}) || agent.Look != "wren" {
+		t.Errorf("agent sent = %s, want its examples and look as read", sent)
+	}
+	if _, err := run(t, server.URL, "agents", "update", "reviewer", "--example", ""); err != nil {
+		t.Fatal(err)
+	}
+	var cleared v1.Agent
+	json.Unmarshal(fake.body("/v1/agents/01a2-4444"), &cleared)
+	if len(cleared.Examples) != 0 || cleared.Look != "wren" {
+		t.Errorf("agent sent = %s, want no examples", fake.body("/v1/agents/01a2-4444"))
 	}
 }
 

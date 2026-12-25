@@ -24,6 +24,9 @@ const (
 	// SessionContext tells a session's stream how full the context of the
 	// session's harness is.
 	SessionContext = "session.context"
+	// SessionTitle tells a session's stream the title that the session's
+	// harness gives the conversation.
+	SessionTitle = "session.title"
 	// SessionSandbox tells a session's stream how the session's sandbox is
 	// readied for a turn.
 	SessionSandbox = "session.sandbox"
@@ -97,6 +100,12 @@ type ContextTold struct {
 	Size uint64 `json:"size,omitempty"`
 }
 
+// TitleTold is the data of a SessionTitle event: the title that the
+// session's harness gives the conversation.
+type TitleTold struct {
+	Title string `json:"title"`
+}
+
 // How a session's sandbox is readied for a turn, as SessionSandbox events
 // tell it: a new sandbox starts, or the sandbox wakes from its snapshot, until
 // the turn's harness is ready for the message, or the turn ends before.
@@ -137,6 +146,12 @@ func (s *Streams) TellSession(ctx context.Context, sessionID uuid.UUID, told Ses
 // session's harness is.
 func (s *Streams) TellContext(ctx context.Context, sessionID uuid.UUID, told ContextTold) error {
 	return s.tell(ctx, sessionID, SessionContext, told)
+}
+
+// TellTitle tells the session's stream the title that the session's harness
+// gives the conversation.
+func (s *Streams) TellTitle(ctx context.Context, sessionID uuid.UUID, told TitleTold) error {
+	return s.tell(ctx, sessionID, SessionTitle, told)
 }
 
 // TellSandbox tells the session's stream how its sandbox is readied for a

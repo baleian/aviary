@@ -1,11 +1,21 @@
 package api
 
 import (
+	"bytes"
+	"encoding/base64"
 	"encoding/json"
-	"strings"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"sync"
 	"testing"
 
+	"github.com/google/uuid"
+
+	"aviary/supervisor/internal/capacity"
+	"aviary/supervisor/internal/events/memory"
 	"aviary/supervisor/internal/store"
+	"aviary/supervisor/internal/store/storetest"
 )
 
 // The pieces of a message are one event, up to one of another message or
@@ -13,7 +23,6 @@ import (
 // page covers it.
 func TestEventsShown(t *testing.T) {
 	t.Parallel()
-	large := strings.Repeat("x", toolFieldBytes)
 	events := []store.WorkEvent{
 		{Seq: 4, Name: "parent.running", Data: json.RawMessage(`{}`)},
 		{Seq: 5, Name: "thought.delta", Data: json.RawMessage(`{"text":"Look","message_id":"a"}`)},
@@ -23,7 +32,7 @@ func TestEventsShown(t *testing.T) {
 		{Seq: 10, Name: "message.delta", Data: json.RawMessage(`{"content":{"type":"image"},"message_id":"b"}`)},
 		{Seq: 11, Name: "message.delta", Data: json.RawMessage(`{"text":"Two"}`)},
 		{Seq: 12, Name: "message.delta", Data: json.RawMessage(`{"text":""}`)},
-		{Seq: 13, Name: "tool.call", Data: json.RawMessage(`{"id":"1","input":"` + large + `","output":"ok","unknown":"` + large + `"}`)},
+		{Seq: 13, Name: "tool.call", Data: json.RawMessage(`{"id":"1","output":"ok"}`), Omitted: map[string]int{"input": 9000}},
 		{Seq: 14, Name: "message.delta", Data: json.RawMessage(`{"text":"Three"}`)},
 		{Seq: 15, Name: "parent.idle", Data: json.RawMessage(`{"stopReason":"end_turn"}`)},
 	}
@@ -43,7 +52,7 @@ func TestEventsShown(t *testing.T) {
 		{9, `{"text":"One","message_id":"b"}`},
 		{10, `{"content":{"type":"image"},"message_id":"b"}`},
 		{11, `{"text":"Two"}`},
-		{13, `{"id":"1","output":"ok","unknown":"` + large + `"}`},
+		{13, `{"id":"1","output":"ok"}`},
 		{14, `{"text":"Three"}`},
 	}
 	if len(page.Events) != len(want) {
@@ -54,10 +63,73 @@ func TestEventsShown(t *testing.T) {
 			t.Errorf("event %d is %d %s, want %d %s", i, got.Seq, got.Data, w.seq, w.data)
 		}
 	}
-	if omitted := page.Events[5].Omitted; len(omitted) != 1 || omitted["input"] != toolFieldBytes+2 {
+	if omitted := page.Events[5].Omitted; len(omitted) != 1 || omitted["input"] != 9000 {
 		t.Errorf("omitted %v", omitted)
 	}
 	if empty, err := eventsShown(nil, false); err != nil || empty.Events == nil {
 		t.Errorf("no events are %+v: %v", empty, err)
+	}
+}
+
+// stalled is a client that does not read what it is sent until it goes on.
+type stalled struct {
+	*httptest.ResponseRecorder
+	sent, goOn chan struct{}
+	once       sync.Once
+}
+
+func (w *stalled) Write(p []byte) (int, error) {
+	w.once.Do(func() { close(w.sent) })
+	<-w.goOn
+	return w.ResponseRecorder.Write(p)
+}
+
+// A client that reads a picture slowly takes a place among the downloads, and
+// none of the room in which lists are read.
+func TestWorkEventMediaStalled(t *testing.T) {
+	t.Parallel()
+	database := storetest.New(t)
+	ctx, st, turn, _ := recordedTurnIn(t, database)
+	stream, work := uuid.New(), uuid.New()
+	storetest.Exec(t, database, `insert into session_work (session_id, stream_id, start_seq, charged_to, parent, cancellable, state, id)
+		values ($1, $2, 1, $3, 's', false, 'running', $4)`, turn.SessionID, stream, turn.ID, work)
+	picture := bytes.Repeat([]byte("robin"), 60<<10)
+	body := `{"data":{"content":[{"type":"image","mimeType":"image/png","data":"` + base64.StdEncoding.EncodeToString(picture) + `"}]}}`
+	storetest.Exec(t, database, `insert into session_events (session_id, stream_id, seq, harness_id, work, name, body)
+		values ($1, $2, 1, $2, 1, 'tool.update', $3)`, turn.SessionID, stream, []byte(body))
+	h := answerHandler(st, memory.New())
+	h.admission = newAdmission(1 << 20)
+	alice := store.Person{Issuer: "test", Subject: "alice"}
+	req := httptest.NewRequestWithContext(fromPerson(ctx, alice), "GET", "/", nil)
+	for name, value := range map[string]string{"session": turn.SessionID.String(), "work": work.String(), "seq": "1", "n": "1"} {
+		req.SetPathValue(name, value)
+	}
+	w := &stalled{ResponseRecorder: httptest.NewRecorder(), sent: make(chan struct{}), goOn: make(chan struct{})}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		handler(h.workEventMedia).ServeHTTP(w, req)
+	}()
+	<-w.sent
+	all := func(limit *capacity.Limit[store.Person], cost int64) error {
+		free, err := limit.Acquire(ctx, alice, cost, 0)
+		if err == nil {
+			free()
+		}
+		return err
+	}
+	if err := all(h.responses.pages, historyBytes); err != nil {
+		t.Errorf("a stalled picture holds the room of lists: %v", err)
+	}
+	if err := all(h.downloads, 8); !errors.Is(err, capacity.ErrBusy) {
+		t.Errorf("a stalled picture is not counted as a download: %v", err)
+	}
+	close(w.goOn)
+	<-done
+	if w.Code != http.StatusOK || !bytes.Equal(w.Body.Bytes(), picture) {
+		t.Errorf("sent %d bytes: %d", w.Body.Len(), w.Code)
+	}
+	if err := all(h.downloads, 8); err != nil {
+		t.Errorf("a picture that was sent is still counted: %v", err)
 	}
 }

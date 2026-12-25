@@ -1,6 +1,4 @@
 import { Link } from "@tanstack/react-router";
-import { ChevronRight, Layers3 } from "lucide-react";
-import { Icon } from "../../ui/Icon.tsx";
 import { roleName } from "../../shell/roles.ts";
 import {
   useMe,
@@ -10,10 +8,12 @@ import {
 } from "../../shell/queries.ts";
 import { Avatar } from "../../ui/Avatar.tsx";
 import { Button } from "../../ui/Button.tsx";
-import { Page } from "../../shell/Page.tsx";
-import styles from "../../shell/Page.module.css";
+import { Group } from "../../shell/Page.tsx";
+import styles from "./Account.module.css";
+import { SettingsPage } from "./SettingsPage.tsx";
 
-// Who is signed in, with which identity provider, and a way to sign out.
+// Who is signed in, with which identity provider, a way to sign out, and
+// the role of the person in each space.
 export function Account() {
   const me = useMe();
   const spaces = useSpaces();
@@ -21,41 +21,36 @@ export function Account() {
   const signOut = useSignOut();
   const name = me.name ?? me.subject ?? "";
   return (
-    <Page title="Account" subtitle="Your sign-in and access to spaces.">
-      <div className={styles.profile}>
+    <SettingsPage name="Account">
+      <Group>
         <div className={styles.person}>
-          <Avatar name={name} />
+          <Avatar large name={name} />
           <div>
             <b>{name}</b>
             {me.issuer && <span>{host(me.issuer)}</span>}
           </div>
+          {signIn.signedIn && <Button onClick={signOut}>Sign out</Button>}
         </div>
-        {signIn.signedIn && <Button onClick={signOut}>Sign out</Button>}
-      </div>
+      </Group>
       {spaces.length > 0 && (
-        <>
-          <h2>Space access</h2>
-          <div className={styles.group}>
+        <Group title="Spaces" label="Spaces">
+          <ul className={styles.spaces}>
             {spaces.map((space) => (
-              <Link
-                key={space.name}
-                to="/s/$space/overview"
-                params={{ space: space.name }}
-              >
-                <Icon glyph={Layers3} />
-                {space.name}
+              <li key={space.name}>
+                <Link to="/s/$space/overview" params={{ space: space.name }}>
+                  {space.name}
+                </Link>
                 <span>
                   {me.admin
                     ? "Administrator"
                     : space.role && roleName(space.role)}
                 </span>
-                <Icon glyph={ChevronRight} size={15} />
-              </Link>
+              </li>
             ))}
-          </div>
-        </>
+          </ul>
+        </Group>
       )}
-    </Page>
+    </SettingsPage>
   );
 }
 

@@ -8,7 +8,7 @@ import styles from "./WorkState.module.css";
 function told(
   work: Work,
   late: boolean,
-): [string, ("well" | "waiting" | "running" | "queued")?] {
+): [string, ("background" | "waiting" | "running" | "queued")?] {
   if (work.ended_at) {
     if (work.state === "unknown") return ["Outcome unknown"];
     if (work.stop_reason === "cancelled") return ["Stopped"];
@@ -19,7 +19,7 @@ function told(
   }
   if (work.state === "waiting") return ["Needs input", "waiting"];
   if (work.state === "unknown") return ["Status unknown", "queued"];
-  return ["Running", "well"];
+  return ["Running", "background"];
 }
 
 export function WorkState({ work }: { work: Work }) {

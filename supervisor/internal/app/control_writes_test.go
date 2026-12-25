@@ -68,7 +68,9 @@ func checkSlowReplies(t *testing.T, binding a2a.TransportProtocol, operation str
 	token := issuer.TokenWith(t, map[string]any{"sub": "alice", "groups": []string{"aviary-admins"}})
 	transport := bearing{token, httpClient.Transport}
 	remote := s.remoteVia(s.agentAs(token), binding, transport)
-	text := strings.Repeat(writeMarker, 256)
+	// The events of the space tell the title of the session, which is how the
+	// message begins. They must not satisfy the test either.
+	text := strings.Repeat("-", 200) + strings.Repeat(writeMarker, 256)
 	first, _ := s.approval(remote, text)
 	second, _ := s.approval(remote, text)
 	if operation == "cancel" {

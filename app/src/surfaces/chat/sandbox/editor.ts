@@ -58,8 +58,8 @@ const look = EditorView.theme({
   ".cm-line": { padding: "0 16px 0 12px" },
   ".cm-activeLine": { backgroundColor: "var(--fill)" },
   ".cm-activeLineGutter": {
-    backgroundColor: "var(--sky-wash)",
-    color: "var(--sky-deep)",
+    backgroundColor: "var(--fill)",
+    color: "var(--ink-1)",
   },
   ".cm-gutters": {
     backgroundColor: "var(--sheet)",
@@ -71,7 +71,7 @@ const look = EditorView.theme({
     minWidth: "40px",
   },
   ".cm-selectionBackground, &.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground":
-    { backgroundColor: "var(--sky-wash)" },
+    { backgroundColor: "var(--marked)" },
   ".cm-selectionMatch": { backgroundColor: "var(--fill-2)" },
   ".cm-matchingBracket": { backgroundColor: "var(--fill-2)" },
   ".cm-searchMatch": {
@@ -79,8 +79,8 @@ const look = EditorView.theme({
     outline: "1px solid var(--line-2)",
   },
   ".cm-searchMatch.cm-searchMatch-selected": {
-    backgroundColor: "var(--sky-wash)",
-    outline: "1px solid var(--sky)",
+    backgroundColor: "var(--marked)",
+    outline: "1px solid var(--canary-line)",
   },
   ".cm-panels": {
     flexShrink: 0,
@@ -107,12 +107,12 @@ const look = EditorView.theme({
       color: "var(--ink-2)",
       height: "26px",
     },
-    "& input[type=checkbox]": { margin: 0, accentColor: "var(--sky)" },
+    "& input[type=checkbox]": { margin: 0, accentColor: "var(--strong)" },
     "& .cm-textfield": {
       width: "clamp(64px, 100% - 164px, 195px)",
       height: "26px",
     },
-    "& .cm-textfield:focus": { outline: "1px solid var(--sky)" },
+    "& .cm-textfield:focus": { outline: "1.5px solid var(--focus)" },
     "& .cm-button": { textTransform: "capitalize", fontWeight: "500" },
     "& [name=close]:hover": { backgroundColor: "var(--fill)" },
     "& [name=close]": {
@@ -158,12 +158,11 @@ const colors = HighlightStyle.define([
       tags.typeName,
       tags.heading,
     ],
-    color: "light-dark(#7443ae,#c9a1ff)",
-    fontWeight: "500",
+    color: "var(--code-key)",
   },
   {
     tag: [tags.number, tags.bool, tags.null, tags.atom, tags.link],
-    color: "var(--sky-deep)",
+    color: "var(--code-value)",
   },
   {
     tag: [tags.comment, tags.meta, tags.processingInstruction],
@@ -171,7 +170,7 @@ const colors = HighlightStyle.define([
   },
   {
     tag: [tags.string, tags.special(tags.string), tags.regexp],
-    color: "var(--green-ink)",
+    color: "var(--code-text)",
   },
   { tag: tags.emphasis, fontStyle: "italic" },
   { tag: tags.strong, fontWeight: "500" },

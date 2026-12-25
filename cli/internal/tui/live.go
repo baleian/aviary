@@ -143,9 +143,8 @@ func activityOf(metadata map[string]any) (string, json.RawMessage) {
 	return eventType, data
 }
 
-// apply changes the turn as an event of the turn tells, and returns the
-// title that the harness gives the session, if the event gives one.
-func (b *turnBlock) apply(eventType string, data json.RawMessage) (title string) {
+// apply changes the turn as an event of the turn tells.
+func (b *turnBlock) apply(eventType string, data json.RawMessage) {
 	b.changed = true
 	if strings.HasPrefix(eventType, "turn.") {
 		var status v1.Turn
@@ -191,6 +190,9 @@ func (b *turnBlock) apply(eventType string, data json.RawMessage) (title string)
 		}
 	case "mcp.unsupported":
 		b.add("mcp_unsupported", data)
+	case "subagent.started":
+		// Source positions count it, though the TUI doesn't draw it.
+		b.add("subagent", data)
 	case "approval.requested":
 		b.add("approval", data)
 	case "approval.resolved":
@@ -204,12 +206,6 @@ func (b *turnBlock) apply(eventType string, data json.RawMessage) (title string)
 		}
 	case "surface.answered":
 		b.items = append(b.items, item{Type: "answer"})
-	case "session.update":
-		var session struct {
-			Title string `json:"title"`
-		}
-		_ = json.Unmarshal(data, &session)
-		return session.Title
 	case "turn.started":
 		b.state = v1.TurnRunning
 		if b.started.IsZero() {
@@ -244,7 +240,6 @@ func (b *turnBlock) apply(eventType string, data json.RawMessage) (title string)
 	case "turn.expired":
 		b.state = v1.TurnExpired
 	}
-	return ""
 }
 
 func (b *turnBlock) tool(data json.RawMessage, metadata map[string]any) {
@@ -531,9 +526,8 @@ func (s *chatScreen) apply(st *stream, event a2a.Event) tea.Cmd {
 			st.sent = nil
 			s.sending = slices.DeleteFunc(s.sending, func(other *stream) bool { return other == st })
 			if s.session.ID == "" {
-				// The screen titles a new session by its first message.
 				s.session.ID = event.ContextID
-				cmds = append(cmds, s.listen(), s.retitle(st.text))
+				cmds = append(cmds, s.listen())
 			}
 			released = true
 		}
@@ -565,9 +559,8 @@ func (s *chatScreen) apply(st *stream, event a2a.Event) tea.Cmd {
 			*b = *next
 		} else if eventType == "tool.call" || eventType == "tool.update" {
 			b.tool(data, event.Metadata)
-		} else if title := b.apply(eventType, data); title != "" && s.acts() {
-			// The screen takes the title that the harness gives.
-			cmds = append(cmds, s.retitle(title))
+		} else {
+			b.apply(eventType, data)
 		}
 		if eventType == "turn.started" {
 			s.sandbox = nil

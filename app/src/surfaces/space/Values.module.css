@@ -16,10 +16,15 @@
 
   & li {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) 132px minmax(0, 1.2fr) 28px;
+    grid-template-columns: minmax(0, 1fr) 136px minmax(0, 1.2fr) 30px;
     align-items: center;
     gap: 8px;
   }
+}
+
+/* Its name stands under the names of the fields. */
+.add {
+  margin: -3px 0 -3px -11px;
 }
 
 .wrong {
@@ -32,9 +37,9 @@
     grid-template-columns: minmax(0, 1fr);
   }
   .headers li {
-    grid-template-columns: minmax(0, 1fr) 28px;
+    grid-template-columns: minmax(0, 1fr) 30px;
     padding: 12px;
-    border-radius: 10px;
+    border-radius: 12px;
     background: var(--desk);
     > input,
     > button[role="combobox"] {

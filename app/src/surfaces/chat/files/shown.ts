@@ -21,6 +21,12 @@ export interface Shown {
   read: (first?: number) => Promise<Read>;
 }
 
+// A picture among others, or the place of one that is still to come.
+export type Place = Shown | { key: string; coming: true };
+
+export const isRead = (place: Shown | { coming: true }): place is Shown =>
+  !("coming" in place);
+
 // A file of a message: one that the message names by its address, which is
 // read from the API as whoever reads the session may, or one whose bytes
 // the message has. key tells it from the other files that are shown.
@@ -41,16 +47,18 @@ function decoded(text: string, type?: string): Blob {
   });
 }
 
-// The file that a piece of content is, if the piece has it whole: a
-// picture or a sound with its bytes, or a file with its text or its
-// bytes. A piece that only says where something is is no file here. key
-// tells the file from the others that are shown.
+// The file that a piece of content is, if the piece has it whole or as the
+// API sends it: a picture or a sound with its bytes, or a file with its text
+// or its bytes. A piece that only says where something is is no file here.
+// key tells the file from the others that are shown, and named is what one
+// without a name of its own is called.
 export function given(
+  api: Api,
   block: Block,
   key: string,
-  live = false,
+  { live = false, named }: { live?: boolean; named?: string } = {},
 ): Shown | undefined {
-  const { resource } = block;
+  const { resource, url } = block;
   const bytes =
     block.bytes instanceof Blob
       ? block.bytes
@@ -63,20 +71,53 @@ export function given(
                 type: resource.mimeType ?? "text/plain",
               })
             : undefined;
-  if (!bytes) return undefined;
-  // Named as it is, or by the end of where it is, or by what it is.
-  const name =
-    block.name ||
-    (block.uri ?? resource?.uri)?.split(/[\\/]/).at(-1) ||
-    `${block.type === "resource" ? "file" : block.type}${extensionOf(bytes.type)}`;
-  const kind = kindOf(name, bytes.type);
+  if (!bytes && !url) return undefined;
+  const type = bytes?.type || (block.mimeType ?? resource?.mimeType ?? "");
+  const name = nameOf(block, type, named);
+  const kind = kindOf(name, type);
   return {
-    key,
+    key: url ?? key,
     name,
     kind,
-    ...held(bytes),
-    ...(live && kind.view === "image" && { liveImage: bytes }),
+    ...(bytes
+      ? held(bytes)
+      : { size: block.size, read: (first) => api.read(url!, first) }),
+    ...(live && bytes && kind.view === "image" && { liveImage: bytes }),
   };
+}
+
+// A file that the server had no room to keep.
+export type Lost = Pick<Shown, "name" | "size">;
+
+// Those among the pieces. named is as for the ones that can be read.
+export function lostIn(pieces: Block[], named?: string): Lost[] {
+  return pieces
+    .filter(({ dropped }) => dropped)
+    .map((piece) => {
+      const type = piece.mimeType ?? piece.resource?.mimeType ?? "";
+      return { name: nameOf(piece, type, named), size: piece.size };
+    });
+}
+
+// What the file of a piece is called: as it is named, or by the end of where
+// it is, or by what it is.
+function nameOf(block: Block, type: string, named?: string): string {
+  return (
+    block.name ||
+    (block.uri ?? block.resource?.uri)?.split(/[\\/]/).at(-1) ||
+    (named
+      ? suited(named, type)
+      : `${block.type === "resource" ? "file" : block.type}${extensionOf(type)}`)
+  );
+}
+
+// The name with the extension of files of the media type: a tool can send a
+// picture in another format than that of the file that it is of.
+function suited(name: string, type: string): string {
+  const extension = extensionOf(type);
+  if (!extension || kindOf(name).type === type) return name;
+  const dot = name.lastIndexOf(".");
+  return (dot > 0 ? name.slice(0, dot) : name) + extension;
 }
 
 // The extension that files of the media type have, with its dot, if the
@@ -148,10 +189,12 @@ export function useSize(file: Shown, near: boolean): number | undefined {
   return file.size ?? data ?? undefined;
 }
 
-// A ref for an element, and whether the element has come into view.
-export function useNear() {
+// A ref for an element, and whether the element has come into view, or been
+// as many pixels from it, or something else has it count as if it had.
+export function useNear(before = 0) {
   const [near, setNear] = useState(typeof IntersectionObserver === "undefined");
-  return [useSeen(() => setNear(true)), near] as const;
+  const come = () => setNear(true);
+  return [useSeen(come, before), near, come] as const;
 }
 
 // Saves the bytes on the device, under the name.

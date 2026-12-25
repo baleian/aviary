@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -9,6 +10,7 @@ import (
 	"math"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -18,7 +20,6 @@ import (
 
 	v1 "aviary/api/v1"
 	"aviary/supervisor/internal/events"
-	"aviary/supervisor/internal/sandbox"
 	"aviary/supervisor/internal/store"
 )
 
@@ -75,6 +76,9 @@ func turnShown(turn store.Turn) v1.Turn {
 		Execution: executionOf(turn), Incomplete: turn.RecordIncomplete,
 		CreatedAt: turn.CreatedAt, StartedAt: turn.StartedAt, EndedAt: turn.EndedAt,
 	}
+	if turn.Delegation.Parent != uuid.Nil {
+		shown.ParentTurn = turn.Delegation.Parent.String()
+	}
 	if turn.StopReason != nil {
 		shown.StopReason = *turn.StopReason
 	}
@@ -119,6 +123,9 @@ func (a *api) sessionsShown(ctx context.Context, sessions ...store.Session) ([]v
 		if found.WaitingTurnID != nil {
 			shown[i].WaitingTurnID = found.WaitingTurnID.String()
 		}
+		// Keep the time by which a list placed the session, since the next
+		// page goes on from it.
+		shown[i].WaitingSince = cmp.Or(session.WaitingSince, found.SessionWaitsSince)
 		if shown[i].Owner, err = a.personShown(ctx, session.Owner, names); err != nil {
 			return nil, err
 		}
@@ -127,14 +134,33 @@ func (a *api) sessionsShown(ctx context.Context, sessions ...store.Session) ([]v
 				return nil, err
 			}
 		}
-		if goes, ok := background[session.ID]; ok {
-			shown[i].Background = new(v1.Background(goes))
+		goes, ok := background[session.ID]
+		if ok {
+			shown[i].Background = &v1.Background{Running: goes.Running, Waiting: goes.Waiting, Responding: goes.Responding}
 		}
+		// What a turn asks comes before what its background work does, as in
+		// the conversation.
+		asked := found.Asked
+		if asked == nil && goes.Waiting > 0 {
+			asked = &goes.Asked
+		}
+		shown[i].WaitingFor = waitingForShown(asked)
 		for _, server := range on[session.ID] {
 			shown[i].McpServers = append(shown[i].McpServers, v1.SessionMcpServer{ID: server.ID.String(), Name: server.Name})
 		}
 	}
 	return shown, nil
+}
+
+// waitingForShown returns what a session asks as a response shows it.
+func waitingForShown(asked *store.Asked) *v1.WaitingFor {
+	switch {
+	case asked == nil:
+		return nil
+	case asked.Surface:
+		return &v1.WaitingFor{Kind: v1.WaitingForSurface}
+	}
+	return &v1.WaitingFor{Kind: v1.WaitingForApproval, ToolKind: asked.ToolKind, Title: asked.Title, Description: asked.Description}
 }
 
 // personShown returns the person as a response shows the sender of a turn or
@@ -186,8 +212,12 @@ func (a *api) listSessions(w http.ResponseWriter, r *http.Request) error {
 // listSpaceSessions lists the sessions of the space's agents, as
 // respondSessions does, to whoever has a role in the space. With the query
 // parameter agent, which a request may repeat, it lists the sessions of
-// those agents alone.
+// those agents alone. With id, repeated in the same way, it lists those
+// sessions of the space.
 func (a *api) listSpaceSessions(w http.ResponseWriter, r *http.Request) error {
+	if r.URL.Query().Has("id") {
+		return a.respondNamedSessions(w, r)
+	}
 	ids, err := a.sessionAgents(r)
 	if err != nil {
 		return err
@@ -195,33 +225,70 @@ func (a *api) listSpaceSessions(w http.ResponseWriter, r *http.Request) error {
 	return a.respondSessions(w, r, ids)
 }
 
+// respondNamedSessions responds with the sessions of the space that the
+// request names by their IDs. One that is not there is left out.
+func (a *api) respondNamedSessions(w http.ResponseWriter, r *http.Request) error {
+	space, err := a.sessionSpace(r)
+	if err != nil {
+		return err
+	}
+	if len(r.URL.Query()) > 1 {
+		return invalid("id takes no other parameter beside it")
+	}
+	ids, err := queryIDs(r, "id")
+	if err != nil {
+		return err
+	}
+	if len(ids) > maxListed {
+		return invalid(fmt.Sprintf("a request can name at most %d sessions", maxListed))
+	}
+	sessions, err := a.store.SpaceSessions(r.Context(), space, ids)
+	if err != nil {
+		return err
+	}
+	return a.respondSessionList(w, r, sessions)
+}
+
+// sessionSpace returns the space that the path names, if the caller may read
+// its sessions.
+func (a *api) sessionSpace(r *http.Request) (uuid.UUID, error) {
+	space, err := a.store.SpaceNamed(r.Context(), r.PathValue("space"))
+	if errors.Is(err, store.ErrNotFound) {
+		return uuid.Nil, noSpace(r.PathValue("space"))
+	}
+	if err != nil {
+		return uuid.Nil, err
+	}
+	return space.ID, a.mayInNamed(r.Context(), space.ID, memberRole)
+}
+
 // sessionAgents restricts both the list and its statistics to the same
 // agents, after checking access to the space.
 func (a *api) sessionAgents(r *http.Request) ([]uuid.UUID, error) {
-	space, err := a.store.SpaceNamed(r.Context(), r.PathValue("space"))
-	if errors.Is(err, store.ErrNotFound) {
-		return nil, noSpace(r.PathValue("space"))
-	}
+	space, err := a.sessionSpace(r)
 	if err != nil {
-		return nil, err
-	}
-	if err := a.mayInNamed(r.Context(), space.ID, memberRole); err != nil {
 		return nil, err
 	}
 	asked, err := queryIDs(r, "agent")
 	if err != nil {
 		return nil, err
 	}
-	return a.store.SessionAgentIDs(r.Context(), space.ID, asked)
+	return a.store.SessionAgentIDs(r.Context(), space, asked)
 }
 
 // respondSessions responds with the sessions of the agents, newest first, a
 // page at a time: limit sessions after the one that before names. With
 // order=active, the sessions are in the order of when they were active last,
 // and before names a session by its active_at and its ID, joined by a comma.
+// order=inactive is the other way around.
+// With order=waiting, those that have waited longest for an answer are first,
+// and before names a session by its waiting_since in the same way. With
+// order=tokens, those with the most tokens are first, but for the tokens that
+// the model read again from its cache, and before begins with that number.
 // Where callers sign in, mine=true lists only the caller's own. ended=true
 // lists only the sessions that have ended, and ended=false only those that
-// have not. Search and status filters apply before pagination.
+// have not. called does the same for the sessions that agents opened. Search
+// and status filters apply before pagination.
 func (a *api) respondSessions(w http.ResponseWriter, r *http.Request, agents []uuid.UUID) error {
 	limit, err := queryNumber(r, "limit", defaultListed, maxListed)
 	if err != nil {
@@ -235,6 +302,10 @@ func (a *api) respondSessions(w http.ResponseWriter, r *http.Request, agents []u
 	if err != nil {
 		return err
 	}
+	called, err := queryChoice(r, "called")
+	if err != nil {
+		return err
+	}
 	needsResponse, err := queryBool(r, "needs_response")
 	if err != nil {
 		return err
@@ -244,36 +315,40 @@ func (a *api) respondSessions(w http.ResponseWriter, r *http.Request, agents []u
 	if !utf8.ValidString(search) || strings.ContainsRune(search, 0) {
 		return invalid("q must be UTF-8 text without a null character")
 	}
-	listing := store.Listing{Limit: limit, Ended: ended, Search: search}
+	listing := store.Listing{Limit: limit, Ended: ended, Called: called, Search: search}
 	for _, status := range query["status"] {
 		switch status {
-		case "waiting", "running", "queued", "failed", "idle":
+		case "waiting", "running", "queued", "failed", "background", "idle":
 			if !slices.Contains(listing.Statuses, status) {
 				listing.Statuses = append(listing.Statuses, status)
 			}
 		default:
-			return invalid("status must be waiting, running, queued, failed or idle")
+			return invalid("status must be waiting, running, queued, failed, background or idle")
 		}
 	}
+	before := query.Get("before")
 	switch order := query.Get("order"); order {
 	case "", "created":
-		if listing.Before, err = queryID(r, "before", uuid.Max); err != nil {
-			return err
-		}
+		listing.Before, err = queryID(r, "before", uuid.Max)
 	case "active":
-		listing.Active = true
-		if before := query.Get("before"); before != "" {
-			at, id, _ := strings.Cut(before, ",")
-			listing.ActiveBefore, err = time.Parse(time.RFC3339Nano, at)
-			if err == nil {
-				listing.Before, err = uuid.Parse(id)
-			}
-			if err != nil {
-				return invalid("before must be the active_at and the id of a session, joined by a comma")
-			}
-		}
+		listing.Order = store.LatestActiveFirst
+		listing.BeforeAt, listing.Before, err = sortedBefore(before, "active_at", rfc3339)
+	case "inactive":
+		listing.Order = store.LongestInactiveFirst
+		listing.BeforeAt, listing.Before, err = sortedBefore(before, "active_at", rfc3339)
+	case "waiting":
+		listing.Order = store.LongestWaitingFirst
+		listing.BeforeAt, listing.Before, err = sortedBefore(before, "waiting_since", rfc3339)
+	case "tokens":
+		listing.Order = store.MostTokensFirst
+		listing.BeforeTokens, listing.Before, err = sortedBefore(before, "tokens", func(text string) (int64, error) {
+			return strconv.ParseInt(text, 10, 64)
+		})
 	default:
-		return invalid("order must be created or active")
+		err = invalid("order must be created, active, inactive, waiting or tokens")
+	}
+	if err != nil {
+		return err
 	}
 	if (mine || needsResponse) && a.signingIn() {
 		listing.Owner = personOf(r.Context())
@@ -289,10 +364,38 @@ func (a *api) respondSessions(w http.ResponseWriter, r *http.Request, agents []u
 		listing.Statuses = []string{"waiting"}
 		listing.Ownerless = !a.signingIn()
 	}
+	if listing.Order == store.LongestWaitingFirst && !slices.Equal(listing.Statuses, []string{"waiting"}) {
+		return invalid("order=waiting takes needs_response=true, or waiting as the only status")
+	}
 	sessions, err := a.store.Sessions(r.Context(), agents, listing)
 	if err != nil {
 		return err
 	}
+	return a.respondSessionList(w, r, sessions)
+}
+
+// sortedBefore returns what before names a session by in a list that is not
+// in the order of IDs: what the list goes by, which parse reads, and the ID.
+// Without before, both are zero.
+func sortedBefore[T any](before, by string, parse func(string) (T, error)) (value T, id uuid.UUID, err error) {
+	if before == "" {
+		return value, id, nil
+	}
+	first, last, _ := strings.Cut(before, ",")
+	if value, err = parse(first); err == nil {
+		id, err = uuid.Parse(last)
+	}
+	if err != nil {
+		err = invalid("before must be the " + by + " and the id of a session, joined by a comma")
+	}
+	return value, id, err
+}
+
+func rfc3339(text string) (time.Time, error) {
+	return time.Parse(time.RFC3339Nano, text)
+}
+
+func (a *api) respondSessionList(w http.ResponseWriter, r *http.Request, sessions []store.Session) error {
 	shown, err := a.sessionsShown(r.Context(), sessions...)
 	if err != nil {
 		return err
@@ -351,6 +454,61 @@ func (a *api) getSession(w http.ResponseWriter, r *http.Request) error {
 	return a.respondSession(w, r, session)
 }
 
+// listCalls lists the turns that the session's agent began with agents over
+// A2A, newest first, a page at a time. Those with agents of spaces that the
+// caller does not see are left out.
+func (a *api) listCalls(w http.ResponseWriter, r *http.Request) error {
+	ctx := r.Context()
+	session, err := a.session(r)
+	if err != nil {
+		return err
+	}
+	limit, err := queryNumber(r, "limit", defaultListed, maxListed)
+	if err != nil {
+		return err
+	}
+	before, err := queryID(r, "before", uuid.Max)
+	if err != nil {
+		return err
+	}
+	sees, err := a.spacesWith(ctx, memberRole)
+	if err != nil {
+		return err
+	}
+	spaces, err := a.store.Spaces(ctx)
+	if err != nil {
+		return err
+	}
+	var seen []uuid.UUID
+	for _, space := range spaces {
+		if sees(space.ID) {
+			seen = append(seen, space.ID)
+		}
+	}
+	calls, err := a.store.Calls(ctx, session.ID, seen, before, limit)
+	if err != nil {
+		return err
+	}
+	sessions := make([]store.Session, len(calls))
+	for i, call := range calls {
+		sessions[i] = call.Session
+	}
+	in, err := a.sessionsShown(ctx, sessions...)
+	if err != nil {
+		return err
+	}
+	names := map[store.Person]string{}
+	shown := make([]v1.Call, len(calls))
+	for i, call := range calls {
+		shown[i] = v1.Call{Turn: turnShown(call.Turn), Session: in[i]}
+		if shown[i].Turn.CancelledBy, err = a.cancellerShown(ctx, call.Turn, names); err != nil {
+			return err
+		}
+	}
+	respond(w, http.StatusOK, v1.Calls{Calls: shown})
+	return nil
+}
+
 // maxTitle is the most characters of a session's title.
 const maxTitle = 200
 
@@ -365,8 +523,8 @@ func (a *api) replaceSession(w http.ResponseWriter, r *http.Request) error {
 	if err := decode(w, r, &body); err != nil {
 		return err
 	}
-	if utf8.RuneCountInString(body.Title) > maxTitle {
-		return invalid(fmt.Sprintf("title must have at most %d characters", maxTitle))
+	if strings.TrimSpace(body.Title) == "" || utf8.RuneCountInString(body.Title) > maxTitle {
+		return invalid(fmt.Sprintf("title must not be blank, nor have more than %d characters", maxTitle))
 	}
 	if err := a.store.SetSessionTitle(r.Context(), session.ID, body.Title); err != nil {
 		return err
@@ -416,18 +574,14 @@ func (a *api) resetSessionMcpServers(w http.ResponseWriter, r *http.Request) err
 	return a.respondSession(w, r, session)
 }
 
-// endSession ends the session and deletes its sandbox, and returns the ended
-// session. Ending a session that has ended deletes its sandbox if that
-// failed before.
+// endSession ends the session and returns it. Its sandbox is deleted now, or
+// as soon as it can be.
 func (a *api) endSession(w http.ResponseWriter, r *http.Request) error {
 	session, err := a.sessionToManage(r)
 	if err != nil {
 		return err
 	}
 	session, err = a.driver.EndSession(r.Context(), session.ID)
-	if errors.Is(err, sandbox.ErrOperating) {
-		return errSandboxBusy
-	}
 	if err != nil {
 		return err
 	}
@@ -486,14 +640,15 @@ func (a *api) listTurns(w http.ResponseWriter, r *http.Request) error {
 // approval event each time that one changes, an output event as work has more
 // events, a task event as each turn of the session is queued, with its sender where
 // callers sign in, a context event as the session's harness tells how full
-// its context is, a sandbox event as the session's sandbox is readied for a
-// turn, and a resources event as a turn's runner tells how much of the
-// sandbox's CPU and memory is in use. A client that reconnects with
-// Last-Event-ID gets the task, context, sandbox and resources events after
-// that one, and a new client those that come after it, with the newest
-// context, sandbox and resources events that the log holds. The stream ends
-// after the session ends, when its life is over, when the client falls
-// behind or changes may have been missed, and when the Supervisor stops.
+// its context is, a title event as it gives the conversation a title, a
+// sandbox event as the session's sandbox is readied for a turn, and a
+// resources event as a turn's runner tells how much of the sandbox's CPU and
+// memory is in use. A client that reconnects with Last-Event-ID gets the
+// task, context, title, sandbox and resources events after that one, and a
+// new client those that come after it, with the newest context, title,
+// sandbox and resources events that the log holds. The stream ends after the
+// session ends, when its life is over, when the client falls behind or
+// changes may have been missed, and when the Supervisor stops.
 func (a *api) sessionEvents(w http.ResponseWriter, r *http.Request) error {
 	session, err := a.session(r)
 	if err != nil {
@@ -549,7 +704,7 @@ func (a *api) sessionEvents(w http.ResponseWriter, r *http.Request) error {
 		}
 		begins = append(begins, background)
 	}
-	for _, name := range []string{"context", "sandbox", "resources"} {
+	for _, name := range []string{"context", "title", "sandbox", "resources"} {
 		if event, ok := newest[name]; ok {
 			begins = append(begins, event)
 		}
@@ -652,6 +807,12 @@ func sessionEventShown(event events.Event) (string, any) {
 			return "", nil
 		}
 		return "context", v1.ContextWindow{Used: told.Used, Size: told.Size}
+	case events.SessionTitle:
+		var told events.TitleTold
+		if json.Unmarshal([]byte(event.Data), &told) != nil {
+			return "", nil
+		}
+		return "title", v1.TitleEvent(told)
 	case events.SessionSandbox:
 		var told events.SandboxTold
 		if json.Unmarshal([]byte(event.Data), &told) != nil {

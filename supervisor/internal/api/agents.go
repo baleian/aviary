@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 
@@ -22,13 +23,22 @@ var (
 	errAgentBusy = refusal(http.StatusConflict, "session_busy", "a session of the agent has an unfinished turn")
 )
 
+// The most that an agent has of what clients show of it: examples, the
+// characters of one, and the bytes of its look.
+const (
+	maxExamples = 6
+	maxExample  = 500
+	maxLook     = 64
+)
+
 // agentShown returns the agent as a response shows it, in the space with the
 // name.
 func agentShown(agent store.Agent, space string) v1.Agent {
 	shown := v1.Agent{
 		ID: agent.ID.String(), Space: space, Name: agent.Name, Description: agent.Description, Harness: agent.Harness,
 		Instructions: agent.Instructions, Provider: agent.Provider.String(), Model: agent.Model,
-		McpServerNames: agent.McpServerNames, A2UI: agent.A2UI, CreatedAt: agent.CreatedAt, UpdatedAt: agent.UpdatedAt,
+		McpServerNames: agent.McpServerNames, A2UI: agent.A2UI, Examples: agent.Examples, Look: agent.Look,
+		CreatedAt: agent.CreatedAt, UpdatedAt: agent.UpdatedAt,
 	}
 	for _, server := range agent.McpServers {
 		shown.McpServers = append(shown.McpServers, server.String())
@@ -45,7 +55,7 @@ func (a *api) readAgent(w http.ResponseWriter, r *http.Request, had *store.Agent
 	}
 	read := store.Agent{
 		Name: request.Name, Description: request.Description, Harness: request.Harness,
-		Instructions: request.Instructions, Model: request.Model, A2UI: request.A2UI,
+		Instructions: request.Instructions, Model: request.Model, A2UI: request.A2UI, Examples: request.Examples, Look: request.Look,
 	}
 	switch {
 	case strings.TrimSpace(request.Name) == "":
@@ -61,6 +71,17 @@ func (a *api) readAgent(w http.ResponseWriter, r *http.Request, had *store.Agent
 	}
 	if strings.TrimSpace(request.Model) == "" {
 		return store.Agent{}, invalid("model is required")
+	}
+	if len(request.Look) > maxLook || strings.ContainsRune(request.Look, 0) {
+		return store.Agent{}, invalid(fmt.Sprintf("look must have at most %d bytes, without a NUL character", maxLook))
+	}
+	if len(request.Examples) > maxExamples {
+		return store.Agent{}, invalid(fmt.Sprintf("an agent has at most %d examples", maxExamples))
+	}
+	for i, example := range request.Examples {
+		if strings.TrimSpace(example) == "" || utf8.RuneCountInString(example) > maxExample || strings.ContainsRune(example, 0) {
+			return store.Agent{}, invalid(fmt.Sprintf("examples[%d] must be a text of at most %d characters, without a NUL character", i, maxExample))
+		}
 	}
 	var err error
 	if read.Space, err = a.spaceOf(r.Context(), request.Space, read.Space); err != nil {

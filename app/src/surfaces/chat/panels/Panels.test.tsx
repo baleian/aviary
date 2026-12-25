@@ -1,10 +1,12 @@
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, test, vi } from "vitest";
+import type { Session } from "../../../client/api.ts";
+import { happened } from "../../../example/events.ts";
 import { exampleFetch } from "../../../example/fetch.ts";
 import { sessions } from "../../../example/sessions.ts";
 import styles from "../../../shell/workspace/Workspace.module.css";
-import { device, open, sidebar } from "../../../testing.tsx";
+import { device, hold, open, sidebar } from "../../../testing.tsx";
 import { screens } from "./__mocks__/screen.ts";
 
 // No terminal draws in a test: its screen is one that a test reads and
@@ -50,7 +52,7 @@ test("tells of a session in a panel beside its conversation, which closes and op
 
 test("separates the context window, usage totals and what the sandbox uses", async () => {
   const user = userEvent.setup();
-  open("/s/platform/agents");
+  open("/s/platform/chat/new");
   await user.click(await screen.findByRole("link", { name: /웹훅 발송/ }));
   const panel = within(await screen.findByRole("region", { name: "Session" }));
   expect(
@@ -58,7 +60,7 @@ test("separates the context window, usage totals and what the sandbox uses", asy
       "aria-valuenow",
     ),
   ).toBe("38");
-  expect(panel.getByText("159.8k left")).toBeTruthy();
+  expect(panel.getByText("98.2k / 258k")).toBeTruthy();
   expect(panel.getByText("38.6k tokens")).toBeTruthy();
   expect(panel.getByText("36.8k")).toBeTruthy();
   // A turn runs: its sandbox tells how much of its CPU and memory it uses.
@@ -126,7 +128,9 @@ test("moves a panel under the conversation and back, and the device keeps where 
   const { close } = open(ledger, { on });
   const move = async (where: string) => {
     const panel = await screen.findByRole("region", { name: "Session" });
-    await user.click(within(panel).getByRole("button", { name: "Move" }));
+    await user.click(
+      within(panel).getByRole("button", { name: "Panel options" }),
+    );
     await user.click(await screen.findByRole("menuitem", { name: where }));
   };
   // The gap between two panels resizes them: beside one another, and then
@@ -156,13 +160,13 @@ test("moves a panel under the conversation and back, and the device keeps where 
 test("shows what the newest turn changed in a panel beside the conversation: the files, and their changes", async () => {
   const user = userEvent.setup();
   const on = device();
-  open("/s/platform/agents", { on });
+  open("/s/platform/chat/new", { on });
   await user.click(await screen.findByRole("link", { name: /웹훅 발송/ }));
   const session = await screen.findByRole("region", {
     name: "웹훅 발송에 재시도와 백오프 넣기",
   });
   expect(screen.queryByRole("region", { name: "Changes" })).toBeNull();
-  await user.click(within(session).getByRole("button", { name: "Changes" }));
+  await user.click(within(session).getByRole("button", { name: "Changes 2" }));
   const changes = await screen.findByRole("region", { name: "Changes" });
   // It opens beside the conversation, before the session's panel.
   expect(JSON.parse(on.settings.read("aviary.settings")!).panels).toBe(
@@ -220,9 +224,9 @@ test("shows what the newest turn changed in a panel beside the conversation: the
 
 test("reviews an earlier turn and follows the latest edits again", async () => {
   const user = userEvent.setup();
-  open("/s/platform/agents");
+  open("/s/platform/chat/new");
   await user.click(await screen.findByRole("link", { name: /웹훅 발송/ }));
-  await user.click(await screen.findByRole("button", { name: "Changes" }));
+  await user.click(await screen.findByRole("button", { name: /^Changes/ }));
   const panel = within(await screen.findByRole("region", { name: "Changes" }));
   const history = () =>
     panel.getByRole("button", { name: "Choose a turn to review" });
@@ -252,13 +256,61 @@ test("reviews an earlier turn and follows the latest edits again", async () => {
   expect(panel.getByText(/func TestSendRetries/)).toBeTruthy();
 });
 
+test("opens what a turn changed from its end, and the latest changes from the head", async () => {
+  const user = userEvent.setup();
+  open("/s/platform/chat/new");
+  await user.click(await screen.findByRole("link", { name: /웹훅 발송/ }));
+  const changed = await screen.findByRole("button", {
+    name: /^missed-events\.txt \+37/,
+  });
+  // The one after it has its own, and the one that waits has not ended.
+  expect(screen.getAllByRole("button", { name: /\+\d+ −\d+$/ })).toHaveLength(
+    2,
+  );
+  await user.click(changed);
+  const history = async () =>
+    within(await screen.findByRole("region", { name: "Changes" })).getByRole(
+      "button",
+      { name: "Choose a turn to review" },
+    ).textContent;
+  expect(await history()).toBe("Turn #1");
+  expect(changed.getAttribute("aria-pressed")).toBe("true");
+  const head = screen.getByRole("button", { name: "Changes 2" });
+  await user.click(head);
+  expect(screen.queryByRole("region", { name: "Changes" })).toBeNull();
+  await user.click(head);
+  expect(await history()).toBe("Turn #2");
+});
+
+test("says over the composer that the context is nearly full, and opens how full", async () => {
+  const user = userEvent.setup();
+  const session = sessions.find(
+    ({ title }) => title === "결제 모듈 타입 오류 정리",
+  )!;
+  open(`/s/platform/chat/${session.id}`);
+  const region = await screen.findByRole("region", { name: "Session" });
+  await user.click(within(region).getByRole("button", { name: "Close" }));
+  const full = () => screen.queryByRole("button", { name: /^Context/ });
+  const tell = (used: number) =>
+    act(() => happened(session.id, "context", { used, size: 200_000 }));
+  await waitFor(() => {
+    tell(168_000);
+    expect(full()?.textContent).toBe("Context 84% full");
+  });
+  await user.click(full()!);
+  expect(await screen.findByRole("region", { name: "Session" })).toBeTruthy();
+  // The harness made room.
+  tell(40_000);
+  await waitFor(() => expect(full()).toBeNull());
+});
+
 test("narrows the list and diffs by path, then opens the current workspace file", async () => {
   const user = userEvent.setup();
-  open("/s/platform/agents");
+  open("/s/platform/chat/new");
   await user.click(
     await screen.findByRole("link", { name: /API 문서의 예제 코드/ }),
   );
-  await user.click(await screen.findByRole("button", { name: "Changes" }));
+  await user.click(await screen.findByRole("button", { name: /^Changes/ }));
   const panel = within(await screen.findByRole("region", { name: "Changes" }));
   const files = within(panel.getByRole("navigation", { name: "Files" }));
   expect(files.getAllByRole("button")).toHaveLength(23);
@@ -281,6 +333,50 @@ test("narrows the list and diffs by path, then opens the current workspace file"
   expect(
     await file.findByRole("heading", { name: "webhooks/verify" }),
   ).toBeTruthy();
+});
+
+test("shows that a sandbox is awake when an answer from before it woke comes last", async () => {
+  const user = userEvent.setup();
+  const answer = hold();
+  let asleep = 0;
+  open("/s/platform/chat/new", {
+    send: async (input, init) => {
+      const response = await exampleFetch(input, init);
+      const { pathname } = new URL(String(input));
+      if (!vi.isFakeTimers() || !/^\/v1\/sessions\/[^/]+$/.test(pathname)) {
+        return response;
+      }
+      const session = (await response.json()) as Session;
+      if (session.sandbox === "asleep") asleep++;
+      await answer.pending;
+      return Response.json(session);
+    },
+  });
+  await user.click(
+    await screen.findByRole("link", { name: /API 문서의 예제 코드/ }),
+  );
+  await user.click(await screen.findByRole("button", { name: /^Changes/ }));
+  const changes = within(
+    await screen.findByRole("region", { name: "Changes" }),
+  );
+  const session = within(screen.getByRole("region", { name: "Session" }));
+  expect(session.getByText("Asleep")).toBeTruthy();
+  // A second after it was read, a session is read again as a file opens,
+  // which wakes the sandbox.
+  vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + 1500 });
+  try {
+    await user.click(
+      changes.getAllByRole("button", { name: /^Open .* in workspace/ })[0]!,
+    );
+    expect(await session.findByText("Awake")).toBeTruthy();
+    expect(asleep).toBeGreaterThan(0);
+    answer.release();
+    await expect(
+      session.findByText("Asleep", undefined, { timeout: 200 }),
+    ).rejects.toThrow();
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 test("opens a terminal in the session's sandbox under the conversation, and again once its shell has ended", async () => {
@@ -454,7 +550,7 @@ test("reflows open panels across desktops until the person chooses a position", 
   expect(order()).toEqual(standard);
   expect(on.settings.read("aviary.settings")).toBe(saved);
   const terminal = within(screen.getByRole("region", { name: "Terminal" }));
-  await user.click(terminal.getByRole("button", { name: "Move" }));
+  await user.click(terminal.getByRole("button", { name: "Panel options" }));
   await user.click(
     await screen.findByRole("menuitem", { name: "Move under Session" }),
   );
@@ -467,24 +563,125 @@ test("reflows open panels across desktops until the person chooses a position", 
   expect(sockets).toHaveLength(1);
 });
 
+test("shows where a dragged panel goes: half of the one under the pointer, or the tabs that it joins where there is no room for more", async () => {
+  viewport(1082, 884);
+  const boxes: Record<string, DOMRect> = {
+    chat: new DOMRect(0, 0, 702, 884),
+    changes: new DOMRect(710, 0, 372, 412),
+    session: new DOMRect(710, 420, 372, 464),
+  };
+  const measured = vi
+    .spyOn(Element.prototype, "getBoundingClientRect")
+    .mockImplementation(function (this: Element) {
+      const pane = boxes[this.getAttribute("data-pane") ?? ""];
+      return pane ?? new DOMRect(0, 0, 1082, 884);
+    });
+  try {
+    const user = userEvent.setup();
+    const on = device();
+    on.settings.write(
+      "aviary.settings",
+      JSON.stringify({ panels: "chat|changes,session", autoPanels: false }),
+    );
+    open(ledger, { on });
+    const panel = await screen.findByRole("region", { name: "Session" });
+    const target = panel.querySelector("header")!;
+    const goesTo = (label: string) => {
+      const place = screen.getByText(label).closest("[aria-hidden]")!
+        .firstElementChild as HTMLElement;
+      const { left, top, width, height } = place.style;
+      return [left, top, width, height].map(parseFloat);
+    };
+    await user.pointer([
+      { keys: "[MouseLeft>]", target, coords: { clientX: 900, clientY: 440 } },
+      { target, coords: { clientX: 880, clientY: 460 } },
+      { target, coords: { clientX: 351, clientY: 750 } },
+    ]);
+    expect(goesTo("Below")).toEqual([0, 442, 702, 442]);
+    await user.pointer({ target, coords: { clientX: 70, clientY: 442 } });
+    expect(goesTo("Group as tabs")).toEqual([710, 0, 372, 412]);
+    await user.pointer({ keys: "[/MouseLeft]", target });
+    expect(JSON.parse(on.settings.read("aviary.settings")!).panels).toBe(
+      "session|chat|changes",
+    );
+  } finally {
+    measured.mockRestore();
+  }
+});
+
 test("keeps an unsent message while switching panels on a narrow screen", async () => {
   viewport(390, 760);
   const user = userEvent.setup();
   open(`/s/default/chat/${lunch().id}`);
-  const tabs = within(
-    await screen.findByRole("navigation", { name: "Session panels" }),
+  const chat = within(
+    await screen.findByRole("region", { name: "점심 메뉴 추천" }),
   );
+  // The conversation has the screen to itself until another panel opens.
+  expect(
+    screen.queryByRole("navigation", { name: "Session panels" }),
+  ).toBeNull();
   const message = () =>
     screen.getByRole<HTMLTextAreaElement>("textbox", {
       name: "Message assistant",
     });
   await user.type(message(), "draft");
+  await user.click(chat.getByRole("button", { name: "View options" }));
+  await user.click(
+    await screen.findByRole("menuitemcheckbox", { name: "Session" }),
+  );
+  const tabs = within(
+    await screen.findByRole("navigation", { name: "Session panels" }),
+  );
   const info = tabs.getByRole("button", { name: "Session" });
-  await user.click(info);
   expect(info.getAttribute("aria-pressed")).toBe("true");
   expect(screen.getByRole("region", { name: "Session" })).toBeTruthy();
   await user.click(tabs.getByRole("button", { name: "Conversation" }));
   expect(message().value).toBe("draft");
+});
+
+test("opens the panels from the menu of a conversation that has no room for their buttons", async () => {
+  viewport(390, 760);
+  const user = userEvent.setup();
+  open(`/s/default/chat/${lunch().id}`);
+  const chat = within(
+    await screen.findByRole("region", { name: "점심 메뉴 추천" }),
+  );
+  expect(chat.queryByRole("button", { name: "Files" })).toBeNull();
+  await user.click(chat.getByRole("button", { name: "View options" }));
+  await user.click(
+    await screen.findByRole("menuitemcheckbox", { name: "Files" }),
+  );
+  expect(await screen.findByRole("region", { name: "Files" })).toBeTruthy();
+  const tabs = within(
+    screen.getByRole("navigation", { name: "Session panels" }),
+  );
+  expect(
+    tabs.getByRole("button", { name: "Files" }).getAttribute("aria-pressed"),
+  ).toBe("true");
+});
+
+test("gives a panel the whole workspace as its head is pressed twice, and takes that back", async () => {
+  const user = userEvent.setup();
+  open(`/s/default/chat/${lunch().id}`);
+  const session = await screen.findByRole("region", { name: "Session" });
+  const head = within(session).getByRole("heading", { name: "Session" });
+  await user.dblClick(head);
+  expect(screen.queryByRole("separator")).toBeNull();
+  await user.dblClick(
+    within(screen.getByRole("region", { name: "Session" })).getByRole(
+      "heading",
+      { name: "Session" },
+    ),
+  );
+  expect(screen.getByRole("separator")).toBeTruthy();
+  // What is in the head keeps its own presses.
+  await user.dblClick(
+    within(screen.getByRole("region", { name: "점심 메뉴 추천" })).getByRole(
+      "button",
+      { name: "Jump to turn" },
+    ),
+  );
+  expect(screen.getByRole("separator")).toBeTruthy();
 });
 
 test("searches and copies the terminal's output without sending the search to the shell", async () => {
@@ -558,6 +755,52 @@ test("maximizes a panel without saving the temporary view and restores focus to 
   expect(document.activeElement).toBe(message);
 });
 
+test("offers the panel before or after in the menu only where that one does not show", async () => {
+  const resize = viewport(1628, 1080);
+  const user = userEvent.setup();
+  const on = device();
+  on.settings.write(
+    "aviary.settings",
+    JSON.stringify({ panels: "chat|changes|session", autoPanels: false }),
+  );
+  open(ledger, { on });
+  await screen.findByRole("region", { name: "Session" });
+  const showing = () =>
+    Array.from(document.querySelectorAll("[data-slot]"), (el) =>
+      el.getAttribute("data-slot"),
+    );
+  const menu = async (button: string, at = 0) => {
+    await user.click(screen.getAllByRole("button", { name: button })[at]!);
+    const items = await screen.findAllByRole("menuitem");
+    return items.map((item) => item.textContent!.replace(/Alt Shift.*/, ""));
+  };
+  // Beside each other, all show: the keyboard alone goes from one to the next.
+  expect(showing()).toEqual(["chat", "changes", "session"]);
+  const beside = await menu("Panel options");
+  expect(beside).toContain("Close panel");
+  expect(beside.filter((item) => /^(Previous|Next) /.test(item))).toEqual([]);
+  await user.keyboard("{Escape}");
+
+  // One with the whole workspace hides both others.
+  await user.keyboard("{Alt>}{Shift>}{Enter}{/Shift}{/Alt}");
+  expect(showing()).toHaveLength(1);
+  expect(await menu("Panel options")).toEqual(
+    expect.arrayContaining(["Previous panel", "Next panel"]),
+  );
+  await user.click(screen.getByRole("menuitem", { name: /^Next panel/ }));
+  expect(showing()).toEqual(["session"]);
+  await user.keyboard("{Alt>}{Shift>}{Enter}{/Shift}{/Alt}");
+
+  // Of two that share a place as tabs, one shows, and the other is offered.
+  resize(1000, 800);
+  expect(showing()).toEqual(["chat", "session"]);
+  const grouped = await menu("Panel options");
+  expect(grouped).toContain("Previous panel");
+  expect(grouped).not.toContain("Next panel");
+  await user.click(screen.getByRole("menuitem", { name: /^Previous panel/ }));
+  expect(showing()).toEqual(["chat", "changes"]);
+});
+
 test("resets only panel positions, closed locations and sizes, leaving the shell running", async () => {
   const user = userEvent.setup();
   const on = device();
@@ -576,7 +819,7 @@ test("resets only panel positions, closed locations and sizes, leaving the shell
   );
   await user.click(chat.getByRole("button", { name: "Terminal" }));
   await screen.findByText("Connected");
-  await user.click(chat.getByRole("button", { name: "Panel layout" }));
+  await user.click(chat.getByRole("button", { name: "View options" }));
   await user.click(
     await screen.findByRole("menuitem", { name: "Reset layout" }),
   );
@@ -691,7 +934,7 @@ test.each([false, true])(
     });
     await screen.findByText("Review my edits");
     await waitFor(() => expect(requests).toEqual(["items:2:9"]));
-    await user.click(await screen.findByRole("button", { name: "Changes" }));
+    await user.click(await screen.findByRole("button", { name: /^Changes/ }));
     const panel = within(
       await screen.findByRole("region", { name: "Changes" }),
     );
@@ -761,7 +1004,7 @@ test("a turn that is chosen shows neither the changes nor the search of the last
       return new Response(body(id));
     },
   });
-  await user.click(await screen.findByRole("button", { name: "Changes" }));
+  await user.click(await screen.findByRole("button", { name: /^Changes/ }));
   const panel = within(await screen.findByRole("region", { name: "Changes" }));
   const history = () =>
     panel.getByRole("button", { name: "Choose a turn to review" });
@@ -778,4 +1021,62 @@ test("a turn that is chosen shows neither the changes nor the search of the last
   await waitFor(() => release.first!());
   expect(await panel.findByText("6 / 6")).toBeTruthy();
   expect(panel.getByRole<HTMLInputElement>("searchbox").value).toBe("");
+});
+
+test("counts what the last turn changed once that is read, and never an earlier one's in its place", async () => {
+  // All that is drawn is in view.
+  vi.stubGlobal("IntersectionObserver", undefined);
+  const change = (path: string) => ({
+    type: "diff",
+    path,
+    old_text: "old",
+    new_text: "new",
+  });
+  const left = [change("a.ts"), change("b.ts")]
+    .map((block) => JSON.stringify(block) + "\n")
+    .join("");
+  const turn = (seq: number, more: object) => ({
+    id: `t${seq}`,
+    seq,
+    state: "completed",
+    created_at: "2025-01-01T00:00:00Z",
+    message: { role: "ROLE_USER", messageId: `m${seq}`, parts: [] },
+    ...more,
+  });
+  const call = { type: "tool_call", status: "completed", id: "1" };
+  let release: (() => void) | undefined;
+  open(ledger, {
+    send: async (input, init) => {
+      const url = new URL(String(input));
+      if (url.pathname.endsWith("/turns"))
+        return Response.json({
+          turns: [
+            turn(2, {
+              items: [call],
+              excerpts: [
+                {
+                  turn_id: "t2",
+                  item: 1,
+                  field: "content",
+                  format: "blocks",
+                  generation: 1,
+                  end: left.length,
+                },
+              ],
+            }),
+            turn(1, {
+              items: [{ ...call, kind: "edit", content: [change("c.ts")] }],
+            }),
+          ],
+        });
+      if (!url.pathname.endsWith("/t2/source"))
+        return exampleFetch(input, init);
+      await new Promise<void>((resolve) => (release = resolve));
+      return new Response(left);
+    },
+  });
+  expect(await screen.findByRole("button", { name: /^c\.ts/ })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Changes" })).toBeTruthy();
+  await waitFor(() => release!());
+  expect(await screen.findByRole("button", { name: "Changes 2" })).toBeTruthy();
 });

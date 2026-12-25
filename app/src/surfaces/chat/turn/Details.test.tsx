@@ -1,12 +1,26 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import {
+  fireEvent,
+  render as draw,
+  type RenderOptions,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import type { ReactElement } from "react";
 import { expect, onTestFinished, test, vi } from "vitest";
 import type { A2A } from "../../../client/a2a.ts";
 import { after } from "../../../client/turn.ts";
 import { Talk } from "../../../client/talk.ts";
-import { Api, type Excerpt, type Turn } from "../../../client/api.ts";
+import {
+  Api,
+  type Excerpt,
+  type Item,
+  type Turn,
+} from "../../../client/api.ts";
 import { TurnView } from "./TurnView.tsx";
+import { Pictured } from "../files/Pictured.tsx";
 import { TurnIndex } from "../TurnIndex.tsx";
 import { Ask } from "./Ask.tsx";
 import { Step } from "./Steps.tsx";
@@ -34,6 +48,19 @@ const turn: Turn = {
   revision: 3,
   items: [{ type: "message", text: "x" }],
   excerpts: [ref],
+};
+
+// A turn is drawn with the queries of its window, where its pictures open.
+const render = (ui: ReactElement, options?: RenderOptions) => {
+  const client = new QueryClient();
+  return draw(ui, {
+    wrapper: ({ children }) => (
+      <QueryClientProvider client={client}>
+        <Pictured>{children}</Pictured>
+      </QueryClientProvider>
+    ),
+    ...options,
+  });
 };
 
 test("continue at the first unread byte when a range splits a character", async () => {
@@ -282,7 +309,7 @@ test.each([false, true])(
       items: [{ type: "message" as const, text: "Introduction" }],
       excerpts: [],
       next_item: 1,
-      last_message_item: 2049,
+      last_message_item: 129,
     };
     const view = () => (
       <TurnView {...props} turn={talk.turns("s")[0] ?? record} />
@@ -297,8 +324,8 @@ test.each([false, true])(
         const url = new URL(String(input));
         if (url.pathname.endsWith("source")) return new Response(text);
         const offset = Number(url.searchParams.get("after"));
-        const count = Math.min(32, 2049 - offset);
-        const more = offset + count < 2049;
+        const count = Math.min(32, 129 - offset);
+        const more = offset + count < 129;
         const items = Array.from({ length: count }, (_, i) => ({
           type: "tool_call",
           id: String(offset + i),
@@ -310,7 +337,7 @@ test.each([false, true])(
             : [...items.slice(0, -1), { ...final, text: text.slice(0, 1024) }],
           next_item: more ? offset + count : undefined,
           excerpts:
-            !more && long ? [{ ...ref, item: 2049, end: text.length }] : [],
+            !more && long ? [{ ...ref, item: 129, end: text.length }] : [],
         });
       });
       const joined = await remainingItems(
@@ -322,9 +349,9 @@ test.each([false, true])(
       const full = <TurnView {...props} turn={{ ...record, ...joined }} />;
       const shown = page ?? render(full);
       if (page) page.rerender(full);
-      expect(send).toHaveBeenCalledTimes(64);
+      expect(send).toHaveBeenCalledTimes(4);
       expect(screen.getByText("Introduction")).toBeTruthy();
-      expect(screen.getByText("2047 steps")).toBeTruthy();
+      expect(screen.getByText("127 calls")).toBeTruthy();
       expect(screen.getAllByText(/^Final reply/)).toHaveLength(1);
       expect(screen.queryByText("Next items")).toBeNull();
       if (long) {
@@ -385,12 +412,153 @@ function toolPictures() {
     );
     page.rerender(view());
   };
-  return { files, replace, unmount: page.unmount };
+  const steps = () => page.container.querySelector("details > summary")!;
+  return { files, replace, steps, unmount: page.unmount };
 }
+
+test("shows a picture that two calls got once, until each call shows its own", async () => {
+  const user = userEvent.setup();
+  const image = (letter: string) => ({
+    type: "image",
+    mimeType: "image/svg+xml",
+    data: btoa(`<svg><text>${letter}</text></svg>`),
+  });
+  const call = (id: string, filename: string, letter: string): Item => ({
+    type: "tool_call",
+    id,
+    title: id,
+    status: "completed",
+    input: { filename },
+    content: [image(letter)],
+  });
+  render(
+    <TurnView
+      {...props}
+      turn={{
+        ...turn,
+        excerpts: [],
+        items: [
+          call("get", "a.svg", "A"),
+          call("read", "copy.svg", "A"),
+          // As large as the others, and not the same.
+          call("draw", "b.svg", "B"),
+          { type: "message", text: "Two pictures." },
+        ],
+      }}
+    />,
+  );
+  const names = (list: HTMLElement) =>
+    within(list)
+      .getAllByRole("button")
+      .map((button) => button.getAttribute("aria-label"));
+  const drawn = screen.getByRole("list", { name: "Pictures" });
+  await waitFor(() =>
+    expect(names(drawn)).toEqual(["Open a.svg", "Open b.svg"]),
+  );
+  expect(within(drawn).getAllByRole("listitem")).toHaveLength(2);
+  await user.click(within(drawn).getByRole("button", { name: "Open b.svg" }));
+  const viewer = await screen.findByRole("dialog", { name: "b.svg" });
+  expect(within(viewer).getByText("2 / 2")).toBeTruthy();
+  await user.keyboard("{Escape}");
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+  await user.click(screen.getByText("get, read, draw"));
+  expect(
+    screen.getAllByRole("list", { name: "Pictures" }).flatMap(names),
+  ).toEqual(["Open a.svg", "Open copy.svg", "Open b.svg"]);
+});
+
+test("keeps a place for each picture that is still read, until it comes or fails", async () => {
+  // Two calls got the same picture, and a third one another.
+  const files = ["same", "same", "other"];
+  const waiting = new Map<string, (response: Response) => void>();
+  send.mockReset().mockImplementation((input) => {
+    const { searchParams } = new URL(String(input));
+    const [item, field] = [searchParams.get("item"), searchParams.get("field")];
+    return new Promise((answer) => waiting.set(`${item} ${field}`, answer));
+  });
+  const line = '{"type":"image","mimeType":"image/svg+xml","data":3}\n';
+  const source = (item: number, field: string, of: Partial<Excerpt>) =>
+    ({ turn_id: "t", item, field, generation: 1, ...of }) as Excerpt;
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <TurnView
+        {...props}
+        turn={{
+          ...turn,
+          items: [
+            ...files.map((_, at): Item => ({
+              type: "tool_call",
+              id: `call-${at}`,
+              title: "draw",
+              status: "completed",
+            })),
+            { type: "message", text: "Two pictures." },
+          ],
+          excerpts: files.flatMap((sha256, at) => [
+            source(at + 1, "content", { format: "blocks", end: line.length }),
+            source(at + 1, "content.data", {
+              format: "binary",
+              end: 3,
+              sha256,
+            }),
+          ]),
+        }}
+      />
+    </QueryClientProvider>,
+  );
+  const answer = async (key: string, response: Response) => {
+    await waitFor(() => expect(waiting.has(key)).toBe(true));
+    waiting.get(key)!(response);
+  };
+  // Whether there is a picture in each place.
+  const places = () =>
+    within(screen.getByRole("list", { name: "Pictures" }))
+      .getAllByRole("listitem")
+      .map((place) => !!within(place).queryByRole("button"));
+  expect(places()).toEqual([false, false]);
+
+  // The last comes first, and has the last place.
+  await answer("3 content", new Response(line));
+  await answer("3 content.data", new Response("one"));
+  await waitFor(() => expect(places()).toEqual([false, true]));
+
+  // The other call can still get what this one could not.
+  await answer("1 content", Response.json({}, { status: 500 }));
+  await waitFor(() =>
+    expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy(),
+  );
+  expect(places()).toEqual([false, true]);
+  await answer("2 content", Response.json({}, { status: 500 }));
+  await waitFor(() => expect(places()).toEqual([true]));
+});
+
+test("shows the top of a picture that is too long to make out whole", async () => {
+  const { replace, unmount } = toolPictures();
+  const loaded = async (name: string, width: number, height: number) => {
+    const button = await screen.findByRole("button", {
+      name: `Open ${name}.svg`,
+    });
+    const image = button.querySelector("img")!;
+    Object.defineProperties(image, {
+      naturalWidth: { value: width },
+      naturalHeight: { value: height },
+    });
+    fireEvent.load(image);
+    return [button.dataset.long, image.getAttribute("height")];
+  };
+  expect(await loaded("A", 1280, 5200)).toEqual(["true", null]);
+  replace("B");
+  expect(await loaded("B", 720, 1280)).toEqual([undefined, "480"]);
+  // A small one is no trouble.
+  replace("C");
+  expect(await loaded("C", 20, 300)).toEqual([undefined, "300"]);
+  unmount();
+});
 
 test("release replaced tool pictures and viewer data while keeping the current image", async () => {
   const user = userEvent.setup();
-  const { files, replace, unmount } = toolPictures();
+  const { files, replace, unmount, steps } = toolPictures();
   const open = async (name: string) => {
     await user.click(
       await screen.findByRole("button", { name: "Open " + name + ".svg" }),
@@ -404,7 +572,7 @@ test("release replaced tool pictures and viewer data while keeping the current i
     replace(name);
     await screen.findByRole("button", { name: "Open " + name + ".svg" });
   }
-  const step = screen.getByText("1 step");
+  const step = steps();
   for (let i = 0; i < 2; i++) {
     fireEvent.click(step);
     expect(screen.getByRole("button", { name: "Open C.svg" })).toBeTruthy();
@@ -533,6 +701,209 @@ test("while watching a snapshot read only the growing text suffix, then start wi
   expect(screen.getByText("first")).toBeTruthy();
 });
 
+test("shows the latest steps of what goes on, and folds them as the agent speaks", () => {
+  const read = (name: string): Item => ({
+    type: "tool_call",
+    id: name,
+    kind: "read",
+    title: `Read ${name}`,
+    status: "completed",
+    locations: [{ path: name }],
+  });
+  const files = ["a.go", "b.go", "c.go", "d.go", "e.go", "f.go"];
+  const at = (state: Turn["state"], ...items: Item[]) => (
+    <TurnView {...props} turn={{ ...turn, state, items, excerpts: [] }} />
+  );
+  const seen = () => files.filter((name) => screen.queryByText(name));
+  const drawn = render(at("running", ...files.slice(0, 4).map(read)));
+  expect(seen()).toEqual(["a.go", "b.go", "c.go", "d.go"]);
+  expect(document.querySelector("article summary")).toHaveProperty(
+    "hidden",
+    true,
+  );
+  drawn.rerender(at("running", ...files.map(read)));
+  expect(seen()).toEqual(["d.go", "e.go", "f.go"]);
+
+  // The line that tells all of it opens all of it, which then stays open.
+  // happy-dom toggles on a mouse's click that a handler prevents.
+  fireEvent(
+    screen.getByText("Read 6 files"),
+    new Event("click", { bubbles: true, cancelable: true }),
+  );
+  expect(seen()).toEqual(files);
+  const said: Item = { type: "message", text: "All read" };
+  drawn.rerender(at("completed", ...files.map(read), said));
+  expect(screen.getByText("a.go").closest("details")!.open).toBe(true);
+  drawn.unmount();
+
+  // Where they did not, it is one line from when the agent speaks.
+  render(at("running", ...files.map(read), said));
+  expect(screen.getByText("Read 6 files").closest("details")!.open).toBe(false);
+});
+
+test("a step that failed is what the work is about only if it is the last", () => {
+  const run = (id: string, status: "failed" | "completed"): Item => ({
+    type: "tool_call",
+    id,
+    kind: "execute",
+    title: "go test",
+    status,
+    input: { command: "go test" },
+  });
+  const worked = (...items: Item[]) =>
+    render(<TurnView {...props} turn={{ ...turn, items, excerpts: [] }} />);
+  const passed = worked(run("1", "failed"), run("2", "completed"));
+  expect(screen.getByText("Ran 2 commands")).toBeTruthy();
+  expect(screen.getByText("1 failed").dataset.past).toBeDefined();
+  passed.unmount();
+  worked(run("1", "completed"), run("2", "failed"));
+  expect(screen.getByText("Ran go test")).toBeTruthy();
+  expect(screen.getByText("1 failed").dataset.past).toBeUndefined();
+});
+
+test("a plan does not part the work that it is of", () => {
+  const call: Item = {
+    type: "tool_call",
+    id: "1",
+    kind: "read",
+    title: "Read a.go",
+    status: "completed",
+  };
+  render(
+    <TurnView
+      {...props}
+      turn={{
+        ...turn,
+        items: [
+          { type: "thought", text: "First" },
+          { type: "plan", entries: [{ content: "Read", status: "completed" }] },
+          call,
+          { ...call, id: "2", title: "Read b.go" },
+        ],
+        excerpts: [],
+      }}
+    />,
+  );
+  const [plan, work] = document.querySelectorAll("article details");
+  expect(plan!.textContent).toContain("1 of 1");
+  expect(work!.querySelector("summary")!.textContent).toContain("Read 2 files");
+  expect(work!.textContent).toContain("Thought");
+});
+
+test("tells each tool by its name and what it was given, and no words of a thought that is alone", async () => {
+  const user = userEvent.setup();
+  const call = (id: string, tool: string, input: object): Item => ({
+    type: "tool_call",
+    id,
+    kind: "other",
+    title: `studio: ${tool}`,
+    status: "completed",
+    mcp: { server: "s", tool },
+    input,
+  });
+  const items: Item[] = [
+    { type: "thought", text: "Look at it first." },
+    { type: "message", text: "I'll see what there is." },
+    call("1", "get_workflow", { action: "list" }),
+    call("2", "get_workflow", { action: "analyze", filename: "cover.json" }),
+    call("3", "enqueue", { seed: 7 }),
+    { type: "thought", text: "Sum it up." },
+    { type: "message", text: "It is queued." },
+  ];
+  render(<TurnView {...props} turn={{ ...turn, items, excerpts: [] }} />);
+  // All of it is where it was told.
+  const [thought, steps] = [
+    screen.getAllByText("Thought")[0]!,
+    screen.getByText("get_workflow ×2, enqueue"),
+  ];
+  const lines = [
+    thought,
+    screen.getByText("I'll see what there is."),
+    steps,
+    screen.getByText("It is queued."),
+  ];
+  for (const [at, line] of lines.slice(1).entries()) {
+    expect(
+      lines[at]!.compareDocumentPosition(line) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+  }
+  expect(thought.closest("summary")!.textContent).toBe("Thought");
+  expect(screen.queryByText("Look at it first.")).toBeNull();
+  await user.click(thought);
+  expect(screen.getByText("Look at it first.")).toBeTruthy();
+
+  await user.click(steps);
+  expect(
+    [...steps.closest("details")!.querySelectorAll("b, b + span, details")].map(
+      ({ textContent }) => textContent,
+    ),
+  ).toEqual([
+    "get_workflow",
+    "list",
+    "get_workflow",
+    "analyze · cover.json",
+    "enqueue",
+    "seed 7",
+    "ThoughtSum it up.",
+  ]);
+});
+
+test("asks to allow a tool of an MCP server by its name, whatever its kind", () => {
+  const call = {
+    id: "1",
+    kind: "fetch",
+    title: "studio: get_page",
+    input: { url: "https://example.com" },
+  };
+  const asked = (mcp?: { server: string; tool: string }) =>
+    render(
+      <Ask
+        request={{ type: "approval", id: "a", tool_call: { ...call, mcp } }}
+      />,
+    );
+  asked().unmount();
+  const { container } = asked({ server: "s", tool: "get_page" });
+  expect(container.textContent).toContain("Allow this?get_page");
+  // The person answers for all that it is given.
+  expect(container.textContent).toContain("https://example.com");
+});
+
+test("a long plan that goes on shows what is done now with what is next to it", async () => {
+  const user = userEvent.setup();
+  const entries = Array.from({ length: 20 }, (_, at) => ({
+    content: `Step ${at + 1}`,
+    status: (["completed", "in_progress", "pending"] as const)[
+      Math.sign(at - 9) + 1
+    ],
+  }));
+  const shown = (state: Turn["state"], ended_at?: string) => {
+    const { unmount } = render(
+      <TurnView
+        {...props}
+        turn={{
+          ...turn,
+          state,
+          ended_at,
+          items: [{ type: "plan", entries }],
+          excerpts: [],
+        }}
+      />,
+    );
+    return unmount;
+  };
+  const steps = () =>
+    screen.getAllByRole("listitem").map((entry) => entry.textContent);
+  const unmount = shown("running");
+  expect(screen.getByText("9 of 20")).toBeTruthy();
+  expect(steps()).toEqual([9, 10, 11, 12, 13, 14].map((at) => `Step ${at}`));
+  await user.click(screen.getByRole("button", { name: "Show all 20" }));
+  expect(steps()).toHaveLength(20);
+  unmount();
+  shown("completed", new Date().toISOString());
+  expect(document.querySelectorAll("article li")).toHaveLength(20);
+});
+
 test("a live tool result can expand independently of the text that follows it", async () => {
   const user = userEvent.setup();
   const text = "Tool start " + "a".repeat(5200) + " Tool end";
@@ -552,7 +923,10 @@ test("a live tool result can expand independently of the text that follows it", 
       turn={{ ...turn, state: "running", items, excerpts: [] }}
     />,
   );
-  await user.click(screen.getByText("Long log"));
+  // The work folds into its line once the agent speaks.
+  const [folded, step] = screen.getAllByText("Long log");
+  await user.click(folded!);
+  await user.click(step!);
   expect(screen.getByText(/truncated.*bytes/)).toBeTruthy();
   expect(screen.queryByText(/Tool end/)).toBeNull();
   expect(screen.getByText(/ complete$/)).toBeTruthy();
@@ -587,7 +961,7 @@ test.each(["input", "meta", "output"])(
       />,
       { reactStrictMode: true },
     );
-    await user.click(screen.getByText("Run check"));
+    await user.click(screen.getByText("Run check", { selector: "b" }));
     expect(screen.getAllByText("ERROR-1234")).toHaveLength(1);
     if (field === "output") {
       await user.click(screen.getByText("Show full output"));
@@ -650,4 +1024,45 @@ test("shows v2 paths and patch lines on the tool and a patchless operation for a
   expect(screen.getAllByText("/app.ts").length).toBeGreaterThan(0);
   expect(screen.getByText("Modified · Line changes unavailable")).toBeTruthy();
   expect(screen.queryByText("alpha")).toBeNull();
+});
+
+test("tells a command by what the agent says that it is for, and shows all of it inside", async () => {
+  const user = userEvent.setup();
+  const command = "cat > sum.py <<'EOF'\nprint(1 + 1)\nEOF\npython sum.py";
+  const run = (input: object): Turn => ({
+    ...turn,
+    excerpts: [],
+    items: [
+      {
+        type: "tool_call",
+        id: "run",
+        kind: "execute",
+        title: command,
+        status: "completed",
+        input,
+      },
+    ],
+  });
+  const view = (current: Turn) => (
+    <QueryClientProvider client={new QueryClient()}>
+      <TurnView {...props} turn={current} />
+    </QueryClientProvider>
+  );
+  const { container, rerender } = render(
+    view(run({ command, description: "Add two numbers" })),
+  );
+  const [work] = container.querySelectorAll("details");
+  const line = () => work!.querySelector("summary")!.textContent;
+  // One step is told, not counted.
+  expect(line()).toBe("Add two numbers");
+  // A command that no one described goes by its first line.
+  rerender(view(run({ command })));
+  expect(line()).toBe("Ran cat > sum.py <<'EOF' …");
+
+  await user.click(work!.querySelector("summary")!);
+  const step = work!.querySelector("details")!;
+  expect(step.querySelector("summary")!.textContent).toBe(
+    "Rancat > sum.py <<'EOF' …",
+  );
+  expect(step.querySelector("pre")!.textContent).toBe(command);
 });

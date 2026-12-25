@@ -1,17 +1,24 @@
+import { Menu } from "@base-ui/react/menu";
 import {
   useQuery,
   useQueryClient,
   useSuspenseQuery,
 } from "@tanstack/react-query";
-import { type ErrorComponentProps, useParams } from "@tanstack/react-router";
+import {
+  type ErrorComponentProps,
+  Link,
+  useParams,
+} from "@tanstack/react-router";
 import {
   ArrowDown,
   CircleStop,
   FileDiff,
   FolderTree,
   Activity,
+  Check,
   PanelRight,
   SquareTerminal,
+  type LucideIcon,
   UnfoldHorizontal,
 } from "lucide-react";
 import {
@@ -42,33 +49,48 @@ import {
 } from "../../shell/queries.ts";
 import { actsIn, isMe, manages } from "../../shell/roles.ts";
 import { useSettings } from "../../shell/settings.ts";
-import { usePanel } from "../../shell/workspace/arrangement.ts";
+import {
+  useArrangement,
+  useHead,
+  usePanel,
+} from "../../shell/workspace/arrangement.ts";
 import { PanelTools } from "../../shell/workspace/PanelTools.tsx";
+import { ToSessions } from "../../shell/Window.tsx";
 import { Dot } from "../../ui/Dot.tsx";
 import { Icon } from "../../ui/Icon.tsx";
 import { IconButton } from "../../ui/IconButton.tsx";
-import { useSeen } from "../../ui/seen.ts";
+import { looks } from "../../ui/looks.ts";
+import menu from "../../ui/menu.module.css";
 import { Mark } from "../../ui/Mark.tsx";
+import { useSeen } from "../../ui/seen.ts";
 import sheet from "../../ui/sheet.module.css";
+import { Tooltip } from "../../ui/Tooltip.tsx";
+import { dayAndTime } from "../../ui/when.ts";
 import { agentsQuery } from "../agents/queries.ts";
-import { sessionTitle } from "../overview/counts.ts";
+import { Afoot } from "./Afoot.tsx";
 import { useBackground, useWorkActions } from "./background.ts";
+import { useCalled, useCaller } from "./called.ts";
+import { CalledBy, CallerMark } from "./Caller.tsx";
 import { Composer } from "./Composer.tsx";
 import styles from "./Conversation.module.css";
 import { useReadying, useSessionEvents } from "./events.ts";
+import { Pictured, Unread } from "./files/Pictured.tsx";
 import {
   farTurnQuery,
   requestQuery,
   sessionQuery,
   turnsQuery,
 } from "./queries.ts";
+import { usePointed } from "./pointed.ts";
+import { usePurposes } from "./purposes.ts";
 import { Servers } from "./Servers.tsx";
 import { SessionTitle } from "./SessionTitle.tsx";
 import { seekTurn, useSoughtTurn, useTurns } from "./turns.ts";
 import { TurnIndex } from "./TurnIndex.tsx";
 import { Asking } from "./turn/Asking.tsx";
 import { FollowUps } from "./turn/FollowUps.tsx";
-import { about, verbOf } from "./turn/tool.ts";
+import { useLastChanged } from "./turn/sum.ts";
+import { inShort, tenseOf } from "./turn/tool.ts";
 import { TurnView } from "./turn/TurnView.tsx";
 
 // How many turns are read to get to one that another panel named. All that
@@ -113,7 +135,9 @@ export function Conversation() {
   useSessionEvents(space, session);
   const readying = useReadying(id);
   const { work, approvals, followUps } = useBackground(id);
-  const beside = work.filter((one) => !one.ended_at).length;
+  // Has them kept for the panels too, for as long as the turns show.
+  const purposeOf = usePurposes(id);
+  const beside = work.filter((one) => !one.ended_at);
   const responding = shown
     .flatMap((turn) => followUps[turn.id]?.works ?? [])
     .findLast((one) => !one.ended_at);
@@ -159,12 +183,32 @@ export function Conversation() {
   // keeps what they were reading where it was: as far from the end.
   const thread = useRef<HTMLDivElement>(null);
   const atEnd = useRef(true);
-  const [awayFrom, setAwayFrom] = useState<string>();
+  // Where the thread was last at its end. Only the person takes it above
+  // that.
+  const endedAt = useRef(0);
+  const holdEnd = (scrolled: HTMLDivElement) => {
+    scrolled.scrollTop = scrolled.scrollHeight;
+    endedAt.current = scrolled.scrollTop;
+  };
+  // What is out of view that the person may want to get to, and in which
+  // session: what asks them, or else the end.
+  const [away, setAway] = useState<string>();
   const track = useCallback(
     (scrolled: HTMLDivElement) => {
+      // What grew takes the end away from the person, not they from it.
+      const left = scrolled.scrollTop < endedAt.current;
       atEnd.current =
+        (atEnd.current && !left) ||
         scrolled.scrollHeight - scrolled.scrollTop - scrolled.clientHeight < 40;
-      setAwayFrom(atEnd.current ? undefined : id);
+      if (atEnd.current) endedAt.current = scrolled.scrollTop;
+      const asks = scrolled.querySelector("[data-asks]");
+      setAway(
+        asks && unseen(asks, scrolled)
+          ? `asks ${id}`
+          : atEnd.current
+            ? undefined
+            : `end ${id}`,
+      );
     },
     [id],
   );
@@ -181,7 +225,27 @@ export function Conversation() {
       ? box.bottom - frame.bottom + 20
       : box.top - frame.top - 16;
     track(scrolled);
+    // It takes the focus, which marks it, only as it is jumped to: a press
+    // in a turn marks nothing.
+    article.tabIndex = -1;
+    article.addEventListener(
+      "blur",
+      () => article.removeAttribute("tabindex"),
+      { once: true },
+    );
     article.focus({ preventScroll: true });
+  };
+  const toAsk = () => {
+    const scrolled = thread.current!;
+    const asks = scrolled.querySelector<HTMLElement>("[data-asks]");
+    if (!asks) return;
+    const frame = scrolled.getBoundingClientRect();
+    scrolled.scrollTop +=
+      asks.getBoundingClientRect().bottom - frame.bottom + 40;
+    track(scrolled);
+    asks.querySelector<HTMLElement>("button, input")?.focus({
+      preventScroll: true,
+    });
   };
   const toEnd = () => {
     seekTurn(queryClient, id);
@@ -194,18 +258,20 @@ export function Conversation() {
   // and how many pages of turns there were then.
   const asked = useRef<{ fromEnd: number; pages: number } | null>(null);
   const pages = turns.data.pages.length;
-  const earlier = () => {
+  const readEarlier = () => {
     const scrolled = thread.current!;
     asked.current = {
       fromEnd: scrolled.scrollHeight - scrolled.scrollTop,
       pages,
     };
-    void turns.fetchNextPage();
+    return turns.fetchNextPage();
   };
+  const earlier = () => void readEarlier();
   // The thread reads on when its beginning comes into view, but not while a
   // turn is shown above the gap: what is read would push it out of view.
+  const gap = missing || far;
   const reached = useSeen(() => {
-    if (!missing && !far && !turns.isFetchingNextPage) earlier();
+    if (!gap && !turns.isFetchingNextPage) earlier();
   });
   useLayoutEffect(() => {
     atEnd.current = true;
@@ -220,8 +286,8 @@ export function Conversation() {
     const scrolled = thread.current!;
     const sized = new ResizeObserver(() => {
       height.current = scrolled.clientHeight;
-      if (atEnd.current) scrolled.scrollTop = scrolled.scrollHeight;
-      else if (scrolled.clientHeight) track(scrolled);
+      if (atEnd.current) holdEnd(scrolled);
+      if (scrolled.clientHeight) track(scrolled);
     });
     sized.observe(scrolled);
     sized.observe(scrolled.firstElementChild!);
@@ -231,12 +297,11 @@ export function Conversation() {
     const scrolled = thread.current!;
     if (asked.current && pages > asked.current.pages) {
       // The earlier turns are there.
-      scrolled.scrollTop = atEnd.current
-        ? scrolled.scrollHeight
-        : scrolled.scrollHeight - asked.current.fromEnd;
+      if (atEnd.current) holdEnd(scrolled);
+      else scrolled.scrollTop = scrolled.scrollHeight - asked.current.fromEnd;
       asked.current = null;
     } else if (atEnd.current) {
-      scrolled.scrollTop = scrolled.scrollHeight;
+      holdEnd(scrolled);
     }
   });
 
@@ -265,17 +330,18 @@ export function Conversation() {
       jump(waiting, true);
   });
   const running = pinned ?? shown.find((turn) => turn.state === "running");
-  const asking = approvals.some((approval) => !approval.option_id);
-  const needs = running?.waiting || asking;
-  const current =
-    running && !(needs && !running.waiting) ? activity(running) : undefined;
+  const changed = useLastChanged(id, shown);
   const busy = !!waiting || shown.some((turn) => !ended(turn));
   const [info, toggleInfo] = usePanel("session");
-  const [changes, toggleChanges] = usePanel("changes");
-  const [background, toggleBackground] = usePanel("background");
+  const [changes, toggleChanges, showChanges] = usePanel("changes");
+  const [background, toggleBackground, showBackground] = usePanel("background");
+  const [reviewed, pointChanges] = usePointed(id, "changes");
+  const [, pointBackground] = usePointed(id, "background");
   const [terminal, toggleTerminal] = usePanel("terminal");
   const [files, toggleFiles] = usePanel("files");
   const [{ width }, change] = useSettings();
+  const head = useHead("chat");
+  const { narrow } = useArrangement();
   const terminals = useTerminals();
   // Whether a terminal opens in the session's sandbox.
   const shell =
@@ -389,7 +455,33 @@ export function Conversation() {
     ) => talk.reply(agentId, id, turn, { surface, text, data }),
     [talk, agentId, id],
   );
+  const shows = useRef({ showChanges, showBackground });
+  useLayoutEffect(() => {
+    shows.current = { showChanges, showBackground };
+  });
+  const review = useCallback(
+    (turn: string) => {
+      pointChanges(turn);
+      shows.current.showChanges();
+    },
+    [pointChanges],
+  );
+  const openWork = useCallback(
+    (one: string) => {
+      pointBackground(one);
+      shows.current.showBackground();
+    },
+    [pointBackground],
+  );
+  const called = useCalled(space, id, shown);
+  const caller = useCaller(session.parent_session);
   const { left, missingEdits } = leftOn(shown, known.models);
+  // The stream of a turn does not tell who called, as what was read does.
+  const callers = new Map(
+    [...above, ...read]
+      .filter((turn) => turn.parent_turn)
+      .map((turn) => [turn.id, turn.parent_session]),
+  );
   const given = (turn: Turn) => ({
     session: id,
     turn,
@@ -404,24 +496,71 @@ export function Conversation() {
     onAnswer: mine ? answer : undefined,
     onAct: mine && !session.ended_at ? act : undefined,
     onReply: mine ? reply : undefined,
+    reviewed: changes && reviewed === turn.id,
+    onReview: review,
+    subagents: called.subagents.get(turn.id),
+    calls: called.calls.get(turn.id),
+    onWork: openWork,
+    followUps: followUps[turn.id],
   });
-  const after = ({ id: turn }: Turn) =>
-    followUps[turn] && (
-      <FollowUps session={id} turn={turn} all={followUps[turn]} />
+  const after = (turn: Turn) =>
+    followUps[turn.id] && (
+      <FollowUps session={id} turn={turn} all={followUps[turn.id]!} />
     );
+
+  const panels: Toggle[] = [
+    {
+      label: "Changes",
+      glyph: FileDiff,
+      on: changes,
+      count: changed,
+      onClick: () => {
+        // It is opened here for what it shows by itself.
+        pointChanges();
+        toggleChanges();
+      },
+    },
+    {
+      label: "Background",
+      glyph: Activity,
+      on: background,
+      count: beside.length,
+      onClick: () => {
+        pointBackground();
+        toggleBackground();
+      },
+    },
+    ...(shell || terminal
+      ? [
+          {
+            label: "Terminal",
+            glyph: SquareTerminal,
+            on: terminal,
+            onClick: () => {
+              // Opening the panel opens the session's terminal too, if one
+              // opens there.
+              if (!terminal && shell) terminals.open(id);
+              toggleTerminal();
+            },
+          },
+        ]
+      : []),
+    { label: "Files", glyph: FolderTree, on: files, onClick: toggleFiles },
+    { label: "Session", glyph: PanelRight, on: info, onClick: toggleInfo },
+  ];
 
   return (
     <section
       className={`${sheet.sheet} ${styles.conversation}`}
-      aria-label={sessionTitle(session)}
+      aria-label={session.title}
       data-width={width}
     >
-      <header className={styles.head}>
-        <div className={styles.avatar}>
-          <Mark name={agent?.name ?? "?"} />
-        </div>
-        <div className={styles.identity}>
-          <div className={styles.title}>
+      <header className={styles.head} {...head}>
+        <ToSessions />
+        {caller && <CallerMark caller={caller} />}
+        {agent && <Mark size={22} name={agent.name} />}
+        <div className={styles.title}>
+          <div>
             <SessionTitle
               session={session}
               space={space}
@@ -429,101 +568,68 @@ export function Conversation() {
               busy={busy}
             />
           </div>
-          <div className={styles.subtitle}>
-            {agent && <span className={styles.agent}>{agent.name}</span>}
-            {session.ended_at && <span>Ended</span>}
-            {!session.ended_at && (running || responding || asking) && (
-              <button
-                type="button"
-                className={styles.live}
-                data-waiting={needs || undefined}
-                onClick={() =>
-                  running && (running.waiting || !asking)
-                    ? jump(running.id, true)
-                    : toEnd()
-                }
-                title={
-                  current
-                    ? "Jump to current work · " + current
-                    : "Jump to current work"
-                }
-              >
-                <Dot silent state={needs ? "waiting" : "running"} />
-                {needs ? "Needs input" : "Running"}
-                {current && <span>· {current}</span>}
-              </button>
-            )}
-            {beside > 0 && (
-              <button
-                type="button"
-                className={styles.beside}
-                onClick={() => !background && toggleBackground()}
-              >
-                <Dot silent state="well" />
-                {beside} in background
-              </button>
-            )}
-          </div>
+          {agent && (
+            <Link
+              className={styles.agent}
+              to="/s/$space/agents/$agent"
+              params={{ space, agent: agent.id }}
+              title={`${agent.name} · ${agent.harness} · ${agent.model}`}
+            >
+              <span>{agent.name}</span>
+              <small>
+                {agent.harness} · {agent.model}
+              </small>
+            </Link>
+          )}
         </div>
-        <TurnIndex
-          key={id}
-          turns={shown}
-          more={turns.hasNextPage}
-          loading={turns.isFetchingNextPage}
-          failed={turns.isFetchNextPageError}
-          earlier={earlier}
-          jump={jump}
-        />
         <span className={styles.tools}>
           {canStop && !mine && stopping && (
             <IconButton label="Stop" glyph={CircleStop} onClick={stopping} />
           )}
-          <IconButton
-            label="Full width"
-            glyph={UnfoldHorizontal}
-            pressed={width === "full"}
-            onClick={() =>
-              change({ width: width === "full" ? "column" : "full" })
-            }
+          <TurnIndex
+            key={id}
+            turns={shown}
+            more={turns.hasNextPage}
+            loading={turns.isFetchingNextPage}
+            failed={turns.isFetchNextPageError}
+            earlier={earlier}
+            jump={jump}
           />
-          <IconButton
-            label="Changes"
-            glyph={FileDiff}
-            pressed={changes}
-            onClick={toggleChanges}
-          />
-          <IconButton
-            label="Background"
-            glyph={Activity}
-            pressed={background}
-            onClick={toggleBackground}
-          />
-          {(shell || terminal) && (
-            <IconButton
-              label="Terminal"
-              glyph={SquareTerminal}
-              pressed={terminal}
-              onClick={() => {
-                // Opening the panel opens the session's terminal too, if
-                // one opens there.
-                if (!terminal && shell) terminals.open(id);
-                toggleTerminal();
-              }}
-            />
-          )}
-          <IconButton
-            label="Files"
-            glyph={FolderTree}
-            pressed={files}
-            onClick={toggleFiles}
-          />
-          <IconButton
-            label="Session"
-            glyph={PanelRight}
-            pressed={info}
-            onClick={toggleInfo}
-          />
-          <PanelTools name="chat" />
+          {!narrow &&
+            panels.map((panel) => <PanelToggle key={panel.label} {...panel} />)}
+          <PanelTools name="chat">
+            {narrow ? (
+              panels.map(({ label, glyph, on, count, onClick }) => (
+                <Menu.CheckboxItem
+                  key={label}
+                  className={menu.item}
+                  closeOnClick
+                  checked={on}
+                  onCheckedChange={onClick}
+                >
+                  <Icon glyph={glyph} />
+                  {label}
+                  <span className={menu.aside}>
+                    {on ? <Icon glyph={Check} /> : count || null}
+                  </span>
+                </Menu.CheckboxItem>
+              ))
+            ) : (
+              <Menu.CheckboxItem
+                className={menu.item}
+                checked={width === "full"}
+                onCheckedChange={(full) =>
+                  change({ width: full ? "full" : "column" })
+                }
+              >
+                <Icon glyph={UnfoldHorizontal} />
+                Full width
+                <Menu.CheckboxItemIndicator className={menu.aside}>
+                  <Icon glyph={Check} />
+                </Menu.CheckboxItemIndicator>
+              </Menu.CheckboxItem>
+            )}
+          </PanelTools>
         </span>
       </header>
       <div className={styles.history}>
@@ -552,9 +658,12 @@ export function Conversation() {
             track(scrolled);
           }}
         >
-          <div className={styles.column}>
+          <Pictured key={id} className={styles.column}>
             {above.map((turn) => (
               <Fragment key={turn.id}>
+                {callers.has(turn.id) && (
+                  <CalledBy parent={callers.get(turn.id)} />
+                )}
                 <TurnView {...given(turn)} />
                 {after(turn)}
               </Fragment>
@@ -569,20 +678,34 @@ export function Conversation() {
               </button>
             )}
             {turns.hasNextPage && (
-              <button
-                // Seen anew after each page, in case it is still in view.
-                key={pages}
-                ref={reached}
-                type="button"
-                className={styles.earlier}
-                disabled={turns.isFetchingNextPage}
-                onClick={earlier}
-              >
-                Earlier turns
-              </button>
+              // Seen anew after each page, in case it is still in view.
+              <Fragment key={pages}>
+                {!gap && (
+                  <Unread
+                    read={async () => {
+                      const { data } = await readEarlier();
+                      // It failed, or gave way to another read of the turns.
+                      if (data?.pages.length === pages)
+                        throw new Error("no earlier turns were read");
+                    }}
+                  />
+                )}
+                <button
+                  ref={reached}
+                  type="button"
+                  className={styles.earlier}
+                  disabled={turns.isFetchingNextPage}
+                  onClick={earlier}
+                >
+                  Earlier turns
+                </button>
+              </Fragment>
             )}
             {shown.map((turn, index) => (
               <Fragment key={turn.id}>
+                {callers.has(turn.id) && (
+                  <CalledBy parent={callers.get(turn.id)} />
+                )}
                 <TurnView
                   {...given(turn)}
                   retryItems={retries.get(turn.id)}
@@ -632,12 +755,32 @@ export function Conversation() {
                 ))}
               </div>
             )}
-          </div>
+          </Pictured>
         </div>
-        {awayFrom === id && (
-          <button type="button" className={styles.latest} onClick={toEnd}>
-            <Icon glyph={ArrowDown} size={14} /> Back to latest
+        {away === `asks ${id}` ? (
+          <button type="button" className={styles.latest} onClick={toAsk}>
+            <Dot state="waiting" silent />
+            Needs your answer
           </button>
+        ) : (
+          away === `end ${id}` && (
+            <button
+              type="button"
+              className={styles.latest}
+              aria-label="Back to latest"
+              onClick={toEnd}
+            >
+              {running && !running.waiting ? (
+                <>
+                  <Dot state="running" silent />
+                  <span>{activity(running) ?? "Working"}</span>
+                </>
+              ) : (
+                "Back to latest"
+              )}
+              <Icon glyph={ArrowDown} size={14} />
+            </button>
+          )
         )}
       </div>
       {far && alone.isLoadingError && (
@@ -653,7 +796,27 @@ export function Conversation() {
           Not stopped: {refused.why}
         </p>
       )}
-      {mine && !session.ended_at && (
+      {!session.ended_at && (
+        <Afoot session={id} work={beside} purposeOf={purposeOf} />
+      )}
+      {session.ended_at ? (
+        <p className={styles.closed}>
+          Ended {dayAndTime(session.ended_at)}
+          {agent && (
+            <Link
+              to="/s/$space/chat/new"
+              params={{ space }}
+              state={{ agent: agent.id }}
+            >
+              New chat with {agent.name}
+            </Link>
+          )}
+        </p>
+      ) : !mine ? (
+        <p className={styles.closed}>
+          Only {session.owner?.name ?? "the owner"} can write in this session
+        </p>
+      ) : (
         <Composer
           // What is written to a session stays with the session.
           key={id}
@@ -672,6 +835,51 @@ export function Conversation() {
   );
 }
 
+// Whether something in the thread is above or below what shows of it.
+function unseen(element: Element, thread: Element) {
+  const box = element.getBoundingClientRect();
+  const frame = thread.getBoundingClientRect();
+  return (
+    frame.height > 0 &&
+    (box.bottom < frame.top + 40 || box.top > frame.bottom - 40)
+  );
+}
+
+// What opens a panel beside the conversation and closes it, and how many of
+// what the panel shows there are.
+interface Toggle {
+  label: string;
+  glyph: LucideIcon;
+  on: boolean;
+  count?: number;
+  onClick: () => void;
+}
+
+// A panel that has something to show says so by its name, where the head has
+// room.
+function PanelToggle({ label, glyph, on, count = 0, onClick }: Toggle) {
+  return (
+    <Tooltip label={label}>
+      <button
+        type="button"
+        className={styles.toggle}
+        aria-label={count > 0 ? `${label} ${count}` : label}
+        aria-pressed={on}
+        data-counts={count > 0 || undefined}
+        onClick={onClick}
+      >
+        <Icon glyph={glyph} />
+        {count > 0 && (
+          <>
+            <span>{label}</span>
+            <b>{count}</b>
+          </>
+        )}
+      </button>
+    </Tooltip>
+  );
+}
+
 // Keep the current plan entry in view while the person reads earlier work.
 // Some harnesses only report a tool call or a thought.
 function activity(turn: Turn) {
@@ -683,8 +891,8 @@ function activity(turn: Turn) {
   if (turn.waiting) return;
   const last = turn.items?.at(-1);
   if (last?.type === "thought") return "Thinking";
-  if (last?.type === "tool_call" && last.status === "in_progress")
-    return verbOf(last) + " " + about(last);
+  if (last?.type === "tool_call" && tenseOf(last) === "going")
+    return inShort(last, "going");
 }
 
 // What the turn's message said, to send it again: its text, and the files
@@ -766,9 +974,13 @@ function forgotten(turns: readonly Turn[], index: number): number {
 }
 
 export function NoSuchSession() {
+  const { space } = useParams({ from: "/window/s/$space/chat/$session" });
   return (
-    <Notice title="No such session">
-      <p>It does not exist, or it is not of this space.</p>
+    <Notice title="No such session" empty>
+      <p>It does not exist, or it is in another space.</p>
+      <Link to="/s/$space/chat/new" params={{ space }} {...looks()}>
+        New chat
+      </Link>
     </Notice>
   );
 }

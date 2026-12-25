@@ -61,7 +61,6 @@ function SessionTerminal({ id }: { id: string }) {
     <Panel
       name="terminal"
       title="Terminal"
-      glyph={SquareTerminal}
       tools={
         shows &&
         view && (
@@ -88,15 +87,8 @@ function SessionTerminal({ id }: { id: string }) {
         ) : (
           shows && (
             <span className={styles.connection}>
-              <span
-                className={styles.badge}
-                data-ended={terminal.state === "ended" || undefined}
-              >
-                <i aria-hidden />
-                <span>
-                  {terminal.state === "open" ? "Connected" : "Disconnected"}
-                </span>
-              </span>
+              <Dot state={terminal.state === "open" ? "well" : "over"} silent />
+              {terminal.state === "open" ? "Connected" : "Disconnected"}
               {view && <Dimensions screen={view} />}
             </span>
           )

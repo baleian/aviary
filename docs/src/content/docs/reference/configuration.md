@@ -56,6 +56,7 @@ seconds or bytes is a whole number.
 | Value | Default | |
 | --- | --- | --- |
 | `egress.allowedHosts` | `["https://*", "http://*"]` | The hosts that every sandbox may reach besides its agent's model provider and the MCP servers of the agent's space, as URLs whose paths are ignored. See [Allowed hosts](../operate/egress.md#allowed-hosts). |
+| `egress.allowAnyHttpPort` | `false` | Lets every sandbox reach any host over plain HTTP at any port, besides `egress.allowedHosts`. See [Allowed hosts](../operate/egress.md#allowed-hosts). |
 | `egress.localhost` | `""` | A host name that sandboxes reach in place of `localhost` or a loopback address in the URL of a model provider or an MCP server. Empty: such URLs are refused. |
 
 ## Workers
@@ -99,9 +100,11 @@ before asking the agent to continue.
 
 What [background work](./api/sessions.md#background-work) reports counts
 toward a second allowance of the same size for the turn that started it.
-What commands print can take three quarters of it. Later output is not kept,
-while the commands go on, so have the agent send long logs to a file. When
-the whole allowance is used up, the session loses its background work.
+What commands print and long results of tools, such as images, can take
+three quarters of it. The work then goes on, but later output and long
+results are not kept. Have the agent send long logs to a file, and ask it
+again for an image that is missing. Once the rest is used up too, the
+session loses its background work.
 
 One request can make up to 64 calls to other tasks, including calls from
 those tasks and calls into existing sessions. The request and its tasks

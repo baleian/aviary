@@ -32,8 +32,8 @@ import {
 import { PanelTabs } from "./PanelTabs.tsx";
 import { Dropping } from "./Dropping.tsx";
 import {
-  around,
   arranged,
+  around,
   beside,
   type Box,
   closed,
@@ -45,6 +45,7 @@ import {
   putBack,
   shown,
   sizeOf,
+  stepFrom,
   whereIs,
   written,
 } from "./layout.ts";
@@ -71,13 +72,13 @@ interface Seen {
   boxes: Record<string, Box>;
 }
 
-// The panels of a surface on the desk, as the person arranged them: side by
-// side in a row, and one under another in a column, any of them panels
-// arranged the other way. The main panel is always there, and takes the
-// room that the others leave. The gaps between panels resize them, and a
-// panel is dragged by its grip to the side of another, which it shares the
-// room of, or between panels or to an edge of the desk, where it pushes
-// the others aside. The device keeps the arrangement and the sizes.
+// The panels of a surface, as the person arranged them: side by side in a
+// row, and one under another in a column, any of them panels arranged the
+// other way. The main panel is always there, and takes the room that the
+// others leave. The gaps between panels resize them, and a panel is dragged
+// by its head to the side of another, which it shares the room of, or
+// between panels or to an edge of the window, where it pushes the others
+// aside. The device keeps the arrangement and the sizes.
 export function Workspace({
   main,
   panels,
@@ -142,10 +143,6 @@ export function Workspace({
     remember(name);
     setZoom(maximized ? undefined : name);
   };
-  const cycle = (name: string, step: number) =>
-    focusPanel(
-      names[(names.indexOf(name) + names.length + step) % names.length]!,
-    );
   useLayoutEffect(() => {
     const observer = new ResizeObserver(([entry]) => {
       if (!entry) return;
@@ -175,8 +172,7 @@ export function Workspace({
   // Each arrangement is laid out as its sizes say, not as the one before it
   // was: the panes of each are new to the panel library.
   const [arrangement, setArrangement] = useState(0);
-  // Use the same projection and sizes for a preview and a drop. When
-  // stacks change, take dimensions from the old pane of each survivor.
+  // When stacks change, take dimensions from the old pane of each survivor.
   const plan = (
     next: Layout,
     moved: string,
@@ -274,13 +270,12 @@ export function Workspace({
     | { name: string; seen: Seen; x: number; y: number; pointerId: number }
     | undefined
   >();
-  // A panel is dragged once the pointer that pressed its grip has gone a
+  // A panel is dragged once the pointer that pressed its head has gone a
   // little way.
   const drag = (name: string, press: PointerEvent<HTMLElement>) => {
     if (press.button !== 0 || compact || maximized || names.length < 2) return;
-    press.preventDefault();
-    const grip = press.currentTarget;
-    grip.setPointerCapture(press.pointerId);
+    const head = press.currentTarget;
+    head.setPointerCapture(press.pointerId);
     const moved = ({ clientX: x, clientY: y }: globalThis.PointerEvent) => {
       if (Math.hypot(x - press.clientX, y - press.clientY) < 4) return;
       done();
@@ -288,14 +283,15 @@ export function Workspace({
       if (seen) setDragged({ name, seen, x, y, pointerId: press.pointerId });
     };
     const done = () => {
-      grip.removeEventListener("pointermove", moved);
-      grip.removeEventListener("pointerup", done);
-      grip.removeEventListener("pointercancel", done);
+      head.removeEventListener("pointermove", moved);
+      head.removeEventListener("pointerup", done);
+      head.removeEventListener("pointercancel", done);
     };
-    grip.addEventListener("pointermove", moved);
-    grip.addEventListener("pointerup", done);
-    grip.addEventListener("pointercancel", done);
+    head.addEventListener("pointermove", moved);
+    head.addEventListener("pointerup", done);
+    head.addEventListener("pointercancel", done);
   };
+  // What a drop at the target does, unless it leaves the panel where it is.
   const forecast = ({ at, side, shares }: Target) => {
     if (!dragged) return;
     const { name, seen } = dragged;
@@ -308,16 +304,21 @@ export function Workspace({
       at.length && view !== layout && neighbor ? pathOf(layout, neighbor)! : at;
     const next = placed(layout, name, path, side);
     if (written(next) === written(layout)) return;
-    const settings = plan(next, name, shares && selected(shares, recent), seen);
-    const projected = project(next);
-    const pane = shown(projected).find((pane) => members(pane).includes(name))!;
-    const box = destination(projected, pane, seen.boxes, settings.sizes ?? {});
+    // Where the window has no room for it there, it becomes a tab of others.
+    const tabs = shown(project(next))
+      .map(members)
+      .find((pane) => pane.includes(name))!
+      .filter((other) => other !== name);
+    const joined = shown(view).filter((pane) =>
+      members(pane).some((one) => tabs.includes(one)),
+    );
     return {
-      box,
-      stacked: members(pane).length > 1,
+      tabs: joined.length
+        ? around(joined.map((pane) => seen.boxes[pane]!))
+        : undefined,
       apply: () => {
         remember(name);
-        apply(settings);
+        apply(plan(next, name, shares && selected(shares, recent), seen));
         setDragged(undefined);
       },
     };
@@ -390,7 +391,7 @@ export function Workspace({
       visibleNames[0]!;
     if (names.length < 2) return;
     if (event.key === "ArrowRight" || event.key === "ArrowLeft")
-      cycle(name, event.key === "ArrowRight" ? 1 : -1);
+      focusPanel(stepFrom(layout, name, event.key === "ArrowRight" ? 1 : -1));
     else if (event.key === "Enter" && (!compact || maximized)) {
       if (!event.repeat) maximize(name);
     } else if (
@@ -507,10 +508,10 @@ export function Workspace({
         icons,
         visible: visibleNames,
         compact,
+        narrow: width > 0 && width < 480,
         maximized,
         maximize,
         focusPanel,
-        cycle,
         reset,
       }}
     >
@@ -585,26 +586,4 @@ function move(element: Element, into: Element) {
   } else {
     into.append(element);
   }
-}
-
-// The rectangle in the proposed split, including the sash widths.
-function destination(
-  layout: Layout,
-  pane: string,
-  boxes: Record<string, Box>,
-  sizes: Record<string, number>,
-) {
-  const box = around(Object.values(boxes));
-  let node = layout;
-  while (typeof node !== "string") {
-    const { row, parts } = node;
-    const dimension = row ? "width" : "height";
-    const start = row ? "left" : "top";
-    const index = parts.findIndex((child) => shown(child).includes(pane));
-    for (const part of parts.slice(0, index))
-      box[start] += sizes[sizeOf(part, row)]! + gap;
-    node = parts[index]!;
-    box[dimension] = sizes[sizeOf(node, row)]!;
-  }
-  return box;
 }

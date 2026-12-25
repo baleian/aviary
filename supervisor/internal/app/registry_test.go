@@ -400,7 +400,8 @@ func TestAgents(t *testing.T) {
 	provider := s.provider()
 	server := s.create("/v1/mcp-servers", `{"name": "files", "transport": "stdio", "command": "uvx", "args": ["mcp-server-time"]}`)
 	id := s.create("/v1/agents", `{"name": "Reviewer", "description": "Reviews changes", "harness": "codex",
-		"instructions": "Be brief.", "provider": "`+provider+`", "model": "a-model", "mcp_servers": ["`+server+`"]}`)
+		"instructions": "Be brief.", "provider": "`+provider+`", "model": "a-model", "mcp_servers": ["`+server+`"],
+		"examples": ["Review this", "뭐가 바뀌었어?"], "look": "wren"}`)
 
 	var read v1.Agent
 	if status := s.request("GET", "/v1/agents/"+id, "", &read); status != http.StatusOK {
@@ -408,7 +409,8 @@ func TestAgents(t *testing.T) {
 	}
 	if read.Name != "Reviewer" || read.Description != "Reviews changes" || read.Harness != "codex" || read.Instructions != "Be brief." ||
 		read.Provider != provider || read.Model != "a-model" || !slices.Equal(read.McpServers, []string{server}) ||
-		!slices.Equal(read.McpServerNames, []string{"files"}) {
+		!slices.Equal(read.McpServerNames, []string{"files"}) || !slices.Equal(read.Examples, []string{"Review this", "뭐가 바뀌었어?"}) ||
+		read.Look != "wren" {
 		t.Errorf("agent = %+v", read)
 	}
 
@@ -419,7 +421,8 @@ func TestAgents(t *testing.T) {
 	if status := s.request("PUT", "/v1/agents/"+id, `{`+replaced+`}`, &changed); status != http.StatusOK {
 		t.Fatalf("replace: status %d", status)
 	}
-	if changed.Harness != "codex" || changed.Model != "b-model" || changed.Description != "" || len(changed.McpServers) != 0 {
+	if changed.Harness != "codex" || changed.Model != "b-model" || changed.Description != "" || len(changed.McpServers) != 0 ||
+		len(changed.Examples) != 0 || changed.Look != "" {
 		t.Errorf("replaced agent = %+v", changed)
 	}
 
@@ -432,13 +435,21 @@ func TestAgents(t *testing.T) {
 		`{"name": "a", "harness": "opencode", "provider": "` + provider + `"}`,
 		`{` + model + `, "harness": "opencode", "mcp_servers": ["` + uuid.NewString() + `"]}`,
 		`{` + model + `, "harness": "opencode", "mcp_servers": ["` + server + `", "` + server + `"]}`,
+		`{` + model + `, "harness": "opencode", "examples": ["1", "2", "3", "4", "5", "6", "7"]}`,
+		`{` + model + `, "harness": "opencode", "examples": ["Review this", " "]}`,
+		`{` + model + `, "harness": "opencode", "examples": ["` + strings.Repeat("é", 501) + `"]}`,
+		`{` + model + `, "harness": "opencode", "examples": ["a\u0000b"]}`,
+		`{` + model + `, "harness": "opencode", "look": "` + strings.Repeat("é", 33) + `"}`,
+		`{` + model + `, "harness": "opencode", "look": "\u0000"}`,
 	} {
 		s.refused(http.StatusBadRequest, "POST", "/v1/agents", body)
 	}
+	s.create("/v1/agents", `{`+model+`, "harness": "opencode", "examples": ["1", "2", "3", "4", "5", "`+strings.Repeat("é", 500)+`"],
+		"look": "`+strings.Repeat("é", 32)+`"}`)
 
 	var listed v1.Agents
 	s.request("GET", "/v1/agents", "", &listed)
-	if len(listed.Agents) != 1 || listed.Agents[0].ID != id {
+	if len(listed.Agents) != 2 || listed.Agents[0].ID != id || len(listed.Agents[1].Examples) != 6 {
 		t.Errorf("agents = %+v", listed.Agents)
 	}
 	if status := s.request("DELETE", "/v1/agents/"+id, "", nil); status != http.StatusNoContent {
@@ -447,7 +458,7 @@ func TestAgents(t *testing.T) {
 	s.refused(http.StatusNotFound, "GET", "/v1/agents/"+id, "")
 	s.refused(http.StatusNotFound, "PUT", "/v1/agents/"+id, `{`+replaced+`}`)
 	s.request("GET", "/v1/agents", "", &listed)
-	if len(listed.Agents) != 0 {
+	if len(listed.Agents) != 1 || listed.Agents[0].ID == id {
 		t.Errorf("agents after the deletion = %+v", listed.Agents)
 	}
 }

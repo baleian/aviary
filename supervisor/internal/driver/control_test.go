@@ -76,10 +76,12 @@ func checkQuarantine(t *testing.T, overLimit bool) {
 	}))
 	t.Cleanup(server.Close)
 	service := delayedRunner{i.service, name, sandbox.RunnerAt(server.URL)}
-	makeDriver := func() *Driver {
-		return New(i.config, service, storetest.Open(t, i.database), redisStreams(t), metrics.New(nil))
+	makeDriver := func(sweep time.Duration) *Driver {
+		config := i.config
+		config.Sweep = sweep
+		return New(config, service, storetest.Open(t, i.database), redisStreams(t), metrics.New(nil))
 	}
-	first := makeDriver()
+	first := makeDriver(i.config.Sweep)
 	i.events = first.events
 	leave := i.start(first)
 	turn, err := first.Accept(ctx, store.Submission{AgentID: session.AgentID, SessionID: session.ID, Message: sent("one"), Sender: sender})
@@ -132,7 +134,8 @@ func checkQuarantine(t *testing.T, overLimit bool) {
 	}
 	before, seen := commands.Load(), probes.Load()
 	unreachable.Store(true)
-	next := makeDriver()
+	// Nothing renews the leases of a sweep by hand.
+	next := makeDriver(time.Second)
 	next.sweep(t.Context())
 	i.left(next, turn.ID)
 	next.sweep(t.Context())
@@ -149,7 +152,7 @@ func checkQuarantine(t *testing.T, overLimit bool) {
 	unreachable.Store(false)
 	// Even successful inspection cannot release the session if the final write fails.
 	storetest.Exec(t, i.database, "alter table turns add constraint refuse_end check (ended_at is null) not valid")
-	refused := makeDriver()
+	refused := makeDriver(time.Second)
 	refused.sweep(t.Context())
 	i.left(refused, turn.ID)
 	if open := i.turn(turn.ID); open.EndedAt != nil || !open.Quarantined {
@@ -159,7 +162,7 @@ func checkQuarantine(t *testing.T, overLimit bool) {
 		t.Fatalf("ready before commit: %+v %v", next, err)
 	}
 	storetest.Exec(t, i.database, "alter table turns drop constraint refuse_end")
-	recovered := makeDriver()
+	recovered := makeDriver(time.Second)
 	recovered.sweep(t.Context())
 	want := store.TurnCancelled
 	if overLimit {

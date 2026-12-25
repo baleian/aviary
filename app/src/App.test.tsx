@@ -1,5 +1,5 @@
 import { screen, waitFor, within } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
+import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { afterEach, expect, test } from "vitest";
 import { exampleFetch } from "./example/fetch.ts";
 import { approve } from "./example/provider.ts";
@@ -12,78 +12,132 @@ afterEach(() => {
   delete document.documentElement.dataset.font;
 });
 
+// Who the menu of the person says that they are.
+async function said(user: UserEvent) {
+  await user.click(sidebar().getByRole("button", { name: "Ada Kim" }));
+  const who = (await screen.findByRole("menu")).querySelector("p")!.textContent;
+  await user.keyboard("{Escape}");
+  await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+  return who;
+}
+
 test("opens the first space, and names who is signed in", async () => {
+  const user = userEvent.setup();
   const { history } = open("/");
-  await screen.findByRole("button", { name: /default/ });
+  await screen.findByRole("combobox", { name: /default/ });
   // The newest of the person's sessions in it.
   expect(
     await screen.findByRole("region", { name: "점심 메뉴 추천" }),
   ).toBeTruthy();
   expect(history.location.pathname).toMatch(/^\/s\/default\/chat\/[0-9a-f-]+$/);
-  expect(sidebar().getByText("Ada Kim")).toBeTruthy();
-  expect(screen.getByText("Member")).toBeTruthy();
+  expect(await said(user)).toBe("Ada KimMember of default");
 });
 
-test("goes to another space", async () => {
+test("goes to another space: to its chats from a chat, and to the same page from another page", async () => {
   const user = userEvent.setup();
-  const { history } = open("/s/default/agents");
-  await user.click(await screen.findByRole("button", { name: /default/ }));
-  await user.click(
-    await screen.findByRole("menuitemradio", { name: /platform/ }),
-  );
-  await screen.findByRole("button", { name: /platform/ });
+  const { history } = open("/s/default/chat");
+  await user.click(await screen.findByRole("combobox", { name: /default/ }));
+  await user.click(await screen.findByRole("option", { name: /platform/ }));
+  await screen.findByRole("combobox", { name: /platform/ });
   expect(history.location.pathname).toMatch(/^\/s\/platform\/chat\//);
-  await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
-  expect(screen.getByText("Editor")).toBeTruthy();
+  await waitFor(() => expect(screen.queryByRole("listbox")).toBeNull());
+  expect(await said(user)).toBe("Ada KimEditor of platform");
+
+  await user.click(sidebar().getByRole("link", { name: "Agents" }));
+  await screen.findByRole("region", { name: "Agents" });
+  await user.click(screen.getByRole("combobox", { name: /platform/ }));
+  await user.click(await screen.findByRole("option", { name: /payments/ }));
+  expect(await screen.findByText("ledger-auditor")).toBeTruthy();
+  expect(history.location.pathname).toBe("/s/payments/agents");
 });
 
-test("collapses the sidebar into a rail, which the device keeps", async () => {
+test("puts the sessions away beside a chat, which the device keeps, and leaves the way to every page", async () => {
   const user = userEvent.setup();
   const on = device();
-  const { close } = open("/s/platform/agents", { on });
+  const { close, history } = open("/s/platform/chat/new", { on });
+  const listed = () =>
+    sidebar().queryByRole("region", { name: "Your sessions" });
   await user.click(
     await screen.findByRole("button", { name: "Collapse sidebar" }),
   );
   expect(document.activeElement).toBe(
     screen.getByRole("button", { name: "Expand sidebar" }),
   );
-  expect(sidebar().queryByText("Ada Kim")).toBeNull();
-  expect(screen.getByRole("button", { name: "Ada Kim" })).toBeTruthy();
-  const link = screen.getByRole("link", { name: "Agents" });
-  expect(link.textContent).toBe("");
-  expect(link.getAttribute("aria-current")).toBe("page");
-
-  // The rail still goes to another space.
-  await user.click(screen.getByRole("button", { name: "platform" }));
-  await user.click(
-    await screen.findByRole("menuitemradio", { name: /support/ }),
-  );
-  await screen.findByRole("button", { name: "support" });
+  expect(listed()).toBeNull();
+  expect(sidebar().getByRole("button", { name: "Ada Kim" })).toBeTruthy();
   expect(
-    await screen.findByRole("region", { name: "Sort this morning's tickets" }),
+    sidebar().getByRole("button", { name: "Find a session" }),
   ).toBeTruthy();
 
+  // The other pages have no sessions beside them to put away.
+  await user.click(sidebar().getByRole("link", { name: "Agents" }));
+  await screen.findByRole("region", { name: "Agents" });
+  expect(history.location.pathname).toBe("/s/platform/agents");
+  expect(
+    sidebar()
+      .getByRole("link", { name: "Agents" })
+      .getAttribute("aria-current"),
+  ).toBe("page");
+  expect(screen.queryByRole("button", { name: "Expand sidebar" })).toBeNull();
+
   close();
-  open("/s/platform/agents", { on });
+  open("/s/platform/chat/new", { on });
   await user.click(
     await screen.findByRole("button", { name: "Expand sidebar" }),
   );
-  expect(sidebar().getByText("Ada Kim")).toBeTruthy();
-  expect(screen.getByRole("link", { name: "Agents" }).textContent).toBe(
-    "Agents",
+  expect(listed()).toBeTruthy();
+  expect(document.activeElement).toBe(
+    screen.getByRole("button", { name: "Collapse sidebar" }),
   );
+});
+
+test("shows one thing at a time in a narrow window: the sessions, and in their place the one that is opened", async () => {
+  const user = userEvent.setup();
+  const { happyDOM } = window as unknown as {
+    happyDOM: { setViewport: (size: { width: number }) => void };
+  };
+  const width = window.innerWidth;
+  happyDOM.setViewport({ width: 390 });
+  try {
+    const { history } = open("/s/platform/overview");
+    await screen.findByRole("region", { name: "Overview" });
+    // The places of the space are along the foot. The chat leads to the
+    // sessions, which have the window to themselves.
+    const places = () => screen.getByRole("navigation", { name: "Main" });
+    await user.click(within(places()).getByRole("link", { name: /^Chat/ }));
+    const list = await screen.findByRole("region", { name: "Your sessions" });
+    expect(
+      within(places())
+        .getByRole("link", { name: "Chat" })
+        .getAttribute("aria-current"),
+    ).toBe("page");
+    await user.click(
+      await within(list).findByRole("link", { name: /incident reports/ }),
+    );
+    const name = "Summarize last week's incident reports";
+    const session = await screen.findByRole("region", { name });
+    expect(screen.queryByRole("region", { name: "Your sessions" })).toBeNull();
+    expect(screen.queryByRole("navigation", { name: "Main" })).toBeNull();
+    // And back, with what goes back in the session or in the browser.
+    await user.click(within(session).getByRole("button", { name: "Sessions" }));
+    await screen.findByRole("region", { name: "Your sessions" });
+    history.back();
+    expect(await screen.findByRole("region", { name })).toBeTruthy();
+  } finally {
+    happyDOM.setViewport({ width });
+  }
 });
 
 test("says that the address names no space of the caller's", async () => {
   open("/s/nowhere");
   expect(await screen.findByText("No such space")).toBeTruthy();
-  expect(sidebar().getByText("Ada Kim")).toBeTruthy();
+  expect(sidebar().getByRole("button", { name: "Ada Kim" })).toBeTruthy();
 });
 
 test("says that the address leads nowhere", async () => {
   open("/elsewhere");
   expect(await screen.findByText("Page not found")).toBeTruthy();
-  expect(sidebar().getByText("Ada Kim")).toBeTruthy();
+  expect(sidebar().getByRole("button", { name: "Ada Kim" })).toBeTruthy();
 });
 
 test("says that the caller has no space", async () => {
@@ -98,7 +152,7 @@ test("says that the caller has no space", async () => {
 
 test("opens to anyone where callers do not sign in, and names no one", async () => {
   const { left } = open("/s/default/agents", { send: openToAnyone });
-  await screen.findByRole("button", { name: /default/ });
+  await screen.findByRole("combobox", { name: /default/ });
   expect(await screen.findByText("researcher")).toBeTruthy();
   expect(screen.queryByText("Administrator")).toBeNull();
   expect(left).toEqual([]);
@@ -120,7 +174,7 @@ test("has the person sign in at the identity provider first", async () => {
   history.replace(back.pathname + back.search);
   expect(await screen.findByText("ledger-auditor")).toBeTruthy();
   expect(history.location.pathname).toBe("/s/payments/agents");
-  expect(sidebar().getByText("Ada Kim")).toBeTruthy();
+  expect(sidebar().getByRole("button", { name: "Ada Kim" })).toBeTruthy();
 });
 
 test("signs out, and in again as whom the provider asks for", async () => {
@@ -188,15 +242,11 @@ test("has the person sign in again when the server takes their token no longer",
   await screen.findByText("researcher");
   expect(left).toHaveLength(1);
   revoked = true;
-  await user.click(screen.getByRole("button", { name: /default/ }));
-  await user.click(
-    await screen.findByRole("menuitemradio", { name: /support/ }),
-  );
-  expect(
-    await screen.findByRole("region", { name: "Sort this morning's tickets" }),
-  ).toBeTruthy();
+  await user.click(screen.getByRole("combobox", { name: /default/ }));
+  await user.click(await screen.findByRole("option", { name: /support/ }));
+  expect(await screen.findByText("bug-reproducer")).toBeTruthy();
   expect(left).toHaveLength(2);
-  expect(history.location.pathname).toMatch(/^\/s\/support\/chat\//);
+  expect(history.location.pathname).toBe("/s/support/agents");
 });
 
 test("says that the installation is not reached, and tries again", async () => {
@@ -208,13 +258,16 @@ test("says that the installation is not reached, and tries again", async () => {
   };
   open("/", { send });
   expect(await screen.findByText("Could not reach the server")).toBeTruthy();
-  expect(screen.getByText("Failed to fetch")).toBeTruthy();
+  // Not in the words of the browser.
+  expect(
+    screen.getByText(/did not answer. Check your connection/),
+  ).toBeTruthy();
   down = false;
   await user.click(screen.getByRole("button", { name: "Try again" }));
   expect(await screen.findByRole("button", { name: "Ada Kim" })).toBeTruthy();
 });
 
-test("sets the theme and the typeface, which the device keeps", async () => {
+test("sets how the app looks, which the device keeps", async () => {
   const user = userEvent.setup();
   const on = device();
   const { history, close } = open("/s/payments/agents", { on });
@@ -228,6 +281,8 @@ test("sets the theme and the typeface, which the device keeps", async () => {
   const font = screen.getByRole("radiogroup", { name: "Font" });
   await user.click(within(font).getByRole("radio", { name: "System" }));
   expect(document.documentElement.dataset.font).toBe("system");
+  await user.click(screen.getByRole("radio", { name: "Night" }));
+  await user.click(screen.getByRole("radio", { name: "Large" }));
 
   close();
   open("/settings", { on });
@@ -235,7 +290,11 @@ test("sets the theme and the typeface, which the device keeps", async () => {
   expect(document.documentElement.dataset.theme).toBe("dark");
   const dark = within(kept).getByRole("radio", { name: "Dark" });
   expect(dark.getAttribute("aria-checked")).toBe("true");
-  expect(document.documentElement.dataset.font).toBe("system");
+  expect(document.documentElement.dataset).toMatchObject({
+    font: "system",
+    air: "night",
+    size: "large",
+  });
 });
 
 test("goes back from the settings to where the person was", async () => {

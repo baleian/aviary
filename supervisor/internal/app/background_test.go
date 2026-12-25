@@ -6,8 +6,12 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"io"
+	"math/rand/v2"
 	"net/http"
+	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -232,7 +236,7 @@ func TestBackgroundWork(t *testing.T) {
 		return len(listed.Work) == 2 && task(t, s.remoteAs(agent, alice), first.ID).Status.State == a2a.TaskStateCompleted
 	})
 	work := listed.Work[0]
-	if work.Kind != v1.WorkTerminal || work.Title != "npm run dev" || work.State != v1.WorkRunning || work.TurnID != string(first.ID) || work.TurnSeq != 1 ||
+	if work.Kind != v1.WorkTerminal || work.Title != "npm run dev" || work.TerminalID != "a" || work.State != v1.WorkRunning || work.TurnID != string(first.ID) || work.TurnSeq != 1 ||
 		!work.Cancellable || work.EndedAt != nil || listed.Tracked == nil || !*listed.Tracked {
 		t.Fatalf("listed %+v, tracked %v", work, listed.Tracked)
 	}
@@ -245,10 +249,25 @@ func TestBackgroundWork(t *testing.T) {
 		t.Errorf("the stream begins with %+v", shown)
 	}
 
+	// The space tells of a session that only work beside its turns goes on in it.
+	inBackground := func(want int64, when string) {
+		t.Helper()
+		const space = "/v1/spaces/default/sessions"
+		var stats v1.SessionStats
+		s.requestAs(alice, http.MethodGet, space+"/stats", "", &stats)
+		var found v1.Sessions
+		s.requestAs(alice, http.MethodGet, space+"?status=background&order=active", "", &found)
+		if stats.Total.Background != want || stats.Total.Idle != 0 || len(found.Sessions) != int(want) || want > 0 && found.Sessions[0].ID != first.ContextID {
+			t.Errorf("%s: %d in the background and %d idle, listed %+v, want %d", when, stats.Total.Background, stats.Total.Idle, found.Sessions, want)
+		}
+	}
+	inBackground(1, "once the turn is over")
+
 	second, err := s.sendAs(alice, agent, saying(first.ContextID, "meanwhile"))
 	if err != nil {
 		t.Fatal(err)
 	}
+	inBackground(0, "with a turn")
 	runner = i.service.TurnWith(t, string(second.ID))
 	runner.Tell("started", b.started())
 	var asked v1.Work
@@ -292,8 +311,8 @@ func TestBackgroundWork(t *testing.T) {
 	if s.requestAs(alice, http.MethodGet, at+"/work", "", &listed); len(listed.Work) != 1 || listed.Work[0].ID != kept.ID || listed.Work[0].State != v1.WorkRunning {
 		t.Errorf("goes on: %+v", listed.Work)
 	}
-	if s.requestAs(alice, http.MethodGet, at+"/work?ended=true", "", &listed); len(listed.Work) != 1 || listed.Work[0].ID != work.ID {
-		t.Errorf("ended: %+v", listed.Work)
+	if s.requestAs(alice, http.MethodGet, at+"/work?ended=true", "", &listed); len(listed.Work) != 1 || listed.Work[0].ID != work.ID || listed.Total != 1 {
+		t.Errorf("ended: %+v", listed)
 	}
 	if state := task(t, s.remoteAs(agent, alice), second.ID).Status.State; state != a2a.TaskStateWorking {
 		t.Errorf("the turn is %s after a command was stopped", state)
@@ -308,6 +327,10 @@ func TestBackgroundWork(t *testing.T) {
 	told := until(t, events, "work", func(w v1.Work) bool { return w.Kind == v1.WorkResponse && w.EndedAt != nil })
 	if told.TurnID != string(second.ID) || told.StopReason != "end_turn" {
 		t.Errorf("the response %+v does not follow the newest turn", told)
+	}
+	// It is about the command of the turn before.
+	if told.Continues || told.Usage == nil || *told.Usage != (v1.Usage{TotalTokens: 18, InputTokens: 11, OutputTokens: 7}) {
+		t.Errorf("the response continues its turn: %v, and took %+v", told.Continues, told.Usage)
 	}
 	// A client that comes back learns how the response ended.
 	if again := until(t, other.watchSession(root, first.ContextID), "background", anyWork[v1.SessionWork]); again.Response == nil ||
@@ -373,6 +396,194 @@ func TestFollowUpsWithoutRoom(t *testing.T) {
 	}
 }
 
+// A response that gets pictures is listed with all of its steps. Each picture
+// is read on its own, by whoever reads the session.
+func TestFollowUpMedia(t *testing.T) {
+	t.Parallel()
+	i, issuer := signingIn(t)
+	b := i.background()
+	s := i.supervisor()
+	alice := issuer.TokenWith(t, map[string]any{"sub": "alice", "groups": []string{"aviary-admins"}})
+	stranger := issuer.TokenWith(t, map[string]any{"sub": "mallory"})
+	agent, _ := s.delegationAgents(alice)
+	turn, err := s.sendAs(alice, agent, saying("", "draw two birds"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	runner := i.service.TurnWith(t, string(turn.ID))
+	runner.Tell("started", b.started())
+	draw := b.tell(0, turn.ID, "terminal.update", `{"terminalId":"draw","command":"sleep 20"}`)
+	runner.Tell("finished", b.finished())
+	b.tell(draw, turn.ID, "terminal.update", `{"terminalId":"draw","exitStatus":{}}`)
+	response := b.tell(0, "", "parent.running", "{}")
+	pictures := []string{strings.Repeat("robin", 60<<10), strings.Repeat("heron", 60<<10)}
+	var drawn []int64
+	for n, picture := range pictures {
+		data := base64.StdEncoding.EncodeToString([]byte(picture))
+		drawn = append(drawn, b.tell(response, "", "tool.update", fmt.Sprintf(
+			`{"id":"%d","status":"completed","content":[{"type":"text","text":"Drawn"},{"type":"image","mimeType":"image/png","data":%q}],"output":%q}`, n, data, data)))
+	}
+	b.tell(response, "", "message.delta", `{"text":"Two birds."}`)
+	b.tell(response, "", "parent.idle", "{}")
+
+	at := "/v1/sessions/" + turn.ContextID
+	var turns v1.Turns
+	eventually(t, "the response is listed", func() bool {
+		turns = v1.Turns{}
+		s.requestAs(alice, http.MethodGet, at+"/turns", "", &turns)
+		listed := turns.Turns[0].FollowUps
+		return len(listed) == 1 && listed[0].EndedAt != nil
+	})
+	work := turns.Turns[0].FollowUps[0]
+	if work.Events == nil || work.Events.More || len(work.Events.Events) != 3 {
+		t.Fatalf("listed with %+v", work.Events)
+	}
+	if !work.Continues {
+		t.Error("the response does not continue the turn whose command ended")
+	}
+	read := func(token, path, within string) (*http.Response, string) {
+		t.Helper()
+		request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, s.api+at+"/work/"+work.ID+"/events/"+path, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		request.Header.Set("Authorization", "Bearer "+token)
+		if within != "" {
+			request.Header.Set("Range", within)
+		}
+		response, err := http.DefaultClient.Do(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer response.Body.Close()
+		body, err := io.ReadAll(response.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return response, string(body)
+	}
+	for n, picture := range pictures {
+		event := work.Events.Events[n]
+		want := fmt.Sprintf(`{"id":"%d","status":"completed","content":[{"type":"text","text":"Drawn"},{"type":"image","mimeType":"image/png","size":%d}]}`, n, len(picture))
+		if event.Seq != drawn[n] || string(event.Data) != want || event.Omitted["output"] == 0 {
+			t.Errorf("picture %d is listed as %+v %s, want %s", n, event, event.Data, want)
+		}
+		media := fmt.Sprintf("%d/media/1", event.Seq)
+		if response, body := read(alice, media, ""); response.StatusCode != http.StatusOK || body != picture || response.Header.Get("Content-Type") != "image/png" ||
+			!strings.HasPrefix(response.Header.Get("Content-Disposition"), "attachment") || response.Header.Get("Content-Security-Policy") != "sandbox" {
+			t.Errorf("picture %d is %d bytes: %s %v", n, len(body), response.Status, response.Header)
+		}
+		if response, body := read(alice, media, "bytes=0-4"); response.StatusCode != http.StatusPartialContent || body != picture[:5] {
+			t.Errorf("picture %d begins with %q: %s", n, body, response.Status)
+		}
+		if response, _ := read(stranger, media, ""); response.StatusCode != http.StatusNotFound && response.StatusCode != http.StatusForbidden {
+			t.Errorf("a stranger reads picture %d: %s", n, response.Status)
+		}
+	}
+	var whole v1.WorkEvent
+	if response, body := read(alice, strconv.FormatInt(drawn[0], 10), ""); response.StatusCode != http.StatusOK || json.Unmarshal([]byte(body), &whole) != nil ||
+		len(whole.Omitted) != 0 || strings.Count(string(whole.Data), base64.StdEncoding.EncodeToString([]byte(pictures[0]))) != 2 {
+		t.Errorf("the whole event is %d bytes: %s", len(body), response.Status)
+	}
+	for _, path := range []string{"9999", "x", fmt.Sprintf("%d/media/0", drawn[0]), fmt.Sprintf("%d/media/2", drawn[0]), fmt.Sprintf("%d/media/x", drawn[0]), "9999/media/1"} {
+		if response, _ := read(alice, path, ""); response.StatusCode != http.StatusNotFound {
+			t.Errorf("read %s: %s", path, response.Status)
+		}
+	}
+}
+
+// A response can get more pictures than there is room for. Those that do not
+// fit are told of without their bytes, and nothing else is lost.
+func TestFollowUpWithManyPictures(t *testing.T) {
+	t.Parallel()
+	i := install(t)
+	b := i.background()
+	s := i.supervisor()
+	turn := tell(t, s.remote(s.agent(), a2a.TransportProtocolJSONRPC), saying("", "draw many"))
+	runner := i.service.TurnWith(t, string(turn.ID))
+	runner.Tell("started", b.started())
+	b.tell(0, turn.ID, "terminal.update", `{"terminalId":"server","command":"npm run dev"}`)
+	runner.Tell("finished", b.finished())
+	response := b.tell(0, "", "parent.running", "{}")
+	const pictures = 60
+	var drawn []int64
+	for n := range pictures {
+		// As a harness gives it: as what the call returned, and as what it shows.
+		data := picture(n, 350<<10)
+		drawn = append(drawn, b.tell(response, "", "tool.update", fmt.Sprintf(
+			`{"id":"%d","status":"completed","output":[{"type":"image","source":{"type":"base64","media_type":"image/png","data":%q}}],"content":[{"type":"image","mimeType":"image/png","data":%q}]}`,
+			n, data, data)))
+	}
+	b.tell(response, "", "message.delta", `{"text":"Here they are."}`)
+	b.tell(response, "", "parent.idle", `{"stopReason":"end_turn"}`)
+
+	at := "/v1/sessions/" + turn.ContextID
+	var turns v1.Turns
+	// The race detector takes many seconds for this many bytes.
+	eventuallyWithin(t, time.Minute, "the response ends", func() bool {
+		turns = v1.Turns{}
+		s.request(http.MethodGet, at+"/turns", "", &turns)
+		listed := turns.Turns[0].FollowUps
+		return len(listed) == 1 && listed[0].EndedAt != nil
+	})
+	work := turns.Turns[0].FollowUps[0]
+	if work.State != v1.WorkEnded || work.StopReason != "end_turn" {
+		t.Fatalf("the response is %q, stopped for %q", work.State, work.StopReason)
+	}
+	var background v1.SessionWork
+	if s.request(http.MethodGet, at+"/work", "", &background); len(background.Work) != 1 || background.Work[0].State != v1.WorkRunning {
+		t.Errorf("the other command is %+v", background.Work)
+	}
+	events := work.Events.Events
+	if len(events) != pictures+1 || !strings.Contains(string(events[pictures].Data), "Here they are.") {
+		t.Fatalf("listed with %d events, the last of which is %s", len(events), events[len(events)-1].Data)
+	}
+	kept := 0
+	for n, event := range events[:pictures] {
+		var shown struct {
+			Content []struct {
+				Size    int
+				Dropped bool
+			}
+		}
+		if err := json.Unmarshal(event.Data, &shown); err != nil || len(shown.Content) != 1 || shown.Content[0].Size != 350<<10 {
+			t.Fatalf("picture %d is listed as %s: %v", n, event.Data, err)
+		}
+		dropped := shown.Content[0].Dropped
+		if !dropped {
+			kept++
+		}
+		if n != kept-1 && !dropped {
+			t.Errorf("picture %d is kept after one that is not", n)
+		}
+		// A list tells what can still be read apart from what is gone.
+		if (event.Omitted["output"] > 0) == dropped || (event.Dropped["output"] > 0) != dropped {
+			t.Errorf("picture %d, dropped %v, is without %v and %v", n, dropped, event.Omitted, event.Dropped)
+		}
+		status := s.request(http.MethodGet, fmt.Sprintf("%s/work/%s/events/%d/media/1", at, work.ID, drawn[n]), "", nil)
+		if want := map[bool]int{false: http.StatusOK, true: http.StatusNotFound}[dropped]; status != want {
+			t.Errorf("reading picture %d, dropped %v: %d", n, dropped, status)
+		}
+	}
+	if kept < 45 || kept == pictures {
+		t.Errorf("kept %d of %d pictures", kept, pictures)
+	}
+	// What is stored once is whole when it is read.
+	var whole v1.WorkEvent
+	s.request(http.MethodGet, fmt.Sprintf("%s/work/%s/events/%d", at, work.ID, drawn[0]), "", &whole)
+	if count := strings.Count(string(whole.Data), picture(0, 350<<10)); count != 2 {
+		t.Errorf("the first picture is in its event %d times", count)
+	}
+}
+
+// picture returns bytes that look like those of no other, in base64.
+func picture(n, size int) string {
+	random := rand.NewChaCha8([32]byte{byte(n)})
+	bytes := make([]byte, size)
+	_, _ = random.Read(bytes)
+	return base64.StdEncoding.EncodeToString(bytes)
+}
+
 // Only the owner answers what background work asks. Others can read the
 // request, and an administrator can stop the work but not decide for it.
 func TestBackgroundApprovals(t *testing.T) {
@@ -409,7 +620,9 @@ func TestBackgroundApprovals(t *testing.T) {
 		s.requestAs(token, http.MethodGet, "/v1/agents/"+agent+"/sessions?status=waiting", "", &sessions)
 		return sessions.Sessions
 	}
-	if sessions := waiting(alice); len(sessions) != 1 || sessions[0].Background == nil || sessions[0].Background.Waiting != 1 || sessions[0].WaitingTurnID != "" {
+	if sessions := waiting(alice); len(sessions) != 1 || sessions[0].Background == nil || sessions[0].Background.Waiting != 1 ||
+		sessions[0].WaitingTurnID != "" || sessions[0].WaitingSince == nil ||
+		!reflect.DeepEqual(sessions[0].WaitingFor, &v1.WaitingFor{Kind: v1.WaitingForApproval, Title: "rm -r build"}) {
 		t.Errorf("sessions that wait: %+v", sessions)
 	}
 	answer := func(token, option string) (int, string) {

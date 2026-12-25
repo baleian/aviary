@@ -1,0 +1,211 @@
+.usage {
+  position: relative;
+  container: usage / inline-size;
+
+  & > header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    min-height: 28px;
+  }
+
+  & h2 {
+    margin: 0;
+    font: var(--subheading);
+    letter-spacing: -0.012em;
+  }
+}
+
+/* One under the other over the same time, or side by side where there is
+   more width than a column. */
+.measures {
+  display: grid;
+  gap: 14px 32px;
+  margin-top: 10px;
+  transition: opacity var(--medium) var(--ease);
+
+  /* What another period had, if it stays for longer than a moment. */
+  &[data-last] {
+    opacity: 0.5;
+    transition-delay: 200ms;
+  }
+
+  & > figure {
+    min-width: 0;
+    margin: 0;
+  }
+
+  & figcaption {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    color: var(--ink-2);
+    font: var(--text-row);
+
+    & > small {
+      color: var(--ink-3);
+      font: var(--text-small);
+    }
+
+    & > b {
+      margin-left: auto;
+      color: var(--ink-1);
+      font: 600 20px/28px var(--sans);
+      font-variant-numeric: tabular-nums;
+      letter-spacing: -0.02em;
+
+      &[data-none] {
+        color: var(--ink-4);
+      }
+    }
+  }
+}
+
+.bars {
+  --bar: color-mix(in srgb, var(--ink-3) 72%, var(--sheet));
+
+  position: relative;
+  display: flex;
+  height: 40px;
+  margin-top: 4px;
+  border-bottom: 1px solid var(--line-2);
+  outline: 0;
+  touch-action: pan-y;
+
+  /* A few are not to stand out as much as all. */
+  &[data-failed] {
+    --bar: var(--red);
+
+    height: 24px;
+  }
+
+  &:focus-visible {
+    border-radius: 4px;
+    box-shadow: 0 0 0 4px var(--halo);
+  }
+
+  /* All of the height is of the bar, to point at. */
+  & > i {
+    display: grid;
+    flex: 1;
+    place-items: end center;
+    min-width: 0;
+    border-radius: 4px 4px 0 0;
+
+    &[data-at] {
+      background: var(--fill);
+    }
+
+    & > i {
+      width: round(down, 100% - 2px, 1px);
+      min-width: 1px;
+      max-width: 24px;
+      min-height: 2px;
+      border-radius: 3px 3px 0 0;
+      background: var(--bar);
+      transition: opacity var(--fast) var(--ease);
+    }
+
+    /* The time of the last one still goes on. */
+    &:not([data-over]) > i {
+      opacity: 0.5;
+    }
+  }
+
+  &[data-pointed] > i:not([data-at]) > i {
+    opacity: 0.35;
+  }
+
+  & > i[data-at] > i {
+    opacity: 1;
+  }
+}
+
+/* What the bar that the person points at stands for. */
+.card {
+  position: absolute;
+  z-index: 1;
+  bottom: calc(100% + 6px);
+  display: grid;
+  width: max-content;
+  max-width: 184px;
+  padding: 7px 12px 8px;
+  border-radius: var(--r-card);
+  background: var(--raised);
+  box-shadow: var(--shadow-popover);
+  color: var(--ink-2);
+  font: var(--text-small);
+  font-variant-numeric: tabular-nums;
+  line-height: 18px;
+  pointer-events: none;
+  translate: -50% 0;
+
+  & > b {
+    color: var(--ink-1);
+    font-weight: 600;
+  }
+
+  & > [data-failed] {
+    color: var(--red-ink);
+  }
+}
+
+.ends {
+  display: flex;
+  justify-content: space-between;
+  margin-top: 5px;
+  color: var(--ink-3);
+  font: var(--text-small);
+
+  figure:not(:last-child) > & {
+    display: none;
+  }
+}
+
+/* The same for those who do not see it. A table alone would not stay so
+   small. */
+.unseen {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.error {
+  margin: 12px 0 0;
+  color: var(--red-ink);
+  font: var(--text-row);
+
+  & button {
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--ink-1);
+    font: inherit;
+    font-weight: 600;
+    text-decoration: underline;
+    text-decoration-color: var(--ink-4);
+    text-underline-offset: 3px;
+
+    &:hover {
+      text-decoration-color: currentcolor;
+    }
+  }
+}
+
+@container usage (width >= 620px) {
+  .measures {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  .bars[data-failed] {
+    height: 40px;
+  }
+
+  figure:not(:last-child) > .ends {
+    display: flex;
+  }
+}

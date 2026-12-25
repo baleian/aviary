@@ -1,5 +1,5 @@
 import { useParams } from "@tanstack/react-router";
-import { FileCode2, Files } from "lucide-react";
+import { Files } from "lucide-react";
 import { Panel } from "../../../shell/Panel.tsx";
 import { usePanel } from "../../../shell/workspace/arrangement.ts";
 import { Button } from "../../../ui/Button.tsx";
@@ -22,13 +22,7 @@ export function FilePanel() {
   const { files, at } = useOpenFile();
   const [browsing, browse] = usePanel("files");
   return (
-    <Panel
-      name="file"
-      title="File"
-      glyph={FileCode2}
-      heading={files.length > 0 && <Tabs />}
-      flat
-    >
+    <Panel name="file" title="File" heading={files.length > 0 && <Tabs />} flat>
       {files.length === 0 && (
         <div className={styles.empty}>
           <Icon glyph={Files} size={22} />

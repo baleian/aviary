@@ -648,7 +648,7 @@ func TestTurnCheckpointContinuation(t *testing.T) {
 	if _, err := st.FinishTurnRecord(ctx, st.writer, next, &final, store.Outcome{StopReason: "end_turn"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.MigrateTo(ctx, st.database, 0); err == nil || !strings.Contains(err.Error(), "cannot remove saved fields") {
+	if err := store.MigrateTo(ctx, st.database, 0); err == nil || !strings.Contains(err.Error(), "delete the sessions") {
 		t.Fatalf("downgrade with saved continuations: %v", err)
 	}
 	if err := store.Migrate(ctx, st.database); err != nil {

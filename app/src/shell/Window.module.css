@@ -1,72 +1,36 @@
 .window {
   display: flex;
   height: 100%;
-  &[data-mobile] {
+
+  &[data-narrow] {
     flex-direction: column;
+    background: var(--sheet);
   }
 }
+
 .work {
   display: flex;
   flex: 1;
+  gap: 8px;
   min-width: 0;
   min-height: 0;
-  background: var(--sheet);
+  padding: 8px 8px 8px 0;
   container: work / inline-size;
   isolation: isolate;
-}
-.bar {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  height: 50px;
-  flex: none;
-  border-bottom: 1px solid var(--line);
-  background: var(--desk);
-  padding: 0 16px 0 6px;
-  font-size: 17px;
-  font-weight: 670;
-  letter-spacing: -0.04em;
-  button {
-    display: grid;
-    place-content: center;
-    width: 38px;
-    height: 38px;
-    color: var(--ink-2);
-    border: 0;
-    background: none;
+
+  &[hidden] {
+    display: none;
   }
-  span {
-    font: var(--text);
-    color: var(--ink-2);
-    margin-left: 4px;
-    padding-left: 12px;
-    border-left: 1px solid var(--line-2);
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+
+  [data-narrow] > & {
+    padding: 0;
   }
-}
-.shade,
-.drawer {
-  position: fixed;
-  inset: 0;
-}
-.shade {
-  background: rgb(18 18 34 / 36%);
-}
-.drawer {
-  right: auto;
-  width: min(310px, 90vw);
-  background: var(--desk);
-  box-shadow: var(--shadow-popover);
-  outline: 0;
-  transition: transform var(--medium) var(--ease);
-  &[data-starting-style],
-  &[data-ending-style] {
-    transform: translateX(-100%);
-  }
-  & aside {
-    width: 100%;
-    height: 100%;
+
+  /* The rail is as wide at night, but has an edge. */
+  :root[data-air="night"]
+    .window:not([data-narrow])
+    > aside:not(:has(> section))
+    + & {
+    padding-left: 8px;
   }
 }

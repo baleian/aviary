@@ -5,10 +5,10 @@ import type { Session } from "../../client/api.ts";
 import { useApi, useMe } from "../../shell/queries.ts";
 import { manages } from "../../shell/roles.ts";
 import { MoreMenu } from "../../ui/MoreMenu.tsx";
-import { sessionTitle } from "../overview/counts.ts";
 import { Ending } from "./Ending.tsx";
 import { keepSession } from "./queries.ts";
 import styles from "./SessionTitle.module.css";
+import { usePin } from "./usePin.ts";
 
 export function SessionTitle({
   session,
@@ -28,7 +28,8 @@ export function SessionTitle({
   const [ending, setEnding] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [refused, setRefused] = useState<string>();
-  const title = sessionTitle(session);
+  const pin = usePin(space, session.id);
+  const title = session.title;
   const keep = (changed: Session) =>
     keepSession(queryClient, space, me, changed);
   // The keyboard goes back to the menu once it has left the field.
@@ -45,7 +46,7 @@ export function SessionTitle({
         onDone={(next, byKey) => {
           setRenaming(false);
           returns.current = byKey;
-          if (next === undefined || next === (session.title ?? "")) return;
+          if (!next || next === session.title) return;
           setRefused(undefined);
           api.retitle(session.id, next).then(keep, (error: unknown) => {
             setRefused(
@@ -64,16 +65,19 @@ export function SessionTitle({
         className={styles.more}
         triggerRef={button}
         groups={[
-          mine
-            ? [
-                {
-                  name: "Rename",
-                  glyph: Pencil,
-                  key: "R",
-                  run: () => setRenaming(true),
-                },
-              ]
-            : [],
+          [
+            pin,
+            ...(mine
+              ? [
+                  {
+                    name: "Rename",
+                    glyph: Pencil,
+                    key: "R",
+                    run: () => setRenaming(true),
+                  },
+                ]
+              : []),
+          ],
           !manages(me, session)
             ? []
             : session.ended_at

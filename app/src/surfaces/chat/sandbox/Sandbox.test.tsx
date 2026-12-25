@@ -5,7 +5,7 @@ import { Api } from "../../../client/api.ts";
 import { exampleFetch } from "../../../example/fetch.ts";
 import { accessToken } from "../../../example/provider.ts";
 import { sessions } from "../../../example/sessions.ts";
-import { device, open } from "../../../testing.tsx";
+import { device, listWhich, listWhose, open } from "../../../testing.tsx";
 
 // No editor draws in a test: a test writes in a field in its place. And
 // no PDF is read: one has its pages, with nothing drawn on them.
@@ -23,7 +23,7 @@ const there = new Api("http://example.invalid", (input, init) => {
 test("shows the files of a session's sandbox in a tree, opens a file, and saves a file or a directory", async () => {
   const user = userEvent.setup();
   const on = device();
-  open("/s/platform/agents", { on });
+  open("/s/platform/chat/new", { on });
   await user.click(await screen.findByRole("link", { name: /웹훅 발송/ }));
   const session = await screen.findByRole("region", {
     name: "웹훅 발송에 재시도와 백오프 넣기",
@@ -149,7 +149,7 @@ test("shows the files of a session's sandbox in a tree, opens a file, and saves 
 test("opens a file of a session's sandbox beside the conversation, where its text is written and saved", async () => {
   const user = userEvent.setup();
   const on = device();
-  open("/s/platform/agents", { on });
+  open("/s/platform/chat/new", { on });
   await user.click(await screen.findByRole("link", { name: /웹훅 발송/ }));
   const session = await screen.findByRole("region", {
     name: "웹훅 발송에 재시도와 백오프 넣기",
@@ -398,7 +398,7 @@ test("opens a file of a session's sandbox beside the conversation, where its tex
 });
 test("draws a Markdown file of a session's sandbox, with its pictures and its links, and shows its source to be written", async () => {
   const user = userEvent.setup();
-  open("/s/platform/agents");
+  open("/s/platform/chat/new");
   await user.click(await screen.findByRole("link", { name: /웹훅 발송/ }));
   const session = await screen.findByRole("region", {
     name: "웹훅 발송에 재시도와 백오프 넣기",
@@ -461,7 +461,7 @@ test("draws a Markdown file of a session's sandbox, with its pictures and its li
 });
 test("finds the files of a session's sandbox by name, and goes to what was found", async () => {
   const user = userEvent.setup();
-  open("/s/platform/agents");
+  open("/s/platform/chat/new");
   await user.click(await screen.findByRole("link", { name: /웹훅 발송/ }));
   const session = await screen.findByRole("region", {
     name: "웹훅 발송에 재시도와 백오프 넣기",
@@ -521,7 +521,7 @@ test("finds the files of a session's sandbox by name, and goes to what was found
 });
 test("uploads files and folders to a session's sandbox, and makes, renames and deletes what is there", async () => {
   const user = userEvent.setup();
-  open("/s/platform/agents");
+  open("/s/platform/chat/new");
   await user.click(await screen.findByRole("link", { name: /웹훅 발송/ }));
   const session = await screen.findByRole("region", {
     name: "웹훅 발송에 재시도와 백오프 넣기",
@@ -618,7 +618,7 @@ test("uploads files and folders to a session's sandbox, and makes, renames and d
 // signed in, for what a test does there as an agent would.
 test("moves what a session's sandbox has to another directory, as its line is dragged there", async () => {
   const user = userEvent.setup();
-  open("/s/platform/agents");
+  open("/s/platform/chat/new");
   await user.click(
     await screen.findByRole("link", { name: /Rotate the staging DB/ }),
   );
@@ -700,7 +700,8 @@ test("moves what a session's sandbox has to another directory, as its line is dr
 test("shows the files of a session to those who may not act in it, without what changes them", async () => {
   const user = userEvent.setup();
   open("/s/platform/chat/new");
-  await user.click(await screen.findByRole("radio", { name: "All" }));
+  await screen.findByRole("region", { name: "Needs you" });
+  await listWhose(user, "All");
   await user.click(
     await screen.findByRole("link", { name: /Review: rate limiter/ }),
   );
@@ -747,7 +748,8 @@ test("says why a session has no files to show", async () => {
   const user = userEvent.setup();
   open("/s/platform/chat/new");
   // A session that has ended has no sandbox.
-  await user.click(await screen.findByRole("button", { name: "Archived" }));
+  await screen.findByRole("region", { name: "Needs you" });
+  await listWhich(user, "Ended");
   await user.click(
     await screen.findByRole("link", { name: /Move the cron jobs/ }),
   );
@@ -762,7 +764,7 @@ test("says why a session has no files to show", async () => {
 
 test("reveals the active file beyond the first page of a folder", async () => {
   const user = userEvent.setup();
-  open("/s/platform/agents");
+  open("/s/platform/chat/new");
   await user.click(await screen.findByRole("link", { name: /웹훅 발송/ }));
   const chat = await screen.findByRole("region", {
     name: "웹훅 발송에 재시도와 백오프 넣기",
@@ -789,7 +791,7 @@ test("reveals the active file beyond the first page of a folder", async () => {
 
 test("keeps a draft and line wrapping when switching files by keyboard and menu", async () => {
   const user = userEvent.setup();
-  open("/s/platform/agents");
+  open("/s/platform/chat/new");
   await user.click(await screen.findByRole("link", { name: /웹훅 발송/ }));
   const chat = await screen.findByRole("region", {
     name: "웹훅 발송에 재시도와 백오프 넣기",

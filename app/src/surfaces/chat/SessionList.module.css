@@ -1,66 +1,87 @@
-/* The marks are on the line of the sidebar's icons, and the titles where
-   the names of its menu are. */
 .list {
-  flex: 1;
-  margin-top: 10px;
-  min-height: 132px;
-  margin-inline: -4px;
-  padding: 0 4px 12px;
-  overflow-y: auto;
-
-  & section + section,
-  & .head + section {
-    margin-top: 12px;
-  }
-
-  & h2,
-  & .head {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    height: 28px;
-    margin: 0;
-    padding: 0 2px 0 8px;
-    color: var(--ink-3);
-    font: var(--text-small);
-    font-weight: 510;
-  }
-
-  & .head + section {
-    margin-top: 0;
-  }
-}
-
-/* What the list has: of which agents, and whose. */
-.filters {
   display: flex;
-  align-items: center;
-  gap: 4px;
+  flex-direction: column;
+  width: clamp(256px, 19vw, 300px);
+  min-height: 0;
+
+  [data-narrow] & {
+    flex: 1;
+    width: auto;
+  }
 }
 
-/* What turns the list to the sessions that have ended, and back. */
-.archived {
+.head {
+  position: relative;
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  height: 64px;
+  padding: 0 14px 0 18px;
+
+  /* What narrows the list has a line under it. */
+  &:has(#narrowed) {
+    height: 98px;
+    padding-bottom: 34px;
+  }
+}
+
+.tools {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 2px;
+  margin-left: auto;
+}
+
+/* What begins a new chat, which is what the person does here most. */
+.compose {
   display: grid;
-  width: 24px;
-  height: 24px;
-  padding: 0;
   place-items: center;
-  border: 0;
-  border-radius: var(--r-chip);
-  background: none;
-  color: var(--ink-3);
+  width: 32px;
+  height: 32px;
+  margin-left: 5px;
+  border-radius: var(--r-control);
+  background: var(--strong);
+  color: var(--on-strong);
   transition:
     background var(--fast) var(--ease),
-    color var(--fast) var(--ease);
+    scale var(--fast) var(--ease);
 
   &:hover {
-    background: var(--fill);
-    color: var(--ink-1);
+    background: color-mix(in srgb, var(--strong), var(--sheet) 16%);
   }
 
-  &[aria-pressed="true"] {
-    background: var(--sky-wash);
-    color: var(--sky-deep);
+  &:active {
+    scale: 0.94;
+  }
+}
+
+.scroll {
+  flex: 1;
+  min-height: 0;
+  padding: 0 10px 16px;
+  overflow-y: auto;
+  scrollbar-width: none;
+
+  &:hover {
+    scrollbar-width: thin;
+  }
+
+  & section + section {
+    margin-top: 16px;
+  }
+
+  & h2 {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    height: 28px;
+    margin: 0;
+    padding: 0 2px 0 10px;
+    color: var(--ink-3);
+    font: var(--text-small);
+    font-weight: 600;
   }
 }
 
@@ -71,22 +92,18 @@
 
 .act {
   position: absolute;
-  top: 50%;
-  translate: 0 -50%;
-  right: 4px;
+  top: calc(50% - 12px);
+  right: 6px;
   display: grid;
+  place-items: center;
   width: 24px;
   height: 24px;
   padding: 0;
-  place-items: center;
   border: 0;
   border-radius: var(--r-chip);
   background: none;
-  color: var(--ink-2);
+  color: var(--ink-3);
   opacity: 0;
-  transition:
-    background var(--fast) var(--ease),
-    color var(--fast) var(--ease);
 
   .line:hover &,
   &:focus-visible,
@@ -101,65 +118,117 @@
   }
 }
 
-/* When the newest message came makes room for it. */
-.line:hover:has(.act) .row > :last-child,
-.line:has(.act:focus-visible) .row > :last-child,
-.line:has(.act[data-popup-open]) .row > :last-child {
-  visibility: hidden;
+/* What the menu is over makes room for it: how the session is, or the end
+   of the title. */
+.line:is(:hover, :has(.act:focus-visible), :has(.act[data-popup-open])):has(
+    .act
+  ) {
+  & .row > i {
+    visibility: hidden;
+  }
+
+  & .what:last-child {
+    mask-image: linear-gradient(
+      90deg,
+      #000 calc(100% - 46px),
+      transparent calc(100% - 22px)
+    );
+  }
 }
 
 .row {
   display: flex;
   align-items: center;
-  gap: 8px;
-  min-height: 34px;
-  scroll-margin-top: 30px;
-  font-size: 13px;
-  padding: 5px 8px;
+  gap: 10px;
+  height: 36px;
+  padding: 0 11px 0 10px;
+  scroll-margin: 32px 0 8px;
   border-radius: var(--r-control);
-  color: inherit;
+  color: var(--ink-1);
+  font: var(--text-row);
   text-decoration: none;
   transition: background var(--fast) var(--ease);
 
   &:hover {
-    background: var(--fill);
+    background: var(--fill-2);
   }
 
-  /* The session that the window shows. */
+  &:has(small) {
+    height: 52px;
+  }
+
+  /* The session that the window shows is a sheet of its own. */
   &[aria-current="page"] {
-    background: var(--sky-wash);
-    color: var(--sky-deep);
-    font-weight: 560;
+    background: var(--sheet);
+    box-shadow: var(--shadow-card);
+    font-weight: 500;
   }
 
-  /* A session that has ended. */
-  &[data-ended] .title {
+  /* Another agent called this one: it belongs to that one's work. */
+  & > .called {
+    display: grid;
+    flex: none;
+    margin-right: -4px;
     color: var(--ink-3);
   }
+
+  & > i {
+    margin: 0 2px;
+  }
 }
 
-.words {
+/* The title, and under it what the session asks. */
+.what {
   display: grid;
+  flex: 1;
   grid-template-columns: minmax(0, 1fr);
-  gap: 1px;
   min-width: 0;
-  flex: 1;
+
+  & small {
+    color: var(--ink-3);
+    font: var(--text-small);
+  }
 }
-.row > .title {
-  flex: 1;
-}
-.title {
-  display: block;
-  min-width: 0;
+
+.title,
+.what small {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
+/* The sessions that wait for the person, over the others. */
+.scroll section[data-needs] > h2 {
+  color: var(--canary-ink);
+}
+
+.total {
+  font-variant-numeric: tabular-nums;
+}
+
+.moreRequests {
+  margin-left: auto;
+  padding: 4px 8px;
+  border: 0;
+  border-radius: var(--r-chip);
+  background: none;
+  color: var(--ink-2);
+  font: var(--text-small);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+
+  &:hover,
+  &:focus-visible {
+    background: var(--fill-2);
+    color: var(--ink-1);
+  }
+}
+
 .note {
   margin: 0;
-  padding: 6px 8px;
+  padding: 8px 10px;
   color: var(--ink-3);
+  font: var(--text-row);
 
   & button {
     padding: 0;
@@ -167,24 +236,27 @@
     background: none;
     color: var(--ink-1);
     font: inherit;
+    font-weight: 500;
     text-decoration: underline;
+    text-decoration-color: var(--ink-4);
     text-underline-offset: 3px;
   }
 }
 
 .more {
   display: block;
-  height: 28px;
-  margin-top: 4px;
-  padding: 0 8px;
+  height: 30px;
+  margin-top: 6px;
+  padding: 0 10px;
   border: 0;
-  border-radius: var(--r-control);
+  border-radius: 9px;
   background: none;
   color: var(--ink-3);
   font: var(--text-small);
+  font-weight: 500;
 
   &:hover {
-    background: var(--fill);
+    background: var(--fill-2);
     color: var(--ink-1);
   }
 }
@@ -199,88 +271,29 @@
     opacity: 0;
   }
 }
-.head {
-  position: sticky;
-  top: 0;
-  z-index: 1;
-  background: var(--desk);
-}
+
 @media (pointer: coarse) {
-  .line:has(.act) .row > :last-child {
-    margin-right: 26px;
+  .row {
+    height: 44px;
+
+    &:has(small) {
+      height: 60px;
+    }
   }
+
   .act {
     opacity: 1;
   }
-}
-.list section[data-needs] {
-  & h2 {
-    justify-content: flex-start;
-    gap: 6px;
-    color: var(--canary-ink);
-    font-weight: 590;
+
+  .line:has(.act) .row {
+    padding-right: 36px;
   }
-  & .line {
-    border-radius: var(--r-control);
-    background: color-mix(in srgb, var(--canary-wash) 48%, transparent);
+
+  .line .row:is(a) > i {
+    visibility: visible !important;
   }
-  & .line + .line {
-    margin-top: 3px;
+
+  .line .what:last-child {
+    mask-image: none !important;
   }
-}
-.total {
-  font-variant-numeric: tabular-nums;
-  background: var(--canary-wash);
-  padding: 0 5px;
-  border-radius: 5px;
-}
-.moreRequests {
-  margin-left: auto;
-  padding: 3px 7px;
-  border: none;
-  border-radius: var(--r-chip);
-  background: transparent;
-  color: var(--canary-ink);
-  font: var(--text-small);
-  font-weight: 550;
-  font-variant-numeric: tabular-nums;
-  &:hover,
-  &:focus-visible {
-    background: var(--canary-wash);
-  }
-}
-.detail {
-  display: flex;
-  gap: 6px;
-  align-items: baseline;
-  font: var(--text-small);
-  color: var(--ink-3);
-  & span:first-child {
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-  & > :nth-child(2) {
-    margin-left: auto;
-    white-space: nowrap;
-    font-variant-numeric: tabular-nums;
-  }
-  [data-state="failed"] & span:nth-child(2) {
-    color: var(--red-ink);
-  }
-  [data-state="running"] & span:nth-child(2) {
-    color: var(--sky-deep);
-  }
-  [data-state="background"] & span:nth-child(2) {
-    color: var(--green-ink);
-  }
-}
-.row:has(.detail) {
-  padding-block: 6px;
-  & > :first-child {
-    align-self: flex-start;
-  }
-}
-.line:has(.act) .row > i {
-  margin: 0 4px;
 }

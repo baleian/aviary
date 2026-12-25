@@ -18,13 +18,14 @@ import (
 )
 
 // sessionEvent is an event of a session's stream, as a client reads it: a
-// task event's data in told, a context event's in context, a sandbox event's
-// in sandbox, a resources event's in resources, and a session event's in
-// session.
+// task event's data in told, a context event's in context, a title event's in
+// title, a sandbox event's in sandbox, a resources event's in resources, and a
+// session event's in session.
 type sessionEvent struct {
 	id, name  string
 	told      v1.SessionEvent
 	context   v1.ContextWindow
+	title     v1.TitleEvent
 	sandbox   v1.SandboxEvent
 	resources v1.Resources
 	session   v1.Session
@@ -69,6 +70,8 @@ func (s *supervisor) followSession(token, session, after string) <-chan sessionE
 				event.name = strings.TrimPrefix(line, "event: ")
 			case strings.HasPrefix(line, "data: ") && event.name == "context":
 				_ = json.Unmarshal([]byte(strings.TrimPrefix(line, "data: ")), &event.context)
+			case strings.HasPrefix(line, "data: ") && event.name == "title":
+				_ = json.Unmarshal([]byte(strings.TrimPrefix(line, "data: ")), &event.title)
 			case strings.HasPrefix(line, "data: ") && event.name == "sandbox":
 				_ = json.Unmarshal([]byte(strings.TrimPrefix(line, "data: ")), &event.sandbox)
 			case strings.HasPrefix(line, "data: ") && event.name == "resources":
@@ -90,8 +93,8 @@ func (s *supervisor) followSession(token, session, after string) <-chan sessionE
 	return told
 }
 
-// nextEvent returns the next task, context or resources event of a session's
-// stream. The session and background events, which tell how the session is, and
+// nextEvent returns the next task, context, title or resources event of a
+// session's stream. The session and background events, which tell how the session is, and
 // the sandbox events are skipped.
 func nextEvent(t *testing.T, told <-chan sessionEvent) sessionEvent {
 	t.Helper()
@@ -280,6 +283,31 @@ func TestSessionEventsTellTheContext(t *testing.T) {
 	// A client that comes later gets the newest context that the log has.
 	if event := nextEvent(t, s.followSession("", sent.ContextID, "")); event.name != "context" || event.context != (v1.ContextWindow{Used: 20}) || event.id != "" {
 		t.Errorf("the first event after the session, for a new client = %+v, want the newest context", event)
+	}
+}
+
+// A session's events tell the title that its harness gives the conversation,
+// which the session does not take. A client that comes later gets the newest.
+func TestSessionEventsTellTheTitle(t *testing.T) {
+	t.Parallel()
+	s := install(t).supervisor()
+	remote := s.remote(s.agent(), a2a.TransportProtocolHTTPJSON)
+	sent := tell(t, remote, saying("", "hello"))
+	told := s.followSession("", sent.ContextID, "")
+	given := s.service.TurnWith(t, string(sent.ID))
+	given.Tell("started", started)
+	for _, title := range []string{"Greetings", "Farewells"} {
+		given.Tell("session.update", map[string]string{"title": title})
+		if event := nextEvent(t, told); event.name != "title" || event.title.Title != title {
+			t.Errorf("the event = %+v, want the title %s", event, title)
+		}
+	}
+	if event := nextEvent(t, s.followSession("", sent.ContextID, "")); event.name != "title" || event.title.Title != "Farewells" || event.id != "" {
+		t.Errorf("the first event after the session, for a new client = %+v, want the newest title", event)
+	}
+	var session v1.Session
+	if s.request("GET", "/v1/sessions/"+sent.ContextID, "", &session); session.Title != "hello" {
+		t.Errorf("the session's title = %q, want that of its first message", session.Title)
 	}
 }
 

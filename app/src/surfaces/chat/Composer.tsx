@@ -1,5 +1,11 @@
 import { ArrowUp, Square } from "lucide-react";
-import { type ReactNode, useEffect, useLayoutEffect, useRef } from "react";
+import {
+  type ReactNode,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import type { Sent } from "../../client/a2a.ts";
 import type { Uploaded } from "../../client/api.ts";
 import { Icon } from "../../ui/Icon.tsx";
@@ -16,9 +22,12 @@ function fit(area: HTMLTextAreaElement) {
 }
 
 // Enter sends, Shift+Enter starts a line. The draft is restored if the
-// send cannot be confirmed.
+// send cannot be confirmed. hint is what the field says while it is empty,
+// if not whom the message is for, and offers are messages under it that
+// fill it as they are pressed.
 export function Composer({
   agent,
+  hint = `Message ${agent}`,
   recipient,
   onSend,
   onStop,
@@ -26,9 +35,11 @@ export function Composer({
   onAttachedChange,
   lead,
   rows = 1,
+  offers = [],
   draft,
 }: {
   agent: string;
+  hint?: string;
   recipient?: string;
   onSend: (message: Sent) => Promise<void>;
   onStop?: () => void;
@@ -36,6 +47,7 @@ export function Composer({
   onAttachedChange?: (attached: boolean) => void;
   lead?: ReactNode;
   rows?: number;
+  offers?: readonly string[];
   draft: Draft;
 }) {
   const {
@@ -50,6 +62,9 @@ export function Composer({
     write,
   } = useComposition(draft, recipient, onAttach, onSend);
   const hasFiles = attached.length > 0;
+  // While the agent works, there is nothing to send until something is
+  // written, and what stops the agent takes the place of what sends.
+  const written = text.trim() !== "" || hasFiles;
   useEffect(() => onAttachedChange?.(hasFiles), [onAttachedChange, hasFiles]);
   const field = useRef<HTMLTextAreaElement>(null);
   useEffect(() => {
@@ -72,11 +87,23 @@ export function Composer({
     return () => sized.disconnect();
   }, []);
 
-  return (
+  // Whether files are dragged over the form, which takes them.
+  const [over, setOver] = useState(false);
+
+  // What sends and what stops go as they are pressed, with data-goes. The
+  // person stays in the field if they were in it, and is back in it from a
+  // key on them. No keyboard opens over the answer on a phone.
+  const stay = (pressed: Element) => {
+    if (pressed.contains(document.activeElement)) field.current?.focus();
+  };
+
+  const form = (
     <form
       className={styles.composer}
+      data-over={over || undefined}
       onSubmit={(event) => {
         event.preventDefault();
+        stay(event.currentTarget);
         void send();
       }}
       // A press beside the field, where no control is, is one on the field.
@@ -84,15 +111,23 @@ export function Composer({
       onMouseDown={(event) => {
         const pressed = event.target as Element;
         if (!event.currentTarget.contains(pressed)) return;
+        if (pressed.closest("[data-goes]")) return event.preventDefault();
         if (pressed.closest("button, textarea")) return;
         event.preventDefault();
         field.current?.focus();
       }}
       onDragOver={(event) => {
-        if (event.dataTransfer.types.includes("Files")) event.preventDefault();
+        if (!event.dataTransfer.types.includes("Files")) return;
+        event.preventDefault();
+        setOver(true);
+      }}
+      onDragLeave={({ currentTarget, relatedTarget }) => {
+        if (!currentTarget.contains(relatedTarget as Node | null))
+          setOver(false);
       }}
       onDrop={(event) => {
         event.preventDefault();
+        setOver(false);
         attach(event.dataTransfer.files);
       }}
     >
@@ -107,7 +142,7 @@ export function Composer({
         ref={field}
         rows={rows}
         value={text}
-        placeholder={`Message ${agent}`}
+        placeholder={over ? "Drop to attach" : hint}
         aria-label={`Message ${agent}`}
         onChange={(event) => write(event.target.value)}
         onPaste={(event) => {
@@ -132,17 +167,61 @@ export function Composer({
         <span className={styles.space} />
         {onStop && (
           <Tooltip label="Stop">
-            <button type="button" className={styles.stop} onClick={onStop}>
-              <Icon glyph={Square} size={10} />
+            <button
+              type="button"
+              className={styles.stop}
+              data-alone={!written || undefined}
+              data-goes
+              onClick={(event) => {
+                stay(event.currentTarget);
+                onStop();
+              }}
+            >
+              <Icon glyph={Square} size={11} />
             </button>
           </Tooltip>
         )}
-        <Tooltip label="Send">
-          <button type="submit" className={styles.send} disabled={!ready}>
-            <Icon glyph={ArrowUp} />
-          </button>
-        </Tooltip>
+        {(!onStop || written) && (
+          <Tooltip label="Send">
+            <button
+              type="submit"
+              className={styles.send}
+              disabled={!ready}
+              data-goes
+            >
+              <Icon glyph={ArrowUp} size={17} bold />
+            </button>
+          </Tooltip>
+        )}
       </div>
     </form>
+  );
+  if (offers.length === 0) return form;
+  return (
+    <>
+      {form}
+      {/* They keep their room while something is written, so that what is
+          under them stays where it is. */}
+      <ul
+        className={styles.offers}
+        aria-label="Examples"
+        data-away={text.trim() !== "" || undefined}
+      >
+        {offers.map((offer) => (
+          <li key={offer}>
+            <button
+              type="button"
+              title={offer}
+              onClick={() => {
+                field.current?.focus();
+                write(offer);
+              }}
+            >
+              {offer}
+            </button>
+          </li>
+        ))}
+      </ul>
+    </>
   );
 }

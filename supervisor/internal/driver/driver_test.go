@@ -655,6 +655,7 @@ func TestAnotherSupervisorRetriesTheEndOfATurn(t *testing.T) {
 			// its last event. Only the second Supervisor gets to retry it.
 			storetest.Exec(t, i.database, "alter table turns add constraint refuse_end check (ended_at is null)")
 			first := New(i.config, i.service, i.store, i.events, metrics.New(nil))
+			first.config.Sweep = time.Minute
 			session := i.session(store.Agent{})
 			turn := i.send(first, session, "hello")
 			first.dispatch(t.Context())
@@ -804,6 +805,7 @@ func TestBusyOnlyStopsAnEarlierEndedTurn(t *testing.T) {
 	leave()
 	i.left(original, first.ID)
 	d := i.driverWithLog(i.log)
+	d.config.Sweep = time.Second
 	held, err := i.store.FollowTurn(ctx, first.ID)
 	if err != nil {
 		t.Fatal(err)
@@ -1221,8 +1223,8 @@ func TestTheSandboxOfASessionThatHasEndedIsDeleted(t *testing.T) {
 	// The sandbox cannot be deleted when the session is ended, nor later.
 	session, name := housed()
 	failing := New(i.config, stuck{i.service}, i.store, i.events, metrics.New(nil))
-	if ended, err := failing.EndSession(ctx, session.ID); err == nil || ended.EndedAt == nil {
-		t.Fatalf("EndSession = %+v, %v, want the ended session and an error", ended, err)
+	if ended, err := failing.EndSession(ctx, session.ID); err != nil || ended.EndedAt == nil {
+		t.Fatalf("EndSession = %+v, %v, want the ended session", ended, err)
 	}
 	failing.look(ctx)
 	if kept := i.sessionOf(session.ID); kept.EndedAt == nil || kept.Sandbox != name || !there(name) {
@@ -1923,8 +1925,9 @@ func TestTheRecordOfATurnIsWritten(t *testing.T) {
 	given := i.service.Turn(t)
 	given.Tell("started", started)
 	given.Tell("thought.delta", map[string]string{"text": "Greet back."})
-	given.Tell("tool.call", map[string]string{"id": "t1", "title": "ls", "kind": "execute", "status": "pending"})
-	given.Tell("tool.update", map[string]string{"id": "t1", "status": "completed"})
+	given.Tell("tool.call", map[string]string{"id": "t1", "title": "ls", "kind": "execute", "status": "pending", "started_at": "2026-12-01T09:00:04.1Z"})
+	given.Tell("subagent.started", map[string]string{"id": "worker"})
+	given.Tell("tool.update", map[string]string{"id": "t1", "status": "completed", "ended_at": "2026-12-01T09:00:06.3Z"})
 	given.Tell("message.delta", map[string]string{"text": "Hi!"})
 	given.Tell("finished", finished)
 
@@ -1932,7 +1935,8 @@ func TestTheRecordOfATurnIsWritten(t *testing.T) {
 		t.Error("the record of a turn whose events the log kept is incomplete")
 	}
 	want := `[{"text":"Greet back.","type":"thought"},` +
-		`{"id":"t1","kind":"execute","status":"completed","title":"ls","type":"tool_call"},` +
+		`{"ended_at":"2026-12-01T09:00:06.3Z","id":"t1","kind":"execute","started_at":"2026-12-01T09:00:04.1Z","status":"completed","title":"ls","type":"tool_call"},` +
+		`{"id":"worker","type":"subagent"},` +
 		`{"text":"Hi!","type":"message"}]`
 	if items := i.items(turn.ID); items != want {
 		t.Errorf("the items of the record = %s, want %s", items, want)
@@ -2049,23 +2053,44 @@ func TestATurnThatWaitsForAPersonSleeps(t *testing.T) {
 	}
 }
 
-// The title that a harness gives the conversation goes on to the clients,
-// and the session does not take it.
-func TestTheTitleOfTheHarnessGoesOnToClients(t *testing.T) {
+// The title that a harness gives the conversation, in a turn or outside of
+// one, goes to the session's stream. The session does not take it.
+func TestTheTitleGoesToTheSession(t *testing.T) {
 	i := install(t)
+	output := i.holdSessionEvents()
 	driver, _ := i.supervisor()
 	session := i.session(store.Agent{})
+	pos := store.SessionPosition{ID: uuid.New(), Harness: uuid.New()}
 	turn := i.send(driver, session, "hello")
 	given := i.service.Turn(t)
-	given.Tell("started", started)
+	given.Tell("started", map[string]any{"harness_session_id": "s", "session_stream": pos})
 	given.Tell("session.update", map[string]string{"title": "Greetings"})
-	given.Tell("finished", finished)
-	i.ended(turn.ID)
+	given.Tell("session.update", map[string]string{})
+	output <- fmt.Sprintf("id: 1\nevent: session.update\ndata: "+`{"harness_id":%q,"session_id":"s","data":{"title":"Farewells"}}`+"\n\n", pos.Harness)
+	pos.Through = 1
+	given.Tell("finished", map[string]any{"stop_reason": "end_turn", "session_stream": pos})
+	if ended := i.ended(turn.ID); ended.State != store.TurnCompleted {
+		t.Errorf("ended turn = %+v, %+v", ended, ended.Failure)
+	}
+	if told := i.toldAll(turn.ID); !slices.Equal(told, []string{events.TurnStarted, events.TurnCompleted}) {
+		t.Errorf("the turn's events = %v", told)
+	}
+	i.eventually("both titles told, and nothing for a title that is none", func() bool {
+		held, err := i.events.ReadSession(ctx, session.ID, events.Start, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var told []string
+		for _, event := range held {
+			if event.Type == events.SessionTitle {
+				told = append(told, event.Data)
+			}
+		}
+		slices.Sort(told)
+		return slices.Equal(told, []string{`{"title":"Farewells"}`, `{"title":"Greetings"}`})
+	})
 	if title := i.sessionOf(session.ID).Title; title != "" {
 		t.Errorf("title = %q, want none", title)
-	}
-	if told := i.toldAll(turn.ID); !slices.Equal(told, []string{events.TurnStarted, "session.update", events.TurnCompleted}) {
-		t.Errorf("events = %v", told)
 	}
 }
 

@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -239,7 +240,8 @@ var (
 	docs = v1.McpServer{ID: "m1", Space: "team-a", Name: "docs", Transport: v1.TransportHTTP, URL: "https://docs.example.com/mcp",
 		Headers: []v1.Header{{Name: "authorization", Credential: v1.Credential{Secret: &v1.Secret{Stored: true}}}}}
 	reviewer = v1.Agent{ID: "a1", Space: "team-a", Name: "reviewer", Harness: "opencode", Provider: "p1", Model: "big",
-		McpServers: []string{"m1"}, A2UI: true, Instructions: "Review the change.\nBe brief."}
+		McpServers: []string{"m1"}, A2UI: true, Instructions: "Review the change.\nBe brief.",
+		Examples: []string{"Review the open pull request"}, Look: "kingfisher"}
 )
 
 // ada is the caller of the installation, as the owner of a session names it.
@@ -793,7 +795,8 @@ func TestChangingAnAgent(t *testing.T) {
 	}
 	var sent v1.Agent
 	if err := json.Unmarshal([]byte(fake.body("PUT /v1/agents/a1")), &sent); err != nil || sent.Harness != "opencode" ||
-		sent.Instructions != reviewer.Instructions || strings.Join(sent.McpServers, ",") != "m1" || !sent.A2UI {
+		sent.Instructions != reviewer.Instructions || strings.Join(sent.McpServers, ",") != "m1" || !sent.A2UI ||
+		!slices.Equal(sent.Examples, reviewer.Examples) || sent.Look != reviewer.Look {
 		t.Errorf("the agent sent unchanged = %+v, %v", sent, err)
 	}
 }

@@ -3,7 +3,6 @@ import { useNavigate, useParams } from "@tanstack/react-router";
 import type { Session } from "../../client/api.ts";
 import { useApi, useMe } from "../../shell/queries.ts";
 import { Confirm } from "../../ui/Confirm.tsx";
-import { sessionTitle } from "../overview/counts.ts";
 import { dropSession, keepSession } from "./queries.ts";
 
 // Ends a session, or deletes what is kept of one that has ended, once the
@@ -31,8 +30,7 @@ export function Ending({
   const navigate = useNavigate();
   const shown = useParams({ strict: false }).session;
   const running = session?.background?.running ?? 0;
-  const which =
-    named && session ? `“${sessionTitle(session)}”` : "this session";
+  const which = named && session ? `“${session.title}”` : "this session";
   return (
     <Confirm
       open={open}

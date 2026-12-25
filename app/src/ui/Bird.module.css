@@ -1,0 +1,48 @@
+/* A bird beats its wing as it works. What it does else, it does by itself:
+   see stirs.ts. */
+.bird {
+  display: block;
+  flex: none;
+  overflow: visible;
+  pointer-events: none;
+  /* Where it stands. */
+  transform-origin: 50% 92%;
+}
+
+.legs {
+  fill: none;
+  stroke: light-dark(#454b56, #8d919a);
+  stroke-width: 2.3;
+  stroke-linecap: round;
+}
+
+.eye {
+  transform-origin: 70px 30px;
+}
+
+.wing {
+  transform-origin: 49px 45px;
+}
+
+[data-state="busy"] > .whole {
+  animation: bob 0.36s ease-in-out infinite alternate;
+
+  & > .wing {
+    animation: beat 0.18s ease-in-out infinite alternate;
+  }
+}
+
+@keyframes bob {
+  to {
+    translate: 0 -2px;
+  }
+}
+
+@keyframes beat {
+  from {
+    rotate: 4deg;
+  }
+  to {
+    rotate: 52deg;
+  }
+}

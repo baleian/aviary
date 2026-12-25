@@ -165,7 +165,7 @@ func TestSignIn(t *testing.T) {
 	if status := requestAs(t, bob, "DELETE", "/v1/sessions/"+c.session, "", nil); status != http.StatusForbidden {
 		t.Errorf("bob ends the session of carol: status %d, want 403", status)
 	}
-	administering := remoteAs(t, alice, agent, a2a.TransportProtocolHTTPJSON)
+	administering := remoteAs(t, alice, agent)
 	listed, err := administering.ListTasks(ctx, &a2a.ListTasksRequest{ContextID: c.session, IncludeArtifacts: true})
 	if err != nil || len(listed.Tasks) != 1 {
 		t.Fatalf("the administrator lists the tasks of carol's session: %v, %v", listed, err)

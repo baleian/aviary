@@ -280,6 +280,12 @@ type Agent struct {
 	// tables and forms, in the turns whose messages come from a client that
 	// shows them.
 	A2UI bool `json:"a2ui,omitempty"`
+	// Examples are messages with which a person may begin, for clients to
+	// offer. The agent's card has them too.
+	Examples []string `json:"examples,omitempty"`
+	// Look is how clients draw the agent, such as the name of a picture.
+	// The API keeps it as given.
+	Look string `json:"look,omitempty"`
 	// OpenSessions is how many of the agent's sessions have not ended. Only
 	// the list of agents and GET /v1/agents/{agent} tell it.
 	OpenSessions int `json:"open_sessions,omitempty"`
@@ -301,8 +307,10 @@ type Agents struct {
 type Session struct {
 	ID      string `json:"id"`
 	AgentID string `json:"agent_id"`
-	// Title is the title that a client gave the session, if one gave it.
-	Title     string    `json:"title,omitempty"`
+	// Title is the title that a client gave the session, and until one does,
+	// the first line of the text of the message that opened it, or else the
+	// name of its first file, or else its first part as JSON.
+	Title     string    `json:"title"`
 	CreatedAt time.Time `json:"created_at"`
 	// ActiveAt is when the newest message arrived.
 	ActiveAt time.Time  `json:"active_at"`
@@ -328,6 +336,13 @@ type Session struct {
 	// WaitingTurnID names the turn waiting for an answer, even if a newer
 	// message has been queued since it asked.
 	WaitingTurnID string `json:"waiting_turn_id,omitempty"`
+	// WaitingSince is when the session began to wait for an answer that a
+	// turn or background work asked for. Further requests leave it
+	// unchanged. It is nil unless the session waits.
+	WaitingSince *time.Time `json:"waiting_since,omitempty"`
+	// WaitingFor is what the session asks first. It is nil unless the session
+	// waits.
+	WaitingFor *WaitingFor `json:"waiting_for,omitempty"`
 	// Background is what goes on in the session beside its turns, if
 	// anything does.
 	Background *Background `json:"background,omitempty"`
@@ -339,6 +354,28 @@ type Session struct {
 	// session's turns and responses that have ended. ThoughtTokens,
 	// CachedReadTokens and CachedWriteTokens are set once one reported them.
 	Usage Usage `json:"usage,omitzero"`
+}
+
+// The kinds of WaitingFor.
+const (
+	// WaitingForApproval is leave to call a tool.
+	WaitingForApproval = "approval"
+	// WaitingForSurface is an answer on a surface, such as a form.
+	WaitingForSurface = "surface"
+)
+
+// WaitingFor is what a session asks its owner, in short: enough to tell the
+// requests of a list apart, not to answer one.
+type WaitingFor struct {
+	// Kind is one of the kinds of WaitingFor.
+	Kind string `json:"kind"`
+	// ToolKind is the kind of the tool, such as "execute" or "edit", and Title
+	// what the harness calls the call, such as the command. Description is
+	// what the agent says that the call is for. Each is cut to 200 characters,
+	// and absent if it was not told.
+	ToolKind    string `json:"tool_kind,omitempty"`
+	Title       string `json:"title,omitempty"`
+	Description string `json:"description,omitempty"`
 }
 
 // Background counts what goes on in a session beside its turns.
@@ -395,7 +432,10 @@ type Work struct {
 	TurnID  string `json:"turn_id,omitempty"`
 	TurnSeq int    `json:"turn_seq,omitempty"`
 	// SubagentID is the harness's ID for a subagent, which its events name.
-	SubagentID string     `json:"subagent_id,omitempty"`
+	SubagentID string `json:"subagent_id,omitempty"`
+	// TerminalID is the harness's ID for a command, which the content of the
+	// tool call that ran it names.
+	TerminalID string     `json:"terminal_id,omitempty"`
 	StartedAt  time.Time  `json:"started_at"`
 	EndedAt    *time.Time `json:"ended_at,omitempty"`
 	// Cancellable reports whether the harness can stop this work alone.
@@ -403,6 +443,12 @@ type Work struct {
 	// OutputTruncated reports that later output of a command was not kept,
 	// since the work of its turn had printed too much.
 	OutputTruncated bool `json:"output_truncated,omitempty"`
+	// Continues reports that a response goes on with the turn that it follows:
+	// that turn, or a response to it, started the work that ended right before.
+	Continues bool `json:"continues,omitempty"`
+	// Usage is what a response took, once it has ended, if the harness
+	// reported it.
+	Usage *Usage `json:"usage,omitempty"`
 	// Cancel is the last request to stop the work.
 	Cancel *WorkCancel `json:"cancel,omitempty"`
 	// Events are the last events of a response, in the list of a session's
@@ -454,6 +500,8 @@ type ApprovalAnswer struct {
 type SessionWork struct {
 	// Work goes on, oldest first, or has ended, last first.
 	Work []Work `json:"work"`
+	// Total is how many have ended. Only the list of those has it.
+	Total int `json:"total,omitempty"`
 	// Approvals are the open requests, oldest first.
 	Approvals []WorkApproval `json:"approvals"`
 	// Tracked reports whether the harness tells of the work that it runs in
@@ -468,13 +516,18 @@ type SessionWork struct {
 // WorkEvent is an event of work, as the activity extension of A2A describes
 // those of a turn.
 type WorkEvent struct {
-	Seq  int64           `json:"seq"`
-	Type string          `json:"type"`
-	At   time.Time       `json:"at"`
+	Seq  int64     `json:"seq"`
+	Type string    `json:"type"`
+	At   time.Time `json:"at"`
+	// Data is what happened. In a list, the images, audio and files of a long
+	// content have their size in bytes in place of their data.
 	Data json.RawMessage `json:"data"`
 	// Omitted has the size in bytes of each field of a tool call that a list
 	// leaves out. The event itself has them.
 	Omitted map[string]int `json:"omitted,omitempty"`
+	// Dropped has the size in bytes of each field of a tool call that was not
+	// kept, for lack of room. A file that was not kept says so itself.
+	Dropped map[string]int `json:"dropped,omitempty"`
 }
 
 // WorkEvents is the response that lists events of work, in order.
@@ -562,6 +615,14 @@ type ContextWindow struct {
 	Size uint64 `json:"size,omitempty"`
 }
 
+// TitleEvent is the title that a session's harness gives the conversation.
+// The session does not take it: a client that wants it gives it to the
+// session. It is the data of a title event of GET
+// /v1/sessions/{session}/events.
+type TitleEvent struct {
+	Title string `json:"title"`
+}
+
 // Resources is how much of the CPU and memory of a session's sandbox is in
 // use, of what the sandbox has, as the sandbox tells it while a turn runs:
 // CPUs, of which 0.5 is half of one, and bytes of memory. It is the data of
@@ -612,9 +673,24 @@ type Sender struct {
 }
 
 // Sessions is the response that lists sessions, newest first: the latest
-// active first with order=active.
+// active first with order=active, and the longest waiting first with
+// order=waiting.
 type Sessions struct {
 	Sessions []Session `json:"sessions"`
+}
+
+// Calls is the response that lists the calls of a session, newest first.
+type Calls struct {
+	Calls []Call `json:"calls"`
+}
+
+// Call is a message that the agent of a session sent to an agent over A2A.
+type Call struct {
+	// Turn is the turn that the message began, with what a session's
+	// LastTurn has. Its ParentTurn is the turn from which the agent called.
+	Turn Turn `json:"turn"`
+	// Session is the session of Turn.
+	Session Session `json:"session"`
 }
 
 // RecentSessions is a short history for each agent in a space. Each agent
@@ -626,7 +702,7 @@ type RecentSessions struct {
 type SessionSummary struct {
 	ID            string    `json:"id"`
 	AgentID       string    `json:"agent_id"`
-	Title         string    `json:"title,omitempty"`
+	Title         string    `json:"title"`
 	ActiveAt      time.Time `json:"active_at"`
 	Status        string    `json:"status"`
 	NeedsResponse bool      `json:"needs_response"`
@@ -634,11 +710,13 @@ type SessionSummary struct {
 
 // SessionStats describes the selected agents at one point in time. Since
 // and Until bound the optional period, including Since and excluding Until.
+// Buckets divide the period of the total, if asked.
 type SessionStats struct {
 	ObservedAt time.Time            `json:"observed_at"`
 	Since      *time.Time           `json:"since,omitempty"`
 	Until      *time.Time           `json:"until,omitempty"`
 	Total      SessionCounts        `json:"total"`
+	Buckets    []RequestBucket      `json:"buckets,omitempty"`
 	Agents     []AgentSessionCounts `json:"agents"`
 }
 
@@ -657,12 +735,14 @@ type SessionCounts struct {
 	Queued        int64          `json:"queued"`
 	Failed        int64          `json:"failed"`
 	Idle          int64          `json:"idle"`
+	Background    int64          `json:"background"`
 	LastActiveAt  *time.Time     `json:"last_active_at,omitempty"`
 	Period        *SessionPeriod `json:"period,omitempty"`
 }
 
 // SessionPeriod counts sessions that ended in the interval and original
-// turns received in it, with the usage reported for those turns so far.
+// turns received in it, with the usage reported so far for those turns and
+// for the follow-ups that began in it.
 type SessionPeriod struct {
 	EndedSessions    int64  `json:"ended_sessions"`
 	Requests         int64  `json:"requests"`
@@ -671,6 +751,16 @@ type SessionPeriod struct {
 	WaitingRequests  int64  `json:"waiting_requests"`
 	ReportedRequests int64  `json:"reported_requests"`
 	Usage            *Usage `json:"usage,omitempty"`
+}
+
+// RequestBucket is the part of a SessionPeriod from Start until the next
+// bucket starts or the period ends.
+type RequestBucket struct {
+	Start            time.Time `json:"start"`
+	Requests         int64     `json:"requests"`
+	DistinctSessions int64     `json:"distinct_sessions"`
+	FailedRequests   int64     `json:"failed_requests"`
+	Usage            *Usage    `json:"usage,omitempty"`
 }
 
 // Turn states.
@@ -746,6 +836,12 @@ type Turn struct {
 	Failure *Failure `json:"failure,omitempty"`
 	// Usage is the token usage that the harness reported.
 	Usage *Usage `json:"usage,omitempty"`
+	// ParentTurn is the turn whose agent sent the message over A2A. It is
+	// empty for a message that a client sent.
+	ParentTurn string `json:"parent_turn,omitempty"`
+	// ParentSession is the session of ParentTurn, unless it was deleted.
+	// Only the list of a session's turns has it.
+	ParentSession string `json:"parent_session,omitempty"`
 	// Sender is who sent the turn's message, where callers sign in.
 	Sender *Sender `json:"sender,omitempty"`
 	// CancelledBy is who cancelled a cancelled turn, where callers sign in.

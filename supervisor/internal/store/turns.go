@@ -31,11 +31,13 @@ func (s *Store) CreateTurn(ctx context.Context, id, sessionID uuid.UUID, message
 	return turn, queued, err
 }
 
-// Submission queues a message in SessionID or opens a session with AgentID.
+// Submission queues a message in SessionID or opens a session with AgentID,
+// which gets the Title.
 // Key identifies an initial send across Supervisors. Answers have their own keys.
 type Submission struct {
 	AgentID, SessionID uuid.UUID
 	ParentSession      *Session
+	Title              string
 	Delegation         Delegation
 	Sender             Person
 	Name               string
@@ -72,7 +74,7 @@ func (s *Store) Submit(ctx context.Context, id uuid.UUID, in Submission, maxQueu
 	sessionID := in.SessionID
 	var opened Session
 	if sessionID == uuid.Nil {
-		opened, err = openSession(ctx, queries, in.AgentID, in.Sender, in.ParentSession)
+		opened, err = openSession(ctx, queries, in.AgentID, in.Title, in.Sender, in.ParentSession)
 		if err != nil {
 			return Session{}, Turn{}, 0, err
 		}
@@ -98,12 +100,12 @@ func (s *Store) Submit(ctx context.Context, id uuid.UUID, in Submission, maxQueu
 	return opened, turn, queued, tx.Commit(ctx)
 }
 
-func openSession(ctx context.Context, queries *db.Queries, agentID uuid.UUID, owner Person, parent *Session) (Session, error) {
+func openSession(ctx context.Context, queries *db.Queries, agentID uuid.UUID, title string, owner Person, parent *Session) (Session, error) {
 	id, err := uuid.NewV7()
 	if err != nil {
 		return Session{}, err
 	}
-	params := db.CreateSessionParams{ID: id, AgentID: agentID}
+	params := db.CreateSessionParams{ID: id, AgentID: agentID, Title: title}
 	params.OwnerIssuer, params.OwnerSubject = owner.nullable()
 	if parent != nil {
 		if owner != parent.Owner {
@@ -150,7 +152,7 @@ func (s *Store) queue(ctx context.Context, queries *db.Queries, id, sessionID uu
 	params.RootTurnID = optionalID(in.Delegation.Root)
 	row, err := queries.CreateTurn(ctx, params)
 	switch {
-	case violates(err, "turn_submissions"):
+	case violates(err, "turn_messages_submission"):
 		return Turn{}, 0, ErrSubmitted
 	case errors.Is(err, pgx.ErrNoRows):
 		return Turn{}, 0, ErrSessionEnded
@@ -303,11 +305,34 @@ func (s *Store) Turns(ctx context.Context, sessionID uuid.UUID, before, limit in
 type LastTurn struct {
 	Turn
 	WaitingTurnID *uuid.UUID
+	// Asked is what the waiting turn asks first.
+	Asked *Asked
+	// SessionWaitsSince is when the session began to wait for an answer that
+	// a turn or background work asked for. It is nil unless the session waits.
+	SessionWaitsSince *time.Time
 }
 
 // LastTurns returns the newest turn of each of the sessions, keyed by session ID.
 func (s *Store) LastTurns(ctx context.Context, sessionIDs []uuid.UUID) (map[uuid.UUID]LastTurn, error) {
-	params := db.ListTurnCardsParams{SessionIds: sessionIDs, Before: 1 << 31, Count: 1}
+	rows, err := s.turnSummaries(ctx, db.ListTurnCardsParams{SessionIds: sessionIDs, Before: 1 << 31, Count: 1})
+	if err != nil {
+		return nil, err
+	}
+	turns := make(map[uuid.UUID]LastTurn, len(rows))
+	for _, row := range rows {
+		last := LastTurn{
+			Turn: turnFromAt(cardTurn(row), row.ObservedAt), WaitingTurnID: row.WaitingTurnID, SessionWaitsSince: row.SessionWaitsSince,
+		}
+		if row.Asks {
+			last.Asked = &Asked{Surface: row.AsksSurface, ToolKind: row.AsksToolKind, Title: row.AsksTitle, Description: row.AsksDescription}
+		}
+		turns[row.SessionID] = last
+	}
+	return turns, nil
+}
+
+// turnSummaries reads the turns with a preview of their failures.
+func (s *Store) turnSummaries(ctx context.Context, params db.ListTurnCardsParams) ([]db.ListTurnCardsRow, error) {
 	rows, err := s.queries.ListTurnCards(ctx, params)
 	if err != nil {
 		return nil, err
@@ -321,14 +346,47 @@ func (s *Store) LastTurns(ctx context.Context, sessionIDs []uuid.UUID) (map[uuid
 			return nil, err
 		}
 	}
-	turns := make(map[uuid.UUID]LastTurn, len(rows))
-	for _, row := range rows {
-		if row.FailureBytes > int32(len(row.FailureMessage)) {
-			row.FailureMessage += "…"
+	for i := range rows {
+		if rows[i].FailureBytes > int32(len(rows[i].FailureMessage)) {
+			rows[i].FailureMessage += "…"
 		}
-		turns[row.SessionID] = LastTurn{Turn: turnFromAt(cardTurn(row), row.ObservedAt), WaitingTurnID: row.WaitingTurnID}
 	}
-	return turns, nil
+	return rows, nil
+}
+
+// Call is a turn that an agent began over A2A, and its session.
+type Call struct {
+	Turn    Turn
+	Session Session
+}
+
+// Calls returns a page of the turns that the session's agent began with
+// agents of the spaces, newest first: those before the turn with the ID.
+func (s *Store) Calls(ctx context.Context, session uuid.UUID, spaces []uuid.UUID, before uuid.UUID, limit int) ([]Call, error) {
+	rows, err := s.queries.ListCalls(ctx, db.ListCallsParams{SessionID: session, SpaceIds: spaces, Before: before, Count: int32(limit)})
+	if err != nil || len(rows) == 0 {
+		return nil, err
+	}
+	ids := make([]uuid.UUID, len(rows))
+	for i, row := range rows {
+		ids[i] = row.TurnID
+	}
+	summaries, err := s.turnSummaries(ctx, db.ListTurnCardsParams{TaskIds: ids})
+	if err != nil {
+		return nil, err
+	}
+	turns := make(map[uuid.UUID]Turn, len(summaries))
+	for _, row := range summaries {
+		turns[row.ID] = turnFromAt(cardTurn(row), row.ObservedAt)
+	}
+	calls := make([]Call, 0, len(rows))
+	for _, row := range rows {
+		// The session can be deleted between the reads.
+		if turn, ok := turns[row.TurnID]; ok {
+			calls = append(calls, Call{Turn: turn, Session: sessionFrom(row.Session)})
+		}
+	}
+	return calls, nil
 }
 
 // QueuedTurn is a queued turn with its session's sandbox.
@@ -549,16 +607,6 @@ func (s *Store) Name(ctx context.Context, person Person) (string, error) {
 		return "", nil
 	}
 	return name, err
-}
-
-// TurnMessage returns the message that began the turn, as the client sent
-// it, or nil if the store does not have it.
-func (s *Store) TurnMessage(ctx context.Context, id uuid.UUID) (json.RawMessage, error) {
-	message, err := s.queries.GetTurnMessage(ctx, id)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, nil
-	}
-	return message, err
 }
 
 // TurnItems returns the saved items in the order they began.

@@ -8,6 +8,7 @@ import {
 } from "react";
 import { Icon } from "../../../ui/Icon.tsx";
 import { Earlier } from "../Earlier.tsx";
+import { Pictured } from "../files/Pictured.tsx";
 import styles from "./Background.module.css";
 
 // A record that is read at its end and stays there as it grows, until the
@@ -73,10 +74,10 @@ export function Tail({
           requestAnimationFrame(track);
         }}
       >
-        <div>
-          {onEarlier && <Earlier what="steps" onRead={earlier} />}
+        <Pictured>
+          {onEarlier && <Earlier what="steps" from={first} onRead={earlier} />}
           {children}
-        </div>
+        </Pictured>
       </div>
       {away && (
         <button

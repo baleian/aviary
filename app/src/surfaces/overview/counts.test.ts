@@ -1,8 +1,22 @@
 // @vitest-environment node
 import { expect, test } from "vitest";
-import type { Agent, Session, SessionCounts } from "../../client/api.ts";
-import { periodStart, tokenDetails } from "../agents/workload.ts";
-import { activityLabel, ago, counted, happened, stateOf } from "./counts.ts";
+import type {
+  Agent,
+  Session,
+  SessionCounts,
+  SessionPeriod,
+} from "../../client/api.ts";
+import { tokenDetails } from "../usage/useUsage.ts";
+import {
+  activityLabel,
+  ago,
+  asks,
+  asksTo,
+  counted,
+  happened,
+  orderedBy,
+  stateOf,
+} from "./counts.ts";
 
 const now = new Date("2026-12-09T12:00:00");
 const at = (hours: number) =>
@@ -30,6 +44,7 @@ const session = (
 ): Session => ({
   id: `${of}-${hours}`,
   agent_id: of,
+  title: `${of} ${hours}`,
   created_at: at(hours),
   active_at: at(hours),
   last_turn: {
@@ -43,6 +58,47 @@ const session = (
   ...more,
 });
 
+test("tells what a session asks in a few words, and in a sentence with the command", () => {
+  const told = (waiting_for?: Session["waiting_for"]) => {
+    const waits = session("a", 1, {}, { waiting_for });
+    return [asks(waits), asksTo(waits)];
+  };
+  const run = {
+    kind: "approval",
+    tool_kind: "execute",
+    title: "git push origin HEAD",
+  } as const;
+  expect(told(run)).toEqual([
+    "Run git push origin HEAD",
+    "Asks to run git push origin HEAD",
+  ]);
+  expect(told({ ...run, description: "Push the branch" })).toEqual([
+    "Push the branch",
+    "Asks to run git push origin HEAD",
+  ]);
+  expect(told({ ...run, title: "make\nmake install" })).toEqual([
+    "Run make …",
+    "Asks to run make …",
+  ]);
+  expect(
+    told({
+      ...run,
+      tool_kind: "edit",
+      title: "Edit /home/workspace/docs/notes.md",
+    }),
+  ).toEqual(["Edit docs/notes.md", "Asks to edit docs/notes.md"]);
+  expect(
+    told({ ...run, tool_kind: "other", title: "slack: post_message" }),
+  ).toEqual(["slack: post_message", "Asks to use slack: post_message"]);
+  expect(told({ kind: "surface" })).toEqual([
+    "Asks with a form",
+    "Asks with a form",
+  ]);
+  // The harness did not name the call, or the session does not wait.
+  expect(told({ kind: "approval" })).toEqual([undefined, undefined]);
+  expect(told()).toEqual([undefined, undefined]);
+});
+
 test("tells how a session is, with whose answer it waits for", () => {
   const waiting = session("a", 1, { state: "running", waiting: true });
   expect(stateOf(waiting, true)).toBe("needs");
@@ -51,6 +107,15 @@ test("tells how a session is, with whose answer it waits for", () => {
   expect(stateOf(session("a", 1, { state: "queued" }), true)).toBe("queued");
   expect(stateOf(session("a", 1, { state: "failed" }), true)).toBe("failed");
   expect(stateOf(session("a", 1), true)).toBe("idle");
+  // What goes on beside the turns counts once no turn has more to say.
+  const beside = { background: { running: 1 } };
+  expect(stateOf(session("a", 1, {}, beside), true)).toBe("background");
+  expect(
+    stateOf(session("a", 1, {}, { background: { responding: true } }), true),
+  ).toBe("background");
+  expect(stateOf(session("a", 1, { state: "failed" }, beside), true)).toBe(
+    "failed",
+  );
   expect(
     stateOf(session("a", 1, { state: "running" }, { ended_at: at(0) }), true),
   ).toBe("ended");
@@ -63,16 +128,17 @@ const stats: SessionCounts = {
   failed: 1,
   waiting: 0,
   needs_response: 0,
+  background: 0,
   idle: 82,
-  period: {
-    requests: 102,
-    distinct_sessions: 90,
-    ended_sessions: 8,
-    failed_requests: 4,
-    waiting_requests: 0,
-    reported_requests: 5,
-    usage: { total_tokens: 500 },
-  },
+};
+const asked: SessionPeriod = {
+  requests: 102,
+  distinct_sessions: 90,
+  ended_sessions: 8,
+  failed_requests: 4,
+  waiting_requests: 0,
+  reported_requests: 5,
+  usage: { total_tokens: 500, cached_read_tokens: 450 },
 };
 
 test("orders by live status across the space, independent of the recent sessions", () => {
@@ -82,9 +148,17 @@ test("orders by live status across the space, independent of the recent sessions
       ["busy", stats],
       [
         "asks",
-        { ...stats, needs_response: 1, waiting: 2, running: 0, idle: 81 },
+        {
+          ...stats,
+          needs_response: 1,
+          waiting: 2,
+          running: 0,
+          background: 3,
+          idle: 78,
+        },
       ],
     ]),
+    new Map([["busy", asked]]),
     [
       { ...session("busy", 0), status: "idle", needs_response: false },
       { ...session("deleted", 1), status: "idle", needs_response: false },
@@ -92,11 +166,14 @@ test("orders by live status across the space, independent of the recent sessions
   );
   expect(rows.map((row) => row.agent.id)).toEqual(["asks", "busy", "missing"]);
   expect(activityLabel(rows[0]!.stats!)).toBe(
-    "Needs you · 1 waiting · 1 failed",
+    "Needs you · 1 waiting · 1 failed · 3 in background",
   );
   expect(rows[0]!.sessions).toHaveLength(0);
   expect(rows[1]!.sessions).toHaveLength(1);
-  expect(rows[1]!.stats?.period.requests).toBe(102);
+  expect(rows[1]!.asked?.requests).toBe(102);
+  // The tokens are those that were new to the model.
+  expect(orderedBy(rows[1]!, "tokens")).toBe(50);
+  expect(orderedBy(rows[0]!, "tokens")).toBe(-1);
   expect(rows[2]!.stats).toBeUndefined();
 });
 
@@ -126,21 +203,15 @@ test("says briefly how long ago a time was", () => {
   expect(ago(at(50), now)).toBe("2d");
 });
 
-test("begins each period at local midnight, including today", () => {
-  expect(periodStart("today", now)).toBe(new Date(2026, 11, 9).toISOString());
-  expect(periodStart("week", now)).toBe(new Date(2026, 11, 3).toISOString());
-  expect(periodStart("month", now)).toBe(new Date(2026, 10, 10).toISOString());
-});
-
 test("distinguishes missing, partial and zero token usage", () => {
   expect(tokenDetails(undefined)).toBeUndefined();
-  expect(tokenDetails(stats.period)).toBe(
-    "500 tokens reported for 5 of 102 requests",
+  expect(tokenDetails(asked)).toBe(
+    "500 in all, 450 read from cache, reported for 5 of 102 requests",
   );
-  expect(tokenDetails({ ...stats.period, usage: undefined })).toBe(
+  expect(tokenDetails({ ...asked, usage: undefined })).toBe(
     "No token usage reported",
   );
-  expect(tokenDetails({ ...stats.period, usage: { total_tokens: 0 } })).toBe(
-    "0 tokens reported for 5 of 102 requests",
+  expect(tokenDetails({ ...asked, usage: { total_tokens: 0 } })).toBe(
+    "0 in all, reported for 5 of 102 requests",
   );
 });

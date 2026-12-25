@@ -1,0 +1,107 @@
+.calendar {
+  --cell: 34px;
+
+  width: calc(7 * 36px);
+
+  & > header {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    height: 34px;
+
+    & > b {
+      flex: 1;
+      padding-left: 10px;
+      font: var(--text-row);
+      font-weight: 600;
+    }
+  }
+
+  & [role="grid"] {
+    display: grid;
+    grid-auto-rows: var(--cell);
+    row-gap: 2px;
+  }
+
+  & [role="row"] {
+    display: grid;
+    grid-template-columns: repeat(7, 1fr);
+  }
+
+  & [role="columnheader"] {
+    display: grid;
+    place-items: center;
+    color: var(--ink-3);
+    font: var(--text-small);
+  }
+
+  /* The days of a stretch are one band, with ink at its ends. */
+  & [aria-selected="true"] {
+    background: var(--fill-2);
+
+    &:first-child,
+    &[data-from] {
+      border-radius: 9px 0 0 9px;
+    }
+
+    &:last-child,
+    &[data-to] {
+      border-radius: 0 9px 9px 0;
+    }
+
+    &[data-from][data-to],
+    &[data-from]:last-child,
+    &[data-to]:first-child {
+      border-radius: 9px;
+    }
+  }
+
+  & [role="gridcell"] > button {
+    position: relative;
+    width: 100%;
+    height: 100%;
+    padding: 0;
+    border: 0;
+    border-radius: 9px;
+    background: none;
+    color: var(--ink-1);
+    font: var(--text-row);
+    font-variant-numeric: tabular-nums;
+
+    &:hover:enabled {
+      box-shadow: inset 0 0 0 1px var(--ink-4);
+    }
+
+    &:disabled {
+      color: var(--ink-4);
+    }
+
+    /* Today has a dot. */
+    &[aria-current]::after {
+      position: absolute;
+      bottom: 4px;
+      left: calc(50% - 2px);
+      width: 4px;
+      height: 4px;
+      border-radius: 50%;
+      background: currentcolor;
+      content: "";
+    }
+  }
+
+  & [data-from] > button,
+  & [data-to] > button {
+    background: var(--strong);
+    color: var(--on-strong);
+    font-weight: 600;
+  }
+}
+
+/* For fingers, and as wide as there is. */
+@media (max-width: 760px) {
+  .calendar {
+    --cell: 40px;
+
+    width: 100%;
+  }
+}

@@ -92,7 +92,7 @@ func routine(t *testing.T, st supervisor, session uuid.UUID) {
 	yes, no := true, false
 	for _, ended := range []*bool{nil, &no, &yes} {
 		for _, listing := range []store.Listing{
-			{Limit: 2}, {Owner: ada, Limit: 2}, {Active: true, Limit: 2}, {Owner: ada, Active: true, Limit: 2},
+			{Limit: 2}, {Owner: ada, Limit: 2}, {Order: store.LatestActiveFirst, Limit: 2}, {Owner: ada, Order: store.LatestActiveFirst, Limit: 2},
 		} {
 			listing.Ended = ended
 			_, err = st.Sessions(ctx, []uuid.UUID{opened.AgentID}, listing)
@@ -100,8 +100,9 @@ func routine(t *testing.T, st supervisor, session uuid.UUID) {
 		}
 	}
 	for _, listing := range []store.Listing{
-		{Statuses: []string{"waiting"}, Active: true, Limit: 2},
-		{Statuses: []string{"running", "queued"}, Active: true, Limit: 2},
+		{Statuses: []string{"waiting"}, Order: store.LatestActiveFirst, Limit: 2},
+		{Statuses: []string{"running", "queued"}, Order: store.LatestActiveFirst, Limit: 2},
+		{Order: store.LongestWaitingFirst, Limit: 2},
 		{Search: "a title", Ended: &no, Limit: 2},
 	} {
 		_, err = st.Sessions(ctx, []uuid.UUID{opened.AgentID}, listing)
@@ -270,11 +271,11 @@ func seedHistory(t *testing.T, database string, history int) uuid.UUID {
 	long := uuid.MustParse("80000000-0000-4000-8000-000000000001")
 	storetest.Exec(t, database, `
 		with provider as (
-			insert into providers (id, name, url)
-			values (gen_random_uuid(), 'ended', 'https://api.example.com/v1') returning id
+			insert into providers (id, space_id, name, url)
+			select gen_random_uuid(), id, 'ended', 'https://api.example.com/v1' from spaces returning id, space_id
 		), agent as (
-			insert into agents (id, name, harness, provider_id, model)
-			select gen_random_uuid(), 'ended', 'opencode', id, 'a-model' from provider returning id
+			insert into agents (id, space_id, name, harness, provider_id, model)
+			select gen_random_uuid(), space_id, 'ended', 'opencode', id, 'a-model' from provider returning id
 		), session as (
 			insert into sessions (id, agent_id, ended_at)
 			select gen_random_uuid(), agent.id, now() from agent, generate_series(1, 20000) returning id

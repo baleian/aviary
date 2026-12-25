@@ -9,35 +9,15 @@
 
 .place {
   position: fixed;
-  display: grid;
-  place-items: center;
   pointer-events: none;
   animation: shows var(--fast) var(--ease);
   &::before {
     content: "";
     position: absolute;
-    inset: 5px;
-    border-radius: var(--r-card);
-    background: color-mix(in srgb, var(--sky) 15%, transparent);
-    border: 2px solid var(--sky);
-  }
-  & > span {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    position: relative;
-    background: var(--raised);
-    border-radius: var(--r-control);
-    box-shadow: var(--shadow-popover);
-    color: var(--sky-deep);
-    font: var(--text);
-    font-weight: 600;
-    padding: 8px 12px;
-  }
-  & small {
-    font: var(--text-small);
-    color: var(--ink-2);
-    font-variant-numeric: tabular-nums;
+    inset: 0;
+    border-radius: var(--r-sheet);
+    background: color-mix(in srgb, var(--focus) 12%, transparent);
+    border: 1.5px solid var(--focus);
   }
 }
 
@@ -56,7 +36,7 @@
   align-items: center;
   gap: 8px;
   height: 32px;
-  padding: 0 12px 0 8px;
+  padding: 0 12px;
   border-radius: var(--r-control);
   background: var(--raised);
   box-shadow: var(--shadow-popover);
@@ -67,11 +47,8 @@
   pointer-events: none;
 
   & span {
-    font: var(--text-small);
-    color: var(--sky-deep);
-  }
-  & svg {
     color: var(--ink-3);
+    font: var(--text-row);
   }
 }
 

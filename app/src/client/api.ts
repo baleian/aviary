@@ -2,6 +2,7 @@
 // responses, as its reference describes them.
 import { EventSourceParserStream } from "eventsource-parser/stream";
 import type { Fetch } from "../platform/platform.ts";
+import { limited } from "./limited.ts";
 
 // How callers sign in to the API.
 export interface Auth {
@@ -119,6 +120,10 @@ export interface Agent {
   // Whether the agent draws surfaces, such as charts and forms, for the
   // clients that show them.
   a2ui?: boolean;
+  // Messages with which a person may begin.
+  examples?: string[];
+  // What it is drawn as, if one was picked.
+  look?: string;
   // How many of the agent's sessions have not ended, if any.
   open_sessions?: number;
   // What its sessions used, summed, where the agent is read alone.
@@ -138,6 +143,8 @@ export type AgentDraft = Pick<
   | "model"
   | "mcp_servers"
   | "a2ui"
+  | "examples"
+  | "look"
 > & { space?: string; harness?: string };
 
 // An MCP server that a space registered for its agents: a server at a URL,
@@ -173,6 +180,37 @@ export interface Usage {
   cached_write_tokens?: number;
 }
 
+// The tokens that were new to the model: all but those that it read again
+// from its cache, which are most of what a long conversation takes.
+export function fresh(usage?: Usage): number | undefined {
+  if (usage?.total_tokens === undefined) return undefined;
+  return Math.max(usage.total_tokens - (usage.cached_read_tokens ?? 0), 0);
+}
+
+// What a list in the order places a session by, beside its ID.
+const placed: Record<SessionOrder, (of: Session) => string | number> = {
+  active: ({ active_at }) => active_at,
+  inactive: ({ active_at }) => active_at,
+  waiting: ({ waiting_since }) => waiting_since!,
+  tokens: ({ usage }) =>
+    (usage?.total_tokens ?? 0) - (usage?.cached_read_tokens ?? 0),
+};
+
+// What all of them took together, if that is known of each.
+export function together(all: readonly (Usage | undefined)[]) {
+  const sum: Usage = {};
+  for (const usage of all) {
+    if (usage?.total_tokens === undefined) return undefined;
+    for (const [kind, tokens] of Object.entries(usage) as [
+      keyof Usage,
+      number,
+    ][]) {
+      sum[kind] = (sum[kind] ?? 0) + tokens;
+    }
+  }
+  return sum;
+}
+
 // A person, where callers sign in: who opened a session, or sent a message.
 export interface Person {
   issuer: string;
@@ -180,30 +218,38 @@ export interface Person {
   name?: string;
 }
 
+// How an open session is, one of these at a time. In the background only
+// work beside its turns goes on.
 export type SessionStatus =
-  "waiting" | "running" | "queued" | "failed" | "idle";
+  "waiting" | "running" | "queued" | "failed" | "background" | "idle";
 
 // One strip of recent sessions uses only this small part of each session.
 export interface SessionSummary {
   id: string;
   agent_id: string;
-  title?: string;
+  title: string;
   active_at: string;
   status: SessionStatus | "ended" | "unknown";
   needs_response: boolean;
 }
 
-export interface SessionPeriod {
+// What was asked of agents in some time, and what it took, as far as that is
+// known.
+export interface Asked {
   requests: number;
   distinct_sessions: number;
-  ended_sessions: number;
   failed_requests: number;
-  waiting_requests: number;
-  reported_requests: number;
   usage?: Usage;
 }
 
-// The workload query always asks for a period. Its status counts are live.
+// A whole period of it.
+export interface SessionPeriod extends Asked {
+  ended_sessions: number;
+  waiting_requests: number;
+  reported_requests: number;
+}
+
+// How the sessions are now.
 export interface SessionCounts {
   open: number;
   waiting: number;
@@ -211,34 +257,56 @@ export interface SessionCounts {
   running: number;
   queued: number;
   failed: number;
+  background: number;
   idle: number;
   last_active_at?: string;
-  period: SessionPeriod;
 }
 
 export interface SessionStats {
   observed_at: string;
+  total: SessionCounts;
+  agents: ({ agent_id: string } & SessionCounts)[];
+}
+
+// How long a part of a period is.
+export type Bucket = "1m" | "15m" | "1h" | "1d" | "1w";
+
+// What was asked in a period, of all together, part by part, and of each.
+export interface UsageStats {
   since: string;
   until: string;
-  total: SessionCounts;
-  agents: (SessionCounts & { agent_id: string })[];
+  total: { period: SessionPeriod };
+  buckets: ({ start: string } & Asked)[];
+  agents: { agent_id: string; period: SessionPeriod }[];
 }
+
+// Which sessions a list has first: those that were active last, or those that
+// were not for the longest, those that have waited longest for an answer, of
+// those that wait alone, or those that took the most tokens.
+export type SessionOrder = "active" | "inactive" | "waiting" | "tokens";
 
 export interface SessionFilters {
   q?: string;
   status?: readonly SessionStatus[];
+  // Only those that wait for the caller's answer.
   needsResponse?: boolean;
+  // Only those that agents opened, or only those that none did.
+  called?: boolean;
+  // Those that were active last are first unless it says otherwise.
+  order?: SessionOrder;
 }
 
 // A session: a conversation with an agent, in a sandbox of its own.
 export interface Session {
   id: string;
   agent_id: string;
-  // The title that a client gave it, if one did.
-  title?: string;
+  // That of its first message, until a client gives it another.
+  title: string;
   created_at: string;
   // When the newest message to it came.
   active_at: string;
+  // The session whose agent opened this one over A2A, if one did.
+  parent_session?: string;
   owner?: Person;
   ended_at?: string;
   end_reason?: string;
@@ -246,11 +314,24 @@ export interface Session {
   last_turn?: TurnState;
   // The turn to answer can be older than the last message in the queue.
   waiting_turn_id?: string;
+  // Since when it waits for an answer, while it does, and what it asks first.
+  waiting_since?: string;
+  waiting_for?: WaitingFor;
   // The MCP servers that the session's next turns use: its agent's, but
   // for those that the session turned on or off for itself.
   mcp_servers?: { id: string; name: string }[];
   usage?: Usage;
   background?: Background;
+}
+
+// What a session asks, in short, which is not enough to answer it: leave to
+// call a tool, with what the harness calls the call and what the agent says
+// that it is for, if they were told, or an answer on a surface.
+export interface WaitingFor {
+  kind: "approval" | "surface";
+  tool_kind?: string;
+  title?: string;
+  description?: string;
 }
 
 // What goes on in a session beside its turns, if anything does: how many
@@ -280,6 +361,14 @@ export function waits(session: Session): boolean {
   );
 }
 
+// Whether a turn of the session is not over, which keeps it from being ended.
+export function busy(session: Session): boolean {
+  return (
+    !!session.waiting_turn_id ||
+    (!!session.last_turn && !session.last_turn.ended_at)
+  );
+}
+
 // Each wait on the same surface has its own request.
 export interface SurfaceRequest {
   id: string;
@@ -304,6 +393,15 @@ export interface TurnState {
   stop_reason?: string;
   failure?: { reason: string; message?: string };
   usage?: Usage;
+  // The turn whose agent sent the message over A2A, if one did.
+  parent_turn?: string;
+}
+
+// What the agent of a session asked of another over A2A: the turn that its
+// message began, and the session of that turn.
+export interface Call {
+  turn: TurnState;
+  session: Session;
 }
 
 export interface Source {
@@ -319,6 +417,8 @@ export interface Excerpt extends Source {
   no_diff?: boolean;
   preview?: string;
   media?: boolean;
+  // There is nothing to read: the server had no room to keep it.
+  dropped?: boolean;
 }
 export interface ItemPage {
   surface_requests?: SurfaceRequest[];
@@ -331,6 +431,8 @@ export interface ItemPage {
 
 // A turn, with the message that began it and what the agent said and did.
 export interface Turn extends TurnState, ItemPage {
+  // The session of the parent turn, while it is kept.
+  parent_session?: string;
   sender?: Person;
   // Who stopped a turn that was cancelled, where callers sign in.
   cancelled_by?: Person;
@@ -370,12 +472,18 @@ export interface Work {
   turn_id?: string;
   turn_seq?: number;
   subagent_id?: string;
+  // What names a command in the content of the call that ran it.
+  terminal_id?: string;
   started_at: string;
   ended_at?: string;
   // Whether the harness can stop this work alone.
   cancellable?: boolean;
   // Whether later output of a command was not kept.
   output_truncated?: boolean;
+  // Whether a response goes on with the turn that it follows, whose own work
+  // ended right before it, and what it took, once it has ended.
+  continues?: boolean;
+  usage?: Usage;
   // The last request to stop it. The harness has until confirm_by to end
   // the work, which can be asked for again after that.
   cancel?: { at: string; by?: Person; confirm_by: string };
@@ -385,13 +493,16 @@ export interface Work {
 }
 
 // An event of work, as those of a turn are. omitted has the size of each
-// field of a tool call that a list leaves out.
+// field of a tool call that a list leaves out, and dropped that of each that
+// the server had no room to keep. A file in a long content has its size there
+// in place of its bytes.
 export interface WorkEvent {
   seq: number;
   type: string;
   at: string;
   data: Record<string, unknown>;
   omitted?: Record<string, number>;
+  dropped?: Record<string, number>;
 }
 
 // Events of work, in order, the positions that they cover, and whether
@@ -424,6 +535,8 @@ export interface WorkApproval extends Pick<
 // agent writes or, if it writes none, the last one after the newest turn.
 export interface SessionWork {
   work: Work[];
+  // How many have ended, in the list of those.
+  total?: number;
   approvals: WorkApproval[];
   tracked?: boolean;
   response?: Work;
@@ -524,6 +637,9 @@ export type SessionEvent = { id?: string } & (
   | { type: "session"; session: Session }
   | { type: "task"; task: string; seq: number; sender?: Person }
   | { type: "context"; context: Context }
+  // The title that the harness gives the conversation, which the session
+  // does not have by that.
+  | { type: "title"; title: string }
   | { type: "resources"; resources: Resources }
   | { type: "background"; background: SessionWork }
   | { type: "work"; work: Work }
@@ -547,7 +663,15 @@ export type Item =
   | Approval
   | SurfaceItem
   | AnswerItem
+  | SubagentItem
   | { type: "mcp_unsupported" };
+
+// Where the agent gave work to a subagent of its harness, which the
+// session's background work has by the ID.
+export interface SubagentItem {
+  type: "subagent";
+  id: string;
+}
 
 // A surface that the agent drew, as A2UI messages in order, and whether the
 // agent waited on it for a person's answer.
@@ -634,6 +758,9 @@ export interface ToolCall {
   locations?: { path: string; line?: number }[];
   // The MCP server, by its ID, and its tool, if the call is of one.
   mcp?: { server: string; tool: string };
+  // When the harness told of the call first, and that it had ended.
+  started_at?: string;
+  ended_at?: string;
 }
 
 // A piece of content that is not text, as the agent's harness sent it: a
@@ -641,6 +768,12 @@ export interface ToolCall {
 // where it is, or a file with its text or its bytes.
 export interface Block {
   bytes?: Blob;
+  // How large the block's file is, in bytes, and where the file is read, if
+  // the block may have come without it. The server had no room to keep one
+  // that was dropped.
+  size?: number;
+  url?: string;
+  dropped?: boolean;
   // image, audio, resource_link, or resource.
   type: string;
   data?: string;
@@ -661,6 +794,7 @@ export interface ToolContent extends Block {
   new_text?: string;
   changes?: { operation: string; path: string; oldPath?: string }[];
   patch?: { format: string; text: string };
+  terminal_id?: string;
 }
 
 // What the server tells as something of a space changes: a session of the
@@ -671,12 +805,19 @@ export type SpaceEvent =
   | { type: "space" | "agent" | "provider" | "mcp_server" }
   | { type: "deleted"; kind: string; id: string };
 
-// The title that a session gets from the text of its first message, as the
-// aviary command gives it: the first line that is not blank, of at most
-// 200 characters.
-export function titleOf(text: string): string {
-  const line = text.split("\n").find((line) => line.trim()) ?? "";
-  return [...line.trim()].slice(0, 200).join("");
+// The title that the server gives a session from the message that opens it:
+// the first line of its text, or else the name of its first file, of at most
+// 200 characters, with plain spaces and without control characters.
+export function titleOf({ parts }: Pick<Message, "parts">): string {
+  const lines = parts.flatMap((part) => part.text?.split("\n") ?? []);
+  const names = parts.flatMap((part) => part.filename ?? []);
+  const plain = (line: string) =>
+    line
+      .trim()
+      .replace(/\s/g, " ")
+      .replace(/\p{Cc}/gu, "");
+  const line = [...lines, ...names].find(plain) ?? "";
+  return [...plain(line)].slice(0, 200).join("");
 }
 
 // How many a page of each list has, and the list of an agent's newest
@@ -685,6 +826,7 @@ export const pageSize = {
   sessions: 50,
   turns: 20,
   recent: 5,
+  calls: 50,
   entries: 200,
   work: 50,
 };
@@ -706,6 +848,8 @@ export class ApiError extends Error {
 export class Api {
   readonly #base: string;
   readonly #fetch: Fetch;
+  // The API sends only a few files at once to a person.
+  readonly #few = limited(4);
 
   // The API is at base, and send is how requests reach it.
   constructor(base: string, send: Fetch) {
@@ -779,10 +923,29 @@ export class Api {
     return `${this.#base}/a2a/agents/${encodeURIComponent(id)}`;
   }
 
-  // The live counts and the work received since a local day began.
-  sessionStats(space: string, since: string, signal?: AbortSignal) {
+  // How the sessions of the space and of each of its agents are now.
+  sessionStats(space: string, signal?: AbortSignal) {
     return this.#get<SessionStats>(
-      `/v1/spaces/${encodeURIComponent(space)}/sessions/stats?${new URLSearchParams({ since })}`,
+      `/v1/spaces/${encodeURIComponent(space)}/sessions/stats`,
+      signal,
+    );
+  }
+
+  // What was asked of the space's agents, or of one, since a time until
+  // another, or until now, in parts that begin by the clock of this device.
+  usage(
+    space: string,
+    within: { since: string; until?: string; bucket: Bucket },
+    agent?: string,
+    signal?: AbortSignal,
+  ) {
+    const query = new URLSearchParams({
+      ...within,
+      time_zone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+      ...(agent && { agent }),
+    });
+    return this.#get<UsageStats>(
+      `/v1/spaces/${encodeURIComponent(space)}/sessions/stats?${query}`,
       signal,
     );
   }
@@ -798,28 +961,28 @@ export class Api {
     return result.sessions;
   }
 
-  // How many open sessions in this scope the caller can answer.
-  async responseCount(
+  // How many open sessions in this scope are in each state, and how many of
+  // them the caller can answer.
+  async sessionCounts(
     space: string,
     mine: boolean,
     agents: readonly string[],
     signal?: AbortSignal,
-  ): Promise<number> {
+  ): Promise<SessionCounts> {
     const query = new URLSearchParams();
     if (mine) query.set("mine", "true");
     for (const agent of agents) query.append("agent", agent);
-    const stats = await this.#get<{ total: { needs_response: number } }>(
+    const stats = await this.#get<{ total: SessionCounts }>(
       `/v1/spaces/${encodeURIComponent(space)}/sessions/stats${query.size ? "?" + query : ""}`,
       signal,
     );
-    return stats.total.needs_response;
+    return stats.total;
   }
 
-  // A page of the sessions of the space's agents, those that got a message
-  // last first: the sessions before the one that the page before ended
-  // with, only the caller's own with mine, with agents only those of the
-  // agents with those IDs, and with ended only those that have ended, or
-  // only those that have not.
+  // A page of the sessions of the space's agents: those after the one that
+  // the page before ended with, only the caller's own with mine, with agents
+  // only those of the agents with those IDs, and with ended only those that
+  // have ended, or only those that have not.
   async sessions(
     space: string,
     page: SessionFilters & {
@@ -830,19 +993,20 @@ export class Api {
     } = {},
     signal?: AbortSignal,
   ): Promise<Session[]> {
+    const { order = "active" } = page;
     const query = new URLSearchParams({
-      order: "active",
+      order,
       limit: String(pageSize.sessions),
     });
     if (page.mine) query.set("mine", "true");
     if (page.ended !== undefined) query.set("ended", String(page.ended));
+    if (page.called !== undefined) query.set("called", String(page.called));
     for (const agent of page.agents ?? []) query.append("agent", agent);
     if (page.q) query.set("q", page.q);
     for (const status of page.status ?? []) query.append("status", status);
     if (page.needsResponse) query.set("needs_response", "true");
-    if (page.before) {
-      query.set("before", `${page.before.active_at},${page.before.id}`);
-    }
+    if (page.before)
+      query.set("before", `${placed[order](page.before)},${page.before.id}`);
     const listed = await this.#get<{ sessions: Session[] }>(
       `/v1/spaces/${encodeURIComponent(space)}/sessions?${query}`,
       signal,
@@ -854,8 +1018,21 @@ export class Api {
     return this.#get(`/v1/sessions/${encodeURIComponent(id)}`, signal);
   }
 
+  // Those of the sessions that are in the space, by their IDs, of which a
+  // request takes at most 100.
+  async sessionsNamed(
+    space: string,
+    ids: readonly string[],
+  ): Promise<Session[]> {
+    const query = new URLSearchParams(ids.map((id) => ["id", id]));
+    const listed = await this.#get<{ sessions: Session[] }>(
+      `/v1/spaces/${encodeURIComponent(space)}/sessions?${query}`,
+    );
+    return listed.sessions;
+  }
+
   // The few sessions of the agent that got a message last, of those that
-  // have not ended: only the caller's own with mine.
+  // have not ended and no agent opened: only the caller's own with mine.
   async recent(
     agent: string,
     mine: boolean,
@@ -865,6 +1042,7 @@ export class Api {
       order: "active",
       limit: String(pageSize.recent),
       ended: "false",
+      called: "false",
     });
     if (mine) query.set("mine", "true");
     const listed = await this.#get<{ sessions: Session[] }>(
@@ -888,6 +1066,18 @@ export class Api {
       signal,
     );
     return listed.turns;
+  }
+
+  // A page of what the session's agent asked of others, newest first: what
+  // began before the turn with the ID.
+  async calls(session: string, before?: string, signal?: AbortSignal) {
+    const query = new URLSearchParams({ limit: String(pageSize.calls) });
+    if (before !== undefined) query.set("before", before);
+    const listed = await this.#get<{ calls: Call[] }>(
+      `/v1/sessions/${encodeURIComponent(session)}/calls?${query}`,
+      signal,
+    );
+    return listed.calls;
   }
 
   // One turn of the session, which may be far before those that were read.
@@ -920,7 +1110,8 @@ export class Api {
     return page;
   }
 
-  async source(
+  // One field of a turn, or a part of it.
+  source(
     session: string,
     ref: Excerpt,
     start = 0,
@@ -934,25 +1125,27 @@ export class Api {
       end: String(ref.end),
     });
     const partial = start !== 0 || end !== ref.end;
-    const response = await this.#ask(
-      `/v1/sessions/${encodeURIComponent(session)}/turns/${encodeURIComponent(ref.turn_id)}/source?${query}`,
-      {
-        signal,
-        headers: partial ? { Range: `bytes=${start}-${end - 1}` } : undefined,
-      },
-    );
-    if (
-      (!partial && response.status !== 200) ||
-      (partial &&
-        (response.status !== 206 ||
-          response.headers.get("content-range") !==
-            `bytes ${start}-${end - 1}/${ref.end}`))
-    )
-      throw new Error("Unexpected range of turn data.");
-    const body = await response.blob();
-    if (body.size !== end - start)
-      throw new Error("The full field could not be read.");
-    return body;
+    return this.#file(async () => {
+      const response = await this.#ask(
+        `/v1/sessions/${encodeURIComponent(session)}/turns/${encodeURIComponent(ref.turn_id)}/source?${query}`,
+        {
+          signal,
+          headers: partial ? { Range: `bytes=${start}-${end - 1}` } : undefined,
+        },
+      );
+      if (
+        (!partial && response.status !== 200) ||
+        (partial &&
+          (response.status !== 206 ||
+            response.headers.get("content-range") !==
+              `bytes ${start}-${end - 1}/${ref.end}`))
+      )
+        throw new Error("Unexpected range of turn data.");
+      const body = await response.blob();
+      if (body.size !== end - start)
+        throw new Error("The full field could not be read.");
+      return body;
+    });
   }
 
   // The commands and subagents that go on in the session, and its open
@@ -1035,7 +1228,7 @@ export class Api {
     );
   }
 
-  // Gives the session the title, or takes its title away if that is empty.
+  // Gives the session the title, which must not be blank.
   retitle(id: string, title: string): Promise<Session> {
     return this.#send("PUT", `/v1/sessions/${encodeURIComponent(id)}`, {
       body: { title },
@@ -1099,15 +1292,12 @@ export class Api {
     return (await response.json()) as Uploaded;
   }
 
-  // The bytes of a file that a message names by the URL, or with first as
-  // many of them from its beginning. They are read at the API's address
-  // here, whichever address the URL has for it.
+  // The bytes of a file that a message or an event names by the URL, or with
+  // first as many of them from its beginning. They are read at the API's
+  // address here, whichever address the URL has for it.
   read(url: string, first?: number, signal?: AbortSignal): Promise<Read> {
-    return this.#bytes(
-      new URL(url, "http://api.invalid").pathname,
-      first,
-      signal,
-    );
+    const { pathname } = new URL(url, "http://api.invalid");
+    return this.#file(() => this.#bytes(pathname, first, signal));
   }
 
   // A page of the directory at the path of the session's workspace, or of
@@ -1379,6 +1569,8 @@ export class Api {
         if (type === "session") yield { type, session: told as Session };
         else if (type === "context") {
           yield { type, id, context: told as Context };
+        } else if (type === "title") {
+          yield { type, id, title: (told as { title: string }).title };
         } else if (type === "resources") {
           yield { type, id, resources: told as Resources };
         } else if (type === "background") {
@@ -1410,6 +1602,22 @@ export class Api {
         }
       }
     })();
+  }
+
+  // Reads a file of a conversation when few enough others are read. The API
+  // is asked again if it has no room, as when other windows read too.
+  #file<T>(read: () => Promise<T>): Promise<T> {
+    return this.#few(async () => {
+      for (let wait = 200; ; wait *= 2) {
+        try {
+          return await read();
+        } catch (error) {
+          const busy = error instanceof ApiError && error.status === 429;
+          if (!busy || wait > 2000) throw error;
+        }
+        await new Promise((resolve) => setTimeout(resolve, wait));
+      }
+    });
   }
 
   // Sends the request, and resolves with the answer if the API took it.
@@ -1498,7 +1706,8 @@ function workspaceOf(session: string): string {
   return `/v1/sessions/${encodeURIComponent(session)}/workspace`;
 }
 
-function workOf(session: string, work: string): string {
+// The path of the requests about a work of the session.
+export function workOf(session: string, work: string): string {
   return `/v1/sessions/${encodeURIComponent(session)}/work/${encodeURIComponent(work)}`;
 }
 

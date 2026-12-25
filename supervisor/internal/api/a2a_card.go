@@ -94,7 +94,7 @@ func cardOf(agent store.Agent, api string, issuers []auth.Issuer) *a2a.AgentCard
 		DefaultInputModes:  a2aModes,
 		DefaultOutputModes: a2aModes,
 		Skills: []a2a.AgentSkill{
-			{ID: agent.ID.String(), Name: agent.Name, Description: description, Tags: []string{}},
+			{ID: agent.ID.String(), Name: agent.Name, Description: description, Tags: []string{}, Examples: agent.Examples},
 		},
 		SecuritySchemes:      schemes,
 		SecurityRequirements: requirements,

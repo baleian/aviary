@@ -73,6 +73,13 @@ export function shown(layout: Layout): string[] {
   return typeof layout === "string" ? [layout] : layout.parts.flatMap(shown);
 }
 
+// The panel so many steps after the one, and around from the last to the
+// first.
+export function stepFrom(layout: Layout, name: string, step: number): string {
+  const names = shown(layout);
+  return names[(names.indexOf(name) + names.length + step) % names.length]!;
+}
+
 // Where the panel is in the arrangement: the part to take at each depth.
 export function pathOf(layout: Layout, name: string): number[] | undefined {
   if (typeof layout === "string") return layout === name ? [] : undefined;
@@ -256,9 +263,9 @@ export function sizeOf(part: Layout, row: boolean): string {
 export interface Fitting {
   // Where each panel was in the workspace, but the one that moved.
   was: Record<string, Box>;
-  // The panel that moved, or opened: how large it asks to be across a row
-  // or down a column, and the panel whose room it shares, if it does.
-  moved?: { name: string; wants: (row: boolean) => number; shares?: string };
+  // The panel that moved: how large it asks to be across a row or down a
+  // column, and the panel whose room it shares, if it does.
+  moved: { name: string; wants: (row: boolean) => number; shares?: string };
   // How small a part may be across a row, or down a column.
   least: (part: Layout, row: boolean) => number;
   // The panel that takes the room that the others leave.
@@ -269,10 +276,11 @@ export interface Fitting {
 
 // The sizes of the parts of an arrangement as it fills a workspace, in
 // pixels, by what each is called among the sizes. Each part is as large as
-// the panels in it were, and the panel that moved as large as it asks: or
-// half of the room of the panel that it shares, which keeps the other half.
-// The room that is over or short goes to the part with the main panel, or
-// is taken from it and then from the others alike, the one that moved
+// the panels in it were. The panel that moved takes the room that they leave,
+// which is its own if it moved along its row or column. Else it takes half of
+// the panel that it shares the room of, or what it asks for. The room that it
+// left goes to where it went, or to the main panel. What is short is taken
+// from the main panel, then from the others alike, and from the one that moved
 // last. None is smaller than it may be.
 export function fitted(
   layout: Layout,
@@ -284,7 +292,7 @@ export function fitted(
   // How far the panels in the part reached, but the one that moved.
   const reached = (part: Layout, row: boolean) => {
     const boxes = shown(part)
-      .filter((name) => name !== moved?.name)
+      .filter((name) => name !== moved.name)
       .flatMap((name) => was[name] ?? []);
     if (boxes.length === 0) return undefined;
     const box = around(boxes);
@@ -294,25 +302,24 @@ export function fitted(
     if (typeof layout === "string") return;
     const { row, parts } = layout;
     const room = (row ? width : height) - gap * (parts.length - 1);
+    const over = () => room - wanted.reduce((sum, size) => sum + size, 0);
     const smallest = parts.map((part) => least(part, row));
-    const wanted = parts.map(
-      (part, index) =>
-        reached(part, row) ??
-        (part === moved?.name ? moved.wants(row) : smallest[index]!),
+    const at = parts.indexOf(moved.name);
+    const wanted = parts.map((part, index) =>
+      index === at ? 0 : (reached(part, row) ?? smallest[index]!),
     );
-    const at = parts.findIndex((part) => part === moved?.name);
-    const by = parts.findIndex((part) => part === moved?.shares);
-    if (at >= 0 && by >= 0) wanted[at] = wanted[by] = (wanted[by]! - gap) / 2;
+    if (at >= 0) {
+      const by = parts.indexOf(moved.shares ?? "");
+      if (over() >= smallest[at]!) wanted[at] = over();
+      else if (by < 0) wanted[at] = moved.wants(row);
+      else wanted[at] = wanted[by] = (wanted[by]! - gap) / 2;
+    }
     for (const [index, size] of wanted.entries()) {
       wanted[index] = Math.max(size, smallest[index]!);
     }
-    spread(
-      wanted,
-      smallest,
-      room - wanted.reduce((sum, size) => sum + size, 0),
-      parts.findIndex((part) => shown(part).includes(main)),
-      at,
-    );
+    const partOf = (name: string) =>
+      parts.findIndex((part) => shown(part).includes(name));
+    spread(wanted, smallest, over(), partOf(main), partOf(moved.name));
     for (const [index, part] of parts.entries()) {
       const size = wanted[index]!;
       sizes[sizeOf(part, row)] = Math.round(size);
@@ -323,9 +330,10 @@ export function fitted(
   return sizes;
 }
 
-// Gives the parts the room that is over, or takes from them what is short:
-// the part with the main panel first, then the others alike by how large
-// they are, and the one that moved last.
+// Gives the room that is over to the part with the panel that moved, or else
+// to that with the main panel, or takes what is short: from that with the main
+// panel first, then from the others alike by how large they are, and from that
+// with the one that moved last.
 function spread(
   sizes: number[],
   least: readonly number[],
@@ -336,7 +344,7 @@ function spread(
   const all = sizes.map((_, index) => index);
   const turns =
     over > 0
-      ? [main >= 0 ? [main] : all]
+      ? [moved >= 0 ? [moved] : main >= 0 ? [main] : all]
       : [
           [main],
           all.filter((index) => index !== main && index !== moved),

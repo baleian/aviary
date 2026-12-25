@@ -1,43 +1,54 @@
 .button {
   display: inline-flex;
+  flex: none;
   align-items: center;
+  justify-content: center;
   gap: 7px;
-  min-height: 30px;
-  padding: 0 10px;
+  min-height: 34px;
+  padding: 0 14px;
   border: 0;
   border-radius: var(--r-control);
   background: var(--raised);
   box-shadow: var(--shadow-control);
   color: var(--ink-1);
-  font: var(--text);
-  font-weight: 500;
+  font: var(--text-row);
+  font-weight: 600;
   letter-spacing: inherit;
+  text-decoration: none;
   white-space: nowrap;
-  transition: background var(--fast) var(--ease);
+  user-select: none;
+  transition:
+    background var(--fast) var(--ease),
+    color var(--fast) var(--ease),
+    scale var(--fast) var(--ease);
+
+  /* An icon before the name stands nearer the edge than the name would. */
+  &:has(> svg:first-child) {
+    padding-left: 11px;
+  }
 
   &:hover {
     background: color-mix(in srgb, var(--raised), var(--ink-1) 4%);
   }
 
-  &:active {
-    background: color-mix(in srgb, var(--raised), var(--ink-1) 8%);
+  /* It gives a little under the finger. */
+  &:active:enabled,
+  &:is(a):active {
+    scale: 0.975;
   }
 
   &:disabled {
-    opacity: 0.5;
+    opacity: 0.42;
   }
 
   &[data-tone="primary"] {
-    background: var(--accent-button);
-    box-shadow: inset 0 0 0 1px #08367625;
-    color: white;
+    background: var(--strong);
+    box-shadow: none;
+    color: var(--on-strong);
 
-    &:hover {
-      background: color-mix(in srgb, var(--accent-button), black 12%);
-    }
-
-    &:active {
-      background: color-mix(in srgb, var(--accent-button), black 22%);
+    &:hover:enabled,
+    &:is(a):hover {
+      background: color-mix(in srgb, var(--strong), var(--sheet) 15%);
     }
   }
 
@@ -45,15 +56,11 @@
     background: none;
     box-shadow: none;
     color: var(--ink-2);
-    font-weight: 400;
 
-    &:hover {
-      background: var(--fill);
-      color: var(--ink-1);
-    }
-
-    &:active {
+    &:hover:enabled,
+    &:is(a):hover {
       background: var(--fill-2);
+      color: var(--ink-1);
     }
   }
 
@@ -62,12 +69,21 @@
     box-shadow: none;
     color: #fff;
 
-    &:hover {
-      background: color-mix(in srgb, var(--red), #000 8%);
+    &:hover:enabled {
+      background: color-mix(in srgb, var(--red), #000 10%);
     }
+  }
 
-    &:active {
-      background: color-mix(in srgb, var(--red), #000 16%);
+  &[data-small] {
+    min-height: 30px;
+    padding: 0 11px;
+    border-radius: 9px;
+    font: var(--text-small);
+    font-size: 12.5px;
+    font-weight: 600;
+
+    &:has(> svg:first-child) {
+      padding-left: 9px;
     }
   }
 }

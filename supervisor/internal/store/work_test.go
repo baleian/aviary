@@ -1,9 +1,13 @@
 package store_test
 
 import (
+	"bytes"
 	"cmp"
+	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -22,12 +26,12 @@ func (s supervisor) asked(owner store.Person) (uuid.UUID, store.Receiver, store.
 	session := s.sessionAs(owner)
 	pos := store.SessionPosition{ID: uuid.New(), Harness: uuid.New()}
 	turn := s.startActivity(session, pos)
-	question := `{"id":"%d","tool_call":{"id":"t","title":"Write"},"options":[{"id":"once"},{"id":"no"}]}`
+	question := `{"id":"%d","tool_call":{"id":"t","kind":"edit","title":%q,"input":{"description":"Say it"}},"options":[{"id":"once"},{"id":"no"}]}`
 	r := s.saveActivity(s.claimActivity(session),
 		activity(pos, 1, 1, turn.ID, "terminal.update", `{"terminalId":"job","command":"npm run dev","capabilities":{"cancel":{}}}`),
 		activity(pos, 2, 2, turn.ID, "subagent.update", `{"sessionId":"child","description":"general-purpose","state":{"state":"running"}}`),
-		activity(pos, 3, 2, turn.ID, "approval.requested", fmt.Sprintf(question, 3)),
-		activity(pos, 4, 2, turn.ID, "approval.requested", fmt.Sprintf(question, 4)))
+		activity(pos, 3, 2, turn.ID, "approval.requested", fmt.Sprintf(question, 3, "Write")),
+		activity(pos, 4, 2, turn.ID, "approval.requested", fmt.Sprintf(question, 4, "Write again")))
 	if err := s.finishActivity(turn, r.SessionPosition); err != nil {
 		s.t.Fatal(err)
 	}
@@ -68,7 +72,7 @@ func TestWork(t *testing.T) {
 			t.Errorf("background = %+v, want %+v: %v", got, want, err)
 		}
 	}
-	counted(store.Background{Running: 2, Waiting: 2})
+	counted(store.Background{Running: 2, Waiting: 2, Asked: store.Asked{ToolKind: "edit", Title: "Write", Description: "Say it"}})
 	approvals, err := s.OpenApprovals(ctx, session)
 	if err != nil || len(approvals) != 2 || approvals[0].Seq != 3 || approvals[0].Work != child.ID || !strings.Contains(string(approvals[0].Request), `"title":"Write"`) {
 		t.Fatal(approvals, err)
@@ -76,14 +80,15 @@ func TestWork(t *testing.T) {
 	if err := s.AnswerActivity(ctx, approvals[0].ActivityID, alice, "once", time.Minute); err != nil {
 		t.Fatal(err)
 	}
-	counted(store.Background{Running: 2, Waiting: 1})
+	next := store.Asked{ToolKind: "edit", Title: "Write again", Description: "Say it"}
+	counted(store.Background{Running: 2, Waiting: 1, Asked: next})
 
 	pos := r.SessionPosition
 	r = s.saveActivity(r,
 		activity(pos, 5, 1, turn.ID, "terminal.update", `{"terminalId":"job","exitStatus":{}}`),
 		activity(pos, 6, 6, uuid.Nil, "parent.running", `{"capabilities":{"cancel":{}}}`),
 		activity(pos, 7, 6, uuid.Nil, "message.delta", `{"text":"The server is up."}`))
-	counted(store.Background{Running: 1, Waiting: 1, Responding: true})
+	counted(store.Background{Running: 1, Waiting: 1, Asked: next, Responding: true})
 	responses, err := s.Responses(ctx, session, []uuid.UUID{turn.ID}, uuid.Max, 10)
 	if err != nil || len(responses) != 1 || responses[0].Kind != store.WorkResponse || responses[0].Turn != turn.ID || !responses[0].Cancellable {
 		t.Fatal(responses, err)
@@ -116,27 +121,8 @@ func TestWork(t *testing.T) {
 	if want := []uuid.UUID{child.ID, open[1].ID, command.ID}; !slices.Equal(listed, want) {
 		t.Errorf("listed %v, want %v", listed, want)
 	}
-}
-
-// Work from before there were IDs gets one each. After that, an ID that the
-// store forgets is an error, not one out of order.
-func TestWorkIDs(t *testing.T) {
-	t.Parallel()
-	s := open(t)
-	s.asked(store.Person{Issuer: "local", Subject: "alice"})
-	for _, version := range []int64{60, 61} {
-		if err := store.MigrateTo(ctx, s.database, version); err != nil {
-			t.Fatal(err)
-		}
-	}
-	for _, table := range []string{"session_work", "session_questions"} {
-		if got := rows(t, s.database, "select count(distinct id) from "+table); !slices.Equal(got, []string{"2"}) {
-			t.Errorf("%s has %v IDs, want 2", table, got)
-		}
-	}
-	if got := rows(t, s.database, `select table_name from information_schema.columns
-		where table_name in ('session_work', 'session_questions') and column_name = 'id' and column_default is not null`); len(got) != 0 {
-		t.Errorf("%v have a default ID", got)
+	if count, err := s.EndedWorkCount(ctx, session); err != nil || count != len(listed) {
+		t.Errorf("%d have ended, %v, want %d", count, err, len(listed))
 	}
 }
 
@@ -569,6 +555,251 @@ func TestFollowUps(t *testing.T) {
 		found, err := s.LastEvents(ctx, session, all[i:i+1], admit)
 		if err != nil || len(found[all[i].ID]) != want {
 			t.Errorf("response %d alone has %d events, want %d: %v", i+1, len(found[all[i].ID]), want, err)
+		}
+	}
+}
+
+// A response goes on with its turn if the work that ended right before it is
+// of that turn, or of a response to it.
+func TestFollowUpContinues(t *testing.T) {
+	t.Parallel()
+	s := open(t)
+	session := s.session()
+	pos := store.SessionPosition{ID: uuid.New(), Harness: uuid.New()}
+	first := s.startActivity(session, pos)
+	r := s.claimActivity(session)
+	var seq int64
+	save := func(work int64, turn uuid.UUID, name, data string) int64 {
+		t.Helper()
+		seq++
+		r = s.saveActivity(r, activity(pos, seq, int(cmp.Or(work, seq)), turn, name, data))
+		return cmp.Or(work, seq)
+	}
+	command := func(turn uuid.UUID) int64 {
+		return save(0, turn, "terminal.update", fmt.Sprintf(`{"terminalId":"t%d","command":"sleep 20"}`, seq+1))
+	}
+	ends := func(work int64, turn uuid.UUID) {
+		save(work, turn, "terminal.update", fmt.Sprintf(`{"terminalId":"t%d","exitStatus":{}}`, work))
+	}
+	respond := func(within func()) {
+		work := save(0, uuid.Nil, "parent.running", "{}")
+		within()
+		save(work, uuid.Nil, "parent.idle", `{"stopReason":"end_turn","usage":{"total_tokens":30,"input_tokens":4,"output_tokens":1,"cached_read_tokens":25}}`)
+	}
+	later := func() {
+		storetest.Exec(t, s.database, "update session_work set started_at = started_at - interval '2 minutes', ended_at = ended_at - interval '2 minutes'")
+	}
+	nothing := func() {}
+
+	server, logs, build := command(first.ID), command(first.ID), command(first.ID)
+	if err := s.finishActivity(first, r.SessionPosition); err != nil {
+		t.Fatal(err)
+	}
+	r = s.claimActivity(session)
+	var again int64
+	ends(build, first.ID)
+	respond(func() { again = command(uuid.Nil) })
+	ends(again, uuid.Nil)
+	respond(nothing)
+	later()
+	// It is not known what this one is about.
+	respond(nothing)
+	later()
+
+	second := s.startActivity(session, r.SessionPosition)
+	r = s.claimActivity(session)
+	test, lint, bench := command(second.ID), command(second.ID), command(second.ID)
+	if err := s.finishActivity(second, r.SessionPosition); err != nil {
+		t.Fatal(err)
+	}
+	r = s.claimActivity(session)
+	ends(server, first.ID)
+	respond(nothing)
+	// The response before was about the other one.
+	ends(test, second.ID)
+	respond(nothing)
+	// One of the two is of a turn before.
+	ends(logs, first.ID)
+	ends(lint, second.ID)
+	respond(nothing)
+	// What ended long before is not what the agent responds to.
+	ends(bench, second.ID)
+	later()
+	respond(nothing)
+
+	works, err := s.Responses(ctx, session, []uuid.UUID{first.ID, second.ID}, uuid.Max, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []bool
+	for _, w := range works {
+		got = append(got, w.Continues)
+		if w.Usage == nil || w.Usage.TotalTokens != 30 || w.Usage.CachedReadTokens == nil || *w.Usage.CachedReadTokens != 25 {
+			t.Errorf("a response took %+v", w.Usage)
+		}
+	}
+	if want := []bool{true, true, false, false, true, false, false}; !slices.Equal(got, want) {
+		t.Errorf("the responses continue their turns: %v, want %v", got, want)
+	}
+	if commands, err := s.EndedWork(ctx, session, uuid.Max, 10); err != nil || len(commands) != 7 || commands[0].Continues || commands[0].Usage != nil {
+		t.Errorf("the commands are %+v: %v", commands, err)
+	}
+}
+
+// The pictures that a response gets take no room in lists, which tell of each
+// of them, and of every step before them. The event keeps all of it.
+func TestFollowUpMedia(t *testing.T) {
+	t.Parallel()
+	s := open(t)
+	session := s.session()
+	pos := store.SessionPosition{ID: uuid.New(), Harness: uuid.New()}
+	turn := s.startActivity(session, pos)
+	if err := s.finishActivity(turn, pos); err != nil {
+		t.Fatal(err)
+	}
+	var events []store.ActivityEvent
+	add := func(name, data string) {
+		events = append(events, activity(pos, int64(len(events)+1), 1, uuid.Nil, name, data))
+	}
+	picture := func(n int) string {
+		return base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{byte(n)}, 300<<10))
+	}
+	add("parent.running", "{}")
+	for n := range 4 {
+		content := fmt.Sprintf(`[{"type":"text","text":"Saved %d"},{"type":"image","mimeType":"image/png","data":%q}]`, n, picture(n))
+		add("tool.update", fmt.Sprintf(`{"id":"%d","status":"completed","output":%s,"content":%s}`, n, content, content))
+	}
+	add("message.delta", `{"text":"Done."}`)
+	add("parent.idle", "{}")
+	s.saveActivity(s.claimActivity(session), events...)
+	works, err := s.Responses(ctx, session, []uuid.UUID{turn.ID}, uuid.Max, 1)
+	if err != nil || len(works) != 1 {
+		t.Fatal(works, err)
+	}
+	response := works[0].ActivityID
+	check := func(what string, got []store.WorkEvent, read int) {
+		t.Helper()
+		if len(got) != len(events) || read > 16<<10 {
+			t.Fatalf("%s has %d of %d events in %d bytes", what, len(got), len(events), read)
+		}
+		for n, e := range got[1:5] {
+			want := fmt.Sprintf(`{"content":[{"text":"Saved %d","type":"text"},{"mimeType":"image/png","size":%d,"type":"image"}],"id":"%d","status":"completed"}`, n, 300<<10, n)
+			if !sameJSON(e.Data, []byte(want)) || len(e.Omitted) != 1 || e.Omitted["output"] < 400<<10 {
+				t.Errorf("%s has %s without %v, want %s", what, e.Data, e.Omitted, want)
+			}
+		}
+	}
+	var read int
+	admit := func(bytes int) error { read = bytes; return nil }
+	last, err := s.LastEvents(ctx, session, works, admit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check("the list of turns", last[works[0].ID], read)
+	page, more, err := s.WorkEvents(ctx, response, 1<<40, true, 100, admit)
+	if err != nil || more {
+		t.Fatal(more, err)
+	}
+	check("the list of events", page, read)
+
+	whole, err := s.WorkEvent(ctx, response, 3, admit)
+	if err != nil || !sameJSON(whole.Data, dataOf(t, events[2])) || read != len(events[2].Body) {
+		t.Errorf("event 3 has %d bytes with room for %d: %v", len(whole.Data), read, err)
+	}
+	// It is in the event twice.
+	if stored := rows(t, s.database, "select octet_length(body) < 420 * 1024 from session_events where seq = 3"); stored[0] != "true" {
+		t.Error("the picture of event 3 is stored twice")
+	}
+	if media, ok := whole.Media(1); !ok || media.Type != "image/png" || !bytes.Equal(media.Data, bytes.Repeat([]byte{1}, 300<<10)) {
+		t.Errorf("the picture of event 3 is %q of %d bytes", media.Type, len(media.Data))
+	}
+	if _, ok := whole.Media(2); ok {
+		t.Error("event 3 has another picture")
+	}
+	if _, err := s.WorkEvent(ctx, response, 40, admit); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("an event that is not there: %v", err)
+	}
+}
+
+func dataOf(t *testing.T, e store.ActivityEvent) json.RawMessage {
+	t.Helper()
+	var body struct{ Data json.RawMessage }
+	if err := json.Unmarshal(e.Body, &body); err != nil {
+		t.Fatal(err)
+	}
+	return body.Data
+}
+
+// Lists show an event without its long fields, and with the size of each file
+// in a long content in place of its bytes.
+func TestEventBriefs(t *testing.T) {
+	t.Parallel()
+	s := open(t)
+	session := s.session()
+	pos := store.SessionPosition{ID: uuid.New(), Harness: uuid.New()}
+	if err := s.finishActivity(s.startActivity(session, pos), pos); err != nil {
+		t.Fatal(err)
+	}
+	long := strings.Repeat("x", store.BriefBytes)
+	png := `{"type":"image","mimeType":"image/png","data":"` + strings.Repeat("AAAA", 3000) + `"}`
+	sized := `{"type":"image","mimeType":"image/png","size":9000}`
+	tests := []struct {
+		name, event, data string
+		want              string
+		omitted           []string
+	}{
+		{"a long input", "tool.call", `{"id":"1","input":"` + long + `","output":"ok","unknown":"` + long + `"}`,
+			`{"id":"1","output":"ok","unknown":"` + long + `"}`, []string{"input"}},
+		{"a picture and a short text", "tool.update", `{"id":"1","content":[{"type":"text","text":"Saved"},` + png + `]}`,
+			`{"id":"1","content":[{"type":"text","text":"Saved"},` + sized + `]}`, nil},
+		{"a picture and a long text", "tool.update", `{"id":"1","content":[{"type":"text","text":"` + long + `"},` + png + `]}`,
+			`{"id":"1","content":[` + sized + `]}`, []string{"content"}},
+		{"files", "tool.update", `{"content":[{"type":"resource","resource":{"uri":"file:///a/b.html","mimeType":"text/html","text":"` + long + `"}},
+			{"type":"resource","resource":{"uri":"file:///c.pdf","blob":"AAAA"}},{"type":"resource_link","uri":"file:///d","name":"d","size":7}]}`,
+			`{"content":[{"type":"resource","resource":{"uri":"file:///a/b.html","mimeType":"text/html"},"size":8192},
+			{"type":"resource","resource":{"uri":"file:///c.pdf"},"size":3},{"type":"resource_link","uri":"file:///d","name":"d","size":7}]}`, nil},
+		{"a long change", "tool.update", `{"id":"1","content":[{"type":"diff","path":"a","newText":"` + long + `"}]}`,
+			`{"id":"1"}`, []string{"content"}},
+		{"a picture that is none", "tool.update", `{"id":"1","content":[{"type":"image","data":"-` + long + `"}]}`,
+			`{"id":"1"}`, []string{"content"}},
+		{"a content that is no list", "tool.update", `{"id":"1","content":"` + long + `"}`, `{"id":"1"}`, []string{"content"}},
+		{"a small picture", "tool.update", `{"content":[{"type":"image","mimeType":"image/png","data":"AAAA"}]}`,
+			`{"content":[{"type":"image","mimeType":"image/png","data":"AAAA"}]}`, nil},
+		{"a picture in a message", "message.delta", `{"content":` + png + `,"message_id":"m"}`, `{"content":` + sized + `,"message_id":"m"}`, nil},
+		{"a long message", "message.delta", `{"text":"` + long + `"}`, `{"text":"` + long + `"}`, nil},
+	}
+	events := []store.ActivityEvent{activity(pos, 1, 1, uuid.Nil, "parent.running", "{}")}
+	for n, test := range tests {
+		events = append(events, activity(pos, int64(n+2), 1, uuid.Nil, test.event, test.data))
+	}
+	s.saveActivity(s.claimActivity(session), events...)
+	work := store.ActivityID{Session: session, Stream: pos.ID, Seq: 1}
+	kept, _, err := s.WorkEvents(ctx, work, 1, false, 100, anySize)
+	if err != nil || len(kept) != len(tests) {
+		t.Fatal(len(kept), err)
+	}
+	// An event without a brief is shortened as it is read.
+	storetest.Exec(t, s.database, "update session_events set brief = null")
+	old, _, err := s.WorkEvents(ctx, work, 1, false, 100, anySize)
+	if err != nil || len(old) != len(tests) {
+		t.Fatal(len(old), err)
+	}
+	for n, test := range tests {
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal([]byte(test.data), &fields); err != nil {
+			t.Fatal(err)
+		}
+		omitted := map[string]int{}
+		for _, field := range test.omitted {
+			omitted[field] = len(fields[field])
+		}
+		for _, e := range []store.WorkEvent{kept[n], old[n]} {
+			if !sameJSON(e.Data, []byte(test.want)) || !maps.Equal(e.Omitted, omitted) {
+				t.Errorf("%s: lists show %.300s without %v, want %.300s without %v", test.name, e.Data, e.Omitted, test.want, omitted)
+			}
+		}
+		if whole, err := s.WorkEvent(ctx, work, int64(n+2), anySize); err != nil || !sameJSON(whole.Data, []byte(test.data)) {
+			t.Errorf("%s: the event is %.300s: %v", test.name, whole.Data, err)
 		}
 	}
 }

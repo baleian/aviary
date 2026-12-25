@@ -1,5 +1,5 @@
 import type { ActionPayload } from "@a2ui/web_core";
-import { ArrowUp, ChevronRight } from "lucide-react";
+import { ArrowUp, Check, ChevronRight } from "lucide-react";
 import { lazy, type ReactNode, Suspense, useRef, useState } from "react";
 import type { SurfaceItem, SurfaceRequest } from "../../../client/api.ts";
 import type { SurfaceHandle } from "../../../a2ui/Surface.tsx";
@@ -41,9 +41,9 @@ function closeDialogs(card: HTMLElement | null) {
 // A surface that the agent drew, on a card in what the agent said. While
 // the agent waits for an answer on it, it says so, and a person who may
 // answer presses one of its buttons or writes in the box at its foot. What
-// the agent then does with an answer stays with the surface: while the turn
-// goes on, that the agent works; once it has ended, the answers and what
-// came of them, folded. A surface that the agent never waited on keeps its
+// comes of an answer stays with the surface: while the turn goes on, that
+// it was sent; once it has ended, the answers and what came of them,
+// folded. A surface that the agent never waited on keeps its
 // buttons after its turn, each of which sends the next message; one that it
 // waited on keeps what was sent. A surface that the agent closed stays as it
 // was, and takes nothing.
@@ -86,7 +86,7 @@ export function SurfaceCard({
   const closed = "deleteSurface" in (item.messages.at(-1) ?? {});
   const locked =
     pending || closed || !onAct || (over ? !!item.asked : !waiting);
-  const working = !over && !waiting && !!trail;
+  const sent = !over && !waiting && !!trail;
   return (
     <section
       ref={pending ? closeDialogs : undefined}
@@ -94,6 +94,7 @@ export function SurfaceCard({
       style={pending ? { display: "none" } : undefined}
       inert={pending}
       data-waiting={waiting || undefined}
+      data-asks={(waiting && onReply && true) || undefined}
       aria-label={waiting ? "Waits for your answer" : undefined}
     >
       <Suspense fallback={<div className={styles.reading} />}>
@@ -122,10 +123,10 @@ export function SurfaceCard({
           Waits for an answer
         </p>
       )}
-      {working && (
+      {sent && (
         <p className={styles.state}>
-          <Dot state="running" silent />
-          Working
+          <Icon glyph={Check} size={14} />
+          Answer sent
         </p>
       )}
       {!over && trail?.shown}

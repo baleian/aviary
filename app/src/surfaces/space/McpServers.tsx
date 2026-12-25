@@ -5,6 +5,7 @@ import {
   useNavigate,
   useParams,
 } from "@tanstack/react-router";
+import { Plug, SquareTerminal } from "lucide-react";
 import { useState } from "react";
 import type {
   Agent,
@@ -12,7 +13,6 @@ import type {
   McpServerDraft,
   Versioned,
 } from "../../client/api.ts";
-import { among } from "../../shell/among.ts";
 import { useApi, useMe, useSpace } from "../../shell/queries.ts";
 import { editsIn } from "../../shell/roles.ts";
 import { Field, TextArea, TextInput } from "../../ui/Field.tsx";
@@ -40,8 +40,8 @@ const transports = [
 ] as const;
 
 const auths = [
-  { value: "headers", name: "The headers" },
-  { value: "sender", name: "Token of each turn's sender" },
+  { value: "headers", name: "The headers below, if any" },
+  { value: "sender", name: "The sender's own token" },
 ] as const;
 
 // The MCP servers of a space: each with where it is or what runs it, how
@@ -59,7 +59,8 @@ export function McpServers() {
     <Registry
       title="MCP servers"
       listed="tools"
-      none="No MCP servers"
+      none="No MCP servers yet"
+      about="Agents get their tools from MCP servers, at a URL or as a command that runs in the sandbox."
       finding="Find a server"
       items={servers}
       known={(server) => [server.name, server.url ?? server.command]}
@@ -69,7 +70,6 @@ export function McpServers() {
           ? linkOptions({
               to: "/s/$space/manage/mcp-servers/new",
               params: { space },
-              ...among,
             })
           : undefined
       }
@@ -77,16 +77,18 @@ export function McpServers() {
         to: linkOptions({
           to: "/s/$space/manage/mcp-servers/$server",
           params: { space, server: server.id },
-          ...among,
         }),
-        what:
-          server.transport === "stdio" ? (
-            <code>{[server.command, ...(server.args ?? [])].join(" ")}</code>
-          ) : (
-            <>
-              <code>{server.url}</code> · {carried(server)}
-            </>
-          ),
+        ...(server.transport === "stdio"
+          ? {
+              glyph: SquareTerminal,
+              where: [server.command, ...(server.args ?? [])].join(" "),
+              carries: "—",
+            }
+          : {
+              glyph: Plug,
+              where: server.url ?? "",
+              carries: carried(server),
+            }),
         users: usersOf(server, agents),
         local: server.transport === "stdio",
         check:
@@ -152,7 +154,6 @@ function ServerView({ server }: { server: McpServer }) {
         void navigate({
           to: "/s/$space/manage/mcp-servers",
           params: { space: server.space },
-          ...among,
         })
       }
       users={usersOf(server, agents)}
@@ -203,7 +204,7 @@ function ServerView({ server }: { server: McpServer }) {
           {server.auth === "user_token" && (
             <>
               <dt>Authorization</dt>
-              <dd>Token of each turn's sender</dd>
+              <dd>The sender's own token</dd>
             </>
           )}
           <dt>Headers</dt>
@@ -357,14 +358,12 @@ function ServerForm({ read }: { read?: Versioned<McpServer> }) {
         navigate({
           to: "/s/$space/manage/mcp-servers",
           params: { space: space.name },
-          ...among,
         })
       }
       toOne={(id) =>
         navigate({
           to: "/s/$space/manage/mcp-servers/$server",
           params: { space: space.name, server: id },
-          ...among,
         })
       }
       users={users}
@@ -382,6 +381,7 @@ function ServerForm({ read }: { read?: Versioned<McpServer> }) {
           <Field name="Name" wrong={tried ? wrong.name : undefined}>
             <TextInput
               aria-invalid={(tried && !!wrong.name) || undefined}
+              placeholder="e.g. github"
               value={name}
               onChange={({ currentTarget }) => setName(currentTarget.value)}
             />
@@ -398,7 +398,11 @@ function ServerForm({ read }: { read?: Versioned<McpServer> }) {
           </Field>
           {at ? (
             <>
-              <Field name="URL" wrong={tried ? wrong.url : undefined}>
+              <Field
+                name="URL"
+                wrong={tried ? wrong.url : undefined}
+                note="Over Streamable HTTP. SSE is not supported."
+              >
                 <TextInput
                   aria-invalid={(tried && !!wrong.url) || undefined}
                   placeholder="https://mcp.example.com/mcp"
@@ -428,7 +432,11 @@ function ServerForm({ read }: { read?: Versioned<McpServer> }) {
             </>
           ) : (
             <>
-              <Field name="Command" wrong={tried ? wrong.command : undefined}>
+              <Field
+                name="Command"
+                wrong={tried ? wrong.command : undefined}
+                note="Runs beside the agent in its sandbox, which has npx and uvx."
+              >
                 <TextInput
                   aria-invalid={(tried && !!wrong.command) || undefined}
                   placeholder="uvx"
@@ -438,7 +446,7 @@ function ServerForm({ read }: { read?: Versioned<McpServer> }) {
                   }
                 />
               </Field>
-              <Field name="Arguments" note="Enter one argument per line.">
+              <Field name="Arguments" note="One per line">
                 <TextArea
                   value={args}
                   onChange={({ currentTarget }) => setArgs(currentTarget.value)}
@@ -446,7 +454,7 @@ function ServerForm({ read }: { read?: Versioned<McpServer> }) {
               </Field>
               <Field
                 name="Environment"
-                note="Use one NAME=value per line. The sandbox receives these values as plain text. Keep secrets out."
+                note="One NAME=value per line. The sandbox gets them as they are, so keep secrets out."
                 wrong={tried ? wrong.env : undefined}
               >
                 <TextArea

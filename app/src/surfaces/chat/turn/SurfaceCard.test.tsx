@@ -1,8 +1,13 @@
 import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { expect, test, vi } from "vitest";
+import { beforeAll, expect, test, vi } from "vitest";
 import { draft, surface } from "../../../example/surfaces.ts";
 import { SurfaceCard, type OnAct } from "./SurfaceCard.tsx";
+
+// The renderer of surfaces is read before a test waits for what it draws.
+beforeAll(async () => {
+  await import("../../../a2ui/Surface.tsx");
+}, 60_000);
 
 const mail = draft.find((item) => item.type === "surface")!;
 

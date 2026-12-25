@@ -14,6 +14,14 @@ export class SignedOut extends Error {
   }
 }
 
+// The server gave no answer: it is down, or the device is offline.
+export class Unreached extends Error {
+  constructor(cause: unknown) {
+    super("The server did not answer. Check your connection.", { cause });
+    this.name = "Unreached";
+  }
+}
+
 // Signing in failed, with why.
 export class SignInError extends Error {
   constructor(message: string) {
@@ -191,7 +199,7 @@ export class SignIn {
   // no one is signed in it sends the request as it is.
   readonly fetch: Fetch = async (input, init) => {
     let tokens = await this.#fresh();
-    if (!tokens) return this.#platform.fetch(input, init);
+    if (!tokens) return this.#reach(input, init);
     let response = await this.#send(input, init, tokens);
     if (response.status === 401 && (await this.#renew())) {
       tokens = this.#tokens() ?? tokens;
@@ -234,8 +242,18 @@ export class SignIn {
   ) {
     const headers = new Headers(init?.headers);
     headers.set("authorization", `Bearer ${tokens.access}`);
-    return this.#platform.fetch(input, { ...init, headers });
+    return this.#reach(input, { ...init, headers });
   }
+
+  // What fetch itself says of a server that it does not reach is for no
+  // person, and is another thing in each browser.
+  readonly #reach: Fetch = async (input, init) => {
+    try {
+      return await this.#platform.fetch(input, init);
+    } catch (error) {
+      throw error instanceof TypeError ? new Unreached(error) : error;
+    }
+  };
 
   // The person's tokens, renewed first if they have expired, or null if no
   // one is signed in.
@@ -268,7 +286,7 @@ export class SignIn {
 
   // How callers sign in, as the server tells. A failure is asked again.
   #ask(): Promise<Auth> {
-    return (this.#asked ??= new Api(this.#platform.server, this.#platform.fetch)
+    return (this.#asked ??= new Api(this.#platform.server, this.#reach)
       .auth()
       .catch((error: unknown) => {
         this.#asked = undefined;

@@ -1,17 +1,20 @@
 .field {
   display: grid;
-  gap: 6px;
+  gap: 7px;
   min-width: 0;
 }
 
 .name {
   color: var(--ink-1);
-  font: 550 13px/18px var(--sans);
+  font: var(--text-row);
+  font-weight: 600;
 }
 
 .note,
 .wrong {
   font: var(--text-small);
+  font-size: 12.5px;
+  line-height: 17px;
 }
 
 .note {
@@ -25,42 +28,47 @@
 .input {
   width: 100%;
   min-width: 0;
-  height: 36px;
-  padding: 0 10px;
-  border: 1px solid var(--line-2);
+  height: 38px;
+  padding: 0 12px;
+  border: 0;
   border-radius: var(--r-control);
   outline: 0;
   background: var(--sheet);
+  box-shadow: inset 0 0 0 1px var(--line-2);
   color: var(--ink-1);
   font: var(--text);
   letter-spacing: inherit;
-  transition:
-    background var(--fast) var(--ease),
-    box-shadow var(--fast) var(--ease);
+  transition: box-shadow var(--fast) var(--ease);
 
   &::placeholder {
     color: var(--ink-4);
   }
 
   &:hover {
-    border-color: var(--ink-4);
+    box-shadow: inset 0 0 0 1px var(--ink-4);
   }
 
   &:focus-visible {
     outline: 0;
-    background: var(--sheet);
     box-shadow:
-      0 0 0 1px var(--sky),
-      0 0 0 3px var(--sky-wash);
+      inset 0 0 0 1.5px var(--focus),
+      0 0 0 3px var(--halo);
   }
 
   &:read-only {
     background: var(--desk);
-    box-shadow: inset 0 0 0 1px var(--line);
+    box-shadow: none;
+    color: var(--ink-2);
   }
 
   &[aria-invalid="true"] {
-    box-shadow: 0 0 0 1px var(--red);
+    box-shadow: inset 0 0 0 1.5px var(--red);
+
+    &:focus-visible {
+      box-shadow:
+        inset 0 0 0 1.5px var(--red),
+        0 0 0 3px color-mix(in srgb, var(--red) 18%, transparent);
+    }
   }
 }
 
@@ -68,7 +76,9 @@
 .area {
   display: block;
   height: auto;
-  min-height: 36px;
-  padding: 8px 10px;
+  min-height: calc(var(--rows) * 1lh + 18px);
+  max-height: 60vh;
+  padding: 9px 12px;
+  field-sizing: content;
   resize: vertical;
 }

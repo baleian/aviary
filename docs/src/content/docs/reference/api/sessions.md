@@ -14,7 +14,8 @@ a context over [A2A](./a2a.md), and its ID is that context's.
 | `GET /v1/spaces/{space}/sessions/recent` | Lists [recent sessions per agent](#recent-sessions-per-agent) in one request. |
 | `GET /v1/spaces/{space}/sessions/stats` | Returns [session statistics](#session-statistics) for the space and each selected agent. |
 | `GET /v1/sessions/{session}` | Returns the session. |
-| `PUT /v1/sessions/{session}` | Gives the session the body's `title`, of at most 200 characters, or takes its title away if it is empty, and returns the session. The body is a session, of which only `title` counts. |
+| `PUT /v1/sessions/{session}` | Gives the session the body's `title`, which is not blank and has at most 200 characters, and returns the session. The body is a session, of which only `title` counts. |
+| `GET /v1/sessions/{session}/calls` | Lists the [calls](#calls) of the session's agent to other agents, newest first. |
 | `GET /v1/sessions/{session}/turns` | Lists [turns](#turns) newest first in a `turns` array. |
 | `GET /v1/sessions/{session}/turns/{turn}/items` | [Continues the items](#reading-more-of-a-turn) in a turn. |
 | `GET /v1/sessions/{session}/turns/{turn}/source` | Reads [one field](#reading-more-of-a-turn) in full or by byte range. |
@@ -22,9 +23,10 @@ a context over [A2A](./a2a.md), and its ID is that context's.
 | `GET /v1/sessions/{session}/work` | Lists the session's [background work](#background-work) and its open approval requests. |
 | `GET /v1/sessions/{session}/work/{work}/events` | Lists the [events](#events-of-background-work) of one piece of background work, such as what a command printed. |
 | `GET /v1/sessions/{session}/work/{work}/events/{seq}` | Returns one of those events in full. |
+| `GET /v1/sessions/{session}/work/{work}/events/{seq}/media/{n}` | Sends an [image, audio or file](#events-of-background-work) of one of those events, or the part that a `Range` header names. |
 | `POST /v1/sessions/{session}/work/{work}/cancel` | [Stops one piece of background work](#stopping-background-work), and returns it. |
 | `POST /v1/sessions/{session}/approvals/{approval}` | Answers an [approval request of background work](#approvals-of-background-work) with the body `{"option_id": "allow"}`, and returns the request. |
-| `GET /v1/sessions/{session}/events` | Streams the session's [events](#events) as server-sent events: the session and its background work as they change, its turns as they are queued, how full its harness's context is, how its sandbox is readied for a turn, and how much of the sandbox's CPU and memory is in use. |
+| `GET /v1/sessions/{session}/events` | Streams the session's [events](#events) as server-sent events: the session and its background work as they change, its turns as they are queued, how full its harness's context is, the title that its harness gives the conversation, how its sandbox is readied for a turn, and how much of the sandbox's CPU and memory is in use. |
 | `PUT /v1/sessions/{session}/mcp-servers/{server}` | Turns an [MCP server](#mcp-servers) of the agent's space on, with the body `{"enabled": true}`, or off, with `{"enabled": false}`, for the session's next turns, and returns the session. |
 | `DELETE /v1/sessions/{session}/mcp-servers` | Gives the session's next turns the agent's [MCP servers](#mcp-servers) again, and returns the session. |
 | `GET /v1/sessions/{session}/exec` | Runs a [command](#commands) in the session's sandbox over a WebSocket, such as a shell in a terminal. |
@@ -36,7 +38,7 @@ a context over [A2A](./a2a.md), and its ID is that context's.
 | `POST /v1/sessions/{session}/workspace/move` | Moves a file or a directory of the workspace, and returns its entry. |
 | `DELETE /v1/sessions/{session}/workspace` | Deletes a file of the workspace, or a directory with everything in it. |
 | `GET /v1/sessions/{session}/workspace/archive` | Sends a directory of the workspace as a ZIP file. |
-| `DELETE /v1/sessions/{session}` | Ends the session, deletes its sandbox and returns the session. This stops all background work. `409 session_busy` means a turn is still in progress. With `503 sandbox_busy`, the session has ended. Repeat the request to retry cleanup. |
+| `DELETE /v1/sessions/{session}` | Ends the session and returns it. This stops all background work and deletes the session's sandbox, at once or as soon as the sandbox can be deleted. `409 session_busy` means a turn is still in progress. |
 | `DELETE /v1/sessions/{session}/record` | Deletes the record of an ended session. At `204 No Content` the session, its turns and files are inaccessible through the API. [Storage cleanup](../../operate/storage.md#when-sessions-end) can finish later. A session that has not ended returns `409 session_not_ended`. |
 
 Where callers sign in, a session is its owner's, whose token sent its first
@@ -49,9 +51,11 @@ and `before`, the ID of a session: the page lists the sessions older than
 that one. To read the next page, pass the ID of the last session of this
 one. Where callers sign in, `mine=true` lists only the caller's own.
 `ended=false` lists only the sessions that have not ended, and `ended=true`
-only those that have. The list of a space's sessions also takes `agent`, the
-ID of one of the space's agents, and lists only that agent's sessions. Repeat
-it for more agents.
+only those that have. `called=false` lists only the sessions that clients
+opened, and `called=true` only those that agents opened over A2A, even if the
+session of the calling agent was deleted since. The list of a space's sessions
+also takes `agent`, the ID of one of the space's agents, and lists only that
+agent's sessions. Repeat it for more agents.
 
 Both lists apply these filters together before taking a page.
 
@@ -64,12 +68,13 @@ Both lists apply these filters together before taking a page.
 A session is `waiting` while a turn or its background work waits for an
 answer, even if another message has since joined the queue. Otherwise the
 newest turn gives the session its status of `running`, `queued` or
-`failed`. All other open sessions are `idle`, including those with
-background work.
+`failed`. All other open sessions are `background` while
+[background work](#background-work) of theirs goes on, and `idle` once
+nothing does.
 
 For example, `?status=running&status=queued&q=release` finds running or
-queued sessions matching “release”. Use `?needs_response=true&order=active`
-to start with the most recently active sessions the caller can answer.
+queued sessions matching “release”. Use `?needs_response=true&order=waiting`
+to start with the session that has waited longest for the caller's answer.
 Keep the same filters and order when passing `before` for the next page.
 
 With `order=active`, the lists have the sessions that were active last
@@ -77,7 +82,23 @@ first, by their `active_at`, and `before` takes the `active_at` and the `id`
 of the last session of a page, joined by a comma, as in
 `before=2026-12-01T09:00:12.48Z,0193a8b0-4f1c-7b22-8e6d-91a3c5f7e2b4`. A
 session that gets a message while a client reads the pages moves to the
-first page.
+first page. `order=inactive` is the other way around, with the session that
+has been inactive longest first.
+
+With `order=waiting`, the sessions that have waited longest for an answer
+come first, by their `waiting_since`, which `before` takes in the same way.
+This order needs `needs_response=true`, or `status=waiting` as the only
+status.
+
+With `order=tokens`, the sessions that took the most tokens come first, by
+the `total_tokens` of their `usage` less its `cached_read_tokens`, which is
+0 for a session without `usage`. `before` takes that number and the `id` of
+the last session of a page, joined by a comma.
+
+To read sessions whose IDs you know, pass each as `id` to the list of a
+space's sessions: up to 100 of them, and no other parameter. The response has
+those that are in the space, newest first, including the sessions of deleted
+agents, which the other lists leave out.
 
 ```json
 {
@@ -102,15 +123,17 @@ first page.
 
 | Field | |
 | --- | --- |
-| `title` | The title that a client gave the session, if one gave it. The Supervisor gives none: a client may take the session's first message, or the title that the harness gives the conversation in a [`session.update`](../extensions/activity/v1.md#the-events-of-a-stream) event. |
+| `title` | The title that a client gave the session. Until one does, it comes from the session's first message: the first line of its text that is not blank, or else the name of its first file, or else its first part as JSON, cut to 200 characters. The title that the harness gives the conversation comes in a [`title` event](#events). |
 | `owner` | Where callers [sign in](../../operate/sign-in.md#sessions), who opened the session: the `issuer` of its token, its `subject` there, and its `name`, as a turn's [`sender`](#turns) has them. |
 | `active_at` | When the session last received a message. |
 | `ended_at` | When the session ended, if it has. |
 | `end_reason` | `expired` for a session that ended because it took no message for `sandbox.retentionSeconds`, and `agent_deleted` for one whose agent was deleted, as the agents of a deleted space are. Empty for a session that a client ended. |
 | `sandbox` | The state of the session's sandbox: `awake`, `asleep`, or `lost`, for a sandbox that is gone while the session goes on: its next turn gets a new one. Empty while the session has none. |
 | `parent_session`, `root_session` | For a session that an agent opened over A2A: the session from which the agent called, and the first session of the chain, which a client opened. |
-| `last_turn` | The session's newest [turn](#turns), without `sender`, `message`, `items`, failure data or what the agent forgot. Read the turn for the full failure message. |
+| `last_turn` | The session's newest [turn](#turns), without `sender`, `parent_session`, `message`, `items`, failure data or what the agent forgot. Read the turn for the full failure message. |
 | `waiting_turn_id` | The ID of the turn that waits for an answer, if any. This can differ from `last_turn.id` when another message has joined the queue. |
+| `waiting_since` | When the session began to wait for an answer, if it is waiting. Further requests leave it unchanged. |
+| `waiting_for` | What the session asks first, if it is waiting. `kind` is `surface` for an answer on a [surface](a2a.md#surfaces), or `approval` for leave to call a tool, with the `tool_kind`, such as `execute` or `edit`, the harness's `title` of the call, such as the command, and the `description` that the agent gives of what the call is for, each cut to 200 characters and only if told. Read the turn or the [background work](#approvals-of-background-work) for the whole request before answering it. |
 | `background` | What goes on [beside the session's turns](#background-work), if anything does. |
 | `mcp_servers` | The [MCP servers](#mcp-servers) on for the session's next turns, each with its `id` and `name`. None once the session has ended. |
 | `usage` | The [usage](#turns) of the session's turns and [follow-ups](#follow-ups) that have ended, summed, with `thought_tokens`, `cached_read_tokens` and `cached_write_tokens` once one reported them. |
@@ -141,14 +164,14 @@ page limit.
   "observed_at": "2026-12-01T12:00:00Z",
   "total": {
     "open": 8, "waiting": 3, "needs_response": 2,
-    "running": 1, "queued": 1, "failed": 1, "idle": 2,
+    "running": 1, "queued": 1, "failed": 1, "background": 1, "idle": 1,
     "last_active_at": "2026-12-01T11:58:00Z"
   },
   "agents": [
     {
       "agent_id": "0193a8b0-3e4f-7051-8c6d-7e8f9a0b1c2d",
       "open": 8, "waiting": 3, "needs_response": 2,
-      "running": 1, "queued": 1, "failed": 1, "idle": 2,
+      "running": 1, "queued": 1, "failed": 1, "background": 1, "idle": 1,
       "last_active_at": "2026-12-01T11:58:00Z"
     }
   ]
@@ -175,7 +198,33 @@ unchanged.
 | `distinct_sessions` | Sessions that received at least one of those requests. |
 | `failed_requests`, `waiting_requests` | Those requests that have failed or are still awaiting an answer at observation time. |
 | `reported_requests` | Those requests that have ended with reported token usage, including a reported zero. |
-| `usage` | Sums of `total_tokens`, `input_tokens` and `output_tokens` for the reported requests. Absent when none reported usage. |
+| `usage` | Sums of `total_tokens`, `input_tokens`, `output_tokens` and `cached_read_tokens` for the reported requests and for the [follow-ups](#follow-ups) that began during the interval. Absent when none reported usage. |
+
+To see how these change over the period, pass a `bucket` of `1m`, `15m`,
+`1h`, `1d` or `1w` with it. `time_zone`, UTC by default, names the time zone
+by whose clocks the buckets start: at each full quarter of an hour, for
+example, at midnight, or for weeks at that of Monday. For example,
+`?since=2026-11-30T15:00:00Z&bucket=1d&time_zone=Asia/Seoul` adds:
+
+```json
+{
+  "buckets": [
+    {
+      "start": "2026-12-01T00:00:00+09:00",
+      "requests": 12,
+      "distinct_sessions": 5,
+      "failed_requests": 1,
+      "usage": {"total_tokens": 184200, "input_tokens": 182900, "output_tokens": 1300, "cached_read_tokens": 171000}
+    },
+    {"start": "2026-12-02T00:00:00+09:00", "requests": 0, "distinct_sessions": 0, "failed_requests": 0}
+  ]
+}
+```
+
+The first bucket starts with the period, whenever that is. A period can have
+up to 1000 of them. Their requests and usage add up to the `period` of the
+total. To see one agent's, pass its ID as `agent`. A request counts in the
+bucket in which it came, even if it fails or reports its usage later.
 
 Deleting a session's record removes its turns from these counts.
 Console and other A2A clients contribute to the same counts.
@@ -224,7 +273,7 @@ empty page. Each turn includes the first items and can have
   },
   "items": [
     {"type": "thought", "text": "The build first."},
-    {"type": "tool_call", "id": "t1", "title": "rm -r build", "kind": "execute", "status": "completed"},
+    {"type": "tool_call", "id": "t1", "title": "rm -r build", "kind": "execute", "status": "completed", "started_at": "2026-12-01T09:00:07.310Z", "ended_at": "2026-12-01T09:00:09.842Z"},
     {"type": "message", "text": "Done."}
   ]
 }
@@ -242,6 +291,7 @@ empty page. Each turn includes the first items and can have
 | `stop_reason` | Why the harness ended the turn, such as `end_turn`. |
 | `failure` | The cause of failure or the decision to stop. A `reason`, as the [activity extension](../extensions/activity/v1.md#the-turn-of-a-task) lists them, a `message`, and the `data` that the harness gave with its error, if it gave any. |
 | `usage` | The token usage that the harness reported: `total_tokens`, `input_tokens`, `output_tokens`, and `thought_tokens`, `cached_read_tokens` and `cached_write_tokens` if it gave them. Harnesses count differently. `total_tokens` is the harness's sum of all kinds, since some harnesses count cached tokens in `input_tokens` and others apart from it. |
+| `parent_turn`, `parent_session` | For a message that an agent sent over A2A, the turn from which it [called](#calls) and that turn's session. `parent_session` is absent once that session's record is deleted. |
 | `sender` | Where callers [sign in](../../operate/sign-in.md#sessions), who sent the turn's message: the `issuer` of its token, its `subject` there, and its `name`, as the claim that `auth.nameClaim` names had it in the sender's latest message, if it had one. |
 | `cancelled_by` | Where callers sign in, who cancelled a `cancelled` turn, as `sender` has it. A turn that stopped because its space was deleted has none. |
 | `message` | The A2A message that began the turn, or a preview when `excerpts` lists `message`. |
@@ -325,6 +375,49 @@ back to it, the agent remembers the turn up to the approval request, whose
 `id` the turn has in `forgotten_after`: it forgot the answer and what came
 after it.
 
+## Calls
+
+When a session's agent [calls another agent](../../operate/egress.md#agents-that-call-agents),
+its message begins a turn, in a new session or in one that is open. The
+session's calls are those turns, newest first:
+
+```json
+{
+  "calls": [
+    {
+      "turn": {
+        "id": "0193a8b1-7c3d-7e52-a04b-3c7d9f2e5b81",
+        "seq": 1,
+        "state": "running",
+        "created_at": "2026-12-01T09:01:05Z",
+        "started_at": "2026-12-01T09:01:07Z",
+        "parent_turn": "0193a8b0-5d2e-7c41-9f3a-2b6c8e1d4a70"
+      },
+      "session": {
+        "id": "0193a8b1-7c3b-7d10-8f6e-5a4b3c2d1e0f",
+        "agent_id": "0193a8b0-3e51-7a64-9b2f-1d0c4e6a8f73",
+        "title": "Summarize the failed jobs",
+        "created_at": "2026-12-01T09:01:05Z",
+        "active_at": "2026-12-01T09:01:05Z",
+        "sandbox": "awake",
+        "parent_session": "0193a8b0-4f1c-7b22-8e6d-91a3c5f7e2b4",
+        "root_session": "0193a8b0-4f1c-7b22-8e6d-91a3c5f7e2b4"
+      }
+    }
+  ]
+}
+```
+
+| Field | |
+| --- | --- |
+| `turn` | The turn that the message began, as a session's `last_turn` has it. `parent_turn` is the turn from which the agent called. |
+| `session` | The session of that turn. |
+
+`limit` is from 1 to 100, 20 by default. To read the next page, pass the ID
+of the last `turn` as `before`. Calls to deleted agents, and to agents of
+spaces that the caller cannot read, are left out. An agent that calls the same
+session again adds another call.
+
 ## Background work
 
 A command or a subagent can outlive the turn that started it, while the
@@ -356,9 +449,10 @@ A session's `background` counts what goes on:
 `GET /v1/sessions/{session}/work` lists the commands and subagents that have
 not ended, oldest first, and the open
 [approval requests](#approvals-of-background-work). With `ended=true` it
-lists those that have ended in their place, the last to end first. That list
-takes `limit`, from 1 to 100, 20 by default, and `before`, the ID of the
-last entry of the page before.
+lists those that have ended in their place, the last to end first, and tells
+in `total` how many there are, unless there are none. That list takes `limit`,
+from 1 to 100, 20 by default, and `before`, the ID of the last entry of the
+page before.
 
 ```json
 {
@@ -389,10 +483,13 @@ work, and absent before the session's first turn starts.
 | `state` | `running`, `waiting` while a subagent waits for an answer, `ended`, or `unknown`. Unknown work with an `ended_at` was lost with its harness or its sandbox. |
 | `stop_reason` | Why a subagent or a follow-up ended, such as `end_turn` or `cancelled`, if the harness says. |
 | `turn_id`, `turn_seq` | The turn that started the work, if the harness says, or the turn that a follow-up comes after. |
-| `subagent_id` | The harness's ID of a subagent, by which its messages name it. |
+| `subagent_id` | The harness's ID of a subagent, by which its messages and the [turn that gave it work](../extensions/activity/v1.md#the-events-of-a-stream) name it. |
+| `terminal_id` | The harness's ID of a command, by which the `content` of the tool call that ran it names it. |
 | `started_at`, `ended_at` | When the harness reported the start and the end of the work. |
 | `cancellable` | Whether the work can be [stopped](#stopping-background-work) by itself. |
 | `output_truncated` | `true` once later output of a command was not kept, for lack of [room](../configuration.md#turn-output). |
+| `continues` | `true` for a follow-up that goes on with the turn it comes after: that turn, or a follow-up to it, started the work that ended right before. Absent if an earlier turn started it, or if that is not known. |
+| `usage` | The [usage](#turns) of a follow-up that has ended, if the harness reported it. |
 | `cancel` | The last request to stop the work. |
 
 ### Events of background work
@@ -418,10 +515,40 @@ Subagents and follow-ups have the events of a turn, such as `message.delta`
 and `tool.call`, as the
 [activity extension](../extensions/activity/v1.md#the-events-of-a-stream)
 describes them. A tool call can begin with a `tool.update`: take the first
-event with a new `id` as its start. Pieces of text with the same `message_id`
-belong to one message. A list leaves out the fields of a tool call that are over 8 KiB and
-gives their sizes in `omitted`. `GET …/work/{work}/events/{seq}` returns the
-event with these fields.
+event with a new `id` as its start. A call's times are the `at` of its events
+in place of `started_at` and `ended_at`. Pieces of text with the same
+`message_id` belong to one message.
+
+A list leaves out the fields of a tool call that are over 8 KiB and gives
+their sizes in `omitted`. `GET …/work/{work}/events/{seq}` returns the event
+with these fields.
+
+In a long `content`, a list keeps each image, audio and embedded file, with
+its `size` in bytes in place of its data:
+
+```json
+{
+  "seq": 52,
+  "type": "tool.update",
+  "at": "2026-12-01T09:00:09Z",
+  "data": {
+    "id": "t1",
+    "status": "completed",
+    "content": [
+      {"type": "text", "text": "Saved to chart.png"},
+      {"type": "image", "mimeType": "image/png", "size": 361137}
+    ]
+  }
+}
+```
+
+`GET …/work/{work}/events/{seq}/media/{n}` sends the bytes of the nth of
+them, counted from 1.
+
+Once there is no more [room](../configuration.md#turn-output), long fields
+and the data of files are not kept and cannot be read. The event then has
+the sizes of the fields in `dropped`, and each file has `"dropped": true`
+with its `size`.
 
 Other events have the data of the harness's ACP message:
 
@@ -481,10 +608,11 @@ by default), and `earlier` if there are more.
 `GET /v1/sessions/{session}/events` tells, as server-sent events, the
 session and its background work as they are and as they change, each turn of
 the session as it is queued, those that others send too, how full the
-context of the session's harness is, how the session's sandbox is readied
-for a turn, and how much of the sandbox's CPU and memory is in use. A
-client follows a turn that it did not send with A2A's `SubscribeToTask`,
-whose task has the turn's message in its `history`.
+context of the session's harness is, the title that the harness gives the
+conversation, how the session's sandbox is readied for a turn, and how much
+of the sandbox's CPU and memory is in use. A client follows a turn that it
+did not send with A2A's `SubscribeToTask`, whose task has the turn's message
+in its `history`.
 
 ```http
 event: session
@@ -504,6 +632,10 @@ data: {"task": "0193a8b0-5d2e-7c41-9f3a-2b6c8e1d4a70", "state": "waking"}
 id: 1733400004000-0
 event: context
 data: {"used": 18342, "size": 258400}
+
+id: 1733400005000-0
+event: title
+data: {"title": "Review the release notes"}
 
 id: 1733400006000-0
 event: resources
@@ -545,6 +677,13 @@ the usage of its last model request alone. Aviary keeps none of it but in
 the event log, from which a new client gets the newest after the first
 `session` event.
 
+A `title` event has the `title` that the session's harness gives the
+conversation, in a turn or after it. The session does not take it: a client
+that wants it gives it to the session with `PUT /v1/sessions/{session}`. The
+app does so while the session still has the title of its first message. Like
+the context, a new client gets the newest `title` event after the first
+`session` event.
+
 A `sandbox` event tells how the session's sandbox is readied for the turn
 whose `task` it names. Its `state` is `starting` as a new sandbox starts for
 the turn, and `waking` as the sandbox wakes from its snapshot. Each turn
@@ -561,8 +700,8 @@ the latest `resources` event after the first `session` event.
 
 To reconnect, send the last event ID in `Last-Event-ID`. The stream
 starts with the current session and its background work, then returns
-later `task`, `context`, `sandbox` and `resources` events still in the
-[event log](../configuration.md#event-log). If events are missing,
+later `task`, `context`, `title`, `sandbox` and `resources` events still
+in the [event log](../configuration.md#event-log). If events are missing,
 check `last_turn` and read the session's [turns](#turns) again.
 
 The stream sends comments during quiet periods. Reconnect when it closes.

@@ -11,7 +11,7 @@
   color: var(--ink-3);
   background: var(--term);
   & > svg {
-    color: var(--sky-deep);
+    color: var(--ink-4);
   }
 }
 .bar {
@@ -58,18 +58,12 @@
   font-variant-numeric: tabular-nums;
   &[data-unsaved] {
     color: var(--canary-ink);
-    background: var(--canary-wash);
-    padding: 3px 6px;
-    border-radius: var(--r-chip);
-    font-weight: 550;
   }
 }
 .actions {
   margin-left: 2px;
-  & button[aria-pressed="true"],
   & [data-save]:enabled {
-    background: var(--sky-wash);
-    color: var(--sky-deep);
+    color: var(--ink-1);
   }
   & button:disabled {
     color: var(--ink-4);
@@ -86,7 +80,6 @@
   font: var(--text-small);
   font-variant-numeric: tabular-nums;
   color: var(--ink-3);
-  background: var(--fill);
   border-top: 1px solid var(--line);
   & span:first-child {
     margin-right: auto;

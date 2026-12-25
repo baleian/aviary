@@ -26,8 +26,8 @@ type Work struct {
 	// Title and Description are as the harness gave them, but shortened. The
 	// events have the whole text.
 	Title, Description string
-	// Child is the harness's ID for a subagent.
-	Child string
+	// Child is the harness's ID for a subagent, and Terminal for a command.
+	Child, Terminal string
 	// Turn is the turn that started the work, or uuid.Nil if it is not known.
 	// For a response, it is the newest turn that had started before.
 	Turn    uuid.UUID
@@ -38,8 +38,15 @@ type Work struct {
 	Cancellable       bool
 	// OutputTruncated reports that later output of a command was not kept.
 	OutputTruncated bool
-	StartedAt       time.Time
-	EndedAt         *time.Time
+	// Continues reports that a response goes on with its turn: the work that
+	// ended right before it, which is what a harness wakes for, was started by
+	// that turn or by a response to it. What ended before the last response is
+	// what that one was about.
+	Continues bool
+	// Usage is what a response took, once it has ended.
+	Usage     *Usage
+	StartedAt time.Time
+	EndedAt   *time.Time
 	// CancelledBy asked last to stop the work, at CancelAt. The harness has
 	// until ConfirmBy to end it.
 	CancelledBy         Person
@@ -48,17 +55,29 @@ type Work struct {
 
 const selectWork = `select w.session_id, w.stream_id, w.start_seq, w.id,
 	case when w.parent is not null then 'response' when w.child is not null then 'subagent' else 'terminal' end,
-	left(coalesce(w.title, ''), 300), left(coalesce(w.description, ''), 300), coalesce(w.child, ''),
+	left(coalesce(w.title, ''), 300), left(coalesce(w.description, ''), 300), coalesce(w.child, ''), coalesce(w.terminal_id, ''),
 	coalesce(t.id, '00000000-0000-0000-0000-000000000000'), coalesce(t.seq, 0), w.state, coalesce(w.stop_reason, ''),
-	w.cancellable, w.output_truncated, w.started_at, w.ended_at, coalesce(w.cancel_issuer, ''), coalesce(w.cancel_subject, ''), w.cancel_at, w.confirm_by
+	w.cancellable, w.output_truncated, w.started_at, w.ended_at, coalesce(w.cancel_issuer, ''), coalesce(w.cancel_subject, ''), w.cancel_at, w.confirm_by,
+	case when w.parent is not null then coalesce((select bool_and(e.charged_to = w.charged_to) from session_work e
+		where e.session_id = w.session_id and e.parent is null and e.ended_at <= w.started_at
+		and e.ended_at > greatest(w.started_at - interval '1 minute', (select p.started_at from session_work p
+			where p.session_id = w.session_id and p.stream_id = w.stream_id and p.start_seq < w.start_seq and p.parent is not null
+			order by p.start_seq desc limit 1))), false) else false end,
+	w.total_tokens, coalesce(w.input_tokens, 0), coalesce(w.output_tokens, 0), w.thought_tokens, w.cached_read_tokens, w.cached_write_tokens
 	from session_work w
 	left join turns t on t.id = case when w.parent is not null then w.charged_to else w.turn_id end
 	where w.session_id = $1 and `
 
 func scanWork(row pgx.CollectableRow) (Work, error) {
 	var w Work
-	err := row.Scan(&w.Session, &w.Stream, &w.Seq, &w.ID, &w.Kind, &w.Title, &w.Description, &w.Child, &w.Turn, &w.TurnSeq,
-		&w.State, &w.StopReason, &w.Cancellable, &w.OutputTruncated, &w.StartedAt, &w.EndedAt, &w.CancelledBy.Issuer, &w.CancelledBy.Subject, &w.CancelAt, &w.ConfirmBy)
+	var total *int64
+	var used Usage
+	err := row.Scan(&w.Session, &w.Stream, &w.Seq, &w.ID, &w.Kind, &w.Title, &w.Description, &w.Child, &w.Terminal, &w.Turn, &w.TurnSeq,
+		&w.State, &w.StopReason, &w.Cancellable, &w.OutputTruncated, &w.StartedAt, &w.EndedAt, &w.CancelledBy.Issuer, &w.CancelledBy.Subject, &w.CancelAt, &w.ConfirmBy,
+		&w.Continues, &total, &used.InputTokens, &used.OutputTokens, &used.ThoughtTokens, &used.CachedReadTokens, &used.CachedWriteTokens)
+	if total != nil {
+		used.TotalTokens, w.Usage = *total, &used
+	}
 	return w, err
 }
 
@@ -93,6 +112,14 @@ func (s *Store) EndedWork(ctx context.Context, session, before uuid.UUID, limit 
 	return s.work(ctx, `w.parent is null and w.ended_at is not null and (w.ended_at, w.id) <
 		(select coalesce((select ended_at from session_work where session_id = $1 and id = $2), 'infinity'), $2::uuid)
 		order by w.ended_at desc, w.id desc limit $3`, session, before, limit)
+}
+
+// EndedWorkCount returns how many of the session's commands and subagents
+// have ended.
+func (s *Store) EndedWorkCount(ctx context.Context, session uuid.UUID) (count int, err error) {
+	err = s.pool.QueryRow(ctx, `select count(*) from session_work
+		where session_id = $1 and parent is null and ended_at is not null`, session).Scan(&count)
+	return count, err
 }
 
 // Responses returns, in order, the last responses before the one with the ID
@@ -136,22 +163,26 @@ func (s *Store) TracksWork(ctx context.Context, session uuid.UUID) (*bool, error
 type Background struct {
 	// Running counts commands and subagents.
 	Running int
-	// Waiting counts the approval requests that have no answer.
+	// Waiting counts the approval requests that have no answer, of which
+	// Asked is the first.
 	Waiting int
+	Asked   Asked
 	// Responding reports a response that the agent began by itself.
 	Responding bool
 }
 
 // Background returns the counts of the sessions that have any.
 func (s *Store) Background(ctx context.Context, sessions []uuid.UUID) (map[uuid.UUID]Background, error) {
-	rows, err := s.pool.Query(ctx, `select listed.id, open.running, asked.waiting, open.responding
+	rows, err := s.pool.Query(ctx, `select listed.id, open.running, asked.waiting, asked.tool_kind, asked.title, asked.description, open.responding
 		from unnest($1::uuid[]) as listed(id)
 		cross join lateral (
 			select count(*) filter (where parent is null) as running, coalesce(bool_or(parent is not null), false) as responding
 			from session_work where session_id = listed.id and ended_at is null) open
 		cross join lateral (
-			select count(*) as waiting from session_questions
-			where session_id = listed.id and outcome is null and option_id is null) asked
+			select count(*) as waiting, coalesce((array_agg(tool_kind order by id))[1], '') as tool_kind,
+				coalesce((array_agg(title order by id))[1], '') as title,
+				coalesce((array_agg(description order by id))[1], '') as description
+			from session_questions where session_id = listed.id and outcome is null and option_id is null) asked
 		where open.running > 0 or open.responding or asked.waiting > 0`, sessions)
 	if err != nil {
 		return nil, err
@@ -159,7 +190,7 @@ func (s *Store) Background(ctx context.Context, sessions []uuid.UUID) (map[uuid.
 	found := map[uuid.UUID]Background{}
 	var id uuid.UUID
 	var b Background
-	_, err = pgx.ForEachRow(rows, []any{&id, &b.Running, &b.Waiting, &b.Responding}, func() error {
+	_, err = pgx.ForEachRow(rows, []any{&id, &b.Running, &b.Waiting, &b.Asked.ToolKind, &b.Asked.Title, &b.Asked.Description, &b.Responding}, func() error {
 		found[id] = b
 		return nil
 	})
@@ -230,26 +261,43 @@ func eventData(body []byte) (json.RawMessage, error) {
 	return e.Data, err
 }
 
-// WorkEvent is an event of a session's work.
+// WorkEvent is an event of a session's work. In a list its data is brief.
 type WorkEvent struct {
 	Seq  int64
 	Name string
 	At   time.Time
 	Data json.RawMessage
+	// Omitted has the sizes of the fields that a list leaves out, and Dropped
+	// of those that were not kept.
+	Omitted, Dropped map[string]int
 }
 
-// WorkPageBytes is the most bytes of a page of events, unless its only event
-// is larger.
+// listed sets the event's data from what a list read: the event's brief, or
+// its body, which is shortened here if its brief was too long to store.
+func (e *WorkEvent) listed(body []byte) error {
+	var shown brief
+	if err := json.Unmarshal(body, &shown); err != nil {
+		return err
+	}
+	if shown.Omitted == nil {
+		shown.shorten(e.Name, false)
+	}
+	e.Data, e.Omitted, e.Dropped = json.RawMessage(shown.Data), shown.Omitted, shown.Dropped
+	return nil
+}
+
+// WorkPageBytes is the most bytes of a page of events as lists show them,
+// unless its only event is larger.
 const WorkPageBytes = 1 << 20
 
 // WorkEvents returns up to limit events of the work, in order, and whether
 // there are more: the first ones after the position, or with last, the last
 // ones before it. admit reserves room for the page before it is read.
 func (s *Store) WorkEvents(ctx context.Context, id ActivityID, position int64, last bool, limit int, admit func(bytes int) error) ([]WorkEvent, bool, error) {
-	sizes := `select seq, octet_length(body) from session_events
+	sizes := `select seq, octet_length(coalesce(brief, body)) from session_events
 		where session_id = $1 and stream_id = $2 and work = $3 and seq > $4 order by seq limit $5`
 	if last {
-		sizes = `select seq, octet_length(body) from session_events
+		sizes = `select seq, octet_length(coalesce(brief, body)) from session_events
 			where session_id = $1 and stream_id = $2 and work = $3 and seq < $4 order by seq desc limit $5`
 	}
 	rows, err := s.pool.Query(ctx, sizes, id.Session, id.Stream, id.Seq, position, limit+1)
@@ -276,7 +324,7 @@ func (s *Store) WorkEvents(ctx context.Context, id ActivityID, position int64, l
 	if err = admit(int(total)); err != nil {
 		return nil, false, err
 	}
-	rows, err = s.pool.Query(ctx, `select seq, name, received_at, body from session_events
+	rows, err = s.pool.Query(ctx, `select seq, name, received_at, coalesce(brief, body) from session_events
 		where session_id = $1 and stream_id = $2 and work = $3 and seq between $4 and $5 order by seq`,
 		id.Session, id.Stream, id.Seq, first, end)
 	if err != nil {
@@ -287,11 +335,42 @@ func (s *Store) WorkEvents(ctx context.Context, id ActivityID, position int64, l
 		var body []byte
 		err := row.Scan(&e.Seq, &e.Name, &e.At, &body)
 		if err == nil {
-			e.Data, err = eventData(body)
+			err = e.listed(body)
 		}
 		return e, err
 	})
 	return events, more, err
+}
+
+// WorkEvent returns the event of the work at the position with all that it
+// has. admit reserves room for it before it is read.
+func (s *Store) WorkEvent(ctx context.Context, id ActivityID, seq int64, admit func(bytes int) error) (WorkEvent, error) {
+	const from = ` from session_events where session_id = $1 and stream_id = $2 and work = $3 and seq = $4`
+	e := WorkEvent{Seq: seq}
+	var size int
+	var shown, body []byte
+	err := s.pool.QueryRow(ctx, "select octet_length(body), coalesce(brief, '{}')"+from, id.Session, id.Stream, id.Seq, seq).Scan(&size, &shown)
+	var listed, whole brief
+	if err == nil {
+		err = json.Unmarshal(shown, &listed)
+	}
+	if err == nil {
+		for _, f := range listed.Folds {
+			size += f.Len
+		}
+		err = admit(size)
+	}
+	if err == nil {
+		err = s.pool.QueryRow(ctx, "select name, received_at, body"+from, id.Session, id.Stream, id.Seq, seq).Scan(&e.Name, &e.At, &body)
+	}
+	if errors.Is(err, pgx.ErrNoRows) {
+		return WorkEvent{}, ErrNotFound
+	}
+	if err == nil {
+		err = json.Unmarshal(unfolded(body, listed.Folds), &whole)
+	}
+	e.Data, e.Dropped = json.RawMessage(whole.Data), whole.Dropped
+	return e, err
 }
 
 // LastEvents returns the last events of each of the works, up to a page in
@@ -307,8 +386,8 @@ func (s *Store) LastEvents(ctx context.Context, session uuid.UUID, works []Work,
 			from unnest($2::uuid[], $3::uuid[], $4::bigint[]) with ordinality as listed(id, stream, start, n)
 			cross join lateral (
 				select * from (
-					select seq, name, received_at, body, octet_length(body) as size,
-						sum(octet_length(body)) over (order by seq desc) as within
+					select seq, name, received_at, coalesce(brief, body) as body, octet_length(coalesce(brief, body)) as size,
+						sum(octet_length(coalesce(brief, body))) over (order by seq desc) as within
 					from session_events where session_id = $1 and stream_id = listed.stream and work = listed.start
 					order by seq desc limit 1000) e
 				where within <= $5 / 4) last) found
@@ -328,7 +407,7 @@ func (s *Store) LastEvents(ctx context.Context, session uuid.UUID, works []Work,
 				return err
 			}
 		}
-		if e.Data, err = eventData(body); err == nil {
+		if err = e.listed(body); err == nil {
 			found[id] = append(found[id], e)
 		}
 		return err

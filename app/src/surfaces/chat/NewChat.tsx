@@ -1,7 +1,6 @@
 import {
   useInfiniteQuery,
   useQuery,
-  useQueryClient,
   useSuspenseQuery,
 } from "@tanstack/react-query";
 import {
@@ -11,20 +10,12 @@ import {
   useRouterState,
 } from "@tanstack/react-router";
 import { Popover } from "@base-ui/react/popover";
-import {
-  ArrowUpRight,
-  Bird,
-  ChevronDown,
-  Cpu,
-  MessageSquarePlus,
-  Plug,
-  TerminalSquare,
-} from "lucide-react";
+import { ChevronDown } from "lucide-react";
 import { useLayoutEffect, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import type { Sent } from "../../client/a2a.ts";
-import { type Agent, titleOf } from "../../client/api.ts";
+import type { Agent } from "../../client/api.ts";
 import { Notice } from "../../shell/Notice.tsx";
-import { Panel } from "../../shell/Panel.tsx";
 import { actsIn, editsIn } from "../../shell/roles.ts";
 import {
   useApi,
@@ -34,11 +25,15 @@ import {
   useSpace,
 } from "../../shell/queries.ts";
 import { useSettings } from "../../shell/settings.ts";
+import { ToSessions } from "../../shell/Window.tsx";
 import { byName } from "../../ui/lists.ts";
+import { Bird } from "../../ui/Bird.tsx";
+import { Caption } from "../../ui/Caption.tsx";
 import { Confirm } from "../../ui/Confirm.tsx";
 import { Icon } from "../../ui/Icon.tsx";
+import sheet from "../../ui/sheet.module.css";
 import { dayAndTime } from "../../ui/when.ts";
-import { sessionTitle, stateOf } from "../overview/counts.ts";
+import { stateOf } from "../overview/counts.ts";
 import { agentsQuery } from "../agents/queries.ts";
 import { AgentPicker } from "./AgentPicker.tsx";
 import { Composer } from "./Composer.tsx";
@@ -48,8 +43,8 @@ import { StatusLabel } from "./SessionState.tsx";
 
 // A new chat: the person chooses an agent of the space and writes to it,
 // and the message opens a session, which is named after it. It begins with
-// the agent that the person talked to last, and has their newest sessions
-// with the agent to go back to.
+// the agent that the person talked to last, offers what to ask of it, and
+// has their newest sessions with the agent to go back to.
 export function NewChat() {
   const { space } = useParams({ from: "/window/s/$space/chat/new" });
   const api = useApi();
@@ -62,13 +57,15 @@ export function NewChat() {
     byName,
   );
   // Changing the sidebar scope should not retarget or unmount a draft.
-  const newest = useInfiniteQuery(sessionsQuery(api, space, signedIn));
+  const newest = useInfiniteQuery(
+    sessionsQuery(api, space, signedIn, [], "open", { called: false }),
+  );
   const asked = useRouterState({
     select: (state) => state.location.state.agent,
   });
   if (agents.length === 0)
     return (
-      <Notice title="No agents">
+      <Notice title="No agents" empty>
         {found && editsIn(me, found) ? (
           <Link to="/s/$space/agents/new" params={{ space }}>
             Create the first agent
@@ -87,10 +84,15 @@ export function NewChat() {
       agents={agents}
       mine={mine}
       asked={asked}
-      initial={newest.data?.pages[0]?.sessions[0]?.agent_id}
+      recent={
+        newest.data?.pages[0]?.sessions.map(({ agent_id }) => agent_id) ?? []
+      }
     />
   );
 }
+
+// How many agents wait beside the one that is chosen.
+const beside = 6;
 
 // Pin the recipient at the start of a draft. Incoming sessions may change
 // the order of the list while a person is writing.
@@ -99,26 +101,35 @@ function Start({
   agents,
   mine,
   asked,
-  initial,
+  recent,
 }: {
   space: string;
   agents: Agent[];
   mine: boolean;
   asked?: string;
-  initial?: string;
+  // The agents of the person's newest sessions, by their IDs, the newest
+  // first.
+  recent: string[];
 }) {
   const api = useApi();
   const talk = useTalk();
   const router = useRouter();
-  const queryClient = useQueryClient();
   const draft = useDraft(`new.${space}`);
   const [chosen, setChosen] = useState(() => {
     const saved = draft.read().recipient;
     return (
-      [asked, saved, initial].find((id) => agents.some((a) => a.id === id)) ??
+      [asked, saved, recent[0]].find((id) => agents.some((a) => a.id === id)) ??
       agents[0]!.id
     );
   });
+  // The agent, and those that the person talked to last or could: each has
+  // its place, whichever is chosen.
+  const [flock] = useState(() =>
+    [...new Set([chosen, ...recent, ...agents.map(({ id }) => id)])].slice(
+      0,
+      beside + 1,
+    ),
+  );
   const [attached, setAttached] = useState(false);
   const [pending, request] = useState<Agent>();
   const latest = useRef<symbol | null>(null);
@@ -142,25 +153,19 @@ function Start({
   const choose = (next: Agent) => {
     if (next.id === chosen) return;
     if (attached) request(next);
-    else setChosen(next.id);
+    else fly(() => turnTo(next));
+  };
+  // What the person wrote goes with them. An example goes with its agent.
+  const turnTo = (next: Agent) => {
+    if (agent.examples?.includes(draft.read().text))
+      draft.update((now) => ({ ...now, text: "" }));
+    setChosen(next.id);
   };
   const send = async (message: Sent) => {
     const opening = Symbol();
     latest.current = opening;
     const path = router.history.location.pathname;
     const session = await talk.open(agent.id, message);
-    // A message without a text names the session after its first file. A
-    // session that keeps no title is still the session.
-    void api
-      .retitle(
-        session,
-        titleOf(message.text) || (message.files?.[0]?.name ?? ""),
-      )
-      .then(() => queryClient.invalidateQueries({ queryKey: ["sessions"] }))
-      .then(() =>
-        queryClient.invalidateQueries({ queryKey: ["session", session] }),
-      )
-      .catch(() => {});
     // A route change can start before this form unmounts.
     if (latest.current !== opening || router.history.location.pathname !== path)
       return;
@@ -171,34 +176,65 @@ function Start({
   };
 
   return (
-    <Panel
-      title="New chat"
-      glyph={MessageSquarePlus}
-      tools={
-        <Link
-          className={styles.browse}
-          to="/s/$space/agents"
-          params={{ space }}
-        >
-          <Icon glyph={Bird} />
-          Browse agents
-        </Link>
-      }
-    >
+    <section className={`${sheet.sheet} ${styles.sheet}`} aria-label="New chat">
+      <span className={styles.back}>
+        <ToSessions />
+      </span>
       <div className={styles.new}>
-        <div className={styles.agent}>
-          <AgentPicker agents={agents} agent={agent} onChange={choose} />
+        <h1 className={styles.asks}>
+          What should{" "}
+          <AgentPicker agents={agents} agent={agent} onChange={choose} /> work
+          on?
+        </h1>
+        {agent.description && (
+          <p className={styles.purpose}>{agent.description}</p>
+        )}
+        <div className={styles.flock}>
+          <span
+            className={styles.chosen}
+            style={{ viewTransitionName: `bird-${agent.id}` }}
+          >
+            <Bird name={agent.name} size={104} />
+          </span>
+          {flock.length > 1 && (
+            <span
+              role="group"
+              className={styles.others}
+              aria-label="Other agents"
+            >
+              {flock.map((id) => {
+                const other = agents.find((one) => one.id === id);
+                return (
+                  other &&
+                  id !== agent.id && (
+                    <Caption key={id} name={other.name}>
+                      <button
+                        type="button"
+                        className={styles.other}
+                        style={{ viewTransitionName: `bird-${id}` }}
+                        onClick={() => choose(other)}
+                      >
+                        <Bird name={other.name} size={46} />
+                      </button>
+                    </Caption>
+                  )
+                );
+              })}
+            </span>
+          )}
         </div>
         <Composer
           key={agent.id}
           draft={draft}
           recipient={agent.id}
           agent={agent.name}
-          rows={4}
+          hint="Describe a task, paste an error or drop a file"
+          rows={3}
           onSend={send}
           onAttachedChange={setAttached}
           onAttach={(file) => api.upload(agent.id, file)}
           lead={<Environment agent={agent} space={space} />}
+          offers={agent.examples}
         />
         <Recent space={space} agent={agent} mine={mine} />
         <Confirm
@@ -208,18 +244,29 @@ function Start({
           action="Switch agent"
           failed="Could not switch agents"
           onConfirm={async () => {
-            if (pending) setChosen(pending.id);
+            if (pending) turnTo(pending);
           }}
         >
           Files are uploaded for {agent.name}. Your text will stay, but you'll
           need to attach the files again for {pending?.name}.
         </Confirm>
       </div>
-    </Panel>
+    </section>
   );
 }
 
-// The first message uses the agent's configured runtime and tools.
+// Lets what the page shows change its place in one move, where the browser
+// can and the person does not mind.
+function fly(change: () => void) {
+  if (
+    !document.startViewTransition ||
+    matchMedia("(prefers-reduced-motion: reduce)").matches
+  )
+    return change();
+  document.startViewTransition(() => flushSync(change));
+}
+
+// What the first message runs on, as the agent is configured.
 function Environment({ agent, space }: { agent: Agent; space: string }) {
   const servers = agent.mcp_server_names ?? [];
   return (
@@ -228,16 +275,9 @@ function Environment({ agent, space }: { agent: Agent; space: string }) {
         className={styles.environment}
         aria-label="Agent configuration"
       >
-        <Icon glyph={Cpu} size={15} />
         <span>
           {agent.harness} · {agent.model}
         </span>
-        {servers.length > 0 && (
-          <span className={styles.count}>
-            <Icon glyph={Plug} size={14} />
-            {servers.length} MCP
-          </span>
-        )}
         <Icon glyph={ChevronDown} size={14} />
       </Popover.Trigger>
       <Popover.Portal>
@@ -245,27 +285,18 @@ function Environment({ agent, space }: { agent: Agent; space: string }) {
           <Popover.Popup className={styles.config}>
             <Popover.Title>{agent.name}</Popover.Title>
             <dl>
-              <dt>
-                <Icon glyph={TerminalSquare} size={14} />
-                Harness
-              </dt>
+              <dt>Harness</dt>
               <dd>{agent.harness}</dd>
-              <dt>
-                <Icon glyph={Cpu} size={14} />
-                Model
-              </dt>
+              <dt>Model</dt>
               <dd>{agent.model}</dd>
-              <dt>
-                <Icon glyph={Plug} size={14} />
-                MCP servers
-              </dt>
+              <dt>MCP servers</dt>
               <dd>{servers.join(", ") || "None"}</dd>
             </dl>
             <Link
               to="/s/$space/agents/$agent"
               params={{ space, agent: agent.id }}
             >
-              Agent details <Icon glyph={ArrowUpRight} size={14} />
+              View agent
             </Link>
           </Popover.Popup>
         </Popover.Positioner>
@@ -300,7 +331,7 @@ function Recent({
   if (!sessions.length) return null;
   return (
     <section className={styles.recent} aria-label={`Recent with ${agent.name}`}>
-      <h2>Recent with {agent.name}</h2>
+      <h2>Pick up where you left off</h2>
       {sessions.map((session) => (
         <Link
           key={session.id}
@@ -308,16 +339,12 @@ function Recent({
           params={{ space, session: session.id }}
         >
           <span className={styles.title}>
-            {sessionTitle(session)}
+            {session.title}
             {!mine && session.owner?.name && (
               <small>{session.owner.name}</small>
             )}
           </span>
           <StatusLabel state={stateOf(session, actsIn(me, session))} />
-          <span className={styles.turns}>
-            {session.last_turn?.seq ?? 0}{" "}
-            {session.last_turn?.seq === 1 ? "turn" : "turns"}
-          </span>
           <time dateTime={session.active_at}>
             {dayAndTime(session.active_at)}
           </time>

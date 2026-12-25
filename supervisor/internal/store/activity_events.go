@@ -100,7 +100,9 @@ func (s *Store) SaveActivity(ctx context.Context, r Receiver, events []ActivityE
 		if err != nil {
 			return r, err
 		}
-		body, cut := event.Body, false
+		var body json.RawMessage
+		var brief []byte
+		cut := false
 		if work != nil && (event.Name == "terminal.output" || event.Name == "terminal.update") {
 			had, known := truncated[*work]
 			if !known {
@@ -114,21 +116,28 @@ func (s *Store) SaveActivity(ctx context.Context, r Receiver, events []ActivityE
 				return r, err
 			}
 			cut = truncated[*work] && !had
+		} else {
+			body, brief = keptResult(event, e.Data, g)
 		}
 		if body != nil {
-			rows = append(rows, []any{r.Session, r.ID, event.Seq, e.Harness, work, event.Name, []byte(body)})
+			rows = append(rows, []any{r.Session, r.ID, event.Seq, e.Harness, work, event.Name, []byte(body), brief})
 			g.added.Events++
-			g.added.Bytes += int64(len(event.Name) + len(body))
+			g.added.Bytes += int64(len(event.Name) + len(body) + len(brief))
 		}
 		if e.Harness == r.Harness && !ended {
-			// Output from a long-lived terminal cannot keep renewing access.
-			if event.Name == "terminal.update" {
+			switch event.Name {
+			case "terminal.output":
+				// Output from a long-lived terminal cannot keep renewing access.
+			case "session.update", "context.update":
+				// The title of the session, or how full its context is, tells
+				// of no work.
+			case "terminal.update":
 				exited, err := updateTerminal(ctx, tx, r, event.Seq, e, origin)
 				if err != nil {
 					return r, err
 				}
 				followUp = followUp || exited
-			} else if event.Name != "terminal.output" {
+			default:
 				followUp = true
 				parentRunning = parentRunning || event.Name == "parent.running"
 				if err := projectActivity(ctx, tx, r, event, e, origin); err != nil {
@@ -153,7 +162,7 @@ func (s *Store) SaveActivity(ctx context.Context, r Receiver, events []ActivityE
 			return r, err
 		}
 	}
-	_, err = tx.CopyFrom(ctx, pgx.Identifier{"session_events"}, []string{"session_id", "stream_id", "seq", "harness_id", "work", "name", "body"}, pgx.CopyFromRows(rows))
+	_, err = tx.CopyFrom(ctx, pgx.Identifier{"session_events"}, []string{"session_id", "stream_id", "seq", "harness_id", "work", "name", "body", "brief"}, pgx.CopyFromRows(rows))
 	if err != nil {
 		return r, err
 	}
@@ -212,16 +221,37 @@ func grantOf(ctx context.Context, tx pgx.Tx, grants map[uuid.UUID]*grant, turn, 
 	return g, nil
 }
 
+// hasRoom reports whether the bytes are within three quarters of the grant,
+// which is as much as output and long results get. The rest is for what the
+// work says, asks and does next, and for how it ends.
+func (g *grant) hasRoom(bytes int) bool {
+	return 4*(g.stored.Bytes+g.added.Bytes+int64(bytes)) <= 3*MaxTurnBytes
+}
+
+// keptResult returns what to store of any other event, and its brief. A
+// message or a tool call that has no room is stored as lists show it: the
+// files and the long fields that it had are gone, but not that it had them.
+func keptResult(event ActivityEvent, data json.RawMessage, g *grant) (json.RawMessage, []byte) {
+	if len(data) <= BriefBytes {
+		return event.Body, nil
+	}
+	body, brief := briefOf(event.Name, event.Body, data)
+	if g.hasRoom(len(event.Name) + len(body) + len(brief)) {
+		return body, brief
+	}
+	if short := shortened(event.Name, event.Body); short != nil {
+		return short, nil
+	}
+	return body, brief
+}
+
 // keptOutput returns what to store of an event of a command, or nil for
 // nothing, and whether output of the command is left out by now, as it was
-// before if truncated. A command can print for as long as it runs, so output
-// gets three quarters of the grant: the rest is for the end of the command and
-// for what else the work of the turn tells. After the first output that does
-// not fit, only the end of the command is stored, so that its output has no
-// gap.
+// before if truncated. A command can print for as long as it runs. After the
+// first output that has no room, only the end of the command is stored, so
+// that its output has no gap.
 func keptOutput(event ActivityEvent, first, truncated bool, g *grant) (json.RawMessage, bool, error) {
-	if !truncated && 4*(g.stored.Events+g.added.Events+1) <= 3*MaxTurnEvents &&
-		4*(g.stored.Bytes+g.added.Bytes+int64(len(event.Name)+len(event.Body))) <= 3*MaxTurnBytes {
+	if !truncated && 4*(g.stored.Events+g.added.Events+1) <= 3*MaxTurnEvents && g.hasRoom(len(event.Name)+len(event.Body)) {
 		return event.Body, false, nil
 	}
 	if event.Name == "terminal.output" {
@@ -307,15 +337,21 @@ func projectActivity(ctx context.Context, tx pgx.Tx, r Receiver, event ActivityE
 				r.Session, r.ID, event.Seq, id, origin, e.Session, data.Capabilities.Cancel != nil)
 			return err
 		}
-		tag, err := tx.Exec(ctx, `update session_work set state = 'idle', stop_reason = nullif($5, ''), ended_at = now()
+		// A harness need not tell the usage.
+		used := make([]any, 6)
+		if u := data.Usage; u != nil {
+			used = []any{u.TotalTokens, u.InputTokens, u.OutputTokens, u.ThoughtTokens, u.CachedReadTokens, u.CachedWriteTokens}
+		}
+		tag, err := tx.Exec(ctx, `update session_work set state = 'idle', stop_reason = nullif($5, ''), ended_at = now(),
+				total_tokens = $6, input_tokens = $7, output_tokens = $8,
+				thought_tokens = $9, cached_read_tokens = $10, cached_write_tokens = $11
 			where session_id = $1 and stream_id = $2 and start_seq = $3 and parent = $4 and ended_at is null`,
-			r.Session, r.ID, e.Work.Start, e.Session, data.StopReason)
+			append([]any{r.Session, r.ID, e.Work.Start, e.Session, data.StopReason}, used...)...)
 		if err == nil && tag.RowsAffected() != 1 {
 			return ErrChanged
 		}
-		if u := data.Usage; err == nil && u != nil {
-			_, err = tx.Exec(ctx, "select aviary_add_usage($1, $2, $3, $4, $5, $6, $7)", r.Session,
-				u.TotalTokens, u.InputTokens, u.OutputTokens, u.ThoughtTokens, u.CachedReadTokens, u.CachedWriteTokens)
+		if err == nil && data.Usage != nil {
+			_, err = tx.Exec(ctx, "select aviary_add_usage($1, $2, $3, $4, $5, $6, $7)", append([]any{r.Session}, used...)...)
 		}
 		return err
 	case "subagent.update":
@@ -344,8 +380,10 @@ func projectActivity(ctx context.Context, tx pgx.Tx, r Receiver, event ActivityE
 			if err != nil {
 				return err
 			}
-			_, err = tx.Exec(ctx, `insert into session_questions(session_id, stream_id, request_seq, id, work) values ($1, $2, $3, $4, $5)`,
-				r.Session, r.ID, seq, id, work)
+			asks := asksFor(e.Data)
+			_, err = tx.Exec(ctx, `insert into session_questions(session_id, stream_id, request_seq, id, work, tool_kind, title, description)
+				values ($1, $2, $3, $4, $5, nullif(left($6::text, 200), ''), nullif(left($7::text, 200), ''), nullif(left($8::text, 200), ''))`,
+				r.Session, r.ID, seq, id, work, asks.ToolKind, asks.Title, asks.Description)
 			return err
 		}
 		tag, err := tx.Exec(ctx, `update session_questions set outcome = $4

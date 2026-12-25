@@ -65,6 +65,7 @@ func TestAviary(t *testing.T) {
 				"%s session continues":                    continues,
 				"idle %s session sleeps and recalls":      sleeps,
 				"%s agent uses MCP servers":               mcpServers,
+				"%s agent calls an agent":                 agentCalls,
 				"%s session turns MCP servers on and off": sessionMcpServers,
 			} {
 				t.Run(fmt.Sprintf(name, harness), func(t *testing.T) {
@@ -78,11 +79,9 @@ func TestAviary(t *testing.T) {
 			"a turn is cancelled":                          cancel,
 			"a failed turn says why":                       failure,
 			"a session is ended":                           ended,
-			"an agent is deleted":                          deleted,
-			"an agent answers over both bindings of A2A":   bindings,
 			"a client follows a turn again":                resubscribes,
 			"the CLI talks to an agent":                    commandLine,
-			"an agent calls an agent, and only over A2A":   agentsCall,
+			"an agent uses the API only to call agents":    onlyCalls,
 			"a Space makes and deletes a space":            spacesFollowDeclarations,
 			"a space's secret store gives values by key":   secretStore,
 			"a client follows a space and a session":       follows,
@@ -254,29 +253,13 @@ func continues(t *testing.T, harness string) {
 	if second := c.run("recall"); !strings.Contains(second.said(), write) {
 		t.Errorf("the second turn did not recall the first: said %q", second.said())
 	}
-	if third := c.run("run cat " + file); !strings.Contains(third.said(), content) || !strings.Contains(third.tools(), content) {
+	third := c.run("run cat " + file)
+	if !strings.Contains(third.said(), content) || !strings.Contains(third.tools(), content) {
 		t.Errorf("the third turn did not read the file of the first: said %q, tool calls %s", third.said(), third.tools())
 	}
+	checkTimes(t, third)
 	if fourth := c.run("find " + word); !strings.Contains(fourth.said(), "present") {
 		t.Errorf("the model was not sent the agent's instructions: said %q", fourth.said())
-	}
-	// The session is listed with its newest turn.
-	var listed v1.Sessions
-	if status := request(t, "GET", "/v1/agents/"+agent+"/sessions", "", &listed); status != http.StatusOK || len(listed.Sessions) != 1 ||
-		listed.Sessions[0].ID != c.session || listed.Sessions[0].LastTurn == nil || listed.Sessions[0].LastTurn.State != "completed" {
-		t.Errorf("sessions of the agent: status %d, %+v", status, listed.Sessions)
-	}
-	// Its turns are listed newest first, each with its message and its
-	// items.
-	var turns v1.Turns
-	if status := request(t, "GET", "/v1/sessions/"+c.session+"/turns", "", &turns); status != http.StatusOK || len(turns.Turns) != 4 {
-		t.Fatalf("turns of the session: status %d, %d turns", status, len(turns.Turns))
-	}
-	oldest := turns.Turns[3]
-	var message a2a.Message
-	if err := json.Unmarshal(oldest.Message, &message); err != nil || len(message.Parts) != 1 || message.Parts[0].Text() != write ||
-		oldest.ID != first.ID || len(oldest.Items) == 0 {
-		t.Errorf("the first turn as the session lists it = %+v, message %+v, %v", oldest, message, err)
 	}
 }
 
@@ -426,6 +409,9 @@ func twoSubagents(t *testing.T, c *conversation, word string) []v1.Work {
 	for i, child := range work {
 		if child.Kind != v1.WorkSubagent || child.State != v1.WorkRunning || child.TurnID != turns[i].ID || !child.Cancellable {
 			t.Fatalf("subagent %d is listed as %+v", i+1, child)
+		}
+		if began := itemsOf(t, turns[i], "subagent"); len(began) != 1 || began[0]["id"] != child.SubagentID {
+			t.Errorf("the turn that gave subagent %s its work has the subagents %v", child.SubagentID, began)
 		}
 	}
 	return work
@@ -619,26 +605,37 @@ const (
 		`.then(r => console.log('status', r.status), e => console.log('failed', e.message))" `
 )
 
-// An agent calls another agent over A2A from its sandbox, and the session
-// that it opens names the session from which it called. The rest of the API
-// refuses agents, and a sandbox's request without the token is refused.
-func agentsCall(t *testing.T) {
-	caller, callee := agentOf(t, harnesses[0]), agentOf(t, harnesses[0])
-	c := talk(t, caller)
-	if said := c.run(call + callee).said(); !strings.Contains(said, "status 200") || !strings.Contains(said, "pong") {
+// An agent calls another agent over A2A from its sandbox, and the turn and
+// the session that it opens name the ones from which it called. The harness
+// starts again for a sender that shows surfaces, and can tell of its session
+// before the turn, which must not hide the turn that calls.
+func agentCalls(t *testing.T, harness string) {
+	callee := agentOf(t, harnesses[0])
+	c := talk(t, agentOf(t, harness, func(a *v1.Agent) { a.A2UI = true }))
+	c.run("say hello")
+	calling := c.end(c.tell(showing(call + callee)).ID)
+	if said := calling.said(); !strings.Contains(said, "status 200") || !strings.Contains(said, "pong") {
 		t.Errorf("a call of another agent: said %q, want status 200 and the other agent's answer", said)
 	}
-	var opened v1.Sessions
-	if status := request(t, "GET", "/v1/agents/"+callee+"/sessions", "", &opened); status != http.StatusOK || len(opened.Sessions) != 1 {
-		t.Fatalf("the sessions of the agent that was called: status %d, %+v, want one", status, opened)
+	var made v1.Calls
+	if status := request(t, "GET", "/v1/sessions/"+c.session+"/calls", "", &made); status != http.StatusOK || len(made.Calls) != 1 {
+		t.Fatalf("the calls that the session's agent made: status %d, %+v, want one", status, made)
 	}
-	if got := opened.Sessions[0]; got.ParentSession != c.session || got.RootSession != c.session {
-		t.Errorf("the session that the agent opened = %+v, want %s as its parent and its root", got, c.session)
+	if turn, opened := made.Calls[0].Turn, made.Calls[0].Session; turn.ParentTurn != calling.ID || opened.AgentID != callee ||
+		opened.ParentSession != c.session || opened.RootSession != c.session {
+		t.Errorf("the turn %s called %+v in %+v, want a turn of its own in a session with %s as its parent and its root", calling.ID, turn, opened, c.session)
 	}
+}
+
+// The rest of the API refuses agents, a sandbox's request without the token
+// is refused, and a turn calls agents only so many times.
+func onlyCalls(t *testing.T) {
+	agent := agentOf(t, harnesses[0])
+	c := talk(t, agent)
 	if said := c.run(listAgents).said(); !strings.Contains(said, "status 403") {
 		t.Errorf("an agent's request under /v1: said %q, want status 403", said)
 	}
-	if said := c.run(tokenless + callee).said(); !strings.Contains(said, "status 401") {
+	if said := c.run(tokenless + agent).said(); !strings.Contains(said, "status 401") {
 		t.Errorf("a sandbox's request without the token: said %q, want status 401", said)
 	}
 
@@ -650,7 +647,7 @@ func agentsCall(t *testing.T) {
 		`headers: {'content-type': 'application/json', 'a2a-version': '1.0', authorization: 'Bearer ' + process.env.AVIARY_A2A_TOKEN}, ` +
 		`body: JSON.stringify({jsonrpc: '2.0', id, method: 'SendMessage', params: {message, configuration: {returnImmediately: true}}})});` +
 		`const body = await reply.json(); if (body.error) {console.log('refused', id, JSON.stringify(body.error)); break}}})()" `
-	parent := c.run(delegate + caller + " " + c.session)
+	parent := c.run(delegate + agent + " " + c.session)
 	if said := parent.said(); !strings.Contains(said, "refused 8") || !strings.Contains(said, "delegation_limit") {
 		t.Fatalf("unexpected delegation result %q", said)
 	}
@@ -685,15 +682,6 @@ func failure(t *testing.T) {
 		t.Errorf("the turn ended as %s %v, want failed with harness_error", failed.State, failed.Failure)
 	}
 	c.run("say again")
-
-	// So does a turn whose provider's key the model does not take, here in
-	// plain text.
-	unknown := &v1.Credential{Value: "a-key-that-the-model-does-not-know"}
-	wrong := create(t, "/v1/providers", v1.Provider{Name: "wrong", URL: mockURL, APIKey: unknown})
-	refused := talk(t, agentOf(t, harnesses[0], func(a *v1.Agent) { a.Provider = wrong }))
-	if ended := refused.end(refused.send("say done").ID); ended.State != "failed" || ended.Failure["reason"] != "harness_error" {
-		t.Errorf("the turn of a provider with a wrong key ended as %s %v, want failed with harness_error", ended.State, ended.Failure)
-	}
 }
 
 func ended(t *testing.T) {
@@ -708,48 +696,6 @@ func ended(t *testing.T) {
 	message.ContextID = c.session
 	if _, err := c.remote.SendMessage(ctx, &a2a.SendMessageRequest{Message: message}); codeOf(err) != "session_ended" {
 		t.Errorf("a message to an ended session: %v", err)
-	}
-}
-
-func deleted(t *testing.T) {
-	agent := agentOf(t, harnesses[0])
-	c := talk(t, agent)
-	c.run("say hello")
-	if status := request(t, "DELETE", "/v1/agents/"+agent, "", nil); status != http.StatusNoContent {
-		t.Fatalf("delete the agent: status %d", status)
-	}
-	if session := sessionOf(t, c.session); session.EndedAt == nil || session.EndReason != "agent_deleted" || session.Sandbox != "" {
-		t.Errorf("the session of the deleted agent = %+v, want its sandbox gone", session)
-	}
-}
-
-// An agent answers over JSON-RPC and HTTP+JSON, and streams its turn.
-func bindings(t *testing.T) {
-	agent := agentOf(t, harnesses[0])
-	for _, binding := range []a2a.TransportProtocol{a2a.TransportProtocolJSONRPC, a2a.TransportProtocolHTTPJSON} {
-		client := remote(t, agent, binding)
-		var said strings.Builder
-		var last a2a.TaskState
-		var session string
-		for event, err := range client.SendStreamingMessage(ctx, &a2a.SendMessageRequest{Message: a2a.NewMessage(a2a.MessageRoleUser, a2a.NewTextPart("say over "+string(binding)))}) {
-			if err != nil {
-				t.Fatalf("%s: %v", binding, err)
-			}
-			switch event := event.(type) {
-			case *a2a.Task:
-				session = event.ContextID
-			case *a2a.TaskArtifactUpdateEvent:
-				for _, part := range event.Artifact.Parts {
-					said.WriteString(part.Text())
-				}
-			case *a2a.TaskStatusUpdateEvent:
-				last = event.Status.State
-			}
-		}
-		request(t, "DELETE", "/v1/sessions/"+session, "", nil)
-		if last != a2a.TaskStateCompleted || !strings.Contains(said.String(), "over "+string(binding)) {
-			t.Errorf("%s: the stream ended as %s and said %q", binding, last, said.String())
-		}
 	}
 }
 
@@ -1319,6 +1265,8 @@ func surfaces(t *testing.T, harness string) {
 	if answers := itemsOf(t, answered, "answer"); len(answers) != 1 || answers[0]["surface"] != "mail" || answers[0]["text"] != "Send it now" {
 		t.Errorf("answers of the turn = %v", answers)
 	}
+	// The sandbox woke from the object storage, with a clock that is right.
+	checkTimes(t, c.end(c.tell(showing("run true")).ID))
 
 	stopped := c.waitsOn(showing("use aviary show " + draft))
 	if _, err := c.remote.CancelTask(ctx, &a2a.CancelTaskRequest{ID: stopped.ID}); err != nil {

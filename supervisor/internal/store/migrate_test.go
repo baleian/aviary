@@ -122,7 +122,7 @@ func TestMigrate(t *testing.T) {
 			strings.Join(again, "\n"), strings.Join(newest, "\n"))
 	}
 
-	for _, version := range []int64{-1, versions[1] - 1, slices.Max(versions) + 1} {
+	for _, version := range []int64{-1, slices.Max(versions) + 1} {
 		if err := store.MigrateTo(ctx, database, version); err == nil {
 			t.Errorf("MigrateTo(%d) succeeded, want an error", version)
 		}
@@ -131,17 +131,14 @@ func TestMigrate(t *testing.T) {
 
 func TestBaselineRollbackWithPendingCleanup(t *testing.T) {
 	t.Parallel()
-	database := storetest.Empty(t)
-	if err := store.MigrateTo(ctx, database, 59); err != nil {
-		t.Fatal(err)
-	}
-	if floor := rows(t, database, "select version from schema_floor"); !slices.Equal(floor, []string{"50"}) {
-		t.Fatalf("schema floor = %v, want 50", floor)
+	database := storetest.New(t)
+	if floor := rows(t, database, "select version from schema_floor"); !slices.Equal(floor, []string{"1"}) {
+		t.Fatalf("schema floor = %v, want 1", floor)
 	}
 	storetest.Exec(t, database, `insert into session_cleanup (session_id, space_id, file_id)
 		values ($1, $2, $3)`, uuid.New(), uuid.New(), uuid.New())
 	before := schema(t, database)
-	if err := store.MigrateTo(ctx, database, 0); err == nil || !strings.Contains(err.Error(), "finish pending session cleanup") {
+	if err := store.MigrateTo(ctx, database, 0); err == nil || !strings.Contains(err.Error(), "wait for their cleanup") {
 		t.Fatalf("downgrade with pending cleanup: %v", err)
 	}
 	if !slices.Equal(before, schema(t, database)) {
@@ -149,13 +146,15 @@ func TestBaselineRollbackWithPendingCleanup(t *testing.T) {
 	}
 }
 
-func TestSchemaBeforeBaseline(t *testing.T) {
+// The migrations once had other numbers, which can be higher than those of
+// this build.
+func TestSchemaOfAnEarlierSeries(t *testing.T) {
 	t.Parallel()
 	database := storetest.Empty(t)
 	if err := store.MigrateTo(ctx, database, 0); err != nil {
 		t.Fatal(err)
 	}
-	storetest.Exec(t, database, "insert into goose_db_version (version_id, is_applied) values (49, true)")
+	storetest.Exec(t, database, "insert into goose_db_version (version_id, is_applied) values (50, true), (67, true)")
 	if err := store.Migrate(ctx, database); err == nil || !strings.Contains(err.Error(), "empty Aviary schema") {
 		t.Fatalf("migrate a retired schema: %v", err)
 	}
@@ -165,7 +164,7 @@ func TestSchemaBeforeBaseline(t *testing.T) {
 	} else if !strings.Contains(err.Error(), "empty Aviary schema") {
 		t.Fatal(err)
 	}
-	if got := appliedVersions(t, database); !slices.Equal(got, []int64{0, 49}) {
+	if got := appliedVersions(t, database); !slices.Equal(got, []int64{0, 50, 67}) {
 		t.Fatalf("changed the retired schema: %v", got)
 	}
 }
@@ -277,6 +276,35 @@ func TestTurnConstraints(t *testing.T) {
 	reject(running.ID, "replay_through=-1", "turns_replay_range")
 	reject(running.ID, "replay_finished=true", "turns_replay_terminal")
 	reject(running.ID, "stop_control_seq=1", "turns_control")
+}
+
+// A session waits from the first request until none is open, whether a turn or
+// background work asks.
+func TestWaitingSince(t *testing.T) {
+	t.Parallel()
+	st := open(t)
+	running := st.running(st.session())
+	since := func(change string, args ...any) string {
+		t.Helper()
+		storetest.Exec(t, st.database, change, args...)
+		return rows(t, st.database, "select coalesce(waiting_since::text, '') from session_status")[0]
+	}
+	began := since("update turns set waiting_since=statement_timestamp() where id=$1", running.ID)
+	if own := rows(t, st.database, "select waiting_since::text from turns where state='running'")[0]; began != own {
+		t.Errorf("the session waits since %q, its turn since %q", began, own)
+	}
+	if got := since("update session_status set asking=true"); got != began {
+		t.Errorf("another request moved the wait from %q to %q", began, got)
+	}
+	if got := since("update turns set waiting_since=null where id=$1", running.ID); got != began {
+		t.Errorf("an answer to one of two requests moved the wait from %q to %q", began, got)
+	}
+	if got := since("update session_status set asking=false"); got != "" {
+		t.Errorf("a session without a request waits since %q", got)
+	}
+	if got := since("update turns set waiting_since=statement_timestamp() where id=$1", running.ID); got == "" || got == began {
+		t.Errorf("the next wait began at %q, the one before at %q", got, began)
+	}
 }
 
 // A newer queued turn can become visible again when an older wait closes.

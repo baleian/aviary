@@ -61,13 +61,13 @@ export function useTurns(session: string) {
   const watch = useCallback(
     (changed: () => void) => {
       const { told, stop } = paced(changed);
-      const leave = talk.subscribe(told);
+      const leave = talk.subscribe(session, told);
       return () => {
         leave();
         stop();
       };
     },
-    [talk],
+    [talk, session],
   );
   const followed = useSyncExternalStore(watch, () => talk.turns(session));
   const read = turns.data.pages.flat().toReversed();

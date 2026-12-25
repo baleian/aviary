@@ -50,6 +50,7 @@ sandbox:
   idleSeconds: 0
   retentionSeconds: 604800
 egress:
+  allowAnyHttpPort: true
   allowedHosts:
     - https://llm.example.com
     - https://*.packages.example.com

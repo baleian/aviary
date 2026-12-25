@@ -1,72 +1,58 @@
-import { Link } from "@tanstack/react-router";
-import { PanelLeftClose, PanelLeftOpen, Settings, X } from "lucide-react";
-import { Icon } from "../ui/Icon.tsx";
-import { IconButton } from "../ui/IconButton.tsx";
-import button from "../ui/IconButton.module.css";
-import { Tooltip } from "../ui/Tooltip.tsx";
-import { Logo } from "../ui/Logo.tsx";
-import { Back } from "./Back.tsx";
-import { Nav } from "./Nav.tsx";
-import { useSpace } from "./queries.ts";
-import { useArea, useSettings } from "./settings.ts";
-import styles from "./Sidebar.module.css";
-import { SpaceSwitcher } from "./SpaceSwitcher.tsx";
+import { Dialog } from "@base-ui/react/dialog";
+import { useCallback, useRef, useState } from "react";
+import type { SessionSearch } from "../surfaces/chat/SessionFinder.tsx";
 import { SessionList } from "../surfaces/chat/SessionList.tsx";
-import { Who } from "./Who.tsx";
+import { usePlace } from "./places.ts";
+import { useSpace } from "./queries.ts";
+import { Rail } from "./Rail.tsx";
+import { useSettings } from "./settings.ts";
+import styles from "./Sidebar.module.css";
 
-export function Sidebar({ close }: { close?: () => void }) {
+// The side of the window: the rail, and in the chat the sessions beside it,
+// which the person can put away. In a narrow window it is the sessions
+// alone.
+export function Sidebar({ narrow }: { narrow: boolean }) {
   const [settings, change] = useSettings();
-  const collapsed = !close && settings.sidebar === "collapsed";
-  const inApp = useArea() === "app";
+  const [finder] = useState(() => Dialog.createHandle<SessionSearch>());
+  const chats = usePlace() === "chat";
   const space = useSpace();
-  const Lead = inApp ? SpaceSwitcher : Back;
+  // The keyboard goes from what put the sessions away to what brings them
+  // back, and the other way.
+  const turned = useRef(false);
+  const turn = (sidebar: "open" | "collapsed") => {
+    turned.current = true;
+    change({ sidebar });
+  };
+  const other = useCallback((button: HTMLButtonElement | null) => {
+    if (!button) return;
+    if (turned.current) button.focus();
+    turned.current = false;
+  }, []);
+  const collapsed = !narrow && settings.sidebar === "collapsed";
   return (
-    <aside className={styles.sidebar} data-collapsed={collapsed || undefined}>
-      <div className={styles.top}>
-        {!collapsed && (
-          <span className={styles.brand}>
-            <Logo size={30} />
-            Aviary
-          </span>
-        )}
-        {close ? (
-          <IconButton glyph={X} label="Close navigation" onClick={close} />
-        ) : (
-          <IconButton
-            label={collapsed ? "Expand sidebar" : "Collapse sidebar"}
-            glyph={collapsed ? PanelLeftOpen : PanelLeftClose}
-            side={collapsed ? "right" : "bottom"}
-            onClick={() =>
-              change({ sidebar: collapsed ? "open" : "collapsed" })
-            }
-          />
-        )}
-      </div>
-      <div className={styles.space}>
-        <Lead collapsed={collapsed} />
-        {!collapsed && inApp && space && (
-          <Tooltip label="Space settings">
-            <Link
-              to="/s/$space/manage"
-              params={{ space: space.name }}
-              state={{ fromApp: true }}
-              className={button.button}
-              aria-label="Space settings"
-            >
-              <Icon glyph={Settings} />
-            </Link>
-          </Tooltip>
-        )}
-      </div>
-      <Nav collapsed={collapsed} />
-      {space && inApp && (
+    <aside className={styles.sidebar}>
+      {!narrow && (
+        <Rail
+          finder={finder}
+          expand={
+            chats && collapsed
+              ? { ref: other, onClick: () => turn("open") }
+              : undefined
+          }
+        />
+      )}
+      {chats && space && !collapsed && (
         <SessionList
           key={space.name}
           space={space.name}
-          collapsed={collapsed}
+          finder={finder}
+          collapse={
+            narrow
+              ? undefined
+              : { ref: other, onClick: () => turn("collapsed") }
+          }
         />
       )}
-      <Who collapsed={collapsed} />
     </aside>
   );
 }

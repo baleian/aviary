@@ -17,6 +17,7 @@ const (
 	toolUpdate        = "tool.update"
 	planUpdate        = "plan.update"
 	mcpUnsupported    = "mcp.unsupported"
+	subagentStarted   = "subagent.started"
 	ApprovalRequested = "approval.requested"
 	ApprovalResolved  = "approval.resolved"
 	SurfaceUpdate     = "surface.update"
@@ -32,6 +33,7 @@ const (
 	itemToolCall       = "tool_call"
 	itemPlan           = "plan"
 	itemMcpUnsupported = "mcp_unsupported"
+	itemSubagent       = "subagent"
 	itemApproval       = "approval"
 	itemSurface        = "surface"
 	itemAnswer         = "answer"
@@ -143,6 +145,8 @@ func (r *Record) Add(eventType, data string) (Delta, error) {
 		kind = itemPlan
 	case mcpUnsupported:
 		kind = itemMcpUnsupported
+	case subagentStarted:
+		kind = itemSubagent
 	case ApprovalRequested, ApprovalResolved:
 		kind = itemApproval
 	case SurfaceUpdate, SurfaceWaiting, SurfaceAnswered, SurfaceCancelled:
@@ -192,8 +196,8 @@ func (r *Record) Add(eventType, data string) (Delta, error) {
 			r.plan.fields = fields
 			r.edited(r.plan)
 		}
-	case itemMcpUnsupported:
-		r.begin(itemMcpUnsupported).fields = fields
+	case itemMcpUnsupported, itemSubagent:
+		r.begin(kind).fields = fields
 	case itemApproval:
 		return r.ask(eventType, data, fields)
 	case itemSurface:

@@ -8,6 +8,7 @@ import {
   Activity,
   ArrowLeft,
   Bot,
+  ChevronRight,
   CircleStop,
   Search,
   SquareTerminal,
@@ -43,6 +44,8 @@ import {
   useWorkEvents,
 } from "../background.ts";
 import earlierStyles from "../Earlier.module.css";
+import { usePointed } from "../pointed.ts";
+import { usePurposes } from "../purposes.ts";
 import { sessionQuery } from "../queries.ts";
 import { Asking } from "../turn/Asking.tsx";
 import { Transcript } from "../turn/Transcript.tsx";
@@ -74,6 +77,7 @@ function SessionBackground({ id }: { id: string }) {
   const stops = useStops(id, manages(me, session));
   const mine = actsIn(me, session);
   const { answer } = useWorkActions(id);
+  const purposeOf = usePurposes(id);
 
   const [wide, setWide] = useState(false);
   const sized = useCallback((element: HTMLElement | null) => {
@@ -87,22 +91,22 @@ function SessionBackground({ id }: { id: string }) {
 
   // What the person chose, or until they do, the first where there is room
   // for it: it stays as others begin and end.
-  const [chosen, choose] = useState<string>();
+  const [chosen, choose] = usePointed(id, "background");
   const [first, setFirst] = useState<string>();
-  const sought = chosen ?? (wide ? first : undefined);
-  const found = all.find((work) => work.id === sought);
   // A work that has just ended is between the lists while one is read.
   const [last, setLast] = useState<Work>();
-  if (found && found !== last) setLast(found);
-  const shown =
-    found ?? (last?.id === sought && read.isFetching ? last : undefined);
-  if (wide && !shown && all[0]) {
-    choose(undefined);
-    setFirst(all[0].id);
-  }
+  const found = (id?: string) =>
+    all.find((work) => work.id === id) ??
+    (last?.id === id && read.isFetching ? last : undefined);
+  const shown = found(chosen) ?? (wide ? found(first) : undefined);
+  if (shown && shown !== last) setLast(shown);
+  if (wide && !shown && all[0] && !all[0].ended_at) setFirst(all[0].id);
+  // What has ended is folded until the person opens it or looks for a work.
+  const [unfolded, unfold] = useState(false);
   const list = useRef<HTMLDivElement>(null);
   const back = () => {
     const from = chosen;
+    if (shown?.ended_at) unfold(true);
     choose(undefined);
     requestAnimationFrame(() =>
       list.current
@@ -117,6 +121,7 @@ function SessionBackground({ id }: { id: string }) {
         finds(words, [
           work.title,
           work.description,
+          purposeOf(work),
           work.turn_seq ? `#${work.turn_seq}` : undefined,
         ]),
       )
@@ -127,6 +132,10 @@ function SessionBackground({ id }: { id: string }) {
   const goes = (work: Work) => !work.ended_at || held?.includes(work.id);
   const going = listed.filter(goes).toSorted((a, b) => (a.id < b.id ? -1 : 1));
   const ended = listed.filter((work) => !goes(work));
+  // The list has a page of them. The server counts them all.
+  const total = words.trim()
+    ? ended.length
+    : Math.max(pages[0]?.total ?? 0, ended.length);
   const enter = () => hold(going.map((work) => work.id));
   const older = useSeen(() => {
     if (!read.isFetchingNextPage) void read.fetchNextPage();
@@ -136,6 +145,7 @@ function SessionBackground({ id }: { id: string }) {
       <Row
         key={work.id}
         work={work}
+        purpose={purposeOf(work)}
         chosen={wide && work.id === shown?.id}
         stops={stops}
         onChoose={() => choose(work.id)}
@@ -144,14 +154,12 @@ function SessionBackground({ id }: { id: string }) {
   const open = told.filter((work) => !work.ended_at).length;
 
   return (
-    <Panel
-      name="background"
-      title="Background"
-      glyph={Activity}
-      count={open || undefined}
-      flat
-    >
-      <div ref={sized} className={styles.background} data-wide={wide}>
+    <Panel name="background" title="Background" count={open || undefined} flat>
+      <div
+        ref={sized}
+        className={styles.background}
+        data-wide={wide && !!shown}
+      >
         {all.length === 0 ? (
           <Nothing
             state={
@@ -170,7 +178,10 @@ function SessionBackground({ id }: { id: string }) {
                       label="Find background work"
                       placeholder="Command, subagent or #turn"
                       value={words}
-                      onChange={seek}
+                      onChange={(words) => {
+                        seek(words);
+                        if (words) unfold(true);
+                      }}
                     />
                   </div>
                 )}
@@ -193,8 +204,17 @@ function SessionBackground({ id }: { id: string }) {
                   )}
                   {ended.length > 0 && (
                     <section aria-label="Ended">
-                      <h3>Ended</h3>
-                      {rows(ended)}
+                      <h3>
+                        <button
+                          type="button"
+                          aria-expanded={unfolded}
+                          onClick={() => unfold(!unfolded)}
+                        >
+                          Ended <span>{total.toLocaleString("en-US")}</span>
+                          <Icon glyph={ChevronRight} size={14} />
+                        </button>
+                      </h3>
+                      {unfolded && rows(ended)}
                     </section>
                   )}
                   {listed.length === 0 && (
@@ -208,7 +228,7 @@ function SessionBackground({ id }: { id: string }) {
                       </button>
                     </p>
                   )}
-                  {read.hasNextPage && !read.isError && (
+                  {unfolded && read.hasNextPage && !read.isError && (
                     <button
                       // Seen anew after each page, in case it is still in view.
                       key={pages.length}
@@ -229,6 +249,7 @@ function SessionBackground({ id }: { id: string }) {
                 key={shown.id}
                 session={id}
                 work={shown}
+                purpose={purposeOf(shown)}
                 approvals={approvals.filter((one) => one.work_id === shown.id)}
                 stops={stops}
                 onBack={wide ? undefined : back}
@@ -335,10 +356,12 @@ function useStops(session: string, may: boolean): Stops {
 // onLeave takes the focus of the keyboard as the button goes.
 function Stop({
   work,
+  name,
   stops,
   onLeave,
 }: {
   work: Work;
+  name: string;
   stops: Stops;
   onLeave: () => void;
 }) {
@@ -347,7 +370,7 @@ function Stop({
     stops.may &&
     stoppable && (
       <IconButton
-        label={`Stop ${nameOf(work)}`}
+        label={`Stop ${name}`}
         glyph={CircleStop}
         disabled={stops.asking.has(work.id)}
         onClick={({ detail: clicks }) => {
@@ -383,19 +406,23 @@ function Going({ from }: { from: string }) {
   return lasted(from, useNow());
 }
 
+// purpose is what the agent said that the command is for.
 function Row({
   work,
+  purpose,
   chosen,
   stops,
   onChoose,
 }: {
   work: Work;
+  purpose?: string;
   chosen: boolean;
   stops: Stops;
   onChoose: () => void;
 }) {
   const button = useRef<HTMLButtonElement>(null);
-  const name = nameOf(work);
+  const name = purpose ?? nameOf(work);
+  const more = purpose ? work.title : work.description;
   const terminal = work.kind === "terminal";
   return (
     <div className={styles.row} aria-current={chosen || undefined}>
@@ -403,11 +430,14 @@ function Row({
         ref={button}
         type="button"
         data-work={work.id}
-        title={work.description ? `${name}\n${work.description}` : name}
+        title={more ? `${name}\n${more}` : name}
         onClick={onChoose}
       >
         <Icon glyph={terminal ? SquareTerminal : Bot} />
-        <span className={styles.title} data-code={terminal || undefined}>
+        <span
+          className={styles.title}
+          data-code={(terminal && !purpose) || undefined}
+        >
           {name}
         </span>
         <span className={styles.facts}>
@@ -423,6 +453,7 @@ function Row({
       ) : (
         <Stop
           work={work}
+          name={name}
           stops={stops}
           onLeave={() => button.current?.focus()}
         />
@@ -435,6 +466,7 @@ function Row({
 function Detail({
   session,
   work,
+  purpose,
   approvals,
   stops,
   onBack,
@@ -442,6 +474,7 @@ function Detail({
 }: {
   session: string;
   work: Work;
+  purpose?: string;
   approvals: WorkApproval[];
   stops: Stops;
   onBack?: () => void;
@@ -459,7 +492,8 @@ function Detail({
     if (alone) area.current?.focus({ preventScroll: true });
   }, [alone]);
   const terminal = work.kind === "terminal";
-  const name = (terminal && read?.command.command) || nameOf(work);
+  const whole = (terminal && read?.command.command) || nameOf(work);
+  const name = purpose ?? whole;
   const { turn_id: turn } = work;
   const facts: ReactNode[] = [
     <WorkState key="state" work={work} />,
@@ -488,7 +522,7 @@ function Detail({
     <section
       ref={area}
       className={styles.detail}
-      aria-label={nameOf(work)}
+      aria-label={purpose ?? nameOf(work)}
       tabIndex={-1}
       onKeyDown={(event) => {
         if (event.key === "Escape" && onBack && !event.defaultPrevented)
@@ -504,7 +538,7 @@ function Detail({
               onClick={onBack}
             />
           )}
-          <h3 data-code={terminal || undefined}>{name}</h3>
+          <h3 data-code={(terminal && !purpose) || undefined}>{name}</h3>
           <span className={styles.tools}>
             {terminal && screen && (
               <>
@@ -519,11 +553,13 @@ function Detail({
             )}
             <Stop
               work={work}
+              name={purpose ?? nameOf(work)}
               stops={stops}
               onLeave={() => area.current?.focus()}
             />
           </span>
         </div>
+        {purpose && <pre className={styles.command}>{whole}</pre>}
         <p className={styles.facts}>{facts}</p>
         {read?.command.cwd && (
           <p className={styles.more} data-code title="Working directory">

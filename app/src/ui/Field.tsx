@@ -1,4 +1,4 @@
-import type { ComponentProps, ReactNode } from "react";
+import type { ComponentProps, CSSProperties, ReactNode } from "react";
 import styles from "./Field.module.css";
 
 // A field of a form: its name over what the person fills in, and under
@@ -55,15 +55,20 @@ export function TextInput(props: Omit<ComponentProps<"input">, "className">) {
   );
 }
 
-// Lines of text that the person writes, as tall as rows of them.
-export function TextArea(props: Omit<ComponentProps<"textarea">, "className">) {
+// Lines of text that the person writes, as tall as they are: at least as
+// rows of them.
+export function TextArea({
+  rows = 3,
+  ...props
+}: Omit<ComponentProps<"textarea">, "className" | "style">) {
   return (
     <textarea
-      rows={3}
+      rows={rows}
       autoComplete="off"
       spellCheck={false}
       {...props}
       className={`${styles.input} ${styles.area}`}
+      style={{ "--rows": rows } as CSSProperties}
     />
   );
 }

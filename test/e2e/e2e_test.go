@@ -343,20 +343,13 @@ func (e extending) RoundTrip(request *http.Request) (*http.Response, error) {
 	return http.DefaultTransport.RoundTrip(request)
 }
 
-// remote returns a client of the agent over the binding, which asks for the
-// activity extension.
-func remote(t *testing.T, agent string, binding a2a.TransportProtocol) *a2aclient.Client {
-	t.Helper()
-	return remoteAs(t, "", agent, binding)
-}
-
-// remoteAs returns a client of the agent as remote does, which sends the
-// token.
-func remoteAs(t *testing.T, token, agent string, binding a2a.TransportProtocol) *a2aclient.Client {
+// remoteAs returns a client of the agent that asks for the activity
+// extension, and sends the token if there is one.
+func remoteAs(t *testing.T, token, agent string) *a2aclient.Client {
 	t.Helper()
 	client := &http.Client{Transport: extending{token}}
-	served := []*a2a.AgentInterface{a2a.NewAgentInterface(apiURL+"/a2a/agents/"+agent, binding)}
-	made, err := a2aclient.NewFromEndpoints(ctx, served, a2aclient.WithJSONRPCTransport(client), a2aclient.WithRESTTransport(client))
+	served := []*a2a.AgentInterface{a2a.NewAgentInterface(apiURL+"/a2a/agents/"+agent, a2a.TransportProtocolHTTPJSON)}
+	made, err := a2aclient.NewFromEndpoints(ctx, served, a2aclient.WithRESTTransport(client))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -407,6 +400,24 @@ func (r turn) tools() string {
 	return strings.Join(calls, "\n")
 }
 
+// checkTimes checks when the turn's tool calls began and ended, which its
+// sandbox tells by a clock of its own, against the turn's time.
+func checkTimes(t *testing.T, of turn) {
+	t.Helper()
+	calls := itemsOf(t, of, "tool_call")
+	if len(calls) == 0 {
+		t.Errorf("the turn %s called no tool", of.ID)
+	}
+	for _, call := range calls {
+		began, err := time.Parse(time.RFC3339, fmt.Sprint(call["started_at"]))
+		ended, unended := time.Parse(time.RFC3339, fmt.Sprint(call["ended_at"]))
+		if err != nil || unended != nil || ended.Before(began) ||
+			began.Before(of.StartedAt.Add(-time.Second)) || ended.After(of.EndedAt.Add(time.Second)) {
+			t.Errorf("a tool call from %v until %v, in a turn from %s until %s", call["started_at"], call["ended_at"], of.StartedAt, of.EndedAt)
+		}
+	}
+}
+
 // turnOf returns the turn that the task has for a client of the activity
 // extension.
 func turnOf(t *testing.T, task *a2a.Task) turn {
@@ -431,8 +442,8 @@ type conversation struct {
 	session string
 }
 
-// talk returns a conversation with the agent over the HTTP+JSON binding. The
-// session ends when the test does, which deletes its sandbox.
+// talk returns a conversation with the agent. The session ends when the test
+// does, which deletes its sandbox.
 func talk(t *testing.T, agent string) *conversation {
 	return talkAs(t, "", agent)
 }
@@ -440,7 +451,7 @@ func talk(t *testing.T, agent string) *conversation {
 // talkAs returns a conversation with the agent as talk does, of the caller
 // with the token.
 func talkAs(t *testing.T, token, agent string) *conversation {
-	c := &conversation{t: t, agent: agent, remote: remoteAs(t, token, agent, a2a.TransportProtocolHTTPJSON)}
+	c := &conversation{t: t, agent: agent, remote: remoteAs(t, token, agent)}
 	t.Cleanup(func() {
 		if c.session != "" {
 			requestAs(t, token, "DELETE", "/v1/sessions/"+c.session, "", nil)

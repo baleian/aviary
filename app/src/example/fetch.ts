@@ -25,6 +25,7 @@ const areas: Handler[] = [
 // as the API would, and as the identity provider that its callers sign in
 // with.
 export const exampleFetch: Fetch = async (input, init) => {
+  init?.signal?.throwIfAborted();
   const address = input instanceof Request ? input.url : String(input);
   const url = new URL(address, "http://example.invalid");
   const provided = await provide(url, init);

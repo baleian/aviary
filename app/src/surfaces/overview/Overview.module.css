@@ -1,440 +1,361 @@
-.overview {
-  flex: 1;
-  min-width: 0;
-  overflow: auto;
-  container: dashboard / inline-size;
-}
-.content {
-  max-width: 1520px;
-  margin: 0 auto;
-  padding: clamp(26px, 4cqw, 50px) var(--gutter) 48px;
-  > header button {
-    height: 34px;
-    padding-inline: 13px;
-    font-size: 13px;
-  }
-  > header strong {
-    color: var(--ink-2);
-    font-weight: 570;
+/* What is under the hero reaches to the foot of the page, at least. */
+.whole {
+  display: flex;
+  flex-direction: column;
+
+  & > * {
+    flex: none;
   }
 }
-.stats,
-.panel,
-.needing {
-  min-width: 0;
-  border-radius: 15px;
-  background: var(--raised);
-  border: 1px solid var(--line);
-  box-shadow: 0 2px 4px rgb(13 35 71 / 4%);
+
+/* What goes on, over the agents on a wire. It scrolls away with the rest. */
+.hero {
+  overflow: clip;
+  border-bottom: 1px solid var(--line);
+  background: linear-gradient(
+    var(--desk),
+    color-mix(in srgb, var(--desk) 40%, var(--sheet))
+  );
+
+  /* The title keeps its place while there is nothing to say yet. */
+  & > header {
+    padding-bottom: 2px;
+  }
 }
-.stats {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  margin-bottom: 22px;
-  padding: 20px 0;
+
+.now {
+  padding: 0 var(--gutter);
+}
+
+.updated {
+  color: var(--ink-3);
+  font: var(--text-small);
   font-variant-numeric: tabular-nums;
 }
-.stat {
-  position: relative;
+
+.empty {
   display: grid;
-  grid-template-columns: 36px 1fr;
-  grid-template-rows: 20px 32px auto;
-  gap: 1px 12px;
-  align-items: center;
-  padding: 0 clamp(14px, 2.2cqw, 36px);
-  & + & {
-    border-left: 1px solid var(--line);
-  }
-  > span:first-child {
-    display: grid;
-    place-items: center;
-    border-radius: 10px;
-    width: 36px;
-    height: 36px;
-    color: var(--sky-deep);
-    background: var(--sky-wash);
-    grid-row: 1/3;
-  }
-  &[data-tone="running"] > span:first-child {
-    color: var(--green-ink);
-    background: var(--green-wash);
-  }
-  &[data-tone="needs"] > span:first-child {
-    color: var(--canary-ink);
-    background: var(--canary-wash);
-  }
-  &[data-tone="failed"] > span:first-child {
-    color: var(--red-ink);
-    background: var(--red-wash);
-  }
-  > strong {
-    grid-row: 2;
-    grid-column: 2;
-    font: 620 28px/32px var(--sans);
-    letter-spacing: -0.035em;
-  }
-  > span:nth-child(3) {
-    grid-column: 2;
-    grid-row: 1;
-    font: 540 13px/20px var(--sans);
+  justify-items: start;
+  gap: 18px;
+  padding: 2px var(--gutter) 24px;
+
+  & > p {
+    max-width: 480px;
+    margin: 0;
     color: var(--ink-2);
-  }
-  small {
-    grid-column: 2;
-    color: var(--ink-3);
-    font: var(--text-small);
-    margin-top: 3px;
-  }
-  button {
-    position: absolute;
-    right: 16px;
-    top: 22px;
-    border: none;
-    padding: 5px 8px;
-    color: var(--sky-deep);
-    font: 550 12px/18px var(--sans);
-    background: var(--sky-wash);
-    border-radius: 7px;
-    &:hover {
-      text-decoration: underline;
-    }
+    font: var(--text-prose);
+    text-wrap: pretty;
   }
 }
+
 .error {
-  margin: 12px 0 16px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 0;
+  padding: 10px var(--gutter);
+  border-bottom: 1px solid var(--line);
+  background: var(--red-wash);
   color: var(--red-ink);
-  font: var(--text-small);
 }
-.beside {
-  margin-top: 22px;
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  align-items: start;
-  gap: 22px;
-  > div {
-    scroll-margin: 20px;
-  }
-  > div:focus {
-    outline: none;
-  }
-  &:has(> div) {
-    grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr);
+
+/* One column, or two where there is room: what waits and the agents, and
+   beside them what was asked of them and what happened last. */
+.content {
+  display: flex;
+  flex-direction: column;
+  gap: 32px;
+  padding: 24px 0 48px;
+
+  &:not([data-empty]) > div {
+    display: contents;
   }
 }
-.panel,
-.needing {
-  container: section / inline-size;
+
+.main > section[aria-label="Agents"] {
+  order: 1;
 }
+
+.side > section {
+  padding: 0 var(--gutter);
+
+  &[aria-label="Activity"] {
+    order: 2;
+  }
+}
+
 .head {
   display: flex;
-  gap: 9px;
+  flex-wrap: wrap;
   align-items: center;
-  min-height: 60px;
-  padding: 14px 20px;
-  h2 {
-    font: var(--subheading);
-    letter-spacing: -0.025em;
+  gap: 8px;
+  min-height: 28px;
+
+  .main > section > & {
+    padding: 0 var(--gutter);
+  }
+
+  & h2 {
     margin: 0;
+    font: var(--subheading);
+    letter-spacing: -0.012em;
   }
-  > span:not(.tools) {
-    font: 560 12px/18px var(--sans);
-    color: var(--ink-2);
-    padding: 1px 7px;
-    background: var(--fill-2);
-    border-radius: 6px;
+
+  & > span {
+    color: var(--ink-3);
+    font: var(--text);
+    font-variant-numeric: tabular-nums;
   }
-  > a,
-  .tools {
+
+  & > a,
+  & > div,
+  & > button {
     margin-left: auto;
-    display: inline-flex;
-    align-items: center;
-    gap: 3px;
-    color: var(--sky-deep);
-    font: 540 13px/20px var(--sans);
+  }
+
+  & > a {
+    color: var(--ink-2);
+    font: var(--text-row);
+    font-weight: 500;
+    text-decoration-color: var(--ink-4);
+    text-underline-offset: 3px;
+
+    &:hover {
+      color: var(--ink-1);
+      text-decoration-color: currentcolor;
+    }
+  }
+}
+
+.none {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  padding: 10px 0;
+  color: var(--ink-3);
+}
+
+/* What waits for the person, side by side while there is room. */
+.needs {
+  --asked: 148px;
+
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 340px), 1fr));
+  gap: 14px;
+  margin: 12px 0 0;
+  padding: 0 var(--gutter);
+  list-style: none;
+
+  & > li {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    min-width: 0;
+    padding: 14px 16px 16px;
+    border-radius: 16px;
+    background: var(--raised);
+    box-shadow:
+      0 0 0 1.5px var(--canary-line),
+      0 12px 28px -16px var(--canary-glow);
+    animation: comes var(--slow) var(--ease);
+  }
+}
+
+@keyframes comes {
+  from {
+    opacity: 0;
+    translate: 0 6px;
+  }
+}
+
+/* The session that asks, by its title over its agent. */
+.of {
+  display: grid;
+  grid-template-columns: 18px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 0 11px;
+
+  & > span {
+    display: grid;
+    min-width: 0;
+  }
+
+  & a {
+    overflow: hidden;
+    color: var(--ink-1);
+    font: var(--text);
+    font-weight: 600;
     text-decoration: none;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+
     &:hover {
       text-decoration: underline;
+      text-decoration-color: var(--ink-4);
+      text-underline-offset: 3px;
     }
   }
-  .tools:hover {
-    text-decoration: none;
-  }
-}
-.none {
-  margin: 0;
-  padding: 24px 20px 44px;
-  color: var(--ink-3);
-  text-align: center;
-}
-.needs,
-.activity {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  min-width: 0;
-}
-.time {
-  text-align: right;
-  color: var(--ink-3);
-  font: var(--text-small);
-  white-space: nowrap;
-  font-variant-numeric: tabular-nums;
-}
-.needing {
-  border-color: color-mix(in srgb, var(--canary) 38%, var(--line));
-  .head {
-    color: var(--canary-ink);
-    background: linear-gradient(var(--canary-wash), transparent);
-    border-radius: inherit;
-    padding-bottom: 10px;
-    min-height: 52px;
-    > span {
-      background: var(--canary-wash);
-      color: var(--canary-ink);
-    }
-  }
-}
-.activity .moreRequests {
-  grid-column: 2/-1;
-  justify-self: start;
-}
-.none .moreRequests {
-  margin-inline-start: 8px;
-}
-.moreRequests {
-  color: var(--sky-deep);
-  padding: 4px 0;
-  background: none;
-  border: 0;
-  font: var(--text);
-  &:hover {
-    text-decoration: underline;
-  }
-}
-.needs {
-  max-height: 520px;
-  overflow-y: auto;
-  li {
-    padding: 6px 20px 19px;
-  }
-  li + li {
-    padding-top: 17px;
-    border-top: 1px solid var(--line);
-  }
-  li > p {
-    display: flex;
-    align-items: center;
-    gap: 9px;
-    margin: 0 0 10px;
-    font-size: 13px;
-    color: var(--ink-2);
-  }
-  b,
-  a {
+
+  & small {
     overflow: hidden;
+    color: var(--ink-3);
+    font: var(--text-small);
     text-overflow: ellipsis;
     white-space: nowrap;
   }
-  b {
-    max-width: 42%;
-    font-weight: 590;
-    color: var(--ink-1);
-  }
-  a {
-    flex: 1;
-    color: var(--ink-2);
-    text-decoration: none;
-    &:hover {
-      color: var(--sky-deep);
-      text-decoration: underline;
-    }
-  }
-  a.respond {
-    color: var(--sky-deep);
-    font-weight: 550;
-    flex: none;
-  }
-  li > p:last-child {
-    flex-wrap: wrap;
-  }
-  [role="group"] {
-    background: none;
-    padding: 0;
-    box-shadow: none;
-    gap: 8px;
-  }
-  [role="group"] > p {
-    font-size: 13px;
-  }
-  button {
-    font-size: 13px;
-  }
 }
-.activity {
-  max-height: 500px;
-  overflow-y: auto;
-  padding: 0 20px 12px;
-  li {
-    display: grid;
-    position: relative;
-    grid-template-columns: 14px minmax(0, 1fr) auto;
-    gap: 2px 10px;
-    padding: 10px 0;
-    font-size: 13px;
-    &:not(:last-child)::after {
-      position: absolute;
-      content: "";
-      width: 1px;
-      left: 6.5px;
-      top: 29px;
-      bottom: -11px;
-      background: var(--line);
-    }
-  }
-}
-.glyph {
-  display: grid;
-  place-items: center;
-  height: 20px;
-  i {
-    width: 7px;
-    height: 7px;
-    border-radius: 50%;
-    background: var(--ink-4);
-  }
-}
-.agent {
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-  font-weight: 590;
-}
-.activity .time {
-  grid-column: 3;
-  grid-row: 1;
-}
-.what {
-  grid-column: 2/4;
-  min-width: 0;
-  overflow-wrap: anywhere;
+
+.time {
+  align-self: start;
   color: var(--ink-3);
-  b {
-    font-weight: 450;
-  }
-  a {
-    color: var(--ink-1);
-    text-decoration: none;
-    &:hover {
-      text-decoration: underline;
-    }
-  }
-  a.review {
-    display: block;
-    width: fit-content;
-    font-weight: 550;
-    color: var(--sky-deep);
-    margin-top: 3px;
-    svg {
-      vertical-align: -3px;
-    }
-  }
-}
-.sub {
-  display: block;
-  color: var(--red-ink);
   font: var(--text-small);
+  font-variant-numeric: tabular-nums;
+  line-height: 20px;
+  white-space: nowrap;
 }
-.fold {
-  color: var(--ink-3);
-}
-@container section (max-width:455px) {
-  .head {
-    flex-wrap: wrap;
-    padding-inline: 16px;
-  }
-  .needs li {
-    padding-inline: 16px;
-  }
-}
-@container dashboard (max-width:920px) {
-  .beside:has(> div) {
-    grid-template-columns: minmax(0, 1fr);
-  }
-  .stat {
-    gap: 1px 8px;
-    padding-inline: 12px;
-  }
-  .stat button {
-    right: 10px;
-  }
-}
-@container dashboard (max-width:790px) {
-  .stat {
-    grid-template-columns: 1fr;
-  }
-  .stat > span:first-child {
-    display: none;
-  }
-  .stat > strong,
-  .stat > span:nth-child(3),
-  .stat small {
-    grid-column: 1;
-  }
-}
-@container dashboard (max-width:630px) {
-  .content {
-    padding-inline: 16px;
-  }
-  .stats {
-    grid-template-columns: 1fr 1fr;
-    gap: 18px 0;
-    padding: 16px 0;
-    margin-bottom: 16px;
-  }
-  .stat {
-    padding: 0 16px;
-    &:nth-child(3) {
-      border: 0;
-    }
-    strong {
-      font-size: 24px;
-    }
-    small {
-      margin: 0;
+
+.activity {
+  margin: 4px -10px 0;
+  padding: 0;
+  list-style: none;
+
+  & li {
+    position: relative;
+    display: grid;
+    grid-template-columns: 16px minmax(0, 1fr) auto;
+    column-gap: 12px;
+    padding: 9px 10px;
+    border-radius: var(--r-control);
+    transition: background var(--fast) var(--ease);
+
+    &:has(> .what > a):hover {
+      background: var(--fill);
     }
   }
-  .beside {
-    margin-top: 16px;
-    gap: 16px;
+
+  & li > svg {
+    margin-top: 2px;
   }
 }
+
+/* A session, over its agent and what happened. */
+.what {
+  display: grid;
+  min-width: 0;
+
+  & a {
+    overflow: hidden;
+    color: var(--ink-1);
+    font: var(--text-row);
+    font-weight: 500;
+    line-height: 20px;
+    text-decoration: none;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+
+    &::after {
+      position: absolute;
+      border-radius: inherit;
+      content: "";
+      inset: 0;
+    }
+
+    &:focus-visible {
+      outline: 0;
+
+      &::after {
+        border-radius: var(--r-control);
+        outline: 2px solid var(--focus);
+        outline-offset: -2px;
+      }
+    }
+  }
+
+  & small {
+    overflow: hidden;
+    color: var(--ink-3);
+    font: var(--text-small);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+
+    & [data-state="needs"] {
+      color: var(--canary-ink);
+      font-weight: 500;
+    }
+
+    & [data-state="failed"] {
+      color: var(--red-ink);
+      font-weight: 500;
+    }
+
+    & [data-state="running"],
+    & [data-state="background"] {
+      color: var(--ink-1);
+      font-weight: 500;
+    }
+  }
+}
+
+/* Under the titles of the sessions that are told of. */
 .fold button,
-.collapse {
+.more {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  background: none;
-  border: 0;
+  gap: 3px;
   width: fit-content;
-  color: var(--ink-2);
-  font: inherit;
   padding: 0;
+  border: 0;
+  background: none;
+  color: var(--ink-3);
+  font: var(--text-row);
+
   &:hover {
-    color: var(--sky-deep);
+    color: var(--ink-1);
+  }
+
+  &:disabled {
+    color: var(--ink-4);
   }
 }
-.collapse {
-  margin: 0 20px 6px;
-  font-size: 13px;
-  color: var(--sky-deep);
-}
-@container section (max-width:455px) {
-  .head .tools {
-    margin-left: 0;
-    max-width: 100%;
-    overflow-x: auto;
+
+.activity .fold,
+.activity .last {
+  padding-block: 6px;
+
+  & > button {
+    grid-column: 2 / -1;
   }
-  .tools [role="radio"] {
-    padding-inline: 5px;
+}
+
+@container page (width >= 1100px) {
+  .content:not([data-empty]) {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) clamp(340px, 27cqw, 460px);
+    flex: 1 0 auto;
+    gap: 0;
+    padding: 0;
+
+    & > div {
+      display: flex;
+      flex-direction: column;
+      gap: 32px;
+      padding: 24px 0 48px;
+    }
+
+    & > .side {
+      padding-inline: 28px;
+      border-left: 1px solid var(--line);
+    }
+  }
+
+  .content:not([data-empty]) .side > section {
+    padding: 0;
+  }
+}
+
+@container page (width < 620px) {
+  .updated {
+    display: none;
   }
 }

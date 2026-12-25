@@ -1,52 +1,85 @@
 .segmented {
   display: inline-flex;
-  gap: 2px;
-  padding: 2px;
+  flex: none;
+  gap: 1px;
+  padding: 3px;
   border-radius: var(--r-control);
-  background: var(--fill);
+  background: var(--fill-2);
 }
 
 .choice {
   display: grid;
-  justify-items: center;
+  flex: 1;
   align-content: center;
-  height: 24px;
-  padding: 0 10px;
+  justify-items: center;
+  height: 28px;
+  padding: 0 12px;
   border-radius: var(--r-chip);
   color: var(--ink-2);
+  font: var(--text-row);
+  font-weight: 500;
   white-space: nowrap;
   cursor: default;
   user-select: none;
-  transition: color var(--fast) var(--ease);
-
-  /* As wide as when it is chosen, so that choosing moves nothing. */
-  &::after {
-    height: 0;
-    overflow: hidden;
-    font-weight: 500;
-    content: attr(data-name);
-    visibility: hidden;
-  }
+  transition:
+    background var(--medium) var(--ease),
+    box-shadow var(--medium) var(--ease),
+    color var(--fast) var(--ease);
 
   &:hover {
     color: var(--ink-1);
   }
 
+  &:focus-visible {
+    outline-offset: 0;
+  }
+
   &[data-checked] {
-    background: var(--raised);
-    box-shadow: var(--shadow-control);
+    background: light-dark(#fff, #3a3d43);
+    box-shadow: 0 1px 2px light-dark(rgb(20 24 31 / 15%), rgb(0 0 0 / 34%));
     color: var(--ink-1);
+  }
+}
+
+.small {
+  padding: 2px;
+  border-radius: 8px;
+
+  & .choice {
+    height: 22px;
+    padding: 0 9px;
+    border-radius: 6px;
+    font: var(--text-small);
     font-weight: 500;
   }
 }
 
-.small .choice {
-  height: 20px;
-  padding: 0 7px;
-  border-radius: 5px;
-  font: var(--text-small);
+.plain {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px;
 
-  &[data-checked] {
-    font-weight: 500;
+  & .choice {
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: 6px;
+    height: 32px;
+    padding: 0 11px;
+    border-radius: 9px;
+
+    &:hover {
+      background: var(--fill);
+    }
+
+    &[data-checked] {
+      background: var(--fill-2);
+      box-shadow: none;
+    }
   }
+}
+
+.count {
+  color: var(--ink-3);
+  font-variant-numeric: tabular-nums;
 }

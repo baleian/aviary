@@ -1,0 +1,62 @@
+.crumb {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  margin-right: -6px;
+  color: var(--ink-4);
+
+  & > a {
+    border-radius: 6px;
+    text-decoration: none;
+    transition: filter var(--fast) var(--ease);
+
+    &:hover {
+      filter: brightness(0.94);
+    }
+  }
+}
+
+.by {
+  display: flex;
+  align-items: center;
+  align-self: flex-end;
+  max-width: 100%;
+  gap: 7px;
+  margin-top: 36px;
+  color: var(--ink-3);
+  font: var(--text-small);
+  text-decoration: none;
+  white-space: nowrap;
+
+  &:first-child {
+    margin-top: 12px;
+  }
+
+  /* It belongs to the message under it. */
+  & + article[data-turn] {
+    margin-top: 6px;
+  }
+
+  & > svg {
+    flex: none;
+  }
+
+  & > b {
+    flex: none;
+    color: var(--ink-1);
+    font-weight: 600;
+  }
+
+  &:hover > b {
+    color: var(--ink-1);
+    text-decoration: underline;
+    text-underline-offset: 2px;
+  }
+}
+
+.title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}

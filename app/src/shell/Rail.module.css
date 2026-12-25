@@ -1,0 +1,111 @@
+.rail {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  width: 76px;
+  padding: 14px 0 12px;
+  color: var(--ink-2);
+
+  /* At night it is the navy of the icon, from edge to edge. */
+  :root[data-air="night"] & {
+    background: var(--navy);
+
+    & .places [data-on] {
+      background: rgb(255 255 255 / 13%);
+    }
+  }
+}
+
+.app {
+  margin-bottom: 8px;
+  border-radius: 12px;
+  transition: scale var(--slow) var(--spring);
+
+  &:hover {
+    scale: 1.05;
+  }
+
+  &:active {
+    scale: 0.97;
+  }
+}
+
+.places {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 4px;
+
+  & a {
+    position: relative;
+    display: grid;
+    align-content: center;
+    justify-items: center;
+    gap: 4px;
+    width: 64px;
+    height: 52px;
+    border-radius: 13px;
+    color: var(--ink-3);
+    font: 500 10.5px/12px var(--sans);
+    letter-spacing: -0.01em;
+    text-decoration: none;
+    user-select: none;
+    transition:
+      background var(--fast) var(--ease),
+      color var(--fast) var(--ease);
+
+    & > svg {
+      transition: scale var(--slow) var(--spring);
+    }
+
+    &:hover {
+      color: var(--ink-1);
+    }
+
+    &:active > svg {
+      scale: 0.88;
+    }
+
+    &[data-on] {
+      background: var(--fill-2);
+      color: var(--ink-1);
+    }
+  }
+
+  /* How many wait for the person. */
+  & b {
+    position: absolute;
+    top: 3px;
+    left: calc(50% + 4px);
+    min-width: 17px;
+    height: 17px;
+    padding: 0 4px;
+    border-radius: 9px;
+    background: var(--canary);
+    color: var(--on-canary);
+    font: 700 10.5px/17px var(--sans);
+    font-variant-numeric: tabular-nums;
+    text-align: center;
+  }
+}
+
+/* Along the foot of a narrow window. */
+.foot {
+  flex: none;
+  padding: 4px 8px calc(4px + env(safe-area-inset-bottom));
+  border-top: 1px solid var(--line);
+  background: var(--sheet);
+
+  & .places {
+    flex-direction: row;
+    justify-content: space-around;
+    gap: 0;
+    margin: 0;
+
+    & a[data-on] {
+      background: none;
+    }
+  }
+}

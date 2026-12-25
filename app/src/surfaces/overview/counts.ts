@@ -1,24 +1,20 @@
 import {
   type Agent,
+  fresh,
   type Session,
   type SessionCounts,
+  type SessionPeriod,
+  type SessionStatus,
   type SessionSummary,
+  type WaitingFor,
   waits,
 } from "../../client/api.ts";
+import { askedTo, inShort } from "../chat/turn/tool.ts";
 
-// How a session is, for an overview: it waits for the person's answer or
-// for another's, its agent answers or a turn waits in the queue, its newest
-// turn failed, only work beside the turns goes on, it is open with nothing
-// going on, or it has ended.
+// How a session is, for the person: as its status says, or it has ended. One
+// that waits needs the person, or waits for someone else.
 export type State =
-  | "needs"
-  | "waits"
-  | "running"
-  | "queued"
-  | "failed"
-  | "background"
-  | "idle"
-  | "ended";
+  "needs" | "waits" | "ended" | Exclude<SessionStatus, "waiting">;
 
 export const stateLabels: Record<State, string> = {
   idle: "Idle",
@@ -31,21 +27,14 @@ export const stateLabels: Record<State, string> = {
   ended: "Ended",
 };
 
-// A2A callers often leave titles empty. The suffix distinguishes their sessions.
-export function sessionTitle(session: Pick<Session, "id" | "title">) {
-  return session.title?.trim() || `Session · ${session.id.slice(-8)}`;
-}
-
 // acts tells whether the person acts in the session: its answers are
 // theirs to give then.
 export function stateOf(session: Session, acts: boolean): State {
   if (session.ended_at) return "ended";
-  const { last_turn: turn, background } = session;
   if (waits(session)) return acts ? "needs" : "waits";
-  if (turn?.state === "running" || background?.responding) return "running";
-  if (turn?.state === "queued") return "queued";
-  if (turn?.state === "failed") return "failed";
-  return background?.running ? "background" : "idle";
+  const turn = session.last_turn?.state;
+  if (turn === "running" || turn === "queued" || turn === "failed") return turn;
+  return session.background ? "background" : "idle";
 }
 
 // Recent sessions are links, independent of the period and of the exact
@@ -53,39 +42,51 @@ export function stateOf(session: Session, acts: boolean): State {
 export interface Counted {
   agent: Agent;
   stats?: SessionCounts;
+  asked?: SessionPeriod;
   sessions: SessionSummary[];
 }
 
 export function counted(
   agents: Agent[],
   stats: ReadonlyMap<string, SessionCounts>,
+  asked: ReadonlyMap<string, SessionPeriod>,
   recent: SessionSummary[],
 ): Counted[] {
   const rows = new Map<string, Counted>(
     agents.map((agent) => [
       agent.id,
-      { agent, stats: stats.get(agent.id), sessions: [] },
+      {
+        agent,
+        stats: stats.get(agent.id),
+        asked: asked.get(agent.id),
+        sessions: [],
+      },
     ]),
   );
   for (const session of recent)
     rows.get(session.agent_id)?.sessions.push(session);
   const going = (s?: SessionCounts) =>
-    s ? s.running + s.queued + s.waiting - s.needs_response : -1;
+    s ? s.running + s.background + s.queued + s.waiting - s.needs_response : -1;
   return [...rows.values()].sort(
     (a, b) =>
       (b.stats?.needs_response ?? -1) - (a.stats?.needs_response ?? -1) ||
       going(b.stats) - going(a.stats) ||
       (b.stats?.failed ?? -1) - (a.stats?.failed ?? -1) ||
-      (b.stats?.period.requests ?? -1) - (a.stats?.period.requests ?? -1) ||
+      (b.asked?.requests ?? -1) - (a.asked?.requests ?? -1) ||
       (b.stats?.open ?? -1) - (a.stats?.open ?? -1) ||
       a.agent.name.localeCompare(b.agent.name),
   );
 }
 
+// Says that so many sessions of an agent need the person.
+export const needing = (count: number) =>
+  count === 1 ? "Needs you" : `${count.toLocaleString("en-US")} need you`;
+
 export function activityLabel(stats: SessionCounts) {
   const {
     needs_response: needs,
     running,
+    background,
     queued,
     waiting,
     failed,
@@ -94,16 +95,56 @@ export function activityLabel(stats: SessionCounts) {
   const waits = waiting - needs;
   return (
     [
-      needs > 0 && (needs === 1 ? "Needs you" : `${needs} need you`),
+      needs > 0 && needing(needs),
       running > 0 && `${running} running`,
       queued > 0 && `${queued} queued`,
       waits > 0 && `${waits} waiting`,
       failed > 0 && `${failed} failed`,
+      background > 0 && `${background} in background`,
     ]
       .filter(Boolean)
       .join(" · ") || (idle ? `${idle} idle` : "No open sessions")
   );
 }
+
+// Since when a session is as it is: since it waits for an answer, or got its
+// newest message.
+export const since = (session: Session) =>
+  session.waiting_since ?? session.active_at;
+
+const callOf = ({ tool_kind, title, description }: WaitingFor) => ({
+  id: "",
+  kind: tool_kind,
+  title,
+  input: { description },
+});
+const withForm = "Asks with a form";
+
+// What a session asks, in a few words: what the agent says that its command is
+// for, or what its call does. A harness need not name the call.
+export function asks({ waiting_for: what }: Session): string | undefined {
+  if (what?.kind === "surface") return withForm;
+  return what?.title && inShort(callOf(what));
+}
+
+// The same in a sentence, with the command itself.
+export function asksTo({ waiting_for: what }: Session): string | undefined {
+  if (what?.kind === "surface") return withForm;
+  return what?.title && askedTo(callOf(what));
+}
+
+// The value of a row of agents in an order of them.
+export const orderedBy = (
+  { stats, asked }: Counted,
+  order: "requests" | "failed" | "tokens" | "recent",
+) =>
+  order === "recent"
+    ? Date.parse(stats?.last_active_at ?? "") || -1
+    : ((order === "tokens"
+        ? fresh(asked?.usage)
+        : order === "failed"
+          ? asked?.failed_requests
+          : asked?.requests) ?? -1);
 
 // How long ago a time was, briefly: now, 2m, 3h, 5d.
 export function ago(time: string, now = new Date()): string {
@@ -142,7 +183,7 @@ export function happened(
             ? session.ended_at!
             : ((state === "idle" || state === "background" || state === "failed"
                 ? turn?.ended_at
-                : undefined) ?? session.active_at),
+                : undefined) ?? since(session)),
       };
     })
     .toSorted((a, b) => b.at.localeCompare(a.at));

@@ -1,0 +1,111 @@
+/* What came of a turn: a card of the files that it changed, which opens as
+   one. */
+.changed {
+  display: grid;
+  width: 100%;
+  padding: 0;
+  overflow: hidden;
+  border: 0;
+  border-radius: var(--r-card);
+  background: var(--raised);
+  box-shadow: 0 0 0 1px var(--line-2);
+  color: var(--ink-1);
+  font: var(--text-row);
+  text-align: left;
+  transition: box-shadow var(--fast) var(--ease);
+
+  &[data-alone] {
+    width: fit-content;
+    max-width: 100%;
+  }
+
+  &:hover {
+    box-shadow: 0 0 0 1px var(--ink-4);
+
+    & .head > svg:last-child {
+      translate: 2px;
+    }
+  }
+
+  /* The one whose changes show beside the conversation. */
+  &[aria-pressed="true"] {
+    box-shadow: 0 0 0 1.5px var(--focus);
+  }
+}
+
+.head,
+.file,
+.more {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  height: 38px;
+  padding: 0 14px;
+
+  & + * {
+    border-top: 1px solid var(--line);
+  }
+}
+
+.head {
+  padding-right: 10px;
+
+  & > b {
+    min-width: 0;
+    overflow: hidden;
+    font-weight: 600;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  & > svg {
+    flex: none;
+    color: var(--ink-3);
+    transition: translate var(--medium) var(--ease);
+  }
+
+  .changed:not([data-alone]) > & > span {
+    margin-left: auto;
+  }
+
+  .changed:not([data-alone]) > &:not(:has(> span)) > svg:last-child {
+    margin-left: auto;
+  }
+}
+
+.file {
+  height: 34px;
+  padding-right: 34px;
+
+  & > span:first-child {
+    flex: none;
+    max-width: 60%;
+    overflow: hidden;
+    font: var(--text-code);
+    letter-spacing: 0;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  & > small {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    color: var(--ink-3);
+    font: var(--text-small);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+}
+
+.more {
+  height: 32px;
+  color: var(--ink-3);
+  font: var(--text-small);
+}
+
+/* Where it will be, for it to be read as the person comes to it. */
+.unread {
+  position: absolute;
+}

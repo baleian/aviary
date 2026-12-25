@@ -28,6 +28,8 @@ make cluster-up images deploy cli
 | `make images` | Builds the images and loads them into the cluster, and pushes the harness and runner images to its registry. It writes their digests to `.out/<cluster>-harnesses.yaml`. |
 | `make deploy` | Installs the chart with `hack/kind/values.yaml` and the digests, and copies the gVisor releases into the chart's store. The API is then at http://localhost:8080. |
 | `make cli` | Builds the `aviary` command for this machine as `.out/aviary`. |
+| `make cluster-stop` | Stops the cluster and keeps its data. |
+| `make cluster-start` | Starts the stopped cluster again. |
 | `make cluster-down` | Deletes the cluster, with its sessions and their sandboxes. |
 
 After a change, `make images deploy` builds and installs the images again.

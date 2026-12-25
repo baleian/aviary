@@ -16,8 +16,10 @@ import {
   type Work,
   type WorkApproval,
   type WorkEvent,
+  workOf,
 } from "../../client/api.ts";
 import {
+  addressed,
   continued,
   joined,
   recent,
@@ -56,6 +58,15 @@ const inOrder = (a: { id: string }, b: { id: string }) =>
   a.id < b.id ? -1 : 1;
 const responses = (followUps: Beside["followUps"]) =>
   Object.values(followUps).flatMap(({ works }) => works);
+
+// What goes on with the answer of the turn, of what followed it: the first
+// follow-ups, as long as they are of the turn's own work. One after another
+// that is not would seem to go on with that.
+export function goingOn(turn: Turn, all?: FollowUps): readonly Work[] {
+  if (!all || turn.state !== "completed") return [];
+  const end = all.works.findIndex((work) => !work.continues);
+  return end < 0 ? all.works : all.works.slice(0, end);
+}
 
 // What a work is called: a command as it was run, and a subagent as its
 // harness names it.
@@ -371,7 +382,7 @@ export function useWorkEvents(session: string, work: Work, wanted = true) {
         );
         // Earlier events may have been read meanwhile.
         const now = client.getQueryData<Read>(queryKey);
-        const told = toldBy(page);
+        const told = toldBy(page, workOf(session, work.id));
         if (was?.last === undefined || !now) {
           return readBy(told, work, undefined, count);
         }
@@ -382,7 +393,8 @@ export function useWorkEvents(session: string, work: Work, wanted = true) {
     },
     enabled: false,
     structuralSharing: false,
-    initialData: given && (() => readBy(toldBy(given), work)),
+    initialData:
+      given && (() => readBy(toldBy(given, workOf(session, work.id)), work)),
   });
   const due =
     wanted && (!data || (!data.whole && (over || data.heard !== count)));
@@ -406,7 +418,7 @@ export function useWorkEvents(session: string, work: Work, wanted = true) {
       const page = await api.workEvents(session, work.id, { before: first });
       client.setQueryData<Read>(queryKey, (now) => {
         if (!now || now.first !== first) return now;
-        const all = joined(toldBy(page), now);
+        const all = joined(toldBy(page, workOf(session, work.id)), now);
         return {
           ...now,
           ...all,
@@ -419,7 +431,10 @@ export function useWorkEvents(session: string, work: Work, wanted = true) {
       });
     },
     whole: async (seq: number) => {
-      const event = await api.workEvent(session, work.id, seq);
+      const event = addressed(
+        await api.workEvent(session, work.id, seq),
+        workOf(session, work.id),
+      );
       client.setQueryData<Read>(queryKey, (now) => {
         if (!now) return now;
         const events = now.events.map((other): WorkEvent => {

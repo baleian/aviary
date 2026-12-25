@@ -1,0 +1,22 @@
+.examples {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+
+  /* What removes a line is in it. */
+  & > li {
+    position: relative;
+
+    & > input {
+      padding-right: 42px;
+    }
+
+    & > button {
+      position: absolute;
+      top: 4px;
+      right: 4px;
+    }
+  }
+}

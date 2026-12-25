@@ -149,8 +149,9 @@ func (a *api) downloadFile(w http.ResponseWriter, r *http.Request) error {
 		status = http.StatusPartialContent
 	}
 	w.WriteHeader(status)
-	// The status is sent, so a failed write can only be logged.
-	if _, err := io.Copy(transfer{w}, part.Body); err != nil {
+	// The status is sent, so a failed write can only be logged. A client that
+	// went away is not an error.
+	if _, err := io.Copy(transfer{w}, part.Body); err != nil && ctx.Err() == nil {
 		slog.ErrorContext(ctx, "send a file", "file", id, "error", err)
 	}
 	return nil

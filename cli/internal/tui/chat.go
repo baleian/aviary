@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -238,10 +239,8 @@ func endedBecause(session v1.Session, gone bool) string {
 }
 
 func (s *chatScreen) title() string {
-	if s.session.ID == "" {
-		return "New session"
-	}
-	return titleOf(s.session)
+	// The session has a title once its first message has opened it.
+	return cmp.Or(s.session.Title, "New session")
 }
 
 func (s *chatScreen) full() bool { return true }
@@ -303,18 +302,6 @@ func (s *chatScreen) load() tea.Cmd {
 		turns, err := e.api.Turns(ctx, id, 0, turnsShown)
 		return toMsg{s, chatLoaded{session, turns, err}}
 	}
-}
-
-// retitle gives the session a title from the text, as the screen does with
-// the first message of a new session and with a title that the harness
-// gives the conversation.
-func (s *chatScreen) retitle(text string) tea.Cmd {
-	title := chat.Title(text)
-	if title == "" || title == s.wanted {
-		return nil
-	}
-	s.wanted, s.session.Title = title, title
-	return s.sendTitle()
 }
 
 // sendTitle sends the title that the screen gives the session, unless a

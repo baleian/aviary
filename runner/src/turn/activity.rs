@@ -17,7 +17,8 @@ use tokio::sync::watch;
 use uuid::{NonNilUuid, Uuid};
 
 use super::{
-    Approval, Event, Origin, REQUESTED, RESOLVED, Runner, SessionWriter, generation::Limit,
+    Approval, Event, Origin, Phase, REQUESTED, RESOLVED, Runner, Session, SessionWriter,
+    generation::Limit,
 };
 use crate::control::Rejection;
 use crate::event;
@@ -581,17 +582,31 @@ impl Runner {
         activity.output(from, name, data)
     }
 
+    /// Records what changed of a subagent. The harness tells of no tool call
+    /// that gave it work, so the turn has an event where its work began.
     pub fn subagent(&self, from: &SessionId, update: SubagentUpdate, foreground: bool) -> bool {
         let mut session = self.session.lock().expect("session lock poisoned");
-        let origin = session
-            .current
-            .as_ref()
-            .filter(|_| foreground)
-            .map(|turn| turn.execution.owner.turn_id);
-        let Some(activity) = session.activity.as_mut() else {
+        let Session {
+            current, activity, ..
+        } = &mut *session;
+        let turn = current.as_mut().filter(|_| foreground);
+        let Some(activity) = activity.as_mut() else {
             return true;
         };
-        activity.child(from, update, origin)
+        let origin = turn.as_ref().map(|turn| turn.execution.owner.turn_id);
+        let id = update.session_id.clone();
+        let work = |activity: &Activity| activity.children.get(&id)?.work;
+        let before = work(activity);
+        let going = activity.child(from, update, origin);
+        let began = before.is_none() && work(activity).is_some_and(|work| work.turn_id.is_some());
+        if began
+            && let Some(turn) = turn.filter(|turn| turn.phase != Phase::Ended && !turn.exhausted)
+        {
+            turn.report();
+            turn.push("subagent.started", &json!({"id": id}));
+            self.changed.send_replace(());
+        }
+        going
     }
 }
 

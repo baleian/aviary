@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	jsonv2 "encoding/json/v2"
-	"log/slog"
 	"math"
 	"net/http"
 	"strconv"
@@ -68,6 +67,9 @@ func (a *api) turnPage(w http.ResponseWriter, r *http.Request, session uuid.UUID
 		if err != nil {
 			return err
 		}
+		if c.ParentSession != uuid.Nil {
+			t.ParentSession = c.ParentSession.String()
+		}
 		names := map[store.Person]string{c.CancelledBy: c.CancellerName, c.Sender: c.SenderName}
 		if t.Sender, err = a.personShown(ctx, c.Sender, names); err != nil {
 			return err
@@ -91,9 +93,7 @@ func (a *api) turnPage(w http.ResponseWriter, r *http.Request, session uuid.UUID
 	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(pageTimeout))
 	// Stream the turns without buffering a second copy of every preview.
 	w.Header().Set("Content-Type", "application/json")
-	if err := jsonv2.MarshalWrite(w, v1.Turns{Turns: shown}, json.DefaultOptionsV1(), json.ReportErrorsWithLegacySemantics(false)); err != nil {
-		slog.Error("write turn page", "error", err)
-	}
+	unwritten(jsonv2.MarshalWrite(w, v1.Turns{Turns: shown}, json.DefaultOptionsV1(), json.ReportErrorsWithLegacySemantics(false)))
 	return nil
 }
 

@@ -11,3 +11,22 @@ afterEach(async () => {
   vi.unstubAllGlobals();
   await resetExample();
 });
+
+// As in a browser, the click of a press goes to what took hold of the pointer,
+// and to nothing outside it. Some tests run without a document.
+if (typeof Element !== "undefined")
+  Element.prototype.setPointerCapture = function () {
+    const released = new AbortController();
+    addEventListener(
+      "click",
+      (event) => {
+        if (!this.contains(event.target as Node))
+          event.stopImmediatePropagation();
+      },
+      { capture: true, signal: released.signal },
+    );
+    addEventListener("pointerdown", () => released.abort(), {
+      capture: true,
+      once: true,
+    });
+  };

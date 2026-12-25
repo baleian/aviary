@@ -1,25 +1,17 @@
-.when {
-  flex: none;
-  color: var(--ink-3);
-  font: var(--text-small);
-  font-variant-numeric: tabular-nums;
-}
 .status {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 7px;
   color: var(--ink-3);
   font: var(--text-small);
-  font-weight: 510;
+  font-weight: 500;
   white-space: nowrap;
   &[data-state="needs"] {
     color: var(--canary-ink);
   }
-  &[data-state="running"] {
-    color: var(--sky-deep);
-  }
+  &[data-state="running"],
   &[data-state="background"] {
-    color: var(--green-ink);
+    color: var(--ink-1);
   }
   &[data-state="failed"] {
     color: var(--red-ink);

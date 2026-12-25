@@ -7,23 +7,25 @@
   /* Text in a surface is a step smaller than what the agent says. */
   --text-prose: var(--text);
 
-  /* The slots of the categorical palette, in their fixed order. */
-  --s1: light-dark(#2e90fa, #338ced);
-  --s2: light-dark(#f47230, #e76624);
-  --s3: light-dark(#00b894, #00a888);
-  --s4: light-dark(#f2a600, #d28e05);
-  --s5: light-dark(#ee7fac, #e24d8b);
-  --s6: light-dark(#008a17, #0aac23);
-  --s7: light-dark(#6a4ce2, #9887ef);
-  --s8: light-dark(#ec4647, #eb6263);
+  /* The slots of the categorical palette, in their fixed order: hues of the
+     plumages, of which neighbors are told apart by those who are color-blind
+     too. */
+  --s1: light-dark(#0b81a8, #2b9fc6);
+  --s2: light-dark(#e66f29, #dd7638);
+  --s3: light-dark(#cf3f86, #dc5fa3);
+  --s4: light-dark(#8c9b1e, #94a42f);
+  --s5: light-dark(#6b4fc4, #8f7de4);
+  --s6: light-dark(#1f9466, #31a878);
+  --s7: light-dark(#3d74d6, #5b8ff0);
+  --s8: light-dark(#a4562a, #c07a45);
 
   /* The tones that a badge, a note, a bar or a moment takes. Warning is
      amber, apart from the canary, which means that a person is waited for. */
-  --tone-info: var(--sky);
+  --tone-info: var(--s1);
   --tone-good: var(--green);
   --tone-warn: light-dark(#e8862a, #f0a04b);
   --tone-bad: var(--red);
-  --tone-dusk: light-dark(#6a4ce2, #9887ef);
+  --tone-dusk: var(--s5);
   --tone-neutral: var(--ink-4);
 
   display: flex;
@@ -219,9 +221,9 @@ svg.icon {
   flex-direction: column;
   gap: 10px;
   min-width: 0;
-  padding: 12px 14px;
-  border-radius: var(--r-control);
-  box-shadow: inset 0 0 0 1px var(--line);
+  padding: 14px 16px;
+  border-radius: 12px;
+  box-shadow: inset 0 0 0 1px var(--line-2);
 }
 
 /* A surface is on a card already: a card at its root draws none of its own. */
@@ -308,7 +310,7 @@ svg.icon {
   font: var(--text);
 
   &::backdrop {
-    background: light-dark(rgb(13 27 46 / 28%), rgb(0 0 0 / 55%));
+    background: var(--shade);
   }
 }
 
@@ -338,8 +340,7 @@ svg.icon {
 
   & > button {
     justify-content: center;
-    height: 32px;
-    padding: 0 12px;
+    height: 34px;
   }
 
   & > button[aria-busy] {
@@ -381,8 +382,8 @@ svg.icon {
 
 .input {
   width: 100%;
-  min-height: 36px;
-  padding: 7px 10px;
+  min-height: 38px;
+  padding: 8px 12px;
   border: 0;
   border-radius: var(--r-control);
   background: var(--raised);
@@ -398,8 +399,8 @@ svg.icon {
 
   &:focus-visible {
     box-shadow:
-      var(--shadow-control),
-      0 0 0 3px var(--ring);
+      0 0 0 1.5px var(--focus),
+      0 0 0 4px var(--halo);
   }
 
   &:disabled {
@@ -514,9 +515,8 @@ textarea.input {
 
   &[aria-pressed="true"] {
     padding-left: 8px;
-    background: var(--sky-wash);
-    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--sky) 45%, transparent);
-    color: var(--sky-deep);
+    background: var(--fill);
+    box-shadow: inset 0 0 0 1.5px var(--focus);
     font-weight: 500;
   }
 
@@ -726,7 +726,7 @@ textarea.input {
     height: 6px;
     margin-top: -3px;
     border-radius: 50%;
-    background: var(--sky);
+    background: var(--s1);
     box-shadow: 0 0 0 2px var(--raised);
   }
 }
@@ -1043,16 +1043,16 @@ textarea.input {
     border: 0;
     border-radius: var(--r-chip);
     background: none;
-    color: var(--sky-deep);
+    color: var(--ink-1);
     font: var(--text-small);
-    font-weight: 500;
+    font-weight: 600;
     opacity: 0.85;
     transition:
       background var(--fast) var(--ease),
       opacity var(--fast) var(--ease);
 
     &:hover {
-      background: var(--sky-wash);
+      background: var(--fill-2);
       opacity: 1;
     }
 
@@ -1166,7 +1166,7 @@ textarea.input {
 
   & svg:focus-visible {
     border-radius: 4px;
-    box-shadow: 0 0 0 3px var(--ring);
+    box-shadow: 0 0 0 2px var(--focus);
   }
 }
 
@@ -1369,7 +1369,7 @@ linearGradient {
   }
 
   &:focus-visible {
-    box-shadow: 0 0 0 3px var(--ring);
+    box-shadow: 0 0 0 2px var(--focus);
   }
 }
 
@@ -1419,25 +1419,25 @@ linearGradient {
   }
 
   &[data-step="1"] {
-    --step: light-dark(#cce3fd, #13294a);
+    --step: light-dark(#d5ebf3, #12303c);
   }
   &[data-step="2"] {
-    --step: light-dark(#9dc8f7, #173762);
+    --step: light-dark(#a8d5e6, #154354);
   }
   &[data-step="3"] {
-    --step: light-dark(#6aabf1, #1b4c86);
+    --step: light-dark(#72bad5, #185a72);
   }
   &[data-step="4"] {
-    --step: light-dark(#338ced, #2361ad);
+    --step: light-dark(#3a9dc0, #1d7594);
   }
   &[data-step="5"] {
-    --step: light-dark(#2370cd, #2f7fd6);
+    --step: light-dark(#0b81a8, #2b93b8);
   }
   &[data-step="6"] {
-    --step: light-dark(#1757ac, #519ced);
+    --step: light-dark(#086486, #55b2d3);
   }
   &[data-step="7"] {
-    --step: light-dark(#0e3d7e, #84b9f3);
+    --step: light-dark(#064860, #93d2e8);
   }
 }
 

@@ -1,14 +1,16 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useBlocker } from "@tanstack/react-router";
-import { X, Bird, Cpu, Plug } from "lucide-react";
+import { ChevronRight, X } from "lucide-react";
 import { type ReactNode, useRef, useState } from "react";
 import { type Agent, ApiError, type Check } from "../../client/api.ts";
+import { Heading } from "../../shell/Heading.tsx";
+import page from "../../shell/Page.module.css";
 import { Button } from "../../ui/Button.tsx";
 import { Confirm } from "../../ui/Confirm.tsx";
 import { Dot } from "../../ui/Dot.tsx";
 import { Icon } from "../../ui/Icon.tsx";
 import { IconButton } from "../../ui/IconButton.tsx";
-import sheet from "../../ui/sheet.module.css";
+import { Mark } from "../../ui/Mark.tsx";
 import { outcome, type providerCheckQuery } from "./checks.ts";
 import styles from "./Registry.module.css";
 
@@ -33,6 +35,7 @@ export function Form({
   toList,
   toOne,
   close,
+  under,
   users,
   blocked,
   removing,
@@ -62,6 +65,10 @@ export function Form({
   toList: () => Promise<void>;
   toOne: (id: string) => Promise<void>;
   close?: () => Promise<void>;
+  // The links back from a form that is a page of its own, with what the
+  // page is called there and what stands beside the fields. Else the form
+  // is beside the list.
+  under?: { links: ReactNode[]; title: string; aside?: ReactNode };
   // The agents that use what the form changes, whether that keeps it from
   // being deleted, and what deleting it does.
   users: Agent[];
@@ -145,23 +152,24 @@ export function Form({
   };
 
   return (
-    <section className={`${sheet.sheet} ${styles.one}`} aria-label={title}>
-      <header className={styles.head}>
-        <span className={styles.symbol}>
-          <Icon
-            glyph={kind === "agent" ? Bird : kind === "MCP server" ? Plug : Cpu}
-            size={19}
-          />
-        </span>
-        <h2 title={title}>{title}</h2>
-        <span className={styles.tools}>
-          <IconButton
-            label="Close"
-            glyph={X}
-            onClick={() => void (close ?? toList)()}
-          />
-        </span>
-      </header>
+    <section
+      className={under ? `${page.page} ${styles.whole}` : styles.one}
+      aria-label={title}
+    >
+      {under ? (
+        <Heading under={under.links} title={under.title} />
+      ) : (
+        <header className={styles.head}>
+          <h2 title={title}>{title}</h2>
+          <span className={styles.tools}>
+            <IconButton
+              label="Close"
+              glyph={X}
+              onClick={() => void (close ?? toList)()}
+            />
+          </span>
+        </header>
+      )}
       <form
         ref={form}
         className={styles.form}
@@ -172,8 +180,11 @@ export function Form({
         }}
       >
         <div className={styles.fields}>
-          {listed && stored && <Inventory listed={listed} stored={stored} />}
-          {children(tried)}
+          <div>
+            {listed && stored && <Inventory listed={listed} stored={stored} />}
+            {children(tried)}
+          </div>
+          {under?.aside && <aside>{under.aside}</aside>}
         </div>
         <footer className={styles.foot}>
           {found && (
@@ -199,7 +210,7 @@ export function Form({
           )}
           {blocked && (
             <p className={styles.blocked}>
-              Reassign the agents listed above before deleting this {kind}.
+              Agents use this {kind}. Give them another before you delete it.
             </p>
           )}
           <div className={styles.acts}>
@@ -220,11 +231,17 @@ export function Form({
               </Button>
             )}
             <span className={styles.tools}>
+              {under && (
+                <Button tone="quiet" onClick={() => void (close ?? toList)()}>
+                  Cancel
+                </Button>
+              )}
               {check && listed && (
                 <Button
                   disabled={doing !== undefined}
                   onClick={() => void run(false, false)}
                 >
+                  {doing === "checking" && <Dot state="running" silent />}
                   {doing === "checking" ? "Checking" : "Check"}
                 </Button>
               )}
@@ -275,10 +292,18 @@ export function Form({
   );
 }
 
-// How many agents use something, for a line of a list.
+// How many agents use something, for a line of a list, after the marks of a
+// few of them.
 export function Used({ agents }: { agents: Agent[] }) {
   return (
-    <span>
+    <span className={styles.used}>
+      {agents.length > 0 && (
+        <span>
+          {agents.slice(0, 4).map(({ id, name }) => (
+            <Mark key={id} name={name} size={14} />
+          ))}
+        </span>
+      )}
       {agents.length === 0
         ? "No agents"
         : agents.length === 1
@@ -349,14 +374,30 @@ function Inventory({
 }) {
   const check = useQuery(stored);
   if (!check.data || check.isError || check.isFetching)
-    return <Answers check={check} listed={listed} />;
+    return (
+      <div className={styles.inventory}>
+        <Answers check={check} listed={listed} />
+      </div>
+    );
   const result = outcome(check.data, listed);
   if (!result.well)
-    return <p className={styles.problem}>Saved connection · {result.says}</p>;
+    return (
+      <div className={styles.inventory}>
+        <span className={styles.found}>
+          <Dot state="failed" silent />
+          <span>
+            {result.says}
+            {result.said && <q>{result.said}</q>}
+          </span>
+        </span>
+      </div>
+    );
   return (
     <details className={styles.inventory}>
       <summary>
-        Saved connection · {listed} ({check.data[listed]?.length})
+        <Dot state="well" silent />
+        {result.says}
+        <Icon glyph={ChevronRight} size={14} />
       </summary>
       <div>
         {check.data[listed]?.map((value) => (

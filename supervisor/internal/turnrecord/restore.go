@@ -248,7 +248,7 @@ func (r *Record) index(it *item) error {
 			return errors.New("duplicate plan")
 		}
 		r.plan = it
-	case itemApproval, itemMcpUnsupported, itemAnswer:
+	case itemApproval, itemMcpUnsupported, itemSubagent, itemAnswer:
 	default:
 		return fmt.Errorf("unknown item type %q", it.kind)
 	}

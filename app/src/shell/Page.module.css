@@ -1,114 +1,178 @@
+/* A page of a space: its head, what narrows it, and what scrolls. */
 .page {
+  position: relative;
   display: flex;
   flex: 1;
-  container-type: inline-size;
+  flex-direction: column;
+  min-width: 0;
+  overflow: hidden;
+  border-radius: var(--r-sheet);
+  background: var(--sheet);
+  box-shadow: var(--shadow-sheet);
+  container: page / inline-size;
 }
+
 .scroll {
   flex: 1;
+  min-height: 0;
   overflow-y: auto;
 }
-.column {
-  max-width: 896px;
-  margin: 0 auto;
-  padding: clamp(26px, 5cqw, 64px) var(--gutter) 52px;
-  overflow-wrap: anywhere;
-  h2 {
-    font: var(--subheading);
-    letter-spacing: -0.02em;
-    margin: 32px 0 14px;
+
+/* What narrows what a page lists, on a line under its head. */
+.toolbar {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 0 var(--gutter) 14px;
+
+  /* Under tabs it has room over it. */
+  header:has(> nav) ~ & {
+    padding-top: 14px;
+  }
+
+  /* What finds is first, and as wide as what is written in it. */
+  & > div:first-child {
+    flex: 0 1 300px;
+  }
+
+  & > button[role="combobox"] {
+    width: auto;
+    height: 36px;
+    background: var(--desk);
+    box-shadow: none;
+    font: var(--text-row);
+    font-weight: 500;
+
+    &:hover,
+    &[data-popup-open] {
+      background: var(--fill-2);
+    }
   }
 }
+
+.end {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+}
+
+/* What a page says when it has nothing to list. */
+.none {
+  display: grid;
+  justify-items: center;
+  gap: 6px;
+  padding: clamp(40px, 13vh, 130px) 24px;
+  color: var(--ink-2);
+  text-align: center;
+
+  & h2 {
+    margin: 0;
+    color: var(--ink-1);
+    font: var(--heading);
+    letter-spacing: -0.018em;
+  }
+
+  & p {
+    max-width: 420px;
+    margin: 0;
+  }
+
+  & > button,
+  & > a {
+    margin-top: 14px;
+  }
+}
+
+/* A page of settings: groups of rows in a column. */
+.column {
+  display: grid;
+  gap: 36px;
+  max-width: 800px;
+  padding: 12px var(--gutter) 64px;
+  overflow-wrap: anywhere;
+
+  header:has(> nav) + .scroll > & {
+    padding-top: 28px;
+  }
+}
+
+.group {
+  min-width: 0;
+
+  & h2 {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-height: 28px;
+    margin: 0 0 4px;
+    font: var(--subheading);
+    letter-spacing: -0.012em;
+  }
+
+  & > h2 + p {
+    margin: 0 0 14px;
+    color: var(--ink-3);
+    font: var(--text-row);
+  }
+}
+
 .row {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 14px;
+  gap: 24px;
   min-height: 56px;
-  font-weight: 530;
-  > span:first-child {
-    color: var(--ink-2);
-    font-weight: 470;
-  }
-}
-.group {
-  background: var(--raised);
-  border-radius: var(--r-card);
-  border: 1px solid var(--line);
-  box-shadow: 0 2px 4px rgb(27 27 56 / 3%);
-  overflow: hidden;
-  .row {
-    padding: 0 20px;
-  }
-  .row + .row {
-    border-top: 1px solid var(--line);
-  }
-  a {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    text-decoration: none;
-    color: inherit;
-    min-height: 56px;
-    padding: 12px 20px;
-    font-weight: 540;
-    &:hover {
-      background: var(--fill);
-    }
-    & + a {
-      border-top: 1px solid var(--line);
-    }
-    > span {
-      margin-left: auto;
-      color: var(--ink-3);
-      font-size: 13px;
-      font-weight: 440;
-    }
-    svg {
-      color: var(--ink-3);
-    }
-  }
-}
-.profile {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  padding: 24px;
-  border-radius: 14px;
-  border: 1px solid var(--line);
-  background: linear-gradient(120deg, var(--sky-wash), var(--raised) 72%);
-}
-/* Who the account is of, at the start of its row. */
-.person {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  min-width: 0;
+  padding: 9px 0;
+  border-top: 1px solid var(--line);
 
-  > span {
-    width: 48px;
-    height: 48px;
-    font-size: 17px;
+  .group > &:last-child,
+  .group > ul:last-child > li:last-child > & {
+    border-bottom: 1px solid var(--line);
   }
-  & div {
+
+  & > span:first-child {
     display: grid;
     min-width: 0;
+
+    & > small {
+      color: var(--ink-3);
+      font: var(--text-row);
+    }
   }
 
-  & b,
-  & span {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+  & > :not(:first-child) {
+    flex: none;
+    max-width: 60%;
+    color: var(--ink-2);
   }
 
-  & b {
-    font: var(--subheading);
+  & code {
+    font: var(--text-code);
+    letter-spacing: 0;
+    text-align: right;
+  }
+}
+
+@container page (width < 620px) {
+  .toolbar > div:first-child {
+    flex: 1 1 100%;
   }
 
-  & div span {
-    color: var(--ink-3);
-    font: var(--text-small);
+  /* Its choices are on one line, which reaches past the edge if it must. */
+  .toolbar > [role="radiogroup"] {
+    flex: 0 1 auto;
+    flex-wrap: nowrap;
+    min-width: 0;
+    margin-inline: calc(-1 * var(--gutter));
+    padding-inline: var(--gutter);
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+
+  .end {
+    margin-left: 0;
   }
 }

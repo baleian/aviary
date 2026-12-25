@@ -1,162 +1,127 @@
 import { Link } from "@tanstack/react-router";
-import { ArrowRight, ArrowUpRight } from "lucide-react";
 import { useState } from "react";
-import { useSpace } from "../../shell/queries.ts";
-import { Icon } from "../../ui/Icon.tsx";
+import { fresh, type SessionSummary } from "../../client/api.ts";
+import { Caption } from "../../ui/Caption.tsx";
 import { Mark } from "../../ui/Mark.tsx";
-import { Select } from "../../ui/Select.tsx";
-import { Tooltip } from "../../ui/Tooltip.tsx";
+import { type Column, Table } from "../../ui/Table.tsx";
+import table from "../../ui/Table.module.css";
 import { amount, dayAndTime } from "../../ui/when.ts";
+import { periodName } from "../usage/period.ts";
+import { tokenDetails, usePeriod } from "../usage/useUsage.ts";
+import styles from "./AgentTicks.module.css";
 import {
   activityLabel,
   ago,
   type Counted,
-  sessionTitle,
+  orderedBy,
   stateLabels,
   type State,
 } from "./counts.ts";
-import {
-  type Workload,
-  workloadOrders,
-  sortValue,
-  tokenDetails,
-} from "../agents/workload.ts";
-import { PeriodPicker, WorkloadSummary } from "../agents/WorkloadSummary.tsx";
-import styles from "./Overview.module.css";
-import table from "./AgentTicks.module.css";
+import overview from "./Overview.module.css";
 
 const states: State[] = [
-  "idle",
-  "running",
-  "queued",
   "needs",
   "waits",
+  "running",
+  "background",
+  "queued",
   "failed",
+  "idle",
   "ended",
 ];
-const orders = [
-  { value: "priority", name: "Priority" },
-  ...workloadOrders,
-  { value: "open", name: "Most open" },
-] as const;
 
-export function AgentTicks({
-  rows,
-  workload,
-}: {
-  rows: Counted[];
-  workload: Workload;
-}) {
-  const total = workload.stats?.total.period;
-  const peak = rows.reduce(
-    (max, row) => Math.max(max, row.stats?.period.requests ?? 0),
-    0,
+type Order = "requests" | "failed" | "tokens" | "recent" | "open";
+// note says when that was which was asked.
+const columns = (note: string): Column<Order>[] => [
+  { name: "Agent" },
+  { name: "Latest sessions", note: "Up to 20, the newest on the right" },
+  { name: "Open", number: true, order: "open" },
+  { name: "Requests", number: true, order: "requests", note },
+  { name: "Failed", number: true, order: "failed", note },
+  { name: "Tokens", number: true, order: "tokens", note },
+  { name: "Last active", number: true, order: "recent" },
+];
+
+// How a session is, as its tick tells.
+const tickOf = ({ status, needs_response }: SessionSummary) =>
+  status !== "waiting" ? status : needs_response ? "needs" : "waits";
+
+const opened = ({ agent, stats }: Counted) =>
+  stats?.open ?? agent.open_sessions ?? 0;
+
+// The agents of the space, each with its latest sessions and what was
+// asked of it in the period: those that need the person first, unless the
+// person puts them in another order.
+export function AgentTicks({ rows }: { rows: Counted[] }) {
+  const [order, setOrder] = useState<Order>();
+  const [period] = usePeriod();
+  const ordered = !order
+    ? rows
+    : rows.toSorted((a, b) =>
+        order === "open"
+          ? opened(b) - opened(a)
+          : orderedBy(b, order) - orderedBy(a, order),
+      );
+  // The legend names what is drawn.
+  const drawn = new Set<string>(
+    rows.flatMap(({ sessions }) => sessions.map(tickOf)),
   );
-  const space = useSpace()!;
-  const [order, setOrder] =
-    useState<(typeof orders)[number]["value"]>("priority");
-  const ordered =
-    order === "priority"
-      ? rows
-      : rows.toSorted((a, b) => {
-          if (order === "open")
-            return (
-              (b.stats?.open ?? b.agent.open_sessions ?? 0) -
-              (a.stats?.open ?? a.agent.open_sessions ?? 0)
-            );
-          return sortValue(b.stats, order) - sortValue(a.stats, order);
-        });
   return (
-    <section aria-label="Agents" className={styles.panel}>
-      <header className={`${styles.head} ${table.head}`}>
-        <h2>Agent workload</h2>
+    <section aria-label="Agents" className={styles.room}>
+      <header className={overview.head}>
+        <h2>Agents</h2>
         <span>{rows.length}</span>
-        <div className={table.sort}>
-          <PeriodPicker workload={workload} />
-          <Select
-            label="Sort agent workload"
-            choices={orders}
-            value={order}
-            onChange={setOrder}
-          />
-        </div>
-        <Link
-          className={table.all}
-          to="/s/$space/agents"
-          params={{ space: space.name }}
-        >
-          View all <Icon glyph={ArrowUpRight} size={14} />
-        </Link>
-      </header>
-      {!rows.length ? (
-        <p className={styles.none}>No agents in this space yet.</p>
-      ) : (
-        <>
-          <div className={table.total}>
-            <WorkloadSummary period={total} />
-          </div>
-          <div className={table.legend}>
-            {states.map((state) => (
+        <div className={styles.legend}>
+          {states
+            .filter((state) => drawn.has(state))
+            .map((state) => (
               <span key={state}>
                 <i data-kind={state} />
                 {stateLabels[state]}
               </span>
             ))}
-          </div>
-          <div key={order} className={table.scroll}>
-            <div className={table.columns} aria-hidden>
-              <span>Agent</span>
-              <span>
-                Recent sessions <ArrowRight size={13} /> Latest
-              </span>
-              <span>Open</span>
-              <span>Requests</span>
-              <span title="Failed requests in the selected period">Failed</span>
-              <span>Tokens</span>
-              <span>Last active</span>
-            </div>
-            <ul className={table.agents}>
-              {ordered.map((row) => (
-                <AgentRow row={row} key={row.agent.id} peak={peak} />
-              ))}
-            </ul>
-          </div>
-          <footer className={table.scope}>
-            <span>Last 20 sessions per agent · Newest on the right</span>
-            {total && (
-              <span>
-                {workload.interval} · Token usage reported for{" "}
-                {total.reported_requests.toLocaleString("en-US")} of{" "}
-                {total.requests.toLocaleString("en-US")} requests
-              </span>
-            )}
-          </footer>
-        </>
-      )}
+        </div>
+      </header>
+      <Table
+        label="Agents"
+        columns={columns(periodName(period))}
+        order={order}
+        onOrder={setOrder}
+        className={styles.agents}
+      >
+        {ordered.map((row) => (
+          <AgentRow row={row} key={row.agent.id} />
+        ))}
+      </Table>
     </section>
   );
 }
 
-function AgentRow({ row, peak }: { row: Counted; peak: number }) {
-  const { agent, stats, sessions } = row;
-  const open = stats?.open ?? agent.open_sessions ?? 0;
-  const period = stats?.period;
-  const tokens = period?.usage?.total_tokens;
+function AgentRow({ row }: { row: Counted }) {
+  const { agent, stats, asked, sessions } = row;
+  const open = opened(row);
+  const tokens = fresh(asked?.usage);
   const recent = sessions.toReversed();
   const active = stats?.last_active_at ?? sessions[0]?.active_at;
   const label = stats ? activityLabel(stats) : "—";
+  const number = (count?: number) => ({
+    role: "cell",
+    className: table.number,
+    "data-none": !count || undefined,
+  });
   return (
-    <li>
-      <Link
-        className={table.who}
-        to="/s/$space/agents/$agent"
-        params={{ space: agent.space, agent: agent.id }}
-      >
-        <Mark name={agent.name} />
-        <span>
-          <b title={agent.name}>{agent.name}</b>
+    <div role="row" className={table.row}>
+      <span role="cell" className={table.name}>
+        <Mark name={agent.name} size={18} busy={!!stats?.running} />
+        <span className={table.lines}>
+          <Link
+            className={table.link}
+            to="/s/$space/agents/$agent"
+            params={{ space: agent.space, agent: agent.id }}
+          >
+            {agent.name}
+          </Link>
           <small
-            title={label}
             data-attention={
               stats?.needs_response
                 ? "needs"
@@ -168,67 +133,50 @@ function AgentRow({ row, peak }: { row: Counted; peak: number }) {
             {label}
           </small>
         </span>
-      </Link>
-      <div
-        className={table.ticks}
-        role="group"
-        aria-label={`Recent sessions for ${agent.name}, newest on the right`}
-      >
-        {!recent.length && <small>—</small>}
-        {recent.map((session, index) => {
-          const state =
-            session.status === "waiting"
-              ? session.needs_response
-                ? "needs"
-                : "waits"
-              : session.status;
-          const title = [
-            sessionTitle(session),
-            state === "unknown" ? "Unknown" : stateLabels[state],
-            `#${recent.length - index} from latest`,
-            dayAndTime(session.active_at),
-          ].join(" · ");
-          return (
-            <Tooltip label={title} key={session.id}>
-              <Link
-                className={table.tick}
-                data-kind={state}
-                to="/s/$space/chat/$session"
-                params={{ space: agent.space, session: session.id }}
-              />
-            </Tooltip>
-          );
-        })}
-      </div>
-      <span className={table.metric} aria-label={`${open} open sessions`}>
-        <b>{open}</b>
-        <small> open</small>
       </span>
-      <span className={table.metric}>
-        <b>{period?.requests.toLocaleString("en-US") ?? "—"}</b>
-        <small> requests</small>
-        {period && peak > 0 && (
-          <span className={table.track} aria-hidden>
-            {period.requests > 0 && (
-              <i style={{ width: `${(100 * period.requests) / peak}%` }} />
-            )}
-          </span>
-        )}
+      <span role="cell">
+        <span
+          className={`${styles.ticks} ${table.over}`}
+          role="group"
+          aria-label={`Recent sessions for ${agent.name}, newest on the right`}
+        >
+          {recent.map((session, index) => {
+            const state = tickOf(session);
+            const title = session.title;
+            const now = state === "unknown" ? "Unknown" : stateLabels[state];
+            const last = dayAndTime(session.active_at);
+            return (
+              <Caption key={session.id} name={title} note={`${now} · ${last}`}>
+                <Link
+                  aria-label={`${title} · ${now} · #${recent.length - index} from latest · ${last}`}
+                  className={styles.tick}
+                  data-kind={state}
+                  to="/s/$space/chat/$session"
+                  params={{ space: agent.space, session: session.id }}
+                />
+              </Caption>
+            );
+          })}
+        </span>
+      </span>
+      <span {...number(open)} aria-label={`${open} open sessions`}>
+        {open.toLocaleString("en-US")}
+      </span>
+      <span {...number(asked?.requests)}>
+        {asked?.requests.toLocaleString("en-US") ?? "—"}
       </span>
       <span
-        className={table.metric}
-        data-failed={!!period?.failed_requests || undefined}
+        {...number(asked?.failed_requests)}
+        data-failed={!!asked?.failed_requests || undefined}
       >
-        <b>{period?.failed_requests.toLocaleString("en-US") ?? "—"}</b>
-        <small> failed</small>
+        {asked?.failed_requests.toLocaleString("en-US") ?? "—"}
       </span>
-      <span className={table.metric} title={tokenDetails(period)}>
-        <b>{tokens === undefined ? "—" : amount(tokens)}</b>
-        <small> tokens</small>
+      <span {...number(tokens)} title={tokenDetails(asked)}>
+        {tokens === undefined ? "—" : amount(tokens)}
       </span>
-      <span className={table.time} title={active && dayAndTime(active)}>
+      <span {...number(active ? 1 : 0)} title={active && dayAndTime(active)}>
         {active ? ago(active) : "—"}
       </span>
-    </li>
+    </div>
   );
 }

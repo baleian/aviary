@@ -45,6 +45,31 @@ func TestSubmissionBusy(t *testing.T) {
 	}
 }
 
+func TestTitleOf(t *testing.T) {
+	file := &a2a.Part{Content: a2a.URL("https://example.com/plan.pdf"), Filename: "plan.pdf"}
+	long := strings.Repeat("가", maxTitle)
+	for _, test := range []struct {
+		parts []*a2a.Part
+		want  string
+	}{
+		{[]*a2a.Part{a2a.NewTextPart(" \n\t\r\n  배포가 실패했어. \r\nWhy?")}, "배포가 실패했어."},
+		{[]*a2a.Part{file, a2a.NewTextPart(" \n"), a2a.NewTextPart("Read this\nand that")}, "Read this"},
+		// The app derives the same titles.
+		{[]*a2a.Part{a2a.NewTextPart("\x1b\n\x1b[31mError:\tno disk\x1b[0m")}, "[31mError: no disk[0m"},
+		{[]*a2a.Part{a2a.NewTextPart("Total\u00a0cost\t42")}, "Total cost 42"},
+		{[]*a2a.Part{a2a.NewTextPart(long)}, long},
+		{[]*a2a.Part{a2a.NewTextPart(long + "나")}, long},
+		{[]*a2a.Part{a2a.NewDataPart(map[string]any{"text": "no"}), a2a.NewTextPart(" "), file}, "plan.pdf"},
+		{[]*a2a.Part{a2a.NewDataPart(map[string]any{"order": 7}), a2a.NewTextPart(" ")}, `{"data":{"order":7}}`},
+		{[]*a2a.Part{{Content: a2a.URL("https://example.com/plan.pdf")}}, `{"url":"https://example.com/plan.pdf"}`},
+		{[]*a2a.Part{a2a.NewTextPart(" \n")}, `{"text":" \n"}`},
+	} {
+		if got := titleOf(a2a.NewMessage(a2a.MessageRoleUser, test.parts...)); got != test.want {
+			t.Errorf("the title = %q, want %q", got, test.want)
+		}
+	}
+}
+
 func TestSubmissionFiles(t *testing.T) {
 	ctx, st, _, _ := newRecordedTurn(t)
 	h := answerHandler(st, memory.New())

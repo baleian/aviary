@@ -1,8 +1,8 @@
-/* The summary stays visible when the section is open, so the totals and
-   status sit in the same place as the panel is folded and unfolded. */
+/* The summary stays as the section opens, so that the totals and the state
+   are in one place however the panel is folded. */
 .section {
-  padding: 6px 0;
   min-width: 0;
+  padding: 9px 0;
 
   & + & {
     border-top: 1px solid var(--line);
@@ -11,35 +11,31 @@
   & > summary {
     display: flex;
     align-items: center;
-    gap: 8px;
-    min-height: 34px;
-    margin: 0 -6px;
-    padding: 0 6px;
-    border-radius: var(--r-control);
-    font: var(--text);
-    font-size: 13px;
+    gap: 4px;
+    min-height: 32px;
+    font: var(--text-row);
     font-weight: 600;
     white-space: nowrap;
     list-style: none;
     cursor: pointer;
     user-select: none;
-    transition: background var(--fast) var(--ease);
 
     &::-webkit-details-marker {
       display: none;
     }
-    &:hover {
-      background: var(--fill);
-    }
+
     & > svg {
       flex: none;
-      color: var(--ink-3);
-    }
-    & > svg:last-child {
+      color: var(--ink-4);
       transition: rotate var(--fast) var(--ease);
     }
+
+    &:hover > svg {
+      color: var(--ink-1);
+    }
   }
-  &[open] > summary > svg:last-child {
+
+  &[open] > summary > svg {
     rotate: 90deg;
   }
 }
@@ -51,11 +47,10 @@
   margin-left: auto;
   overflow: hidden;
   color: var(--ink-2);
-  font: var(--text-small);
-  font-weight: 500;
+  font-weight: 400;
   font-variant-numeric: tabular-nums;
 }
 
 .body {
-  padding: 4px 0 8px;
+  padding: 2px 0 8px;
 }

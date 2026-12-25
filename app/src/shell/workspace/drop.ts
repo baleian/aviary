@@ -10,11 +10,14 @@ import {
 } from "./layout.ts";
 
 // Where a panel that is dragged goes: beside the part of the arrangement at
-// the path, on the side. One that is dropped on a panel shares its room.
+// the path, on the side. One that is dropped on a panel shares its room. box
+// shows that on the screen as it is while the panel is dragged: the half of
+// the panel that it is dropped on, or a strip where it goes between others.
 export interface Target {
   at: number[];
   side: Side;
   shares?: string;
+  box: Box;
 }
 
 // How far into the panels an edge of the workspace takes what is dropped,
@@ -58,7 +61,8 @@ export function targetAt(
     ["top", y - all.top],
     ["bottom", bottom - y],
   ]);
-  if (distance < edge) return found({ at: [], side });
+  if (distance < edge)
+    return found({ at: [], side, box: sideOf(all, side, 2 * edge) });
 
   const gap = gapsOf(layout, boxes)
     .map((gap) => ({ ...gap, distance: gap.row ? x - gap.at : y - gap.at }))
@@ -71,7 +75,13 @@ export function targetAt(
     )
     .sort((one, other) => Math.abs(one.distance) - Math.abs(other.distance))
     .at(0);
-  if (gap) return found({ at: gap.after, side: gap.row ? "right" : "bottom" });
+  if (gap) {
+    const { left, top, width, height } = gap.box;
+    const box = gap.row
+      ? { left: left - reach, top, width: width + 2 * reach, height }
+      : { left, top: top - reach, width, height: height + 2 * reach };
+    return found({ at: gap.after, side: gap.row ? "right" : "bottom", box });
+  }
 
   const over = shown(layout).find((panel) => {
     const box = boxes[panel];
@@ -93,7 +103,24 @@ export function targetAt(
     ["top", down],
     ["bottom", 1 - down],
   ]);
-  return found({ at: pathOf(layout, over)!, side: on, shares: over });
+  const size = on === "left" || on === "right" ? box.width : box.height;
+  return found({
+    at: pathOf(layout, over)!,
+    side: on,
+    shares: over,
+    box: sideOf(box, on, size / 2),
+  });
+}
+
+// So much of the box, from its side.
+function sideOf(box: Box, side: Side, size: number): Box {
+  const { left, top, width, height } = box;
+  return {
+    left: { left, right: left + width - size, top: left, bottom: left }[side],
+    top: { left: top, right: top, top, bottom: top + height - size }[side],
+    width: side === "left" || side === "right" ? size : width,
+    height: side === "left" || side === "right" ? height : size,
+  };
 }
 
 function nearest(sides: [Side, number][]): [Side, number] {

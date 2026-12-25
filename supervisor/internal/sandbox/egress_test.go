@@ -51,7 +51,7 @@ func TestEgressRules(t *testing.T) {
 	const audience = "http://aviary-supervisor.aviary.svc.cluster.local"
 	const key, team, token = "ate-secret://aviary.io/default/providers/1/key", "ate-secret://aviary.io/default/providers/1/headers/x-team", "ate-secret://aviary.io/default/providers/2/headers/x-token"
 	egress := Egress{
-		Hosts: []Host{{Name: "pypi.example.com", Port: 80}, {TLS: true, Name: "*", Port: 443}, api, model, tools},
+		Hosts: []Host{AnyHTTP, {Name: "pypi.example.com", Port: 80}, {TLS: true, Name: "*", Port: 443}, api, model, tools},
 		Secrets: []Secret{
 			{Host: api, Header: "X-Team", URI: team},
 			{Host: api, Header: "authorization", Prefix: "Bearer ", URI: key},
@@ -69,6 +69,7 @@ func TestEgressRules(t *testing.T) {
 	// for the Supervisor.
 	on := func(port int32) *ateapi.Ports { return &ateapi.Ports{Numbers: []int32{port}} }
 	want := []*ateapi.EgressRule{
+		{Http: &ateapi.HttpRule{Hostnames: []string{"*"}, Ports: &ateapi.Ports{All: &ateapi.AllPorts{}}}},
 		{TlsPassthrough: &ateapi.TlsPassthroughRule{Hostnames: []string{"*"}, Ports: on(443)}},
 		{Https: &ateapi.HttpsRule{Hostnames: []string{"api.example.com"}, Ports: on(443), Effects: &ateapi.HttpRuleEffects{ReplaceHeaders: []*ateapi.CredentialHeader{
 			{Header: "authorization", Prefix: "Bearer ", CredentialUri: key},
@@ -121,5 +122,8 @@ func TestHostsMatch(t *testing.T) {
 	}
 	if (Host{TLS: true, Name: "api.example.com", Port: 443}).Matches(Host{TLS: true, Name: "web.example.com", Port: 443}) {
 		t.Error("a host name matches another")
+	}
+	if !AnyHTTP.Matches(Host{Name: "host.example.com", Port: 8188}) || AnyHTTP.Matches(Host{TLS: true, Name: "host.example.com", Port: 8443}) {
+		t.Error("AnyHTTP is not every port without TLS alone")
 	}
 }

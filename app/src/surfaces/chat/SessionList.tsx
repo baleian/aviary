@@ -1,63 +1,56 @@
 import { Dialog } from "@base-ui/react/dialog";
-import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
+import { useInfiniteQuery, useQueries, useQuery } from "@tanstack/react-query";
 import { Link, useParams } from "@tanstack/react-router";
-import { Archive, CircleStop, Trash2 } from "lucide-react";
-import { useState } from "react";
-import type { Session } from "../../client/api.ts";
+import { PanelLeftClose, SquarePen } from "lucide-react";
+import { type ComponentProps, useEffect, useState } from "react";
+import { ApiError, type Session } from "../../client/api.ts";
 import { useApi, useMe } from "../../shell/queries.ts";
-import { actsIn, manages } from "../../shell/roles.ts";
+import { actsIn } from "../../shell/roles.ts";
 import { useSettings } from "../../shell/settings.ts";
+import { SpaceSwitcher } from "../../shell/SpaceSwitcher.tsx";
+import { Who } from "../../shell/Who.tsx";
 import { Icon } from "../../ui/Icon.tsx";
+import { IconButton } from "../../ui/IconButton.tsx";
 import { Mark } from "../../ui/Mark.tsx";
-import { MoreMenu } from "../../ui/MoreMenu.tsx";
 import { useSeen } from "../../ui/seen.ts";
-import { Segmented } from "../../ui/Segmented.tsx";
 import { Tooltip } from "../../ui/Tooltip.tsx";
-import { dayAndTime, daysAgo, when } from "../../ui/when.ts";
+import { dayAndTime, daysAgo } from "../../ui/when.ts";
 import { agentsQuery } from "../agents/queries.ts";
-import { sessionTitle, stateLabels, stateOf } from "../overview/counts.ts";
-import { AgentFilter } from "./AgentFilter.tsx";
-import { Ending } from "./Ending.tsx";
-import { listedSessions, sessionsQuery, useResponseCount } from "./queries.ts";
+import { asks, asksTo, stateLabels, stateOf } from "../overview/counts.ts";
+import { CalledMark } from "./Caller.tsx";
+import {
+  listedSessions,
+  sessionQueries,
+  sessionsQuery,
+  useResponseCount,
+} from "./queries.ts";
 import { SessionFinder, type SessionSearch } from "./SessionFinder.tsx";
 import styles from "./SessionList.module.css";
+import { ListFilters } from "./ListFilters.tsx";
+import { SessionMenu } from "./SessionMenu.tsx";
 import { SessionState } from "./SessionState.tsx";
+import { useEnding } from "./useEnding.tsx";
 
 const preview = 5;
 
-const whose = [
-  { value: "mine", name: "Mine" },
-  { value: "all", name: "All" },
-] as const;
-
-// Both entry points share one search dialog for this space.
+// The sessions of the space that have not ended, under the space's name and
+// what begins a new one: those that wait for a person first, with what they
+// ask, then those that the person pinned, whatever else the list has, and
+// then by the day of their newest message. It has the sessions of the agents
+// that the person chose, or of all, and where callers sign in the person's
+// own, or everyone's. Those that agents opened are left out unless the person
+// wants them: the conversation that each was called in leads to it. The list
+// turns to those that have ended. With collapse, it is beside a conversation
+// and can be put away. Otherwise it has the window to itself, and what the
+// rail would have.
 export function SessionList({
   space,
-  collapsed,
-}: {
-  space: string;
-  collapsed: boolean;
-}) {
-  const [finder] = useState(() => Dialog.createHandle<SessionSearch>());
-  return (
-    <>
-      <SessionFinder handle={finder} space={space} collapsed={collapsed} />
-      {!collapsed && <Sessions space={space} finder={finder} />}
-    </>
-  );
-}
-
-// The sessions of the space in the sidebar that have not ended: those that
-// wait for a person first, and then by the day of their newest message. It
-// has the sessions of the agents that the person chose, or of all, and
-// where callers sign in the person's own, or everyone's. The list turns to
-// those that have ended.
-function Sessions({
-  space,
   finder,
+  collapse,
 }: {
   space: string;
   finder: Dialog.Handle<SessionSearch>;
+  collapse?: Pick<ComponentProps<"button">, "ref" | "onClick">;
 }) {
   const api = useApi();
   const current = useParams({
@@ -77,274 +70,280 @@ function Sessions({
   );
   // Whether the list has the sessions that have ended, in place of those
   // that have not.
-  const [archived, setArchived] = useState(false);
+  const [ended, setEnded] = useState(false);
   const sessions = useInfiniteQuery(
-    sessionsQuery(api, space, mine, chosen, archived ? "ended" : "open"),
+    sessionsQuery(api, space, mine, chosen, ended ? "ended" : "open", {
+      ...(settings.called === "hidden" && { called: false }),
+    }),
   );
   const requests = useInfiniteQuery({
-    ...sessionsQuery(api, space, mine, chosen, "open", { needsResponse: true }),
-    enabled: !archived,
+    // Like the rest of the list: what the person was just in is on top.
+    ...sessionsQuery(api, space, mine, chosen, "open", {
+      needsResponse: true,
+    }),
+    enabled: !ended,
   });
-  const waiting = archived ? [] : listedSessions(requests.data);
+  const waiting = ended ? [] : listedSessions(requests.data);
   const listed = listedSessions(sessions.data);
-  // The session that the person is asked about before it is ended or
-  // deleted. What was asked stays as the question closes.
-  const [asked, setAsked] = useState<{
-    session: Session;
-    to: "end" | "delete";
-  }>();
-  const [asking, setAsking] = useState(false);
+  const { [space]: ids = [] } = settings.pinned;
+  const pins = useQueries({
+    queries: ended ? [] : sessionQueries(api, space, ids),
+  });
+  const pinned = pins.flatMap(({ data }) => data ?? []);
+  // One that is no more is pinned no more.
+  const gone = ids.filter((_, at) => isGone(pins[at]?.error));
+  useEffect(() => {
+    if (gone.length === 0) return;
+    const left = ids.filter((id) => !gone.includes(id));
+    change({ pinned: { ...settings.pinned, [space]: left } });
+  });
+  const { ask, question } = useEnding(space);
   const position = waiting.findIndex((s) => s.id === current);
-  const grouped = groups(listed, waiting, position);
+  const grouped = groups(listed, waiting, position, pinned);
   const counted = useResponseCount(
     api,
     space,
     mine,
     chosen,
     waiting.length,
-    !archived && requests.hasNextPage,
+    !ended && requests.hasNextPage,
   );
   const total = requests.isError
     ? undefined
     : requests.hasNextPage
       ? counted
       : waiting.length;
-  const ask = (session: Session, to: "end" | "delete") => {
-    setAsked({ session, to });
-    setAsking(true);
-  };
   // The list reads on when its end comes into view.
   const older = useSeen(() => {
     if (!sessions.isFetchingNextPage) void sessions.fetchNextPage();
   });
   return (
-    <div className={styles.list}>
-      <div className={styles.head}>
-        {archived ? "Archived" : "Sessions"}
-        <span className={styles.filters}>
-          <Tooltip label="Archived">
-            <button
-              type="button"
-              className={styles.archived}
-              aria-pressed={archived}
-              onClick={() => setArchived(!archived)}
-            >
-              <Icon glyph={Archive} size={14} />
-            </button>
-          </Tooltip>
-          <AgentFilter
+    <section className={styles.list} aria-label="Your sessions">
+      <header className={styles.head}>
+        <SpaceSwitcher large />
+        <span className={styles.tools}>
+          {!collapse && (
+            <SessionFinder handle={finder} space={space} side="bottom" />
+          )}
+          <ListFilters
             agents={agents.data ?? []}
             chosen={chosen}
-            onChange={(chosen) =>
+            onChoose={(chosen) =>
               change({ agents: { ...settings.agents, [space]: chosen } })
             }
+            whose={signedIn ? settings.sessions : undefined}
+            onWhose={(sessions) => change({ sessions })}
+            ended={ended}
+            onEnded={setEnded}
+            called={settings.called}
+            onCalled={(called) => change({ called })}
           />
-          {signedIn && (
-            <Segmented
-              small
-              label="Whose sessions"
-              value={settings.sessions}
-              choices={whose}
-              onChange={(sessions) => change({ sessions })}
+          {collapse ? (
+            <IconButton
+              label="Collapse sidebar"
+              glyph={PanelLeftClose}
+              {...collapse}
             />
+          ) : (
+            <Who below />
           )}
+          <Tooltip label="New chat">
+            <Link
+              to="/s/$space/chat/new"
+              params={{ space }}
+              className={styles.compose}
+              // A session is not a new chat, though its address is beside it.
+              activeOptions={{ exact: true }}
+            >
+              <Icon glyph={SquarePen} />
+            </Link>
+          </Tooltip>
         </span>
-      </div>
-      {sessions.isPending && (
-        <p className={`${styles.note} ${styles.waiting}`} role="status">
-          Loading the sessions
-        </p>
-      )}
-      {sessions.isError && (
-        <p className={styles.note}>
-          Could not load the sessions.{" "}
-          <button type="button" onClick={() => sessions.refetch()}>
-            Try again
-          </button>
-        </p>
-      )}
-      {!archived && requests.isError && (
-        <p className={styles.note}>
-          Could not load requests.{" "}
-          <button
-            type="button"
-            onClick={() =>
-              requests.isFetchNextPageError
-                ? requests.fetchNextPage()
-                : requests.refetch()
-            }
-          >
-            Try again
-          </button>
-        </p>
-      )}
-      {sessions.isSuccess &&
-        listed.length === 0 &&
-        (archived || (requests.isSuccess && !waiting.length)) && (
-          <p className={styles.note}>
-            {archived ? "No archived sessions" : "No sessions"}
+      </header>
+      <div className={styles.scroll}>
+        {sessions.isPending && (
+          <p className={`${styles.note} ${styles.waiting}`} role="status">
+            Loading the sessions
           </p>
         )}
-      {grouped.map(([name, group]) => (
-        <section
-          key={name}
-          aria-label={name}
-          data-needs={name === "Needs you" || undefined}
-        >
-          <h2>
-            {name}
-            {name === "Needs you" && (
-              <>
-                {total !== undefined && (
-                  <span className={styles.total}>{total}</span>
-                )}
-                {waiting.length > group.length && (
-                  <Dialog.Trigger
-                    handle={finder}
-                    payload={{ filter: "needs", agents: chosen }}
-                    className={styles.moreRequests}
-                    title="Find all sessions that need your response"
+        {sessions.isError && (
+          <p className={styles.note}>
+            Could not load the sessions.{" "}
+            <button type="button" onClick={() => sessions.refetch()}>
+              Try again
+            </button>
+          </p>
+        )}
+        {!ended && requests.isError && (
+          <p className={styles.note}>
+            Could not load requests.{" "}
+            <button
+              type="button"
+              onClick={() =>
+                requests.isFetchNextPageError
+                  ? requests.fetchNextPage()
+                  : requests.refetch()
+              }
+            >
+              Try again
+            </button>
+          </p>
+        )}
+        {pins.some(({ error }) => error && !isGone(error)) && (
+          <p className={styles.note}>
+            Could not load pinned sessions.{" "}
+            <button
+              type="button"
+              onClick={() => {
+                for (const pin of pins) if (pin.isError) void pin.refetch();
+              }}
+            >
+              Try again
+            </button>
+          </p>
+        )}
+        {grouped.map(([name, group]) => (
+          <section
+            key={name}
+            aria-label={name}
+            data-needs={name === "Needs you" || undefined}
+          >
+            <h2>
+              {name}
+              {name === "Needs you" && (
+                <>
+                  {total !== undefined && (
+                    <span className={styles.total}>{total}</span>
+                  )}
+                  {waiting.length > group.length && (
+                    <Dialog.Trigger
+                      handle={finder}
+                      payload={{ filter: "needs", agents: chosen }}
+                      className={styles.moreRequests}
+                      title="Find all sessions that need your response"
+                    >
+                      {total === undefined
+                        ? "View all"
+                        : `+${total - group.length} more`}
+                    </Dialog.Trigger>
+                  )}
+                </>
+              )}
+            </h2>
+            {group.map((session) => {
+              const state = stateOf(session, actsIn(me, session));
+              const agent = names.get(session.agent_id) ?? "Unknown agent";
+              const asked = name === "Needs you" && asks(session);
+              return (
+                <div key={session.id} className={styles.line}>
+                  <Link
+                    to="/s/$space/chat/$session"
+                    params={{ space, session: session.id }}
+                    ref={session.id === current ? reveal : undefined}
+                    className={styles.row}
+                    title={[
+                      session.title,
+                      `${agent} · ${stateLabels[state]} · ${dayAndTime(session.active_at)}`,
+                      asksTo(session),
+                      session.parent_session && "Called by an agent",
+                    ]
+                      .filter(Boolean)
+                      .join("\n")}
                   >
-                    {total === undefined
-                      ? "View all"
-                      : `+${total - group.length} more`}
-                  </Dialog.Trigger>
-                )}
-              </>
-            )}
-          </h2>
-          {group.map((session) => {
-            const state = stateOf(session, actsIn(me, session));
-            const agent = names.get(session.agent_id) ?? "Unknown agent";
-            const title = sessionTitle(session);
-            const detail =
-              !session.title?.trim() || (state !== "idle" && state !== "ended");
-            return (
-              <div key={session.id} className={styles.line}>
-                <Link
-                  to="/s/$space/chat/$session"
-                  params={{ space, session: session.id }}
-                  ref={session.id === current ? reveal : undefined}
-                  className={styles.row}
-                  data-ended={session.ended_at ? "" : undefined}
-                  data-state={state}
-                  title={`${title}\n${agent} · ${stateLabels[state]} · ${dayAndTime(session.active_at)}`}
-                >
-                  <Mark small name={agent} />
-                  <span className={styles.words}>
-                    <span className={styles.title}>{title}</span>
-                    {detail && (
-                      <span className={styles.detail}>
-                        <span>{agent}</span>
-                        {state === "needs" ? (
-                          <time dateTime={session.active_at}>
-                            {when(session.active_at)}
-                          </time>
-                        ) : (
-                          state !== "idle" &&
-                          state !== "ended" && <span>{stateLabels[state]}</span>
-                        )}
-                      </span>
+                    <Mark name={agent} />
+                    {session.parent_session && (
+                      <CalledMark className={styles.called} />
                     )}
-                  </span>
-                  <SessionState state={state} at={session.active_at} />
-                </Link>
-                <More session={session} onAsk={(to) => ask(session, to)} />
-              </div>
-            );
-          })}
-        </section>
-      ))}
-      {sessions.hasNextPage && (
-        <button
-          // Seen anew after each page, in case it is still in view.
-          key={sessions.data?.pages.length}
-          ref={older}
-          type="button"
-          className={styles.more}
-          disabled={sessions.isFetchingNextPage}
-          onClick={() => sessions.fetchNextPage()}
-        >
-          Show older
-        </button>
-      )}
-      <Ending
-        space={space}
-        session={asked?.session}
-        to={asked?.to ?? "end"}
-        named
-        open={asking}
-        onClose={() => setAsking(false)}
-      />
-    </div>
+                    <span className={styles.what}>
+                      <span className={styles.title}>{session.title}</span>
+                      {asked && <small>{asked}</small>}
+                    </span>
+                    <SessionState state={state} />
+                  </Link>
+                  <SessionMenu
+                    space={space}
+                    session={session}
+                    onAsk={(to) => ask(session, to)}
+                    className={styles.act}
+                  />
+                </div>
+              );
+            })}
+          </section>
+        ))}
+        {sessions.isSuccess &&
+          listed.length === 0 &&
+          (ended || (requests.isSuccess && !waiting.length)) && (
+            <p className={styles.note}>
+              {ended ? "No ended sessions" : "No sessions"}
+            </p>
+          )}
+        {sessions.hasNextPage && (
+          <button
+            // Seen anew after each page, in case it is still in view.
+            key={sessions.data?.pages.length}
+            ref={older}
+            type="button"
+            className={styles.more}
+            disabled={sessions.isFetchingNextPage}
+            onClick={() => sessions.fetchNextPage()}
+          >
+            Show older
+          </button>
+        )}
+      </div>
+      {question}
+    </section>
   );
 }
 
+// Whether there is no such session, as when its record was deleted.
+const isGone = (error: unknown) =>
+  error instanceof ApiError && error.status === 404;
+
 // After a jump from the finder, keep the selected row within the scrolling
-// list, clear of the sticky filters. Live updates should not steal scroll.
+// list, with the name of its group. Live updates should not steal scroll.
 function reveal(link: HTMLAnchorElement | null) {
   link?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
 }
 
-function More({
-  session,
-  onAsk,
-}: {
-  session: Session;
-  onAsk: (to: "end" | "delete") => void;
-}) {
-  const me = useMe();
-  if (!manages(me, session)) return null;
-  if (
-    !session.ended_at &&
-    (session.waiting_turn_id ||
-      (session.last_turn && !session.last_turn.ended_at))
-  )
-    return null;
-  const archived = !!session.ended_at;
-  return (
-    <MoreMenu
-      label="Session menu"
-      className={styles.act}
-      align="end"
-      groups={[
-        [
-          {
-            name: archived ? "Delete" : "End session",
-            glyph: archived ? Trash2 : CircleStop,
-            key: archived ? "⌫" : "E",
-            danger: archived,
-            run: () => onAsk(archived ? "delete" : "end"),
-          },
-        ],
-      ]}
-    />
-  );
-}
+// The groups by the day of the newest message, each with how many days ago
+// its last one is.
+const days: [string, number][] = [
+  ["Today", 0],
+  ["Yesterday", 1],
+  ["Last 7 days", 7],
+  ["Last 30 days", 30],
+  ["Older", Infinity],
+];
 
 // The sessions in groups, in their order: those that wait for the person
-// to answer, today's, yesterday's, and the rest.
+// to answer, those pinned, which stay where they are when they wait too,
+// and then by the day.
 function groups(
   sessions: Session[],
   waiting: Session[],
   position: number,
+  pinned: Session[],
 ): [string, Session[]][] {
   const named = new Map<string, Session[]>();
-  const pinned = new Set(waiting.map(({ id }) => id));
+  const above = new Set([...waiting, ...pinned].map(({ id }) => id));
   if (waiting.length) {
     const visible = waiting.slice(0, preview);
     if (position >= preview) visible[preview - 1] = waiting[position]!;
     named.set("Needs you", visible);
   }
+  if (pinned.length) named.set("Pinned", pinned);
   for (const session of sessions) {
-    if (pinned.has(session.id)) continue;
-    const days = daysAgo(session.active_at);
-    const name = days <= 0 ? "Today" : days === 1 ? "Yesterday" : "Earlier";
+    if (above.has(session.id)) continue;
+    const ago = daysAgo(session.active_at);
+    const [name] = days.find(([, last]) => ago <= last)!;
     const group = named.get(name);
     if (group) group.push(session);
     else named.set(name, [session]);
   }
-  return ["Needs you", "Today", "Yesterday", "Earlier"].flatMap((name) =>
-    named.has(name) ? [[name, named.get(name)!] as [string, Session[]]] : [],
+  return ["Needs you", "Pinned", ...days.map(([name]) => name)].flatMap(
+    (name) =>
+      named.has(name) ? [[name, named.get(name)!] as [string, Session[]]] : [],
   );
 }

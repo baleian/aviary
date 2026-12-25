@@ -2,28 +2,33 @@
 .trigger {
   display: flex;
   align-items: center;
-  gap: 6px;
-  height: 28px;
-  padding: 0 6px 0 7px;
+  gap: 7px;
+  height: 30px;
+  padding: 0 8px 0 9px;
   border: 0;
-  border-radius: var(--r-control);
+  border-radius: 9px;
   background: none;
   color: var(--ink-2);
-  font: var(--text);
+  font: var(--text-row);
+  font-weight: 500;
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
   letter-spacing: inherit;
   transition:
     background var(--fast) var(--ease),
     color var(--fast) var(--ease);
 
+  & > svg {
+    color: var(--ink-3);
+  }
+
   & > svg:last-child {
     margin-left: -2px;
-    color: var(--ink-4);
   }
 
   &:hover,
   &[data-popup-open] {
-    background: var(--fill);
+    background: var(--fill-2);
     color: var(--ink-1);
   }
 }
@@ -31,7 +36,7 @@
 .popup {
   display: flex;
   flex-direction: column;
-  width: 320px;
+  width: 340px;
   padding: 0;
   overflow: hidden;
 }
@@ -40,9 +45,9 @@
   display: flex;
   flex: none;
   align-items: center;
-  gap: 10px;
-  height: 40px;
-  padding: 0 12px;
+  gap: 11px;
+  height: 46px;
+  padding: 0 16px;
   border-bottom: 1px solid var(--line);
   color: var(--ink-3);
 
@@ -66,8 +71,8 @@
 /* The servers: those that were on when the list opened, and the others. */
 .list {
   min-height: 0;
-  max-height: 304px;
-  padding: 4px;
+  max-height: 330px;
+  padding: 6px;
   overflow-y: auto;
 
   & h3 {
@@ -76,9 +81,10 @@
     gap: 6px;
     height: 28px;
     margin: 0;
-    padding: 0 8px;
+    padding: 0 10px;
     color: var(--ink-3);
     font: var(--text-small);
+    font-weight: 600;
 
     & span {
       color: var(--ink-4);
@@ -91,9 +97,9 @@
   display: flex;
   align-items: center;
   gap: 10px;
-  height: 32px;
-  padding: 0 8px;
-  border-radius: var(--r-control);
+  height: 36px;
+  padding: 0 10px;
+  border-radius: 9px;
 
   &:hover {
     background: var(--fill);
@@ -129,9 +135,9 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  min-height: 36px;
+  min-height: 40px;
   margin: 0;
-  padding: 4px 6px 4px 12px;
+  padding: 5px 8px 5px 16px;
   border-top: 1px solid var(--line);
   color: var(--ink-3);
   font: var(--text-small);
@@ -166,19 +172,19 @@
   font-variant-numeric: tabular-nums;
 }
 .manage {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
+  flex: none;
   height: 26px;
-  padding: 0 7px;
+  margin-right: -8px;
+  padding: 0 8px;
   border: 0;
   border-radius: var(--r-chip);
-  color: var(--sky-deep);
-  font: var(--text-small);
-  font-weight: 550;
-  background: transparent;
+  background: none;
+  color: var(--ink-2);
+  font: var(--text-row);
+  font-weight: 500;
+
   &:hover,
   &[data-popup-open] {
-    background: var(--sky-wash);
+    background: var(--fill);
   }
 }

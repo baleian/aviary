@@ -88,11 +88,11 @@ func sessionsCommand(o *options) *cobra.Command {
 	var title string
 	update := &cobra.Command{
 		Use:   "update SESSION",
-		Short: "Give a session by its ID a title, or take its title away with an empty one",
+		Short: "Give a session by its ID a title",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(command *cobra.Command, args []string) error {
 			if !command.Flags().Changed("title") {
-				return errors.New(`update takes --title: the session's title, or "" to take it away`)
+				return errors.New("update takes --title: the session's title")
 			}
 			return o.run(command, func(ctx context.Context, api *client.Client) error {
 				session, err := api.TitleSession(ctx, args[0], title)

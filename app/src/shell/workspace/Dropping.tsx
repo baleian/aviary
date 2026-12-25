@@ -1,12 +1,10 @@
-import { GripVertical, PanelsTopLeft } from "lucide-react";
 import { useLayoutEffect, useState } from "react";
 import { createPortal } from "react-dom";
-import { Icon } from "../../ui/Icon.tsx";
 import { type Target, targetAt } from "./drop.ts";
 import styles from "./Dropping.module.css";
 import type { Box, Layout } from "./layout.ts";
 
-// Show the destination at the size the panel will have after the drop.
+// What the pointer drags, and where it goes if it is let go there.
 export function Dropping({
   layout,
   name,
@@ -25,9 +23,10 @@ export function Dropping({
   y: number;
   title: string;
   pointerId: number;
+  // tabs is where the panels are whose tab the dragged one becomes.
   forecast: (
     target: Target,
-  ) => { box: Box; stacked: boolean; apply: () => void } | undefined;
+  ) => { tabs: Box | undefined; apply: () => void } | undefined;
   onEnd: () => void;
 }) {
   const [at, setAt] = useState({ x, y });
@@ -72,16 +71,8 @@ export function Dropping({
         <div
           key={`${found.at.join(".")} ${found.side}`}
           className={styles.place}
-          style={preview.box}
-        >
-          <span>
-            {preview.stacked && <Icon glyph={PanelsTopLeft} />}
-            {preview.stacked ? "Group as tabs" : title}
-            <small>
-              {Math.round(preview.box.width)} × {Math.round(preview.box.height)}
-            </small>
-          </span>
-        </div>
+          style={preview.tabs ?? found.box}
+        />
       )}
       <div
         className={styles.dragged}
@@ -90,12 +81,11 @@ export function Dropping({
           translate: `min(${at.x + 12}px, 100vw - 100% - 8px) min(${at.y + 12}px, 100vh - 100% - 8px)`,
         }}
       >
-        <Icon glyph={GripVertical} />
         {title}
         {found && preview && (
           <span>
-            {preview.stacked
-              ? "Tab"
+            {preview.tabs
+              ? "Group as tabs"
               : { left: "Left", right: "Right", top: "Above", bottom: "Below" }[
                   found.side
                 ]}

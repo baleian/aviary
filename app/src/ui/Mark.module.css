@@ -1,26 +1,33 @@
-.mark,
-.small {
-  display: grid;
-  flex: none;
-  place-items: center;
-  background: color-mix(in srgb, var(--body) 14%, var(--sheet));
-}
 .mark {
-  width: 34px;
-  height: 34px;
-  border-radius: 10px;
-  &[data-large] {
-    width: 46px;
-    height: 46px;
-    border-radius: 13px;
+  display: block;
+  flex: none;
+  overflow: visible;
+}
+
+/* The feathers beat from where they grow. */
+.mark[data-busy] > path {
+  transform-origin: 2px 15px;
+  animation: beat 0.34s ease-in-out infinite alternate;
+
+  &:last-child {
+    animation-name: back;
   }
 }
-.small {
-  width: 20px;
-  height: 20px;
-  border-radius: 6px;
-  color: light-dark(var(--wing), color-mix(in srgb, var(--body), white 45%));
-  font: 650 11px/1 var(--sans);
-  letter-spacing: 0;
-  text-transform: uppercase;
+
+@keyframes beat {
+  from {
+    rotate: 16deg;
+  }
+  to {
+    rotate: -34deg;
+  }
+}
+
+@keyframes back {
+  from {
+    rotate: 6deg;
+  }
+  to {
+    rotate: -14deg;
+  }
 }

@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/a2aproject/a2a-go/v2/a2a"
 	"github.com/a2aproject/a2a-go/v2/a2aext/structuredinput"
@@ -302,8 +303,8 @@ func (h a2aHandler) accept(ctx context.Context, request *a2a.SendMessageRequest,
 	scope, _ := json.Marshal([]string{sender.Issuer, sender.Subject, agent.String(), calling.ID.String(), session.String(), message.ID})
 	key := sha256.Sum256(scope)
 	in := store.Submission{
-		AgentID: agent, SessionID: session, ParentSession: parentSession, Delegation: callerOf(ctx).delegation,
-		Sender: sender, Name: h.nameOf(ctx), Key: key[:],
+		AgentID: agent, SessionID: session, ParentSession: parentSession, Title: titleOf(message),
+		Delegation: callerOf(ctx).delegation, Sender: sender, Name: h.nameOf(ctx), Key: key[:],
 	}
 	turn, err := h.submit(ctx, &in, message, wait && fromSandbox, calling.ID)
 	// A retry can reach a limit or find an upload already claimed
@@ -386,6 +387,47 @@ func sentOf(message *a2a.Message) (json.RawMessage, error) {
 	sent := *message
 	sent.TaskID, sent.ContextID = "", ""
 	return json.Marshal(&sent)
+}
+
+// titleOf returns the title of a session that the message opens: the first
+// line of its text, or else the name of its first file, or else its first
+// part as JSON.
+func titleOf(message *a2a.Message) string {
+	for _, part := range message.Parts {
+		if title := firstLine(part.Text()); title != "" {
+			return title
+		}
+	}
+	for _, part := range message.Parts {
+		if title := firstLine(part.Filename); title != "" {
+			return title
+		}
+	}
+	sent, _ := json.Marshal(message.Parts[0])
+	return firstLine(string(sent))
+}
+
+// firstLine returns the first line of the text that is not blank, without
+// control characters and cut to maxTitle characters.
+func firstLine(text string) string {
+	for line := range strings.Lines(text) {
+		var title []rune
+		for _, r := range strings.TrimSpace(line) {
+			if len(title) == maxTitle {
+				break
+			}
+			if unicode.IsSpace(r) {
+				r = ' '
+			}
+			if !unicode.IsControl(r) {
+				title = append(title, r)
+			}
+		}
+		if len(title) > 0 {
+			return string(title)
+		}
+	}
+	return ""
 }
 
 // takes returns an A2A error for a message without content: no parts, or

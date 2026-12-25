@@ -1,38 +1,103 @@
-/* What waits for the person stands out from the sheet: a card. */
+/* What waits for the person stands out from what is around it: a card in
+   the color of what waits, which lights the ground a little. */
 .ask {
   display: grid;
-  gap: 10px;
-  padding: 12px 14px 14px;
-  border-radius: var(--r-card);
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  min-width: 0;
+  padding: 16px;
+  border-radius: 16px;
   background: var(--raised);
-  box-shadow: var(--shadow-card);
+  box-shadow:
+    0 0 0 1.5px var(--canary-line),
+    0 12px 32px -14px var(--canary-glow);
+  animation: come var(--slow) var(--ease);
 
   & pre {
+    max-height: 320px;
     margin: 0;
-    padding: 8px 12px;
+    padding: 11px 14px;
+    overflow: auto;
     border-radius: var(--r-control);
-    background: var(--fill);
-    font: 400 12px/20px var(--mono);
+    background: var(--desk);
+    color: var(--ink-2);
+    font: var(--text-code);
     letter-spacing: 0;
     overflow-wrap: anywhere;
     white-space: pre-wrap;
   }
+
+  & summary {
+    width: fit-content;
+    color: var(--ink-3);
+    font: var(--text-small);
+    font-weight: 500;
+
+    &:hover {
+      color: var(--ink-1);
+    }
+  }
+
+  & details[open] summary {
+    margin-bottom: 7px;
+  }
+}
+
+@keyframes come {
+  from {
+    opacity: 0;
+    translate: 0 8px;
+  }
+}
+
+/* The whole of what is asked. */
+.whole {
+  display: grid;
+  grid-auto-rows: max-content;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
 }
 
 .question {
   display: flex;
   align-items: center;
-  gap: 9px;
+  gap: 10px;
   margin: 0;
+  font: var(--subheading);
+  letter-spacing: -0.012em;
+}
+
+.ask .about {
+  color: var(--ink-1);
   font-weight: 500;
+
+  /* A command is as at a prompt, which is no part of it. */
+  &[data-kind="execute"] {
+    padding-left: 32px;
+    text-indent: -18px;
+
+    &::before {
+      display: inline-block;
+      width: 18px;
+      color: var(--ink-4);
+      content: "$";
+      text-indent: 0;
+      user-select: none;
+    }
+  }
 }
 
 .options {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 6px;
-  margin-top: 2px;
+  gap: 8px;
+  margin-top: 1px;
+
+  /* What refuses is apart from what allows. */
+  & > [data-tone="quiet"]:last-child {
+    margin-left: auto;
+  }
 }
 
 /* What asks, at the end of the line. */
@@ -40,7 +105,7 @@
   min-width: 0;
   margin-left: auto;
   overflow: hidden;
-  color: var(--ink-2);
+  color: var(--ink-3);
   font: var(--text-small);
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -49,7 +114,7 @@
 .note {
   margin: 0;
   color: var(--ink-2);
-  font: var(--text-small);
+  font: var(--text-row);
 }
 
 .refused {
@@ -57,18 +122,46 @@
   color: var(--red-ink);
 }
 
-.ask:not([data-card]) {
-  min-width: 0;
-  grid-template-columns: minmax(0, 1fr);
-  border: 1px solid color-mix(in srgb, var(--canary) 55%, var(--line));
-  background: color-mix(in srgb, var(--canary-wash) 58%, var(--sheet));
+/* Under a line that names the session, it needs no edge of its own. The
+   answers are at its foot, however high it is made. */
+.ask[data-card] {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 10px;
+  padding: 0;
+  background: none;
   box-shadow: none;
-  & pre {
-    background: var(--sheet);
-    box-shadow: var(--shadow-sheet);
+  animation: none;
+
+  & > * {
+    flex: none;
   }
+
+  /* It scrolls as one, so that the answers stay in sight. */
+  & .whole {
+    --diff: none;
+
+    max-height: var(--asked, 420px);
+    overflow-y: auto;
+    border-radius: var(--r-control);
+  }
+
+  & pre {
+    max-height: none;
+  }
+
   & .question {
-    font-weight: 600;
-    color: var(--canary-ink);
+    font: var(--text-row);
+    color: var(--ink-2);
+
+    & > i {
+      display: none;
+    }
+  }
+
+  & .options {
+    margin-top: auto;
+    padding-top: 2px;
   }
 }
