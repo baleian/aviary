@@ -47,6 +47,11 @@ const edits = (path: string, old_text: string, new_text: string) =>
     { type: "diff", path, old_text, new_text },
   ]);
 
+// Work that the agent gives to a subagent, which is called by its ID, and that
+// it gets back.
+const gives = (id: string): Step => [3, "subagent.started", { id }];
+const gets = (id: string): Step => [8, "subagent.ended", { id }];
+
 const goals = [
   "만료 시간이 정해지는 곳 찾기",
   "30분으로 바꾸고 설정으로 빼기",
@@ -80,6 +85,8 @@ export const work = (): Step[] => [
     "만료 시간이 두 곳에 따로 있습니다. 토큰은 `token.go`에 24시간으로, 쿠키는 `cookie.go`에 1시간으로 박혀 있어서 쿠키가 먼저 사라집니다. 둘 다 같은 설정을 읽게 바꾸겠습니다.",
   ),
   plan(1),
+  gives("Find who else reads the cookie"),
+  gives("Check how the app signs in again"),
   ...edits(
     "internal/session/token.go",
     "const expiresIn = 24 * time.Hour\n\nfunc New(user string) Token {\n",
@@ -90,6 +97,7 @@ export const work = (): Step[] => [
     "\tMaxAge: int(time.Hour.Seconds()),\n",
     "\tMaxAge: int(lasts.Seconds()),\n",
   ),
+  gets("Check how the app signs in again"),
   ...edits("config/auth.yaml", "session:\n", "session:\n  expires_in: 30m\n"),
   plan(2),
   ...thinks("이제 테스트를 돌려 본다."),
@@ -104,8 +112,9 @@ export const work = (): Step[] => [
     "\twant := 24 * time.Hour\n",
     "\twant := 30 * time.Minute\n",
   ),
-  ...runs("go test ./internal/session/...", "ok  \tinternal/session\t0.412s", {
-    beats: 30,
+  gets("Find who else reads the cookie"),
+  ...runs("go test ./internal/session/...", "ok  \tinternal/session\t7.412s", {
+    beats: 170,
   }),
   plan(3),
   ...says(

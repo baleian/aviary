@@ -1365,9 +1365,13 @@ test("sends the press of a button on a surface of an earlier turn as the next me
   ).toBeTruthy();
 });
 
-test("stays at the end as what is shown grows, until the person goes up", async () => {
-  // The browser tells of a scroll a frame after it, and by then more may be
-  // shown, such as a picture that has loaded.
+// Opens the session with a thread that is as tall as tall says, where nothing
+// is laid out, and what has the browser tell that its size changed.
+async function threadOf(
+  path: string,
+  title: string | undefined,
+  tall: () => number,
+) {
   const seen: ((entries: never[]) => void)[] = [];
   vi.stubGlobal(
     "ResizeObserver",
@@ -1381,16 +1385,29 @@ test("stays at the end as what is shown grows, until the person goes up", async 
     },
   );
   onTestFinished(() => void vi.unstubAllGlobals());
-  open(`/s/default/chat/${fizz.id}`);
-  const session = await screen.findByRole("region", { name: fizz.title });
+  open(path);
+  const session = await screen.findByRole("region", { name: title });
   const thread = (await within(session).findAllByRole("article"))[0]!
     .parentElement!.parentElement!;
-  let tall = 1000;
   Object.defineProperty(thread, "clientHeight", { get: () => 400 });
-  Object.defineProperty(thread, "scrollHeight", { get: () => tall });
-  const resized = () => act(() => seen.forEach((changed) => changed([])));
-  const latest = () =>
-    within(session).queryByRole("button", { name: "Back to latest" });
+  Object.defineProperty(thread, "scrollHeight", { get: tall });
+  return {
+    thread,
+    resized: () => act(() => seen.forEach((changed) => changed([]))),
+    latest: () =>
+      within(session).queryByRole("button", { name: "Back to latest" }),
+  };
+}
+
+test("stays at the end as what is shown grows, until the person goes up", async () => {
+  // The browser tells of a scroll a frame after it, and by then more may be
+  // shown, such as a picture that has loaded.
+  let tall = 1000;
+  const { thread, resized, latest } = await threadOf(
+    `/s/default/chat/${fizz.id}`,
+    fizz.title,
+    () => tall,
+  );
   resized();
   expect(thread.scrollTop).toBe(1000);
 
@@ -1406,4 +1423,22 @@ test("stays at the end as what is shown grows, until the person goes up", async 
   resized();
   expect(thread.scrollTop).toBe(300);
   expect(latest()).toBeTruthy();
+});
+
+test("tells a person who reads what was before what the turn is at", async () => {
+  const title = "Reply to Northwind about the login loop";
+  const { id } = sessions.find((session) => session.title === title)!;
+  // As Claude Code tells a call for as long as it goes on.
+  Object.assign(turns.get(id)![0]!.items!.at(-1)!, { status: "pending" });
+  const { thread, resized, latest } = await threadOf(
+    `/s/support/chat/${id}`,
+    title,
+    () => 1000,
+  );
+  resized();
+  thread.scrollTop = 0;
+  fireEvent.scroll(thread);
+  expect(latest()!.textContent).toBe(
+    "Running node call-agent.mjs bug-reproducer login-loop",
+  );
 });

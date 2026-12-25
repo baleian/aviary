@@ -1,4 +1,4 @@
-import type { ToolCall } from "../../../client/api.ts";
+import type { Item, ToolCall } from "../../../client/api.ts";
 import { kindOf } from "../files/kind.ts";
 import { inWorkspace } from "../sandbox/paths.ts";
 
@@ -107,10 +107,41 @@ export function givenIn({ input }: Call): string {
     .slice(0, 200);
 }
 
-// When a call is, by how it goes. In a turn that is over, none goes on.
+// When a call is, by how it goes. One that has not ended goes on, also if its
+// harness never said that it began, but not in a turn that is over.
 export function tenseOf({ status }: Call, over = false): Tense {
   if (status === "completed" || status === "failed") return "done";
-  return status === "in_progress" && !over ? "going" : "asked";
+  return over ? "asked" : "going";
+}
+
+// What tells since when a call among the items is at work, if that is known.
+// It is not for one that asked a person, who took a part of its time.
+export function startsIn(items: readonly Item[]) {
+  const asked = new Set(
+    items.map((item) => item.type === "approval" && item.tool_call?.id),
+  );
+  return ({ id, started_at }: Call) => (asked.has(id) ? undefined : started_at);
+}
+
+// How long the calls that have ended were at work, in milliseconds: a time in
+// which several were counts once.
+export function worked(
+  calls: readonly Call[],
+  start: ReturnType<typeof startsIn>,
+): number {
+  const spans = calls.flatMap((call) => {
+    const from = start(call);
+    return from && call.ended_at
+      ? { from: Date.parse(from), to: Date.parse(call.ended_at) }
+      : [];
+  });
+  let all = 0;
+  let until = 0;
+  for (const { from, to } of spans.sort((a, b) => a.from - b.from)) {
+    all += Math.max(0, to - Math.max(from, until));
+    until = Math.max(until, to);
+  }
+  return all;
 }
 
 // How many tools a sentence tells by their names.
@@ -163,9 +194,20 @@ function given(input: unknown, ...names: string[]): string | undefined {
   return undefined;
 }
 
+// Whether a call goes on whose tool has been given nothing yet, as while the
+// model still writes that.
+const untold = ({ status, input, locations }: Call) =>
+  status !== "completed" &&
+  status !== "failed" &&
+  !locations?.length &&
+  typeof input === "object" &&
+  input !== null &&
+  Object.keys(input).length === 0;
+
 // What the call is about, in a line: the command that it runs, the file
 // that it reads or changes, the address that it fetches, what it searches
-// for. Else its title, without the verb that the line has already.
+// for. Else its title, without the verb that the line has already. The title
+// of one that is untold only names its tool, as the verb does.
 export function about(call: Call): string {
   const verb = verbOf(call);
   const diff = call.content?.find((piece) => piece.type === "diff");
@@ -182,13 +224,12 @@ export function about(call: Call): string {
           : files.has(call.kind)
             ? path
             : undefined;
+  if (found !== undefined) return found;
   const title = call.title ?? "";
-  return (
-    found ??
-    (verb && title.toLowerCase().startsWith(`${verb.toLowerCase()} `)
-      ? title.slice(verb.length + 1)
-      : title)
-  );
+  if (verb && untold(call)) return "";
+  return verb && title.toLowerCase().startsWith(`${verb.toLowerCase()} `)
+    ? title.slice(verb.length + 1)
+    : title;
 }
 
 // What the call is about, where it is told in passing: a file by its path

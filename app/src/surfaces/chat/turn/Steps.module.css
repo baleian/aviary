@@ -58,15 +58,15 @@
   }
 }
 
-/* How many wait or failed, after what they are among. */
-.work > summary > :is(.waiting, .result)::before {
+/* How long it took, and how many of it wait or failed. */
+.work > summary > :is(.waiting, .result, .took)::before {
   margin-right: 5px;
   color: var(--ink-3);
   content: "·";
 }
 
 /* The dots of the line are as close as those in what it tells. */
-.work > summary > :is(.detail, .waiting, .result):not(:first-child) {
+.work > summary > :is(.detail, .waiting, .result, .took):not(:first-child) {
   margin-left: -3px;
 }
 
@@ -195,8 +195,7 @@ div.step,
   min-height: 32px;
   padding-block: 6px;
 
-  & > .mark,
-  & > b {
+  & > :is(.mark, b, .took, .answered) {
     align-self: start;
   }
 
@@ -260,12 +259,35 @@ summary.step {
   }
 }
 
-/* What a request was answered, at the end of its line. */
-.answered {
+/* How long a slow call took. */
+.took {
+  flex: none;
+  font-variant-numeric: tabular-nums;
+}
+
+/* That, and what a request was answered, at the end of a step: one under
+   another, though only some of the steps open. */
+.step > :is(.took, .answered) {
   flex: none;
   margin-left: auto;
   color: var(--ink-3);
   font: var(--text-small);
+  font-variant-numeric: tabular-nums;
+  line-height: 20px;
+
+  & + svg {
+    margin-left: 0;
+  }
+}
+
+.step > .took:last-child {
+  margin-right: 25px;
+}
+
+@container conversation (width >= 680px) {
+  .step > .answered {
+    margin-right: 25px;
+  }
 }
 
 /* The mark of a thought, in a box of the size of the others. */

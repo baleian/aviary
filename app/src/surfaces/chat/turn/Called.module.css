@@ -37,7 +37,7 @@
     transition: translate var(--medium) var(--ease);
   }
 
-  &:hover {
+  &:is(a, button):hover {
     background: var(--fill);
 
     & > svg:last-child {

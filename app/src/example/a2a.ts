@@ -14,7 +14,7 @@ import {
   titleOf,
 } from "../client/api.ts";
 import { after, ended, type TurnEvent, unanswered } from "../client/turn.ts";
-import { asks } from "./background.ts";
+import { asks, giveWork, takeWork } from "./background.ts";
 import { changed, happened, inUse } from "./events.ts";
 import { agents, id, me, sequence } from "./installation.ts";
 import { serversOf, sessions, turns } from "./sessions.ts";
@@ -310,9 +310,18 @@ function tell(turn: string, response: object | null) {
   if (response === null) streams.delete(turn);
 }
 
-// Has the event happen in the turn, and tells the turn's streams.
-function happen(turn: string, type: string, data: TurnEvent["data"] = {}) {
-  const { state, waiting } = keep(after(found(turn)!, { type, data }, now()));
+// Has the event happen in the turn, with the times that a runner gives it, and
+// tells the turn's streams.
+function happen(turn: string, type: string, told: TurnEvent["data"] = {}) {
+  const at = now();
+  const data: TurnEvent["data"] = {
+    ...told,
+    ...(type === "tool.call" && { started_at: at }),
+    ...((told.status === "completed" || told.status === "failed") && {
+      ended_at: at,
+    }),
+  };
+  const { state, waiting } = keep(after(found(turn)!, { type, data }, at));
   const event = {
     taskId: turn,
     contextId: sessionOf(turn).id,
@@ -528,8 +537,16 @@ async function run(turn: string, said: string, before?: Promise<void>) {
   for (const [beats, type, data] of played) {
     await pause(pacing.ms * beats);
     if (stopped.has(turn)) break;
+    if (type === "subagent.ended") {
+      takeWork(session, turn, String(data.id));
+      continue;
+    }
+    if (type === "subagent.started") {
+      giveWork(session, found(turn)!, String(data.id));
+    }
     happen(turn, type, data);
   }
+  takeWork(session, turn);
   // The example's one caller is who stops a turn.
   if (stopped.has(turn)) {
     happen(turn, "turn.cancelled", {

@@ -50,6 +50,37 @@ test("reads what a subagent said and did, between the messages it got and sent",
   }
 });
 
+test("tells when the calls of a subagent began and ended, by their events", () => {
+  const at = (second: number) => `2026-12-01T09:00:0${second}Z`;
+  const [stretch] = continued(
+    [],
+    [
+      event("tool.call", { id: "a", status: "pending" }, { at: at(1) }),
+      event("tool.update", { id: "a", title: "ls" }, { at: at(6) }),
+      event("tool.update", { id: "a", status: "failed" }, { at: at(7) }),
+      // A harness may tell of a call only once it is over.
+      event("tool.update", { id: "b", status: "completed" }, { at: at(8) }),
+    ],
+  );
+  expect(stretch!.turn.items).toEqual([
+    {
+      type: "tool_call",
+      id: "a",
+      title: "ls",
+      status: "failed",
+      started_at: at(1),
+      ended_at: at(7),
+    },
+    {
+      type: "tool_call",
+      id: "b",
+      status: "completed",
+      started_at: at(8),
+      ended_at: at(8),
+    },
+  ]);
+});
+
 test("leaves the place of what a list left out of a call", () => {
   const call = event(
     "tool.update",

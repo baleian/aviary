@@ -23,7 +23,7 @@ import { carried } from "../files/shown.ts";
 import { useKeptPurposes } from "../purposes.ts";
 import { detailNodes, useDetails } from "./useDetails.tsx";
 import { Ask } from "./Ask.tsx";
-import { atWork, blocks, lastSaid, type Said } from "./blocks.ts";
+import { atWork, blocks, lastSaid, placed, type Said } from "./blocks.ts";
 import { Called } from "./Called.tsx";
 import { Changed } from "./Changed.tsx";
 import { CopyAnswer } from "./CopyAnswer.tsx";
@@ -168,6 +168,10 @@ export const TurnView = memo(function TurnView({
   }
   const goesOn = goingOn(turn, followUps).length > 0;
   const answer = turn.next_item ? undefined : lastSaid(said, previews);
+  const { at: began, rest } = placed(items, subagents);
+  // What has no place in the turn, as what a subagent gave others, is listed
+  // at its end with the other agents, once all of the turn is known.
+  const others = ended && turn.next_item === undefined ? rest : none;
   // A block of what the agent said and did, at its index among those that
   // it is drawn with.
   const draw = (block: Said, index: number, all: Said[]): ReactNode =>
@@ -239,14 +243,13 @@ export const TurnView = memo(function TurnView({
             answers: block.trail.filter((item) => item.type === "answer")
               .length,
             // While the turn goes on, the requests that wait for a person
-            // show; once it has ended, all of it.
+            // and the subagents show; once it has ended, all of it.
             shown: blocks(block.trail, accepts, incomplete, false)
               .filter(
                 (inner) =>
                   ended ||
-                  (typeof inner === "object" &&
-                    !Array.isArray(inner) &&
-                    (inner.type === "approval" || inner.type === "detail")),
+                  (!Array.isArray(inner) &&
+                    ["approval", "detail", "subagents"].includes(inner.type)),
               )
               .map((inner, at, trail) => draw(inner, at, trail)),
           }
@@ -275,6 +278,14 @@ export const TurnView = memo(function TurnView({
         </p>
         {detailNodes(fields.get(block))}
       </Fragment>
+    ) : block.type === "subagents" ? (
+      onWork && (
+        <Called
+          key={index}
+          subagents={block.items.map((item) => began.get(item))}
+          onWork={onWork}
+        />
+      )
     ) : (
       <Ask
         key={`approval:${turn.id}:${block.id}`}
@@ -358,8 +369,8 @@ export const TurnView = memo(function TurnView({
           </div>
         )}
         {failures}
-        {onWork && (subagents.length > 0 || calls.length > 0) && (
-          <Called subagents={subagents} calls={calls} onWork={onWork} />
+        {onWork && (others.length > 0 || calls.length > 0) && (
+          <Called subagents={others} calls={calls} onWork={onWork} />
         )}
         {ended && onReview && (
           <Changed

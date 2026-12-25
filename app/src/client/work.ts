@@ -113,8 +113,12 @@ export function continued(
       turn,
       {
         type,
-        // A piece of another message begins an item.
-        data: text && id !== piece ? { ...data, begins: true } : data,
+        data: {
+          ...data,
+          // A piece of another message begins an item.
+          ...(text && id !== piece && { begins: true }),
+          ...(tool && timed(event, place < 0)),
+        },
         excerpts: tool ? left(turn, event) : undefined,
       },
       event.at,
@@ -130,6 +134,15 @@ export function continued(
     };
   }
   return all;
+}
+
+// The times that a turn has with its calls. Those of a work are when its
+// events were told.
+function timed({ at, data: { status } }: WorkEvent, begins: boolean) {
+  return {
+    ...(begins && { started_at: at }),
+    ...((status === "completed" || status === "failed") && { ended_at: at }),
+  };
 }
 
 function callAt(turn: Turn, id: unknown): number {

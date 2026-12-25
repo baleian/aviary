@@ -91,7 +91,7 @@ import { TurnIndex } from "./TurnIndex.tsx";
 import { Asking } from "./turn/Asking.tsx";
 import { FollowUps } from "./turn/FollowUps.tsx";
 import { useLastChanged } from "./turn/sum.ts";
-import { inShort } from "./turn/tool.ts";
+import { inShort, tenseOf } from "./turn/tool.ts";
 import { TurnView } from "./turn/TurnView.tsx";
 
 // How many turns are read to get to one that another panel named. All that
@@ -892,7 +892,7 @@ function activity(turn: Turn) {
   if (turn.waiting) return;
   const last = turn.items?.at(-1);
   if (last?.type === "thought") return "Thinking";
-  if (last?.type === "tool_call" && last.status === "in_progress")
+  if (last?.type === "tool_call" && tenseOf(last) === "going")
     return inShort(last, "going");
 }
 

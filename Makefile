@@ -123,7 +123,7 @@ NGINX_IMAGE = $(DOCKER_IO)/$(shell sed -n 's/^FROM [^ ]*\/\(nginxinc[^ ]*\).*/\1
 APP_SERVERS = NGINX_IMAGE=$(NGINX_IMAGE) docker compose --file test/app/compose.yaml --project-name aviary-test-app-$(CHECKOUT)
 AMONG_APP_SERVERS := --network aviary-test-app-$(CHECKOUT)_default --env AVIARY_TEST_APP=1 --network-alias api.test
 
-.PHONY: sqlc lint test test-supervisor test-cli test-mock-llm test-chart test-runner test-harness test-docs docs docs-dev app app-dev app-lint app-test app-test-server cli chart cluster-up cluster-down build images deploy gvisor keycloak openbao headlamp grafana e2e e2e-up e2e-run e2e-restore e2e-down
+.PHONY: sqlc lint test test-supervisor test-cli test-mock-llm test-chart test-runner test-harness test-docs docs docs-dev app app-dev app-lint app-test app-test-server cli chart cluster-up cluster-stop cluster-start cluster-down buildimages deploy gvisor keycloak openbao headlamp grafana e2e e2e-up e2e-run e2e-restore e2e-down
 
 # Generates the Go code of the SQL queries. Run it after changing a query or
 # a migration.
@@ -352,6 +352,23 @@ endif
 	done
 	$(KUBECTL) apply --filename hack/kind/registry.yaml
 	$(KUBECTL) --namespace registry rollout status deployment/registry --timeout 300s
+
+# Stops the nodes of the local cluster and keeps their data, until make
+# cluster-start.
+cluster-stop:
+	docker stop $$(kind get nodes --name $(CLUSTER))
+
+# Starts the stopped nodes again. They lose the ARP setting of cluster-up when
+# they stop.
+cluster-start:
+	docker start $$(kind get nodes --name $(CLUSTER))
+	for node in $$(kind get nodes --name $(CLUSTER)); do \
+		docker exec $$node sysctl -q -w net.ipv4.conf.all.proxy_arp=1 || exit 1; \
+	done
+	for try in $$(seq 60); do \
+		$(KUBECTL) get --raw /readyz > /dev/null 2>&1 && break; sleep 2; \
+	done
+	$(KUBECTL) wait --for condition=Ready nodes --all --timeout 120s
 
 cluster-down:
 	kind delete cluster --name $(CLUSTER)

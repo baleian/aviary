@@ -18,16 +18,18 @@ import styles from "./Called.module.css";
 // How many show before the list folds into a line.
 const few = 5;
 
-// The agents that a turn gave work to, and how each is. A subagent of the
-// harness opens what it did beside the conversation. Another agent works in
-// a session of its own, which its line goes to.
+const none: never[] = [];
+
+// Agents that a turn gave work to, and how each is. A subagent of the harness
+// opens what it did beside the conversation, once its work is read. Another
+// agent works in a session of its own, which its line goes to.
 export function Called({
   subagents,
-  calls,
+  calls = none,
   onWork,
 }: {
-  subagents: readonly Work[];
-  calls: readonly Call[];
+  subagents: readonly (Work | undefined)[];
+  calls?: readonly Call[];
   onWork: (work: string) => void;
 }) {
   const me = useMe();
@@ -40,9 +42,9 @@ export function Called({
           <Asked call={call} />
         </li>
       ))}
-      {subagents.map((work) => (
-        <li key={work.id}>
-          <Subagent work={work} onOpen={() => onWork(work.id)} />
+      {subagents.map((work, index) => (
+        <li key={work?.id ?? index}>
+          <Subagent work={work} onOpen={onWork} />
         </li>
       ))}
     </ul>
@@ -51,14 +53,13 @@ export function Called({
   const states = calls.map((call) =>
     stateOfCall(call, actsIn(me, call.session)),
   );
-  const waiting =
-    states.filter((state) => state === "needs").length +
-    subagents.filter((work) => !work.ended_at && work.state === "waiting")
-      .length;
+  const going = subagents.filter((work) => work && !work.ended_at);
+  const asking = going.filter((work) => work?.state === "waiting").length;
+  const waiting = states.filter((state) => state === "needs").length + asking;
   const running =
     states.filter((state) => state === "running").length +
-    subagents.filter((work) => !work.ended_at && work.state !== "waiting")
-      .length;
+    going.length -
+    asking;
   return (
     <details
       className={styles.many}
@@ -81,12 +82,33 @@ export function Called({
   );
 }
 
-function Subagent({ work, onOpen }: { work: Work; onOpen: () => void }) {
+function Subagent({
+  work,
+  onOpen,
+}: {
+  work?: Work;
+  onOpen: (work: string) => void;
+}) {
+  const glyph = (
+    <span className={styles.glyph}>
+      <Icon glyph={Bot} size={15} />
+    </span>
+  );
+  if (!work) {
+    return (
+      <div className={styles.line}>
+        {glyph}
+        <span className={styles.what}>Subagent</span>
+      </div>
+    );
+  }
   return (
-    <button type="button" className={styles.line} onClick={onOpen}>
-      <span className={styles.glyph}>
-        <Icon glyph={Bot} size={15} />
-      </span>
+    <button
+      type="button"
+      className={styles.line}
+      onClick={() => onOpen(work.id)}
+    >
+      {glyph}
       <b>{nameOf(work)}</b>
       <span className={styles.what}>
         {work.title?.trim() ? work.description : undefined}

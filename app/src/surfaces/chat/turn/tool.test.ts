@@ -1,12 +1,15 @@
 import { expect, test } from "vitest";
+import type { Item, ToolCall } from "../../../client/api.ts";
 import {
   type Call,
   about,
   givenIn,
   inShort,
   pictureOf,
+  startsIn,
   summed,
   tenseOf,
+  worked,
 } from "./tool.ts";
 
 const edit = (path: string): Call => ({
@@ -113,12 +116,52 @@ test("tells a call as asked for, going on or done", () => {
   const call = { ...edit("a.go"), id: "1" };
   const told = (status: string, over = false) =>
     inShort(call, tenseOf({ ...call, status }, over));
-  expect(told("pending")).toBe("Edit a.go");
   expect(told("in_progress")).toBe("Editing a.go");
+  // Claude Code leaves a call as pending until it has ended.
+  expect(told("pending")).toBe("Editing a.go");
   expect(told("completed")).toBe("Edited a.go");
   expect(told("failed")).toBe("Edited a.go");
   // Nothing goes on in a turn that is over.
   expect(told("in_progress", true)).toBe("Edit a.go");
+  expect(told("pending", true)).toBe("Edit a.go");
+});
+
+test("tells only what a tool does while the model still writes what it is given", () => {
+  const terminal: Call = { id: "1", kind: "execute", title: "Terminal" };
+  const told = (call: Call) => inShort(call, tenseOf(call));
+  expect(told({ ...terminal, status: "pending", input: {} })).toBe("Running");
+  const input = { command: "ls" };
+  expect(told({ ...terminal, status: "pending", input })).toBe("Running ls");
+  // A tool that takes nothing, and one that goes by its name.
+  const plan: Call = { id: "2", title: "List tasks", input: {} };
+  expect(told({ ...plan, kind: "read", status: "completed" })).toBe(
+    "Read List tasks",
+  );
+  expect(told({ ...plan, status: "pending" })).toBe("List tasks");
+});
+
+test("sums how long calls were at work, those at once only once, without those that asked a person", () => {
+  const at = (second: number) =>
+    new Date(Date.UTC(2026, 11, 1) + second * 1000).toISOString();
+  const call = (id: string, from: number, to?: number): ToolCall => ({
+    type: "tool_call",
+    id,
+    started_at: at(from),
+    ...(to !== undefined && { ended_at: at(to) }),
+  });
+  const asked: Item = { type: "approval", id: "1", tool_call: { id: "plan" } };
+  const took = (...items: Item[]) =>
+    worked(
+      items.filter((item) => item.type === "tool_call"),
+      startsIn(items),
+    );
+  expect(took(call("a", 0, 3), call("b", 10, 12))).toBe(5000);
+  // In any order: one within another, and one that goes on past it.
+  expect(took(call("b", 2, 4), call("a", 0, 10), call("c", 8, 15))).toBe(
+    15_000,
+  );
+  expect(took(call("plan", 0, 100), asked, call("a", 100, 101))).toBe(1000);
+  expect(took(call("a", 0))).toBe(0);
 });
 
 test("finds the name of the picture that a call is about", () => {

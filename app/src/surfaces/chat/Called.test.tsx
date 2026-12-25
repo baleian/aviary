@@ -62,7 +62,11 @@ test("folds the many subagents of a turn, and opens what one did beside it", asy
   const user = userEvent.setup();
   open(`/s/platform/chat/${probes.id}`);
   const many = await screen.findByText("10 agents");
-  expect(screen.getByText("2 running")).toBeTruthy();
+  expect(await screen.findByText("2 running")).toBeTruthy();
+  // They are where they began, before what the agent said of them.
+  expect(
+    many.compareDocumentPosition(screen.getByText(/^둘 다 띄워 두었고/)),
+  ).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
   expect(screen.queryByRole("list", { name: "Agents called" })).toBeNull();
   await user.click(many);
   await user.click(

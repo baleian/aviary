@@ -162,7 +162,13 @@ function keysOf(
   let last = "";
   return said.map((block) => {
     if (Array.isArray(block)) return `after ${last}`;
-    return (last = String(from.get("item" in block ? block.item : block)));
+    const began =
+      block.type === "subagents"
+        ? block.items[0]!
+        : "item" in block
+          ? block.item
+          : block;
+    return (last = String(from.get(began)));
   });
 }
 

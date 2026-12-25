@@ -24,6 +24,8 @@ import type {
 import { useApi } from "../../../shell/queries.ts";
 import { Dot } from "../../../ui/Dot.tsx";
 import { Icon } from "../../../ui/Icon.tsx";
+import { useNow } from "../../../ui/now.ts";
+import { duration } from "../../../ui/when.ts";
 import { Carried } from "../files/Carried.tsx";
 import { NotKept } from "../files/NotKept.tsx";
 import { Unread } from "../files/Pictured.tsx";
@@ -49,10 +51,12 @@ import {
   goesByName,
   inShort,
   pictureOf,
+  startsIn,
   summed,
   tenseOf,
   textOf,
   verbOf,
+  worked,
 } from "./tool.ts";
 import { detailNodes, type FieldDetails } from "./useDetails.tsx";
 
@@ -146,11 +150,9 @@ export function Work({
   // A failure that the agent went on from is told, and no alarm.
   const last = calls.at(-1);
   const broke = last?.status === "failed" && !refused.has(last.id);
-  const now =
-    !over &&
-    calls.findLast(
-      (call) => call.status === "in_progress" && !waiting.has(call.id),
-    );
+  const now = calls.findLast(
+    (call) => tenseOf(call, over) === "going" && !waiting.has(call.id),
+  );
   // A single target or a failure is more useful than a count on its own.
   const focus =
     !shown &&
@@ -160,6 +162,7 @@ export function Work({
     focus && about(focus)
       ? inShort(focus, refused.has(focus.id) ? "asked" : tenseOf(focus, over))
       : summed(calls.filter((call) => !refused.has(call.id)));
+  const start = startsIn(items);
   // What only the line tells: all but the latest, and what is there to see.
   const before = new Set(
     rolling && items.length > room
@@ -204,6 +207,12 @@ export function Work({
               {detail}
             </span>
           )}
+          {/* How long what the line tells took. */}
+          {focus && focus === now ? (
+            <Takes from={start(now)} />
+          ) : (
+            <Took ms={worked(focus ? [focus] : calls, start)} />
+          )}
           {pending > 0 && (
             <span className={styles.waiting}>{pending} pending</span>
           )}
@@ -235,6 +244,7 @@ export function Work({
                   call={item}
                   details={fields?.get(item)}
                   of={of?.(item.content)}
+                  from={start(item)}
                   over={over}
                   waiting={waiting.get(item.id)}
                   refused={refused.has(item.id)}
@@ -275,6 +285,19 @@ export function Work({
       {unsure && <Unread />}
     </>
   );
+}
+
+// From how long on a line tells it. Few calls take longer.
+const long = 5000;
+
+function Took({ ms }: { ms: number }) {
+  return ms < long ? null : <span className={styles.took}>{duration(ms)}</span>;
+}
+
+// How long a call has taken so far, if it is known since when.
+function Takes({ from }: { from?: string }) {
+  const now = Date.parse(useNow());
+  return from && <Took ms={now - Date.parse(from)} />;
 }
 
 // The calls that a person did not allow, by their IDs.
@@ -394,15 +417,16 @@ const Thought = memo(function Thought({
 // A call of a tool in a line: how it went, what the tool does, and what it
 // was called on, or for a tool that goes by its name, that and what it was
 // given. A line whose call shows something opens to show it, but for its
-// pictures, which are drawn apart. over tells that the turn has ended, when a
-// call that did not end is not going on, refused that a person did not allow
-// the call, and of tells the call from those of other turns. A call that is as
-// it was is not drawn again, which a turn that goes on is for every piece that
-// it is told.
+// pictures, which are drawn apart. from is since when the call is at work, over
+// tells that the turn has ended, when a call that did not end is not going on,
+// refused that a person did not allow the call, and of tells the call from those
+// of other turns. A call that is as it was is not drawn again, which a turn that
+// goes on is for every piece that it is told.
 export const Step = memo(function Step({
   call,
   details,
   of,
+  from,
   over,
   waiting,
   refused = false,
@@ -411,6 +435,7 @@ export const Step = memo(function Step({
   details?: FieldDetails;
   waiting?: Call;
   of?: string;
+  from?: string;
   over: boolean;
   refused?: boolean;
 }) {
@@ -453,24 +478,20 @@ export const Step = memo(function Step({
     : command
       ? firstLine(command)
       : description;
+  const state = waiting
+    ? "waiting"
+    : refused
+      ? "left"
+      : call.status === "completed"
+        ? "done"
+        : call.status === "failed"
+          ? "failed"
+          : over
+            ? "left"
+            : "running";
   const line = (
     <>
-      <StepMark
-        call={call}
-        state={
-          waiting
-            ? "waiting"
-            : refused
-              ? "left"
-              : call.status === "completed"
-                ? "done"
-                : call.status === "failed"
-                  ? "failed"
-                  : over
-                    ? "left"
-                    : "running"
-        }
-      />
+      <StepMark call={call} state={state} />
       <b>
         {named
           ? description
@@ -487,8 +508,11 @@ export const Step = memo(function Step({
           removed={changes.reduce((sum, change) => sum + change.removed, 0)}
         />
       )}
-      {call.status === "failed" && !refused && (
-        <span className={styles.result}>Failed</span>
+      {state === "failed" && <span className={styles.result}>Failed</span>}
+      {state === "running" ? (
+        <Takes from={from} />
+      ) : (
+        <Took ms={worked([call], () => from)} />
       )}
     </>
   );

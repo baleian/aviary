@@ -99,7 +99,8 @@ export function print(kept: Kept, ...lines: string[]) {
 }
 
 // The call of the turn that ran the command, before what the agent said last,
-// with what the agent told that the command is for.
+// with what the agent told that the command is for. It ends as the command
+// begins.
 function ranBy(turn: Turn, { work }: Kept, description: string) {
   turn.items!.splice(-1, 0, {
     type: "tool_call",
@@ -109,7 +110,14 @@ function ranBy(turn: Turn, { work }: Kept, description: string) {
     status: "completed",
     input: { command: work.title, description, run_in_background: true },
     content: [{ type: "terminal", terminal_id: work.terminal_id }],
+    started_at: work.started_at,
+    ended_at: work.started_at,
   });
+}
+
+// Where the turn gave the subagent its work, before what the agent said last.
+function gaveBy(turn: Turn, { work }: Kept) {
+  turn.items!.splice(-1, 0, { type: "subagent", id: work.subagent_id! });
 }
 
 // What a response took, most of it read again from the model's cache.
@@ -145,6 +153,41 @@ export function told(session: Session, { work }: Kept) {
   summed(session);
   happened(session.id, "work", work);
   changed(session);
+}
+
+// Has a turn that goes on give work to a subagent, which is called by its ID.
+export function giveWork(session: Session, turn: Turn, title: string) {
+  if (!beside.has(session.id)) {
+    beside.set(session.id, { kept: [], approvals: [], tracked: true });
+  }
+  const kept = begin(session.id, {
+    kind: "subagent",
+    title,
+    description: "Explore",
+    turn_id: turn.id,
+    turn_seq: turn.seq,
+    subagent_id: title,
+    started_at: now(),
+    cancellable: true,
+  });
+  call(kept, "search", `grep -rn "${title}" .`, "3 files");
+  told(session, kept);
+}
+
+// Ends the work that the turn gave to the subagent, or to all of them.
+export function takeWork(session: Session, turn: string, id?: string) {
+  for (const kept of beside.get(session.id)?.kept ?? []) {
+    const { turn_id, subagent_id, ended_at } = kept.work;
+    if (ended_at || turn_id !== turn || (id && subagent_id !== id)) continue;
+    say(kept, "Nothing else reads it.");
+    delete kept.work.cancellable;
+    Object.assign(kept.work, {
+      state: "ended",
+      stop_reason: "end_turn",
+      ended_at: now(),
+    });
+    told(session, kept);
+  }
 }
 
 // Keeps what the session asks first, in short: what the turn does that waits,
@@ -236,6 +279,8 @@ function probes(session: Session, turns: Turn[]) {
         command: title,
         cwd: "/workspace/shop",
       });
+    } else if (kind === "subagent") {
+      gaveBy(turn, kept);
     }
     return kept;
   };

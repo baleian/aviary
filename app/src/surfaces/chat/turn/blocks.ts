@@ -3,22 +3,26 @@ import type {
   Approval,
   Item,
   Plan as PlanItem,
+  SubagentItem,
   SurfaceItem,
   Unsupported,
+  Work,
 } from "../../../client/api.ts";
 import { unanswered } from "../../../client/turn.ts";
 
 // The items of a turn as what the agent said, each a text or what it gave
-// that is not text, its plan, the surfaces that it drew, what it asks a
-// person and no one has answered, the MCP servers that its harness cannot
-// use, and between them what it thought and did, each run of it a list. With
-// fold, what follows the answers on a surface is the surface's trail, as
-// trailsOf says; without, an answer is a block of its own.
+// that is not text, its plan, the surfaces that it drew, the subagents that it
+// gave work one after another, what it asks a person and no one has answered,
+// the MCP servers that its harness cannot use, and between them what it
+// thought and did, each run of it a list. With fold, what follows the answers
+// on a surface is the surface's trail, as trailsOf says; without, an answer is
+// a block of its own.
 export type Said =
   | Item[]
   | { type: "detail"; item: Item }
   | { type: "message"; item: Extract<Item, { type: "message" | "thought" }> }
   | { type: "surface"; item: SurfaceItem; trail?: Item[] }
+  | { type: "subagents"; items: SubagentItem[] }
   | AnswerItem
   | PlanItem
   | Approval
@@ -36,10 +40,12 @@ export function blocks(
   const all: Said[] = [];
   for (const item of shown) {
     const last = all.at(-1);
-    // The turn lists at its end what it gave work to.
-    if (item.type === "subagent") continue;
     if (incomplete.has(item)) all.push({ type: "detail", item });
-    else if (item.type === "surface") {
+    else if (item.type === "subagent") {
+      if (last && !Array.isArray(last) && last.type === "subagents")
+        last.items.push(item);
+      else all.push({ type: "subagents", items: [item] });
+    } else if (item.type === "surface") {
       all.push({ type: "surface", item, trail: trails.get(item.id) });
     } else if (item.type === "answer") {
       all.push(item);
@@ -65,13 +71,32 @@ export function blocks(
 }
 
 // Where the agent is at work, among the blocks of a turn that goes on: the
-// last run of what it did, unless it has begun to say something since.
+// last run of what it did, unless it has begun to say something or given
+// others work since.
 export function atWork(said: Said[]): number {
   const last = said.findLastIndex(Array.isArray);
-  const speaks = said
+  const over = said
     .slice(last + 1)
-    .some((block) => !Array.isArray(block) && block.type === "message");
-  return speaks ? -1 : last;
+    .some(
+      (block) =>
+        !Array.isArray(block) &&
+        (block.type === "message" || block.type === "subagents"),
+    );
+  return over ? -1 : last;
+}
+
+// The work of the subagents that began at the items, by the item, and the
+// rest of it. One that was given work again has an item each time, in the
+// order of its works.
+export function placed(items: readonly Item[], works: readonly Work[]) {
+  const rest = [...works];
+  const at = new Map<Item, Work>();
+  for (const item of items) {
+    if (item.type !== "subagent") continue;
+    const nth = rest.findIndex((work) => work.subagent_id === item.id);
+    if (nth >= 0) at.set(item, rest.splice(nth, 1)[0]!);
+  }
+  return { at, rest };
 }
 
 // trailsOf splits the items of a turn into those shown on their own and the

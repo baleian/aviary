@@ -374,7 +374,7 @@ const webhooks: Said[] = [
         ),
         run(
           "go test ./webhooks/... -run Retry",
-          "ok  \texample.com/shop/webhooks\t2.104s",
+          "ok  \texample.com/shop/webhooks\t71.904s",
         ),
       ),
       {
@@ -514,6 +514,31 @@ const callers: Record<string, Record<number, number>> = {
   support: { 2: 1 },
 };
 
+// How many seconds the slow commands took. All else that was called took less
+// than one.
+const slow: Record<string, number> = {
+  "awk '{print $2}' logs/webhook-1207.log | sort | uniq -c": 8,
+  "go test ./webhooks/... -run Retry": 74,
+  "node call-agent.mjs paper-reader late-interaction.pdf": 24,
+  "node call-agent.mjs paper-reader dense-retrieval.pdf": 26,
+};
+
+// The items with when each call began and ended, one after another since the
+// time, and when the last of them had.
+function timedSince(from: string, items: Item[]): [Item[], string] {
+  let at = Date.parse(from);
+  const after = (seconds: number) =>
+    new Date((at += seconds * 1000)).toISOString();
+  const told = items.map((item): Item => {
+    if (item.type !== "tool_call") return item;
+    const started_at = after(2);
+    if (item.status !== "completed" && item.status !== "failed")
+      return { ...item, started_at };
+    return { ...item, started_at, ended_at: after(slow[item.title!] ?? 0.4) };
+  });
+  return [told, after(0)];
+}
+
 // The turns of each session, by its ID, oldest first.
 export const turns = new Map<string, Turn[]>();
 
@@ -541,6 +566,8 @@ export const sessions: Session[] = Object.entries(opened).flatMap(
           // as old as the session's newest message.
           const began = minutes + (saids.length - 1 - at) * 4;
           const ended = state === "completed" || state === "failed";
+          const started_at = ago(began - 0.05);
+          const [did, until] = timedSince(started_at, items);
           return {
             id: id(5, spaceIndex, index * 100 + at),
             seq: at + 1,
@@ -549,9 +576,9 @@ export const sessions: Session[] = Object.entries(opened).flatMap(
               waiting: true,
             }),
             created_at: ago(began),
-            ...(state !== "queued" && { started_at: ago(began - 0.05) }),
+            ...(state !== "queued" && { started_at }),
             ...(ended && {
-              ended_at: ago(began - 0.4),
+              ended_at: [ago(began - 0.4), until].sort()[1]!,
               stop_reason: "end_turn",
             }),
             // Someone else stopped a turn that was stopped.
@@ -584,7 +611,7 @@ export const sessions: Session[] = Object.entries(opened).flatMap(
               role: "ROLE_USER",
               parts: [{ text: message }],
             },
-            items,
+            items: did,
             ...more,
           };
         },
