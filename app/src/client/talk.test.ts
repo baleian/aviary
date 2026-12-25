@@ -149,12 +149,14 @@ test("a turn is what its events have told so far", () => {
   // The log lost the turn's events: they come again.
   tell("turn.rewound");
   expect(turn.items).toEqual([]);
-  // A call that is told first as it changes, and the MCP servers that the
-  // harness cannot use.
+  // A call that is told first as it changes, where a subagent began, and the
+  // MCP servers that the harness cannot use.
   tell("tool.update", { id: "t9", status: "completed" });
+  tell("subagent.started", { id: "worker" });
   tell("mcp.unsupported", { servers: [{ name: "search", transport: "sse" }] });
   expect(turn.items).toEqual([
     { type: "tool_call", id: "t9", status: "completed" },
+    { type: "subagent", id: "worker" },
     {
       type: "mcp_unsupported",
       servers: [{ name: "search", transport: "sse" }],

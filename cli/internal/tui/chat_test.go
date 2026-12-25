@@ -893,17 +893,18 @@ func TestFollowingSurfaceToolSources(t *testing.T) {
 		return statusOf("t3", "s1", a2a.TaskStateWorking, kind, data)
 	}
 	surface := event("surface.update", map[string]any{"id": "chart", "message": map[string]any{"createSurface": map[string]any{"surfaceId": "chart"}}})
+	subagent := event("subagent.started", map[string]any{"id": "worker"})
 	draw := event("tool.call", map[string]any{"id": "draw", "title": "Draw"})
 	refs := []v1.Excerpt{
-		{Source: v1.Source{TurnID: "t3", Item: 2, Field: "content", Generation: 1, End: 100}},
-		{Source: v1.Source{TurnID: "t3", Item: 2, Field: "content.data", Generation: 1, End: 80000}},
+		{Source: v1.Source{TurnID: "t3", Item: 3, Field: "content", Generation: 1, End: 100}},
+		{Source: v1.Source{TurnID: "t3", Item: 3, Field: "content.data", Generation: 1, End: 80000}},
 	}
 	draw.Metadata[chat.Activity].(map[string]any)["excerpts"] = refs
 	inline := func(kind, id string) *a2a.TaskStatusUpdateEvent {
 		return event(kind, map[string]any{"id": id, "content": []any{map[string]string{"type": "text", "text": "small"}}})
 	}
 	agent := newFakeAgent(map[string][]a2a.Event{
-		"follow t3": {taskOf("t3", "s1", 3, a2a.TaskStateWorking, "Show chart", "mia"), surface, draw, inline("tool.call", "other"), nil},
+		"follow t3": {taskOf("t3", "s1", 3, a2a.TaskStateWorking, "Show chart", "mia"), surface, subagent, draw, inline("tool.call", "other"), nil},
 	})
 	_, a := atReviewer(t, responses, agent)
 	press(t, a, "enter")

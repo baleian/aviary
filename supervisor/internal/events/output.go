@@ -29,7 +29,7 @@ const ToolPreview = "tool.preview"
 func RunnerOutput(kind string) bool {
 	switch kind {
 	case "message.delta", "thought.delta", "tool.call", "tool.update",
-		"plan.update", "session.update", "mcp.unsupported",
+		"plan.update", "session.update", "mcp.unsupported", "subagent.started",
 		"approval.requested", "approval.resolved",
 		"surface.update", "surface.waiting", "surface.answered", "surface.cancelled":
 		return true

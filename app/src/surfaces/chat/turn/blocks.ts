@@ -36,6 +36,8 @@ export function blocks(
   const all: Said[] = [];
   for (const item of shown) {
     const last = all.at(-1);
+    // The turn lists at its end what it gave work to.
+    if (item.type === "subagent") continue;
     if (incomplete.has(item)) all.push({ type: "detail", item });
     else if (item.type === "surface") {
       all.push({ type: "surface", item, trail: trails.get(item.id) });

@@ -17,6 +17,8 @@ use agent_client_protocol::{Error as AcpError, Responder, V1};
 use futures::channel::mpsc;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
+use time::OffsetDateTime;
+use time::format_description::well_known::Rfc3339;
 use tokio::sync::{oneshot, watch};
 
 use crate::control::{Execution, Input, SessionWriter};
@@ -533,7 +535,15 @@ impl Runner {
         turn
     }
 
-    pub fn tool(&self, titles: &mcp::Titles, name: &'static str, call: Value) {
+    /// Appends what the harness tells of a tool call to the running turn, with
+    /// when it told that the call began and that it ended. ACP has no times.
+    pub fn tool(&self, titles: &mcp::Titles, name: &'static str, mut call: Value) {
+        if name == "tool.call" {
+            call["started_at"] = now();
+        }
+        if matches!(call["status"].as_str(), Some("completed" | "failed")) {
+            call["ended_at"] = now();
+        }
         let mut session = self.session.lock().expect("session lock poisoned");
         let Some(turn) = session
             .current
@@ -1019,6 +1029,12 @@ fn piece<'a>(name: &str, data: &'a Value) -> Option<(&'a str, Option<&'a Value>)
         return None;
     }
     Some((fields.get("text")?.as_str()?, fields.get("message_id")))
+}
+
+/// The time now, to the millisecond.
+fn now() -> Value {
+    let now = OffsetDateTime::now_utc().truncate_to_millisecond();
+    json!(now.format(&Rfc3339).expect("format the time"))
 }
 
 /// Returns the file in the home that keeps the runner's last turn.

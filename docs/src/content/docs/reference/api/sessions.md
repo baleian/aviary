@@ -273,7 +273,7 @@ empty page. Each turn includes the first items and can have
   },
   "items": [
     {"type": "thought", "text": "The build first."},
-    {"type": "tool_call", "id": "t1", "title": "rm -r build", "kind": "execute", "status": "completed"},
+    {"type": "tool_call", "id": "t1", "title": "rm -r build", "kind": "execute", "status": "completed", "started_at": "2026-12-01T09:00:07.310Z", "ended_at": "2026-12-01T09:00:09.842Z"},
     {"type": "message", "text": "Done."}
   ]
 }
@@ -482,7 +482,7 @@ work, and absent before the session's first turn starts.
 | `state` | `running`, `waiting` while a subagent waits for an answer, `ended`, or `unknown`. Unknown work with an `ended_at` was lost with its harness or its sandbox. |
 | `stop_reason` | Why a subagent or a follow-up ended, such as `end_turn` or `cancelled`, if the harness says. |
 | `turn_id`, `turn_seq` | The turn that started the work, if the harness says, or the turn that a follow-up comes after. |
-| `subagent_id` | The harness's ID of a subagent, by which its messages name it. |
+| `subagent_id` | The harness's ID of a subagent, by which its messages and the [turn that gave it work](../extensions/activity/v1.md#the-events-of-a-stream) name it. |
 | `terminal_id` | The harness's ID of a command, by which the `content` of the tool call that ran it names it. |
 | `started_at`, `ended_at` | When the harness reported the start and the end of the work. |
 | `cancellable` | Whether the work can be [stopped](#stopping-background-work) by itself. |
@@ -514,8 +514,9 @@ Subagents and follow-ups have the events of a turn, such as `message.delta`
 and `tool.call`, as the
 [activity extension](../extensions/activity/v1.md#the-events-of-a-stream)
 describes them. A tool call can begin with a `tool.update`: take the first
-event with a new `id` as its start. Pieces of text with the same `message_id`
-belong to one message.
+event with a new `id` as its start. A call's times are the `at` of its events
+in place of `started_at` and `ended_at`. Pieces of text with the same
+`message_id` belong to one message.
 
 A list leaves out the fields of a tool call that are over 8 KiB and gives
 their sizes in `omitted`. `GET …/work/{work}/events/{seq}` returns the event

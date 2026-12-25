@@ -660,7 +660,15 @@ export type Item =
   | Approval
   | SurfaceItem
   | AnswerItem
+  | SubagentItem
   | { type: "mcp_unsupported" };
+
+// Where the agent gave work to a subagent of its harness, which the
+// session's background work has by the ID.
+export interface SubagentItem {
+  type: "subagent";
+  id: string;
+}
 
 // A surface that the agent drew, as A2UI messages in order, and whether the
 // agent waited on it for a person's answer.
@@ -747,6 +755,9 @@ export interface ToolCall {
   locations?: { path: string; line?: number }[];
   // The MCP server, by its ID, and its tool, if the call is of one.
   mcp?: { server: string; tool: string };
+  // When the harness told of the call first, and that it had ended.
+  started_at?: string;
+  ended_at?: string;
 }
 
 // A piece of content that is not text, as the agent's harness sent it: a

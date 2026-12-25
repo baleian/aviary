@@ -191,6 +191,9 @@ func (b *turnBlock) apply(eventType string, data json.RawMessage) (title string)
 		}
 	case "mcp.unsupported":
 		b.add("mcp_unsupported", data)
+	case "subagent.started":
+		// Source positions count it, though the TUI doesn't draw it.
+		b.add("subagent", data)
 	case "approval.requested":
 		b.add("approval", data)
 	case "approval.resolved":

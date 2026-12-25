@@ -160,6 +160,22 @@ func TestRecord(t *testing.T) {
 			},
 		},
 		{
+			name: "each start of a subagent is an item in its place",
+			events: []event{
+				{toolCall, `{"id": "t1", "title": "ls", "status": "in_progress"}`},
+				{subagentStarted, `{"id": "worker"}`},
+				{toolUpdate, `{"id": "t1", "status": "completed"}`},
+				{messageDelta, `{"text": "Again."}`},
+				{subagentStarted, `{"id": "worker"}`},
+			},
+			items: []string{
+				`{"id":"t1","status":"completed","title":"ls","type":"tool_call"}`,
+				`{"id":"worker","type":"subagent"}`,
+				`{"type":"message","text":"Again."}`,
+				`{"id":"worker","type":"subagent"}`,
+			},
+		},
+		{
 			name: "the messages of a surface are its item's, where it began",
 			events: []event{
 				{SurfaceUpdate, `{"id": "plan", "message": {"version": "1.0", "createSurface": {"surfaceId": "plan"}}}`},
@@ -324,6 +340,9 @@ func checkChanges(t *testing.T, record, resumed *Record, saved []Item) []Item {
 		if change.Seq != want[i] {
 			t.Fatalf("changed position %d, want %d", change.Seq, want[i])
 		}
+		if _, err := change.Validate(); err != nil {
+			t.Fatalf("change %d of %s: %v", change.Seq, change.Header, err)
+		}
 		if change.Seq <= len(saved) {
 			old, err := saved[change.Seq-1].Change()
 			if err != nil {
@@ -391,7 +410,7 @@ func TestRecordPendingChanges(t *testing.T) {
 		return changes
 	}
 
-	add(toolCall, `{"id":"a","title":"ls"}`)
+	add(toolCall, `{"id":"a","title":"ls","started_at":"2026-12-01T09:00:04.1Z"}`)
 	add(messageDelta, `{"text":"unchanged"}`)
 	add(toolCall, `{"id":"b","title":"pwd"}`)
 	saved := pending()
@@ -412,10 +431,10 @@ func TestRecordPendingChanges(t *testing.T) {
 	add(toolUpdate, `{"id":"b","status":"completed"}`)
 	add(toolUpdate, `{"id":"a","status":"running"}`)
 	add(messageDelta, `{"text":"Hel"}`)
-	add(toolUpdate, `{"id":"a","status":"completed"}`)
+	add(toolUpdate, `{"id":"a","status":"completed","ended_at":"2026-12-01T09:00:06.3Z"}`)
 	add(messageDelta, `{"text":"lo"}`)
 	want := []Change{
-		{Seq: 1, Header: json.RawMessage(`{"id":"a","status":"completed","type":"tool_call"}`), Fields: map[string]Field{}, Partial: true},
+		{Seq: 1, Header: json.RawMessage(`{"ended_at":"2026-12-01T09:00:06.3Z","id":"a","started_at":"2026-12-01T09:00:04.1Z","status":"completed","type":"tool_call"}`), Fields: map[string]Field{}, Partial: true},
 		{Seq: 3, Header: json.RawMessage(`{"id":"b","status":"completed","type":"tool_call"}`), Fields: map[string]Field{}, Partial: true},
 		{Seq: 4, Header: json.RawMessage(`{"type":"message"}`), Fields: map[string]Field{"text": {UTF8, []byte("Hello")}}},
 	}

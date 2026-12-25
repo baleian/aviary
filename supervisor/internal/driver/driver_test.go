@@ -1923,8 +1923,9 @@ func TestTheRecordOfATurnIsWritten(t *testing.T) {
 	given := i.service.Turn(t)
 	given.Tell("started", started)
 	given.Tell("thought.delta", map[string]string{"text": "Greet back."})
-	given.Tell("tool.call", map[string]string{"id": "t1", "title": "ls", "kind": "execute", "status": "pending"})
-	given.Tell("tool.update", map[string]string{"id": "t1", "status": "completed"})
+	given.Tell("tool.call", map[string]string{"id": "t1", "title": "ls", "kind": "execute", "status": "pending", "started_at": "2026-12-01T09:00:04.1Z"})
+	given.Tell("subagent.started", map[string]string{"id": "worker"})
+	given.Tell("tool.update", map[string]string{"id": "t1", "status": "completed", "ended_at": "2026-12-01T09:00:06.3Z"})
 	given.Tell("message.delta", map[string]string{"text": "Hi!"})
 	given.Tell("finished", finished)
 
@@ -1932,7 +1933,8 @@ func TestTheRecordOfATurnIsWritten(t *testing.T) {
 		t.Error("the record of a turn whose events the log kept is incomplete")
 	}
 	want := `[{"text":"Greet back.","type":"thought"},` +
-		`{"id":"t1","kind":"execute","status":"completed","title":"ls","type":"tool_call"},` +
+		`{"ended_at":"2026-12-01T09:00:06.3Z","id":"t1","kind":"execute","started_at":"2026-12-01T09:00:04.1Z","status":"completed","title":"ls","type":"tool_call"},` +
+		`{"id":"worker","type":"subagent"},` +
 		`{"text":"Hi!","type":"message"}]`
 	if items := i.items(turn.ID); items != want {
 		t.Errorf("the items of the record = %s, want %s", items, want)

@@ -7,6 +7,8 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
+use ::time::OffsetDateTime;
+use ::time::format_description::well_known::Rfc3339;
 use futures::StreamExt;
 use reqwest::StatusCode;
 use serde_json::{Value, json};
@@ -19,6 +21,11 @@ use uuid::Uuid;
 
 /// How long a test waits for the runner.
 pub const PATIENCE: Duration = Duration::from_secs(20);
+
+/// The moment that an event tells.
+pub fn at(told: &Value) -> OffsetDateTime {
+    OffsetDateTime::parse(told.as_str().expect("a time"), &Rfc3339).unwrap()
+}
 
 /// A temporary session home, laid out as in a sandbox: outside /tmp, which
 /// a confined command has of its own.

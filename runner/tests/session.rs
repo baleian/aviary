@@ -179,6 +179,57 @@ async fn a_parent_message_stays_on_the_session_across_a_prompt() {
     assert_eq!(said(&runner.events(&third).await), "unnamed");
 }
 
+// Each time that the agent of the turn gives a subagent work, and not where
+// that goes on, where a subagent does the same, or after the turn.
+#[tokio::test]
+async fn a_turn_tells_where_the_work_of_a_subagent_began() {
+    let home = Home::new();
+    let runner = start(with_subagents(&home)).await;
+    let nested = RUN.replace("worker", "helper");
+    let script = format!(
+        "{REGISTER} ; say one ; {RUN} ; say two ; {RUN} ; on worker {nested} ; {IDLE} ; {RUN} ; {IDLE} ; after {RUN}"
+    );
+    // What the agent has said by then comes first, though it is held.
+    let input = json!({"prompt":prompt(&script),"session_events":true,"batch_milliseconds":1000});
+    let turn = runner.turn_with(1, input).await;
+    let log = runner.events(&turn).await;
+    assert_eq!(
+        names(&log),
+        [
+            "started",
+            "message.delta",
+            "subagent.started",
+            "message.delta",
+            "subagent.started",
+            "finished"
+        ]
+    );
+    for nth in [2, 4] {
+        assert_eq!(log[nth].data, json!({"id": "worker"}));
+    }
+    let mut source = follow(&runner, &writer(&log[0], 1), 0).await;
+    let mut began = Vec::new();
+    for seq in 1..=8 {
+        let event = next(&mut source, seq, "subagent.update").await;
+        if event["work"]["start"] == seq {
+            began.push((
+                event["data"]["sessionId"].as_str().unwrap().to_owned(),
+                event["work"].get("turn_id").is_some(),
+            ));
+        }
+    }
+    let work = |id: &str, of_the_turn| (id.to_owned(), of_the_turn);
+    assert_eq!(
+        began,
+        [
+            work("worker", true),
+            work("helper", true),
+            work("worker", true),
+            work("worker", false),
+        ]
+    );
+}
+
 #[tokio::test]
 async fn child_outlives_its_prompt_and_a_session_writer() {
     let home = Home::new();
@@ -190,7 +241,10 @@ async fn child_outlives_its_prompt_and_a_session_writer() {
     )
     .await;
     let log = runner.events(&first).await;
-    assert_eq!(names(&log), ["started", "message.delta", "finished"]);
+    assert_eq!(
+        names(&log),
+        ["started", "subagent.started", "message.delta", "finished"]
+    );
     assert_eq!(said(&log), "yes");
     let parent = &log[0].data["harness_session_id"];
     let old = writer(&log[0], 1);
@@ -704,6 +758,7 @@ async fn answering_before_the_first_state_does_not_move_work_to_the_next_turn() 
     )
     .await;
     let second_log = runner.events(&second).await;
+    assert_eq!(names(&second_log), ["started", "finished"]);
     let state = next(&mut stream, 5, "subagent.update").await;
     let output = next(&mut stream, 6, "message.delta").await;
     let mut replay = follow(&runner, &writer(&second_log[0], 2), 4).await;

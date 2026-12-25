@@ -145,6 +145,11 @@ export function after(
         excerpts: [...(kept ?? []), ...(excerpts ?? [])],
       };
     }
+    case "subagent.started":
+      return {
+        ...turn,
+        items: [...items, { ...data, type: "subagent" } as Item],
+      };
     case "mcp.unsupported":
       return {
         ...turn,
