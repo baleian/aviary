@@ -585,8 +585,10 @@ export const sessions: Session[] = Object.entries(opened).flatMap(
             ...(state === "cancelled" && {
               ended_at: ago(began - 0.2),
               cancelled_by: others[0],
+              execution: "granted",
             }),
             ...(state === "failed" && {
+              execution: "granted",
               failure: {
                 reason: "harness_error",
                 message: "the model endpoint refused the request: 429",

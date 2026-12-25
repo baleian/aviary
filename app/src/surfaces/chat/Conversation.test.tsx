@@ -421,9 +421,8 @@ test("stops a turn, and takes back a message that waits", async () => {
   expect(await within(session).findByText("Queued")).toBeTruthy();
   await user.click(within(session).getByRole("button", { name: "Cancel" }));
   await user.click(within(session).getByRole("button", { name: "Stop" }));
-  await waitFor(() =>
-    expect(within(session).getAllByText("Stopped")).toHaveLength(2),
-  );
+  await within(session).findByText("Stopped before it began");
+  await within(session).findByText("Stopped");
   expect(within(session).queryByRole("button", { name: "Stop" })).toBeNull();
 });
 
@@ -478,9 +477,7 @@ test("says why a turn did not stop, for as long as the turn goes on", async () =
   await user.type(field, "둘{Enter}");
   refuse = false;
   await press("Cancel");
-  await waitFor(() =>
-    expect(within(session).getAllByText("Stopped")).toHaveLength(1),
-  );
+  await within(session).findByText("Stopped before it began");
   expect(why()).toBeUndefined();
 
   // A turn that ends by itself leaves nothing to stop.
@@ -720,6 +717,14 @@ test("an unknown outcome warns about external effects without offering to resend
   ).toBeTruthy();
   expect(screen.getByText("The saved history is incomplete.")).toBeTruthy();
   expect(screen.queryByRole("button", { name: "Send again" })).toBeNull();
+});
+
+test("says why a turn failed, and nothing of how Aviary ran it", async () => {
+  const sdk = sessions.find((s) => s.title === "Bump the payment SDK to v4")!;
+  expect(turns.get(sdk.id)![0]!.execution).toBe("granted");
+  open("/s/platform/chat/" + sdk.id);
+  await screen.findByText("the model endpoint refused the request: 429");
+  expect(screen.queryByText(/execution/i)).toBeNull();
 });
 
 test("sends the message of the newest turn again, if the turn failed", async () => {

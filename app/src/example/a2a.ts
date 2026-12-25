@@ -551,6 +551,7 @@ async function run(turn: string, said: string, before?: Promise<void>) {
   if (stopped.has(turn)) {
     happen(turn, "turn.cancelled", {
       by: { issuer: me.issuer!, subject: me.subject!, name: me.name },
+      execution: found(turn)?.started_at ? "granted" : "not_granted",
     });
   } else {
     happen(turn, "turn.completed", {

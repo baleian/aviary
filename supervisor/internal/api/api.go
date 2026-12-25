@@ -14,6 +14,7 @@ import (
 	"io"
 	"log/slog"
 	"mime"
+	"net"
 	"net/http"
 	"strconv"
 	"strings"
@@ -81,6 +82,10 @@ type apiError struct {
 
 func (e *apiError) Error() string { return e.body.Message }
 
+// statusClientLeft is what the log of requests has for one whose client went
+// away, as other servers log it. No client reads it.
+const statusClientLeft = 499
+
 func refusal(status int, code, message string) *apiError {
 	return &apiError{body: v1.Error{Code: code, Message: message}, status: status}
 }
@@ -98,6 +103,7 @@ var (
 	errNoBody      = refusal(http.StatusBadRequest, "invalid_request", "request body is required")
 	errNotJSON     = refusal(http.StatusUnsupportedMediaType, "unsupported_media_type", "the request body must be application/json")
 	errChanged     = refusal(http.StatusPreconditionFailed, "changed", "it changed since you read it: read it again")
+	errClientLeft  = refusal(statusClientLeft, "client_left", "the client went away before the answer")
 )
 
 // New returns the API handler and a function that waits for its change
@@ -245,6 +251,8 @@ func (h handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		failure = errInUse
 	case errors.Is(err, store.ErrChanged):
 		failure = errChanged
+	case r.Context().Err() != nil:
+		failure = errClientLeft
 	default:
 		slog.ErrorContext(r.Context(), "request failed", "method", r.Method, "path", r.URL.Path, "error", err)
 		failure = errInternal
@@ -392,8 +400,13 @@ func decode(w http.ResponseWriter, r *http.Request, into any) error {
 func respond(w http.ResponseWriter, status int, body any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
-	// The status is already sent, so a failed write can only be logged.
-	if err := json.NewEncoder(w).Encode(body); err != nil {
+	unwritten(json.NewEncoder(w).Encode(body))
+}
+
+// unwritten logs why a response was not written whole: its status is sent
+// already. A client that went away is not an error.
+func unwritten(err error) {
+	if err != nil && !errors.As(err, new(net.Error)) {
 		slog.Error("write response", "error", err)
 	}
 }

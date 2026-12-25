@@ -125,14 +125,19 @@ func (s *Store) SaveActivity(ctx context.Context, r Receiver, events []ActivityE
 			g.added.Bytes += int64(len(event.Name) + len(body) + len(brief))
 		}
 		if e.Harness == r.Harness && !ended {
-			// Output from a long-lived terminal cannot keep renewing access.
-			if event.Name == "terminal.update" {
+			switch event.Name {
+			case "terminal.output":
+				// Output from a long-lived terminal cannot keep renewing access.
+			case "session.update", "context.update":
+				// The title of the session, or how full its context is, tells
+				// of no work.
+			case "terminal.update":
 				exited, err := updateTerminal(ctx, tx, r, event.Seq, e, origin)
 				if err != nil {
 					return r, err
 				}
 				followUp = followUp || exited
-			} else if event.Name != "terminal.output" {
+			default:
 				followUp = true
 				parentRunning = parentRunning || event.Name == "parent.running"
 				if err := projectActivity(ctx, tx, r, event, e, origin); err != nil {

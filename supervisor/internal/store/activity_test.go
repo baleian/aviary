@@ -783,6 +783,42 @@ func TestPromptPreservesFollowUpWindow(t *testing.T) {
 	}
 }
 
+// What a harness tells of its session, before a prompt or just after it, is no
+// work that it may go on with.
+func TestSessionToldBetweenPrompts(t *testing.T) {
+	t.Parallel()
+	for name, data := range map[string]string{
+		"session.update": `{"title":"Greetings"}`,
+		"context.update": `{"used":18342,"size":258400}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s := open(t)
+			session := s.session()
+			pos := store.SessionPosition{ID: uuid.New(), Harness: uuid.New()}
+			first := s.startActivity(session, pos)
+			r := s.saveActivity(s.claimActivity(session), activity(pos, 1, 0, uuid.Nil, name, data))
+			if caller, err := s.SandboxCaller(ctx, session); err != nil || caller.Parent != first.ID {
+				t.Error("a request of the turn has another parent", caller, err)
+			}
+			if err := s.finishActivity(first, r.SessionPosition); err != nil {
+				t.Fatal(err)
+			}
+			r = s.saveActivity(r, activity(pos, 2, 0, uuid.Nil, name, data))
+			if _, _, err := s.RunningProvider(ctx, session); !errors.Is(err, store.ErrNotFound) {
+				t.Error("a request of no turn was allowed", err)
+			}
+			id, _, grant := s.prepareActivity(session)
+			if ok, _, err := s.PrepareSession(ctx, id, s.writer, grant.SandboxUID, []byte("different")); err != nil || !ok {
+				t.Error("the next turn waits to replace the harness", ok, err)
+			}
+			if retired, err := s.RetireReceiver(ctx, r); err != nil || !retired {
+				t.Error("the receiver stays", retired, err)
+			}
+		})
+	}
+}
+
 func TestRetireSleepingReceiver(t *testing.T) {
 	t.Parallel()
 	s := open(t)

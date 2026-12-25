@@ -430,19 +430,16 @@ function Outcome({
   answers: boolean;
   onAgain?: (turn: Turn) => Promise<void>;
 }) {
+  const notice = [
+    turn.execution && executionNotice[turn.execution],
+    turn.state !== "failed" && (turn.failure?.message || turn.failure?.reason),
+  ].filter(Boolean);
   return (
     <>
       {turn.incomplete && (
         <p className={styles.state}>The saved history is incomplete.</p>
       )}
-      {turn.execution && (
-        <p className={styles.state}>
-          {executionNotice[turn.execution]}
-          {turn.state !== "failed" &&
-            turn.failure &&
-            " " + (turn.failure.message || turn.failure.reason)}
-        </p>
-      )}
+      {notice.length > 0 && <p className={styles.state}>{notice.join(" ")}</p>}
       {turn.state === "running" &&
         !blocked(turn) &&
         !(turn.waiting && answers) && (
@@ -469,7 +466,10 @@ function Outcome({
         </p>
       )}
       {turn.state === "cancelled" && (
-        <p className={styles.state}>Stopped{stoppedBy && ` by ${stoppedBy}`}</p>
+        <p className={styles.state}>
+          Stopped{stoppedBy && ` by ${stoppedBy}`}
+          {turn.execution === "not_granted" && " before it began"}
+        </p>
       )}
       {turn.state === "expired" && (
         <p className={styles.state}>
@@ -495,14 +495,14 @@ const stepOf = (turn: Turn) =>
     ?.findLast((item) => item.type === "plan")
     ?.entries?.find(({ status }) => status === "in_progress")?.content;
 
-const executionNotice = {
-  not_granted: "The request ended before execution.",
-  granted: "The request ended after execution was authorized.",
-  unknown:
-    "Outcome unknown. Check whether external actions took effect before sending another request.",
-  stopping: "Waiting for confirmation that execution stopped.",
-  quarantined: "Session quarantined. Execution may still be running.",
-};
+// What a person has to know of before they go on.
+const executionNotice: Partial<Record<NonNullable<Turn["execution"]>, string>> =
+  {
+    unknown:
+      "Outcome unknown. Check whether external actions took effect before sending another request.",
+    stopping: "Waiting for confirmation that execution stopped.",
+    quarantined: "Session quarantined. Execution may still be running.",
+  };
 
 function Again({
   turn,
