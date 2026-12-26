@@ -293,8 +293,11 @@ func (d *Driver) sleepSandbox(ctx context.Context, sessionID uuid.UUID, name, ui
 	if until.IsZero() {
 		return errNotIdle
 	}
+	// Nobody else can use the sandbox until this is over, so from here on it
+	// does not stand in line for the database.
+	sleep = store.Internal(sleep)
 	defer func() {
-		release, done := context.WithTimeout(context.WithoutCancel(ctx), storeTimeout)
+		release, done := toEnd(ctx)
 		defer done()
 		if next, err := d.store.EndSandboxSleep(release, sessionID, uid, until); err != nil {
 			slog.ErrorContext(ctx, "release sandbox sleep reservation", "sandbox", name, "error", err)

@@ -185,12 +185,7 @@ func destination(request *extprocv3.ProcessingRequest) (to sandbox.Host, read bo
 // Workspace commands can also originate requests from the sandbox.
 // Attribute a turn only when a single origin is known.
 func (s *Service) origin(ctx context.Context, id string, sessionID uuid.UUID) (*structpb.Struct, error) {
-	release, err := s.store.SandboxRequest(ctx, sessionID)
-	if err != nil {
-		return nil, failed(ctx, "admit gateway lookup", err)
-	}
-	origin, held, err := s.store.SandboxOrigin(ctx, sessionID)
-	release()
+	origin, held, err := s.store.SandboxOrigin(store.BySandbox(ctx, sessionID), sessionID)
 	switch {
 	case errors.Is(err, store.ErrNotFound):
 		return nil, errNotTheSandbox

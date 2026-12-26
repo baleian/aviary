@@ -120,9 +120,9 @@ then refused with `429 request_busy`. A2A cancellations do not wait in this
 line, and neither do answers of up to 64 KiB.
 
 Requests that stay open count apart from those: event streams, terminals,
-file transfers and A2A calls that wait for their task. Each Supervisor
-holds up to 1,024, and up to 512 per signed-in caller. Beyond that it
-refuses them without a wait.
+file transfers, A2A calls that wait for their task, and requests that wait
+for a sandbox to wake up. Each Supervisor holds up to 1,024, and up to 512
+per signed-in caller. Beyond that it refuses them without a wait.
 
 Each range request counts as a separate download. Large request bodies,
 history pages and downloads can reach their own limits sooner.

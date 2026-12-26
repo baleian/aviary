@@ -87,7 +87,6 @@ func (a *api) uploadFile(w http.ResponseWriter, r *http.Request) error {
 	if err := a.stayOpen(ctx); err != nil {
 		return err
 	}
-	finishBody(ctx)
 	file, err := a.driver.CreateFile(ctx, agent, name, mediaType(r.Header.Get("Content-Type")), r.ContentLength, personOf(ctx))
 	switch {
 	case errors.Is(err, driver.ErrLengthRequired):
@@ -97,7 +96,6 @@ func (a *api) uploadFile(w http.ResponseWriter, r *http.Request) error {
 	case err != nil:
 		return err
 	}
-	finishLookup(ctx)
 	if err := a.driver.WriteFile(ctx, file, r.Body); err != nil {
 		return err
 	}

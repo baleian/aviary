@@ -37,8 +37,9 @@ Each Supervisor also serves Go runtime and process metrics.
 
 | Metric | Type | Labels | |
 | --- | --- | --- | --- |
-| `aviary_open_connections` | Gauge | | Requests that this Supervisor [holds open](./api/overview.md#concurrent-requests): event streams, terminals, file transfers and calls that wait for their task. |
+| `aviary_open_connections` | Gauge | | Requests that this Supervisor [holds open](./api/overview.md#concurrent-requests): event streams, terminals, file transfers, calls that wait for their task and requests that wait for a sandbox. |
 | `aviary_requests_refused_total` | Counter | | Requests refused with [`request_busy`](./api/overview.md#errors). |
+| `aviary_database_wait_seconds_total` | Counter | | Time for which requests and the Supervisor's own work have waited for a [connection to the database](../operate/capacity.md#the-supervisors). |
 
 ## State
 

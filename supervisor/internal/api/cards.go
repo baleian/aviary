@@ -55,7 +55,6 @@ func (a *api) turnPage(w http.ResponseWriter, r *http.Request, session uuid.UUID
 	if err != nil {
 		return err
 	}
-	finishLookup(ctx)
 	shown := make([]v1.Turn, len(cards))
 	for i, c := range cards {
 		t := turnShown(c.Turn)
@@ -166,7 +165,6 @@ func (a *api) moreItems(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	finishLookup(ctx)
 	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(pageTimeout))
 	respond(w, http.StatusOK, itemPage(c))
 	return nil

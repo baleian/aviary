@@ -127,11 +127,6 @@ func (a *api) sendBody(w http.ResponseWriter, r *http.Request, read func(ctx con
 	}
 	defer done()
 	body := &bodyReader{size: size, read: func(start, end int64) ([]byte, error) {
-		release, err := a.store.Request(ctx, personOf(ctx), false)
-		if err != nil {
-			return nil, err
-		}
-		defer release()
 		if _, err := a.bodySession(r); err != nil {
 			return nil, err
 		}

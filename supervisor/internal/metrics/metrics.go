@@ -118,7 +118,7 @@ func New(harnesses []string) *Metrics {
 		}, []string{"reason"}),
 		open: prometheus.NewGauge(prometheus.GaugeOpts{
 			Name: "aviary_open_connections",
-			Help: "Number of event streams, terminals, file transfers and calls waiting for their task that this Supervisor holds open.",
+			Help: "Number of event streams, terminals, file transfers, calls waiting for their task and requests waiting for a sandbox that this Supervisor holds open.",
 		}),
 		busy: prometheus.NewCounter(prometheus.CounterOpts{
 			Name: "aviary_requests_refused_total",
@@ -246,6 +246,15 @@ func (m *Metrics) Approved(harness, outcome string, waited time.Duration) {
 func (m *Metrics) Opened() (closed func()) {
 	m.open.Inc()
 	return m.open.Dec
+}
+
+// DatabaseWait tells how long uses of the database have waited for a
+// connection, in all.
+func (m *Metrics) DatabaseWait(waited func() time.Duration) {
+	m.registry.MustRegister(prometheus.NewCounterFunc(prometheus.CounterOpts{
+		Name: "aviary_database_wait_seconds_total",
+		Help: "Time for which requests and the work of this Supervisor have waited for a connection to the database.",
+	}, func() float64 { return waited().Seconds() }))
 }
 
 // Busy counts a request that found no place.

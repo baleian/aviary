@@ -278,14 +278,8 @@ func (s *Service) FetchSecret(ctx context.Context, request *credprovider.FetchSe
 	return &credprovider.FetchSecretResponse{OpaqueBytes: []byte(value)}, nil
 }
 
-// Keep the lookup and any follow-up wait under the same admission.
-// Opening a credential can involve an external secret store.
 func (s *Service) providerFor(ctx context.Context, id string, sessionID uuid.UUID, what asked) (store.Origin, store.Provider, error) {
-	release, err := s.store.SandboxRequest(ctx, sessionID)
-	if err != nil {
-		return store.Origin{}, store.Provider{}, failed(ctx, "admit gateway lookup", err)
-	}
-	defer release()
+	ctx = store.BySandbox(ctx, sessionID)
 	origin, provider, err := s.store.RunningProvider(ctx, sessionID)
 	switch {
 	case errors.Is(err, store.ErrNotFound):
@@ -315,12 +309,7 @@ func (s *Service) providerFor(ctx context.Context, id string, sessionID uuid.UUI
 // statuses: PermissionDenied and NotFound refuse the request, and Unavailable
 // means that it may succeed later.
 func (s *Service) mcpHeaders(ctx context.Context, id string, sessionID, serverID uuid.UUID, to sandbox.Host) ([]store.Header, error) {
-	release, err := s.store.SandboxRequest(ctx, sessionID)
-	if err != nil {
-		return nil, failed(ctx, "admit gateway lookup", err)
-	}
-	origin, server, err := s.store.RunningMcpServer(ctx, sessionID, serverID)
-	release()
+	origin, server, err := s.store.RunningMcpServer(store.BySandbox(ctx, sessionID), sessionID, serverID)
 	switch {
 	case errors.Is(err, store.ErrNotFound):
 		slog.InfoContext(ctx, "request to an MCP server sent without its headers, since no turn with the server on runs in the session",

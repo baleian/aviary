@@ -133,11 +133,19 @@ func workspaceRefusal(err error) error {
 	return err
 }
 
-// workspaceOf wakes the sandbox of the session for a request about its
-// workspace, and returns its runner, which the caller closes.
+// workspaceOf returns the runner of the session's sandbox for a request about
+// its workspace, which the caller closes. The sandbox may have to wake up
+// first, and wait for a worker with room.
 func (a *api) workspaceOf(r *http.Request, session store.Session) (*driver.Workspace, error) {
-	workspace, err := a.driver.Workspace(r.Context(), session.ID, personOf(r.Context()))
-	finishLookup(r.Context())
+	ctx := r.Context()
+	var workspace *driver.Workspace
+	err := a.aside(ctx, func() (err error) {
+		workspace, err = a.driver.Workspace(ctx, session.ID, personOf(ctx))
+		return err
+	})
+	if err != nil && workspace != nil {
+		workspace.Close()
+	}
 	return workspace, workspaceRefusal(err)
 }
 
@@ -339,10 +347,10 @@ func (a *api) writeWorkspaceFile(w http.ResponseWriter, r *http.Request) error {
 	case size > a.driver.MaxFileBytes():
 		return errFileTooLarge
 	}
+	// The body passes through.
 	if err := a.stayOpen(r.Context()); err != nil {
 		return err
 	}
-	finishBody(r.Context())
 	workspace, err := a.workspaceOf(r, session)
 	if err != nil {
 		return err

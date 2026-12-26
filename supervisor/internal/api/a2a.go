@@ -88,16 +88,16 @@ func (a *api) forAgent(next http.Handler) http.Handler {
 		if err != nil {
 			return err
 		}
-		release, err := a.store.Request(r.Context(), personOf(r.Context()), r.Method == http.MethodPost)
+		lookup := r.Context()
+		if r.Method == http.MethodPost {
+			// It may be a cancellation or an answer.
+			lookup = store.WithReserve(lookup)
+		}
+		agent, err := a.store.Agent(lookup, id)
 		if err != nil {
 			return err
 		}
-		agent, err := a.store.Agent(r.Context(), id)
-		if err == nil {
-			err = a.mayIn(r.Context(), agent.Space, memberRole)
-		}
-		release()
-		if err != nil {
+		if err := a.mayIn(lookup, agent.Space, memberRole); err != nil {
 			return err
 		}
 		if r.ContentLength != 0 {
@@ -230,7 +230,6 @@ func (h a2aHandler) SendStreamingMessage(ctx context.Context, request *a2a.SendM
 // again. Any other message is queued as the next turn of its context's
 // session, or as the first of a new session if it names no context.
 func (h a2aHandler) accept(ctx context.Context, request *a2a.SendMessageRequest, wait bool) (store.Turn, *a2a.TaskStatus, error) {
-	defer finishBody(ctx)
 	message := request.Message
 	switch {
 	case message == nil:
@@ -245,11 +244,11 @@ func (h a2aHandler) accept(ctx context.Context, request *a2a.SendMessageRequest,
 			return store.Turn{}, nil, errNoTask
 		}
 	}
-	release, err := h.request(ctx, message.TaskID != "")
-	if err != nil {
+	if message.TaskID != "" {
+		ctx = store.WithReserve(ctx)
+	} else if err := h.takeTurn(ctx); err != nil {
 		return store.Turn{}, nil, err
 	}
-	defer release()
 	// The token of a person's latest message is kept, sealed: while it
 	// lasts, the egress gateway puts it into the requests of the turns that
 	// the person sends to the endpoints that take it, and the agents call
@@ -556,12 +555,10 @@ func (h a2aHandler) GetTask(ctx context.Context, request *a2a.GetTaskRequest) (*
 	if err != nil {
 		return nil, errNoTask
 	}
-	release, err := h.request(ctx, false)
-	if err != nil {
+	if err := h.takeTurn(ctx); err != nil {
 		return nil, err
 	}
 	session, seq, err := h.store.TurnPosition(ctx, agentOf(ctx).ID, id)
-	release()
 	if errors.Is(err, store.ErrNotFound) {
 		return nil, errNoTask
 	}
@@ -616,6 +613,9 @@ func (h a2aHandler) ListTasks(ctx context.Context, request *a2a.ListTasksRequest
 			since = since.Add(time.Millisecond)
 		}
 		filter.Since = &since
+	}
+	if err := h.takeTurn(ctx); err != nil {
+		return nil, err
 	}
 	query := store.HistoryQuery{Limit: size, Tasks: filter}
 	page, err := h.taskHistory(ctx, session, query, request.IncludeArtifacts, request.HistoryLength)
@@ -705,18 +705,14 @@ func (h a2aHandler) CancelTask(ctx context.Context, request *a2a.CancelTaskReque
 	if _, err := uuid.Parse(string(request.ID)); err != nil {
 		return nil, errNoTask
 	}
-	release, err := h.request(ctx, true)
-	if err != nil {
-		return nil, err
-	}
-	turn, session, err := h.turnOf(ctx, request.ID)
+	urgent := store.WithReserve(ctx)
+	turn, session, err := h.turnOf(urgent, request.ID)
 	if err == nil && !h.mayManage(ctx, session) {
 		err = coded(a2a.ErrUnauthorized, "only the owner or an administrator may cancel a task", errForbidden.body.Code)
 	}
 	if err == nil && turn.EndedAt == nil {
-		turn, err = h.driver.Cancel(ctx, turn.ID, personOf(ctx), h.nameOf(ctx))
+		turn, err = h.driver.Cancel(urgent, turn.ID, personOf(ctx), h.nameOf(ctx))
 	}
-	release()
 	if err != nil {
 		return nil, err
 	}
@@ -737,14 +733,11 @@ func (h a2aHandler) CancelTask(ctx context.Context, request *a2a.CancelTaskReque
 // happens in the turn until it has.
 func (h a2aHandler) SubscribeToTask(ctx context.Context, request *a2a.SubscribeToTaskRequest) iter.Seq2[a2a.Event, error] {
 	return func(yield func(a2a.Event, error) bool) {
-		finishBody(ctx)
-		release, err := h.request(ctx, false)
-		if err != nil {
+		if err := h.takeTurn(ctx); err != nil {
 			yield(nil, err)
 			return
 		}
 		turn, _, err := h.turnOf(ctx, request.ID)
-		release()
 		if err == nil && turn.EndedAt != nil {
 			err = errTaskEnded
 		}

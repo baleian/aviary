@@ -9,18 +9,20 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/a2aproject/a2a-go/v2/a2a"
 	"github.com/a2aproject/a2a-go/v2/a2aclient"
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 
 	v1 "aviary/api/v1"
 	"aviary/supervisor/internal/objects/objectstest"
+	"aviary/supervisor/internal/sandbox"
 	"aviary/supervisor/internal/sandbox/runnertest"
 	"aviary/supervisor/internal/store"
 	"aviary/supervisor/internal/store/storetest"
@@ -62,77 +64,89 @@ func TestControlDuringBlockedReads(t *testing.T) {
 	token := func(user string) string {
 		return issuer.TokenWith(t, map[string]any{"sub": user, "groups": []string{"aviary-admins"}})
 	}
-	alice, bob := token("alice"), token("bob")
+	bob := token("bob")
 	agent := a.agentAs(bob)
 	rest := a.remoteAs(agent, bob)
 	rpc := b.remoteVia(agent, a2a.TransportProtocolJSONRPC, bearing{bob, httpClient.Transport})
 	head, runner := a.approval(rest, "wait")
 	queued := tell(t, rpc, saying(head.ContextID, "next"))
+	other, asking := a.approval(rest, "wait")
+	later := tell(t, rpc, saying(other.ContextID, "next"))
 
-	ctx := t.Context()
-	lock, err := pgx.Connect(ctx, i.database)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer lock.Close(ctx)
-	if _, err = lock.Exec(ctx, "begin; lock providers in access exclusive mode"); err != nil {
-		t.Fatal(err)
-	}
-	observer, err := pgx.Connect(ctx, i.database)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer observer.Close(ctx)
-	readers, stop := context.WithCancel(ctx)
-	var wg sync.WaitGroup
-	defer wg.Wait()
-	defer stop()
-	for _, s := range []*supervisor{a, b} {
-		for range 8 {
-			wg.Go(func() {
-				req, _ := http.NewRequestWithContext(readers, "GET", s.api+"/v1/providers", nil)
-				if resp, err := (bearing{alice, httpClient.Transport}).RoundTrip(req); err == nil {
-					defer resp.Body.Close()
-					if resp.StatusCode != http.StatusTooManyRequests {
-						t.Errorf("blocked read: %s", resp.Status)
+	waiting, unlock := storetest.Stall(t, i.database, "providers")
+	var reads sync.WaitGroup
+	defer reads.Wait()
+	defer unlock()
+	block := func(user string, count int) {
+		who := token(user)
+		for _, s := range []*supervisor{a, b} {
+			for range count {
+				reads.Go(func() {
+					if status, _ := s.requestAs(who, "GET", "/v1/providers", "", nil); status != http.StatusOK {
+						t.Errorf("a read that was late: %d", status)
 					}
-				}
-			})
+				})
+			}
 		}
 	}
-	var blocked int
-	eventually(t, "readers waiting on both pools", func() bool {
-		if err := observer.QueryRow(ctx, `select count(distinct a.application_name)
- from pg_locks l join pg_stat_activity a using(pid)
- where l.relation='providers'::regclass and l.database=(select oid from pg_database where datname=current_database())
- and not l.granted and a.application_name in ('first','second')`).Scan(&blocked); err != nil {
-			t.Fatal(err)
+	cancel := func(ctx context.Context, id a2a.TaskID) error {
+		got, err := rpc.CancelTask(ctx, &a2a.CancelTaskRequest{ID: id})
+		if err == nil && got.Status.State != a2a.TaskStateCanceled {
+			err = fmt.Errorf("the task is %s", got.Status.State)
 		}
-		return blocked >= 2
-	})
-	action, cancel := context.WithTimeout(ctx, 2*time.Second)
-	defer cancel()
-	var actions sync.WaitGroup
-	actions.Go(func() {
-		got, err := rpc.CancelTask(action, &a2a.CancelTaskRequest{ID: queued.ID})
-		if err != nil || got.Status.State != a2a.TaskStateCanceled {
-			t.Errorf("cancel: %v, %v", got, err)
-		}
-	})
-	msg := answering(t, head, "1", "once")
-	if _, err := rest.SendMessage(action, &a2a.SendMessageRequest{Message: msg, Config: &a2a.SendMessageConfig{ReturnImmediately: true}}); err != nil {
-		t.Errorf("answer: %v", err)
+		return err
 	}
-	actions.Wait()
-	if t.Failed() {
-		return
+	answer := func(ctx context.Context, asked *a2a.Task) error {
+		_, err := rest.SendMessage(ctx, &a2a.SendMessageRequest{Message: answering(t, asked, "1", "once"), Config: &a2a.SendMessageConfig{ReturnImmediately: true}})
+		return err
+	}
+	// Both at once, on a Supervisor each.
+	act := func(ctx context.Context, cancelled a2a.TaskID, asked *a2a.Task) <-chan error {
+		done := make(chan error, 2)
+		go func() { done <- cancel(ctx, cancelled) }()
+		go func() { done <- answer(ctx, asked) }()
+		return done
+	}
+
+	// One caller cannot take every place.
+	block("alice", 8)
+	eventually(t, "a reader waits on both pools", func() bool { return waiting() == 2 })
+	action, stop := context.WithTimeout(t.Context(), 2*time.Second)
+	defer stop()
+	acted := act(action, queued.ID, head)
+	for range 2 {
+		if err := <-acted; err != nil {
+			t.Error(err)
+		}
 	}
 	if id, option := runner.Answered(t); id != "1" || option != "once" {
 		t.Fatal(id, option)
 	}
-	// A different principal can still make an ordinary read.
 	if got := task(t, rest, queued.ID); got.Status.State != a2a.TaskStateCanceled {
 		t.Fatal(got.Status)
+	}
+
+	// Two can, but not the reserve. Only what the two answer is late then.
+	block("carol", 1)
+	eventually(t, "every ordinary place is taken", func() bool { return waiting() == 4 })
+	acted = act(t.Context(), later.ID, other)
+	if id, option := asking.Answered(t); id != "1" || option != "once" {
+		t.Fatal(id, option)
+	}
+	eventually(t, "the cancellation takes effect", func() bool {
+		turn, err := i.store.Turn(t.Context(), uuid.MustParse(string(later.ID)))
+		return err == nil && turn.State == store.TurnCancelled
+	})
+	select {
+	case err := <-acted:
+		t.Error("answered without a place in the database:", err)
+	default:
+	}
+	unlock()
+	for range 2 {
+		if err := <-acted; err != nil {
+			t.Error("late:", err)
+		}
 	}
 }
 
@@ -368,6 +382,191 @@ func TestFullConnections(t *testing.T) {
 	s.subscribe(bob, events, 1)
 }
 
+// Whoever waits for a sandbox keeps nobody from the database or from work,
+// though there are more of them than there is of either.
+func TestReadDuringWake(t *testing.T) {
+	t.Parallel()
+	i, issuer := signingIn(t)
+	i.store = i.smallPool("waking")
+	i.config.Sweep = patience
+	s := i.supervisor()
+	token := func(user string) string {
+		return issuer.TokenWith(t, map[string]any{"sub": user, "groups": []string{"aviary-admins"}})
+	}
+	bob := token("bob")
+	agent := s.agentAs(bob)
+	remote := s.remoteAs(agent, bob)
+	head, asking := s.approval(remote, "wait")
+	running := tell(t, remote, saying("", "stop me"))
+	stopping := i.service.TurnWith(t, string(running.ID))
+	stopping.Tell("started", started)
+
+	var slept []func()
+	var waiting sync.WaitGroup
+	for _, user := range []string{"alice", "carol"} {
+		who := token(user)
+		over := tell(t, s.remoteAs(agent, who), saying("", "work"))
+		turn := i.service.TurnWith(t, string(over.ID))
+		turn.Tell("started", started)
+		turn.Tell("finished", finished)
+		eventually(t, "the turn is over", func() bool {
+			return task(t, s.remoteAs(agent, who), over.ID).Status.State == a2a.TaskStateCompleted
+		})
+		// Another Supervisor puts the sandbox to sleep.
+		id, uid := uuid.MustParse(over.ContextID), i.service.UID(turn.Sandbox)
+		until, err := s.store.BeginSandboxSleep(t.Context(), id, uid, patience)
+		if err != nil || until.IsZero() {
+			t.Fatalf("reserve sleep: %v, %v", until, err)
+		}
+		slept = append(slept, func() {
+			if _, err := s.store.EndSandboxSleep(t.Context(), id, uid, until); err != nil {
+				t.Error(err)
+			}
+		})
+		for range 40 {
+			waiting.Go(func() {
+				if status, _ := s.requestAs(who, "GET", "/v1/sessions/"+over.ContextID+"/workspace", "", nil); status != http.StatusOK {
+					t.Errorf("a listing that waited: %d", status)
+				}
+			})
+		}
+	}
+	eventually(t, "all of them wait", func() bool { return s.exposes("aviary_open_connections 80") })
+
+	action, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	for _, who := range []string{bob, token("alice")} {
+		if status, _ := s.requestAs(who, "GET", "/v1/agents", "", nil); status != http.StatusOK {
+			t.Errorf("a page: %d", status)
+		}
+	}
+	answer := &a2a.SendMessageRequest{Message: answering(t, head, "1", "once"), Config: &a2a.SendMessageConfig{ReturnImmediately: true}}
+	if got, err := remote.SendMessage(action, answer); err != nil || got.(*a2a.Task).Status.State != a2a.TaskStateWorking {
+		t.Errorf("answer: %+v, %v", got, err)
+	}
+	asking.Answered(t)
+	go func() {
+		stopping.Stopped(t)
+		stopping.Tell("finished", map[string]string{"stop_reason": "cancelled"})
+	}()
+	if got, err := remote.CancelTask(action, &a2a.CancelTaskRequest{ID: running.ID}); err != nil || got.Status.State != a2a.TaskStateCanceled {
+		t.Errorf("cancel: %+v, %v", got, err)
+	}
+	if action.Err() != nil {
+		t.Error("that took too long")
+	}
+	for _, wake := range slept {
+		wake()
+	}
+	waiting.Wait()
+	if !s.exposes("aviary_open_connections 0", "aviary_requests_refused_total 0") {
+		t.Error("the metrics tell of other requests")
+	}
+}
+
+// Whoever waits for a provider to answer keeps nobody from the database.
+func TestReadDuringChecks(t *testing.T) {
+	t.Parallel()
+	i, issuer := signingIn(t)
+	i.store = i.smallPool("checks")
+	var asked atomic.Int64
+	answer := make(chan struct{})
+	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		asked.Add(1)
+		<-answer
+		fmt.Fprint(w, `{"data": []}`)
+	}))
+	defer provider.Close()
+	port, err := strconv.Atoi(provider.URL[strings.LastIndex(provider.URL, ":")+1:])
+	if err != nil {
+		t.Fatal(err)
+	}
+	i.config.Localhost = "host.example.com"
+	i.config.Hosts = append(i.config.Hosts, sandbox.Host{Name: i.config.Localhost, Port: port})
+	s := i.supervisor()
+	token := func(user string) string {
+		return issuer.TokenWith(t, map[string]any{"sub": user, "groups": []string{"aviary-admins"}})
+	}
+	var checks sync.WaitGroup
+	defer checks.Wait()
+	reply := sync.OnceFunc(func() { close(answer) })
+	defer reply()
+	// More people check than there are connections.
+	for n := range 5 {
+		who := token(fmt.Sprint("editor-", n))
+		checks.Go(func() {
+			var checked v1.Check
+			if status, _ := s.requestAs(who, "POST", "/v1/providers/check", `{"name": "slow", "url": "`+atLocalhost(provider)+`/v1"}`, &checked); status != http.StatusOK || !checked.Reached {
+				t.Errorf("a check: %d, %+v", status, checked)
+			}
+		})
+	}
+	eventually(t, "all the checks wait for the provider", func() bool { return asked.Load() == 5 })
+	read := make(chan int, 1)
+	go func() {
+		status, _ := s.requestAs(token("bob"), "GET", "/v1/agents", "", nil)
+		read <- status
+	}()
+	select {
+	case status := <-read:
+		if status != http.StatusOK {
+			t.Errorf("a page: %d", status)
+		}
+	case <-time.After(patience):
+		t.Error("a page waits for the checks of others")
+	}
+	reply()
+}
+
+// A page that takes many reads is not behind whoever came after it at each of
+// them.
+func TestPagesInOrder(t *testing.T) {
+	t.Parallel()
+	i, issuer := signingIn(t)
+	i.store = i.smallPool("order")
+	s := i.supervisor()
+	token := func(user string) string {
+		return issuer.TokenWith(t, map[string]any{"sub": user, "groups": []string{"aviary-admins"}})
+	}
+	bob := token("bob")
+	tell(t, s.remoteAs(s.agentAs(bob), bob), saying("", "work"))
+	i.service.Turn(t).Tell("started", started)
+
+	// Two people's reads take the database. Once all the others are in line,
+	// one of the two goes on, and leaves a single place to them.
+	_, release := storetest.Stall(t, i.database, "providers")
+	_, begin := storetest.Stall(t, i.database, "mcp_servers")
+	var reads sync.WaitGroup
+	defer reads.Wait()
+	defer release()
+	defer begin()
+	get := func(who, path string, over func()) {
+		reads.Go(func() {
+			if status, _ := s.requestAs(who, "GET", path, "", nil); status != http.StatusOK {
+				t.Errorf("%s: %d", path, status)
+			}
+			over()
+		})
+	}
+	get(token("alice"), "/v1/providers", func() {})
+	get(token("carol"), "/v1/mcp-servers", func() {})
+	time.Sleep(100 * time.Millisecond)
+	var later atomic.Int64
+	before := make(chan int64, 1)
+	get(bob, "/v1/spaces/default/sessions?limit=50", func() { before <- later.Load() })
+	time.Sleep(100 * time.Millisecond)
+	for n := range 40 {
+		get(token(fmt.Sprint("later-", n)), "/v1/spaces", func() { later.Add(1) })
+	}
+	time.Sleep(200 * time.Millisecond)
+	begin()
+	if n := <-before; n > 20 {
+		t.Errorf("%d of 40 requests that came later were served before the page", n)
+	} else {
+		t.Logf("%d requests that came later were served before the page", n)
+	}
+}
+
 // Stop an actual PUT after storage has received the bytes. Losing its
 // response must still leave a record for the unused-file sweep.
 func TestReadDuringUpload(t *testing.T) {
@@ -452,9 +651,9 @@ func TestReadDuringUpload(t *testing.T) {
 	})
 }
 
-// Once the answer is durable, a failed refresh must identify the task.
-// Resume that task without sending the answer again.
-func TestBusyAnswerStream(t *testing.T) {
+// A stream goes on while its caller's place in the database is taken. What it
+// tells is late then, and the answer that began it is not sent again.
+func TestAnswerStreamDuringBlockedRead(t *testing.T) {
 	for _, binding := range bindings {
 		t.Run(string(binding), func(t *testing.T) {
 			t.Parallel()
@@ -470,30 +669,38 @@ func TestBusyAnswerStream(t *testing.T) {
 				t.Fatal(first.Status)
 			}
 			runner.Answered(t)
-			free, err := i.store.Request(t.Context(), store.Person{Issuer: issuer.URL, Subject: "alice"}, false)
-			if err != nil {
-				t.Fatal(err)
-			}
+			waiting, unlock := storetest.Stall(t, i.database, "providers")
+			read := make(chan int, 1)
+			go func() {
+				status, _ := s.requestAs(token, "GET", "/v1/providers", "", nil)
+				read <- status
+			}()
+			eventually(t, "a read waits for the lock", func() bool { return waiting() == 1 })
 			runner.Tell("approval.resolved", map[string]string{"id": "1", "outcome": "selected", "option_id": "once"})
 			select {
-			case err = <-stream.failed:
-			case <-time.After(patience):
-				t.Fatal("no error from the stalled refresh")
+			case err := <-stream.failed:
+				t.Fatal("the stream was cut:", err)
+			case <-stream.events:
+				t.Fatal("told what it cannot have read")
+			case <-time.After(3 * time.Second):
 			}
-			free()
-			checkBusyTask(t, err, head.ID)
-			if read := task(t, remote, head.ID); read.Status.State != a2a.TaskStateWorking {
-				t.Fatal(read.Status)
+			var waited float64
+			_, told, _ := strings.Cut(s.exposed(), "\naviary_database_wait_seconds_total ")
+			if _, err := fmt.Sscan(told, &waited); err != nil || waited < 2 {
+				t.Errorf("the metrics tell of a wait of %v seconds, %v", waited, err)
 			}
-			resumed := receiving(t, remote.SubscribeToTask(t.Context(), &a2a.SubscribeToTaskRequest{ID: head.ID}))
-			if got := expect[*a2a.Task](resumed); got.ID != head.ID || len(got.History) != 3 || got.History[2].ID != answer.ID {
-				t.Fatalf("history after resume: %+v", got.History)
+			unlock()
+			if status := <-read; status != http.StatusOK {
+				t.Error("the read that waited:", status)
 			}
 			runner.Tell("finished", finished)
-			if last := expect[*a2a.TaskStatusUpdateEvent](resumed); last.Status.State != a2a.TaskStateCompleted {
+			if last := expect[*a2a.TaskStatusUpdateEvent](stream); last.Status.State != a2a.TaskStateCompleted {
 				t.Fatal(last.Status)
 			}
-			resumed.ended()
+			stream.ended()
+			if got := task(t, remote, head.ID); len(got.History) != 3 || got.History[2].ID != answer.ID {
+				t.Fatalf("history: %+v", got.History)
+			}
 		})
 	}
 }

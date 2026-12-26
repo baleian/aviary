@@ -61,7 +61,7 @@ func (s *Store) WatchChanges(ctx context.Context, changed func(Change), listenin
 // once it listens, and calls changed for each change until the connection
 // fails or ctx is done.
 func (s *Store) watch(ctx context.Context, changed func(Change), listening func()) error {
-	acquired, err := s.pool.Acquire(ctx)
+	acquired, err := s.pool.connections.Acquire(ctx)
 	if err != nil {
 		return err
 	}

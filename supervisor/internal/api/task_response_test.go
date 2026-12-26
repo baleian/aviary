@@ -753,6 +753,40 @@ func TestLargeTaskCancelWhileBusy(t *testing.T) {
 	}
 }
 
+// Whoever reads the task of an operation that has taken effect is told which
+// one it is, even if others keep it from the database for too long.
+func TestTaskBehindOthers(t *testing.T) {
+	database := storetest.New(t)
+	ctx, _, turn, _ := recordedTurnIn(t, database)
+	st := storetest.Open(t, database+"?pool_max_conns=1")
+	waiting, release := storetest.Stall(t, database, "providers")
+	read := make(chan error, 1)
+	go func() {
+		_, err := st.Providers(store.ByPerson(ctx, alice, time.Now), agentOf(ctx).Space)
+		read <- err
+	}()
+	for waiting() == 0 {
+		time.Sleep(time.Millisecond)
+	}
+	synctest.Test(t, func(t *testing.T) {
+		h := answerHandler(st, memory.New())
+		h.responses = newTaskResponses(t.Context())
+		start := time.Now()
+		var err error
+		h.responses.wrap(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+			_, _, err = h.snapshot(store.ByPerson(r.Context(), bob, time.Now), turn, nil)
+		})).ServeHTTP(httptest.NewRecorder(), httptest.NewRequestWithContext(t.Context(), "POST", "/", nil))
+		var refusal *a2a.Error
+		if !errors.As(err, &refusal) || !strings.Contains(refusal.Error(), turn.ID.String()) || time.Since(start) >= pageTimeout {
+			t.Errorf("after %v: %v", time.Since(start), err)
+		}
+	})
+	release()
+	if err := <-read; err != nil {
+		t.Error("the read before it:", err)
+	}
+}
+
 func TestShortSessionUsesSelectedTurns(t *testing.T) {
 	ctx, st, turn, _ := newRecordedTurn(t)
 	h := answerHandler(st, memory.New())

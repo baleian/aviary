@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -75,6 +76,30 @@ func Open(t testing.TB, database string) *store.Store {
 	}
 	t.Cleanup(st.Close)
 	return st
+}
+
+// Stall locks the table until release is called or the test ends, so that
+// whoever reads it keeps a connection. waiting returns how many do.
+func Stall(t testing.TB, database, table string) (waiting func() int, release func()) {
+	t.Helper()
+	ctx := context.Background()
+	lock, err := pgx.Connect(ctx, database)
+	if err != nil {
+		t.Fatal(err)
+	}
+	release = sync.OnceFunc(func() { lock.Close(ctx) })
+	t.Cleanup(release)
+	if _, err := lock.Exec(ctx, "begin; lock "+table+" in access exclusive mode"); err != nil {
+		t.Fatal(err)
+	}
+	return func() (count int) {
+		t.Helper()
+		if err := lock.QueryRow(ctx, `select count(*) from pg_locks where not granted and relation = $1::regclass
+			and database = (select oid from pg_database where datname = current_database())`, table).Scan(&count); err != nil {
+			t.Fatal(err)
+		}
+		return count
+	}, release
 }
 
 // Dispatch dispatches the next turn in a test with room for its sender.

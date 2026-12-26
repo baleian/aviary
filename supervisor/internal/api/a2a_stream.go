@@ -34,12 +34,7 @@ func (h a2aHandler) await(ctx context.Context, turn store.Turn, asks bool, histo
 // due returns the task if its turn has ended or is quarantined, or waits for
 // an answer if asks, or in any case if last. Otherwise it returns nil.
 func (h a2aHandler) due(ctx context.Context, id uuid.UUID, asks, last bool, history *int) (*a2a.Task, error) {
-	release, err := h.observe(ctx, id, true)
-	if err != nil {
-		return nil, err
-	}
-	state, err := h.store.TaskStatus(ctx, id)
-	release()
+	state, err := h.store.TaskStatus(store.WithReserve(ctx), id)
 	if err != nil {
 		return nil, err
 	}
@@ -211,12 +206,7 @@ func (s *taskStream) snapshots(ctx context.Context, changed <-chan struct{}, rea
 			}
 		}
 		readNow = false
-		release, err := s.observe(ctx, s.turn.ID, false)
-		if err != nil {
-			return err
-		}
 		page, err := s.savedPage(ctx, s.turn.SessionID, store.HistoryQuery{Before: s.turn.Seq + 1, Limit: 1, Items: true, Details: s.activity})
-		release()
 		if err != nil {
 			return err
 		}
@@ -337,16 +327,11 @@ func (s *taskStream) next(ctx context.Context, changed <-chan struct{}, wait tim
 // Re-read after the row: a publication can race the first read. Once a
 // prefix was sent, a gap cannot be repaired by appending a final status.
 func (s *taskStream) reconcile(ctx context.Context) (bool, error) {
-	release, err := s.observe(ctx, s.turn.ID, false)
-	if err != nil {
-		return false, err
-	}
 	state, err := s.store.TaskStatus(ctx, s.turn.ID)
-	current := state.Turn
-	release()
 	if err != nil {
 		return false, err
 	}
+	current := state.Turn
 	if len(state.Excerpts) > 0 {
 		return false, errSnapshot
 	}
@@ -445,12 +430,8 @@ func (s *taskStream) reconcile(ctx context.Context) (bool, error) {
 func (s *taskStream) questions(ctx context.Context, current store.Turn, questions []events.Event) (bool, error) {
 	var waiting *turnrecord.Request
 	if canAnswer(current) && current.WaitingSince != nil {
-		release, err := s.observe(ctx, current.ID, false)
-		if err != nil {
-			return false, err
-		}
+		var err error
 		waiting, current.StatusChangedAt, err = s.store.FirstWaitingRequest(ctx, current.ID)
-		release()
 		if err != nil {
 			return false, err
 		}

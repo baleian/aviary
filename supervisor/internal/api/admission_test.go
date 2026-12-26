@@ -157,8 +157,8 @@ func TestWaitingInLine(t *testing.T) {
 			start, early, refused := time.Now(), false, false
 			code := sending(t, a, alice, test.method, test.size, func(ctx context.Context) {
 				early = full(t, a.controls, alice, 2)
-				err := a.takeTurn(ctx, workOf(ctx))
-				refused = errors.Is(err, capacity.ErrBusy)
+				err := a.takeTurn(ctx)
+				refused = errors.Is(err, errA2ABusy)
 				if !refused && (full(t, a.controls, alice, 2) || !full(t, a.calls, alice, 32)) {
 					t.Errorf("%s: in the wrong place, %v", test.name, err)
 				}
@@ -167,10 +167,117 @@ func TestWaitingInLine(t *testing.T) {
 				t.Errorf("%s: early %v, refused %v or with %q after %v", test.name, early, refused, code, time.Since(start))
 			}
 			free()
-			if full(t, a.calls, alice, 32) || full(t, a.controls, alice, 2) {
+			if full(t, a.calls, alice, 32) || full(t, a.controls, alice, 2) || full(t, a.bodies, alice, 8<<20) {
 				t.Fatalf("%s: a place was not given back", test.name)
 			}
 		}
+	})
+}
+
+// Whoever waits for a sandbox takes no place at work, and goes back to work in
+// its turn once it has it. One that had nothing left to do there stays away.
+func TestWaitingAside(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		a := admissionAPI(1 << 20)
+		waiting := func() {
+			t.Helper()
+			if full(t, a.calls, alice, 32) || !full(t, a.connections, alice, 512) {
+				t.Error("the request waits in the wrong place")
+			}
+		}
+		for _, busy := range []bool{false, true} {
+			sending(t, a, alice, "GET", 0, func(ctx context.Context) {
+				start := time.Now()
+				err := a.aside(ctx, func() error {
+					waiting()
+					time.Sleep(turnWait)
+					if busy {
+						time.AfterFunc(time.Hour, hold(t, a.calls, alice, 32))
+					}
+					return nil
+				})
+				want := turnWait
+				if busy {
+					want += time.Hour
+				}
+				if err != nil || !full(t, a.calls, alice, 32) || time.Since(start) != want {
+					t.Errorf("back at work after %v: %v", time.Since(start), err)
+				}
+			})
+			if full(t, a.calls, alice, 32) || full(t, a.connections, alice, 512) {
+				t.Fatal("a place was not given back")
+			}
+		}
+		sending(t, a, alice, "GET", 0, func(ctx context.Context) {
+			failed := errors.New("no worker")
+			if err := a.aside(ctx, func() error { return failed }); err != failed || full(t, a.calls, alice, 32) {
+				t.Error("after it waited for nothing:", err)
+			}
+		})
+		sending(t, a, alice, "GET", 0, func(ctx context.Context) {
+			if err := a.stayOpen(ctx); err != nil {
+				t.Fatal(err)
+			}
+			defer hold(t, a.calls, alice, 32)()
+			if err := a.aside(ctx, func() error { return nil }); err != nil {
+				t.Error("went back to work:", err)
+			}
+		})
+		defer hold(t, a.connections, alice, 512)()
+		sending(t, a, alice, "GET", 0, func(ctx context.Context) {
+			err := a.aside(ctx, func() error { t.Error("waits without a connection"); return nil })
+			if !errors.Is(err, capacity.ErrBusy) {
+				t.Error("without room:", err)
+			}
+		})
+	})
+}
+
+// A request is in line for the database since it began to work, or to be read
+// in the reserve. One that only waits is in line anew each time that it looks.
+func TestTurnForTheDatabase(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		a := admissionAPI(1 << 20)
+		since := func(ctx context.Context, want time.Time) {
+			t.Helper()
+			for range 2 {
+				if got := placeOf(ctx).since(); !got.Equal(want) {
+					t.Errorf("in line since %v, want %v", got, want)
+				}
+				time.Sleep(time.Second)
+			}
+		}
+		anew := func(ctx context.Context) {
+			t.Helper()
+			if got := placeOf(ctx).since(); !got.Equal(time.Now()) {
+				t.Errorf("in line since %v", got)
+			}
+		}
+		sending(t, a, alice, "GET", 0, func(ctx context.Context) {
+			began := time.Now()
+			since(ctx, began)
+			if err := a.aside(ctx, func() error { time.Sleep(time.Second); anew(ctx); return nil }); err != nil {
+				t.Fatal(err)
+			}
+			since(ctx, began)
+			if err := a.stayOpen(ctx); err != nil {
+				t.Fatal(err)
+			}
+			time.Sleep(time.Second)
+			anew(ctx)
+		})
+		working := hold(t, a.calls, alice, 32)
+		time.AfterFunc(turnWait/2, working)
+		sending(t, a, alice, "POST", 200, func(ctx context.Context) {
+			began := time.Now()
+			if got := placeOf(ctx).since(); !got.Equal(began) {
+				t.Errorf("in the reserve, in line since %v, want %v", got, began)
+			}
+			if err := a.takeTurn(ctx); err != nil {
+				t.Fatal(err)
+			}
+			since(ctx, began.Add(turnWait/2))
+		})
 	})
 }
 
@@ -196,10 +303,12 @@ func TestBodyAdmission(t *testing.T) {
 			size int64
 		}{{bob, -1}, {bob, size}, {alice, 1}} {
 			code := sending(t, a, other.who, "POST", other.size, func(ctx context.Context) {
-				finishBody(ctx)
-				// The connection stays after the parser's reservation is gone.
-				if full(t, a.bodies, bob, size) {
-					t.Errorf("%+v: the body still counts", other)
+				if other.who == bob && !full(t, a.bodies, bob, size) {
+					t.Errorf("%+v: the body does not count", other)
+				}
+				// A request that only waits has no use for its body any more.
+				if err := a.stayOpen(ctx); err != nil || full(t, a.bodies, bob, size) {
+					t.Errorf("%+v: the body still counts, %v", other, err)
 				}
 			})
 			if code != "" {

@@ -448,8 +448,7 @@ type Usage struct {
 // before retrying a write.
 type Store struct {
 	storage StorageLimits
-	access  access
-	pool    *pgxpool.Pool
+	pool    *pool
 	queries *db.Queries
 }
 
@@ -457,19 +456,20 @@ type Store struct {
 // this build. The Supervisor's tables are in the schema that the connection
 // selects, by default the one named as its user.
 func Open(ctx context.Context, address string) (*Store, error) {
-	pool, err := pgxpool.New(ctx, address)
+	connections, err := pgxpool.New(ctx, address)
 	if err != nil {
 		return nil, fmt.Errorf("connect to database: %w", err)
 	}
-	if err := checkSchema(ctx, pool); err != nil {
-		pool.Close()
+	if err := checkSchema(ctx, connections); err != nil {
+		connections.Close()
 		return nil, err
 	}
-	return &Store{pool: pool, queries: db.New(pool), access: newAccess(int64(pool.Config().MaxConns))}, nil
+	pool := &pool{connections: connections, access: newAccess(int64(connections.Config().MaxConns))}
+	return &Store{pool: pool, queries: db.New(pool)}, nil
 }
 
 func (s *Store) Close() {
-	s.pool.Close()
+	s.pool.connections.Close()
 }
 
 // violates reports whether err is a violation of the named constraint.

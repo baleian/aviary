@@ -1,15 +1,18 @@
 package store_test
 
 import (
+	"context"
 	"errors"
 	"maps"
 	"slices"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
 	"aviary/supervisor/internal/store"
+	"aviary/supervisor/internal/store/storetest"
 )
 
 func TestAgents(t *testing.T) {
@@ -112,6 +115,12 @@ func TestReplaceAgent(t *testing.T) {
 	stale.Name = "Stale"
 	if _, err := st.ReplaceAgent(ctx, stale); !errors.Is(err, store.ErrChanged) {
 		t.Errorf("ReplaceAgent of the agent as created: %v, want ErrChanged", err)
+	}
+	// It needs no second connection to tell why.
+	short, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	if _, err := storetest.Open(t, st.database+"?pool_max_conns=1").ReplaceAgent(short, stale); !errors.Is(err, store.ErrChanged) {
+		t.Errorf("on one connection: %v, want ErrChanged", err)
 	}
 	if kept, err := st.Agent(ctx, agent.ID); err != nil || kept.Name != "Renamed" || !slices.Equal(kept.McpServers, []uuid.UUID{server.ID}) {
 		t.Errorf("Agent after refused replacements = %+v, %v", kept, err)

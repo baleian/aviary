@@ -527,6 +527,7 @@ func serveOn(ctx context.Context, stop context.CancelCauseFunc, on ports, st *st
 	reach *http.Client) error {
 	atespace := callers.Atespace
 	m := metrics.New(slices.Sorted(maps.Keys(config.Harnesses)))
+	m.DatabaseWait(st.DatabaseWait)
 	dr := driver.New(config, sandboxes, st, ev, m)
 	var reconciler *spaces.Reconciler
 	var readable vault.Secrets

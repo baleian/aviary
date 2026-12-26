@@ -153,6 +153,23 @@ func TestRunningCommandsInASandbox(t *testing.T) {
 	eventually(t, "the sandbox is idle again", func() bool { return s.idleSandboxes()[id] })
 }
 
+// Commands that run take no place of the requests at work.
+func TestReadDuringCommands(t *testing.T) {
+	t.Parallel()
+	s := install(t).supervisor()
+	session := s.sessionThatRan()
+	for range 64 {
+		cat, err := s.opened(session, "command=cat&stdin=true")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer cat.CloseNow()
+	}
+	if status := s.request("GET", "/v1/agents", "", nil); status != http.StatusOK {
+		t.Errorf("a page: %d", status)
+	}
+}
+
 // A command without input or output for as long as a sandbox may go unused
 // is closed, and the sandbox that it woke up sleeps again.
 func TestAQuietCommandIsClosed(t *testing.T) {

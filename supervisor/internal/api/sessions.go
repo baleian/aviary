@@ -712,7 +712,6 @@ func (a *api) sessionEvents(w http.ResponseWriter, r *http.Request) error {
 	if err := a.stayOpen(ctx); err != nil {
 		return err
 	}
-	finishLookup(ctx)
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(http.StatusOK)

@@ -126,6 +126,9 @@ func (s *Store) ReplaceAgent(ctx context.Context, agent Agent) (Agent, error) {
 		IfUpdatedAt: optionalTime(agent.UpdatedAt),
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
+		if err := tx.Rollback(ctx); err != nil {
+			return Agent{}, err
+		}
 		had, err := s.Agent(ctx, agent.ID)
 		switch {
 		case err != nil:

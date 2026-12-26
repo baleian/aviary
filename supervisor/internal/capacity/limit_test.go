@@ -65,3 +65,37 @@ func TestSharesAndWaiters(t *testing.T) {
 		}
 	})
 }
+
+// Whoever has waited longest is next, however late it got in the queue.
+func TestOrderOfWaiters(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		l := New[string](1, 1, 0)
+		holding, err := l.Acquire(t.Context(), "", 1, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		start := time.Now()
+		served := make(chan string, 4)
+		for _, w := range []struct {
+			who   string
+			since int
+		}{{"third", 2}, {"first", 1}, {"fourth", 2}, {"second", 1}} {
+			go func() {
+				done, err := l.AcquireSince(t.Context(), w.who, 1, Forever, start.Add(time.Duration(w.since)))
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				served <- w.who
+				done()
+			}()
+			synctest.Wait()
+		}
+		holding()
+		for _, want := range []string{"first", "second", "third", "fourth"} {
+			if got := <-served; got != want {
+				t.Errorf("%s was served as the %s", got, want)
+			}
+		}
+	})
+}

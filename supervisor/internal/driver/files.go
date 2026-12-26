@@ -80,7 +80,7 @@ func (d *Driver) WriteFile(ctx context.Context, file store.File, body io.Reader)
 	p := keepReservation(ctx, file.ID, lease, file.CreatedAt.Add(lease), d.store.RenewUpload)
 	err := d.config.Objects.Put(p.ctx, fileKey(file.SpaceID, file.ID), body, file.Size)
 	p.close()
-	end, cancel := context.WithTimeout(context.WithoutCancel(ctx), storeTimeout)
+	end, cancel := toEnd(ctx)
 	defer cancel()
 	ok, finishErr := d.store.RenewUpload(end, file.ID, 0)
 	if err != nil {

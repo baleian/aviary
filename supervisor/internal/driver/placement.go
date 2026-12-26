@@ -108,7 +108,7 @@ func keepReservation(ctx context.Context, token uuid.UUID, lease time.Duration, 
 				return
 			case <-ticker.C:
 				start := time.Now()
-				write, cancel := context.WithDeadline(renew, until)
+				write, cancel := context.WithDeadline(store.Internal(renew), until)
 				renewed, err := extend(write, token, lease)
 				cancel()
 				if renew.Err() != nil || !time.Now().Before(until) {
@@ -138,11 +138,17 @@ func (d *Driver) releasePlace(ctx context.Context, p *reservation) {
 		return
 	}
 	p.close()
-	release, done := context.WithTimeout(context.WithoutCancel(ctx), storeTimeout)
+	release, done := toEnd(ctx)
 	defer done()
 	if err := d.store.ReleaseWorkerPlace(release, p.token); err != nil {
 		slog.ErrorContext(ctx, "release worker place", "error", err)
 	}
+}
+
+// toEnd returns a context for writing that something has ended, although the
+// request that began it may be over.
+func toEnd(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(store.Internal(context.WithoutCancel(ctx)), storeTimeout)
 }
 
 // usePlace stops a temporary user if its reservation cannot be renewed.

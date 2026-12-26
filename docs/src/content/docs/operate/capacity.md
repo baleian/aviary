@@ -62,7 +62,11 @@ of memory for each. Each stream of a session or a task also takes a
 connection to Valkey or Redis.
 
 Each Supervisor opens as many connections to PostgreSQL as its node has
-CPUs, and at least four.
+CPUs, and at least four. Requests wait for each other when all of them are
+in use. If
+[`aviary_database_wait_seconds_total`](../reference/metrics.md#requests)
+grows by more than a second per second, the database is slow or there are
+too few connections. Another Supervisor adds more.
 
 Allow memory for the largest task a client reads. A single response can
 include the same text in history, artifacts and activity. On cgroup v2,

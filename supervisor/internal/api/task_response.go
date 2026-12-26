@@ -223,47 +223,31 @@ func (r *taskResponse) beginPage(ctx context.Context) (context.Context, context.
 }
 
 func (a *api) history(ctx context.Context, session uuid.UUID, query store.HistoryQuery) (historyPage, error) {
-	finishLookup(ctx)
 	perTask := int64(turnEstimate)
 	if query.Items {
 		query.Limit = min(query.Limit, taskPage)
 		perTask = taskBytes
 	}
-	response := responseOf(ctx)
+	response, request := responseOf(ctx), ctx
 	ctx, cancel := response.beginPage(ctx)
 	defer cancel()
-	read := func() (historyPage, error) {
-		var done func()
-		var err error
-		if query.Tasks != nil {
-			done, err = a.request(ctx, false)
-		} else {
-			done, err = a.store.Request(ctx, personOf(ctx), false)
-		}
-		if errors.Is(err, capacity.ErrBusy) {
-			return historyPage{}, errTaskBusy
-		}
-		if err != nil {
-			return historyPage{}, err
-		}
-		defer done()
+	if response == nil {
 		return a.readHistory(ctx, session, query)
 	}
-	if response == nil {
-		return read()
-	}
 	query.Admit = response.admit(ctx, response.queue, perTask)
-	page, err := read()
+	page, err := a.readHistory(ctx, session, query)
 	if errors.Is(err, capacity.ErrBusy) {
 		// Wait outside the transaction and reselect the entire page. A larger
 		// replacement must pass admission again.
 		response.finish, err = response.queue.pages.Acquire(ctx, personOf(ctx), response.cost, pageWait)
 		if err == nil {
-			page, err = read()
+			page, err = a.readHistory(ctx, session, query)
 		}
-		if errors.Is(err, capacity.ErrBusy) {
-			return historyPage{}, errTaskBusy
-		}
+	}
+	// The database can be slow too, or serve others first.
+	late := ctx.Err() != nil && request.Err() == nil
+	if errors.Is(err, capacity.ErrBusy) || err != nil && late {
+		return historyPage{}, errTaskBusy
 	}
 	return page, err
 }

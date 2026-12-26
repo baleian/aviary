@@ -165,20 +165,15 @@ func (a *api) readMessages(w http.ResponseWriter, r *http.Request) error {
 		}
 	}
 	for {
-		release, err := a.store.Request(ctx, personOf(ctx), false)
 		var page []turnrecord.Item
+		session, err := a.bodySession(r)
 		if err == nil {
-			var session store.Session
-			session, err = a.bodySession(r)
-			if err == nil {
-				base = turnAddress(ctx, session.ID.String(), id.String())
-				if surfaces {
-					page, err = a.store.PublicSurfaces(ctx, session.ID, id, int(after), revision)
-				} else {
-					page, err = a.store.PublicMessages(ctx, session.ID, id, int(after), int(before))
-				}
+			base = turnAddress(ctx, session.ID.String(), id.String())
+			if surfaces {
+				page, err = a.store.PublicSurfaces(ctx, session.ID, id, int(after), revision)
+			} else {
+				page, err = a.store.PublicMessages(ctx, session.ID, id, int(after), int(before))
 			}
-			release()
 		}
 		if err != nil {
 			if !first {

@@ -3,7 +3,6 @@ package api
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -15,7 +14,6 @@ import (
 
 	"github.com/coder/websocket"
 
-	"aviary/supervisor/internal/driver"
 	"aviary/supervisor/internal/sandbox"
 )
 
@@ -71,23 +69,15 @@ func (a *api) exec(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	// The sandbox may have to wake up first.
+	// What the command says passes through.
 	if err := a.stayOpen(ctx); err != nil {
 		return err
 	}
-	workspace, err := a.driver.Workspace(ctx, session.ID, personOf(ctx))
-	switch {
-	case errors.Is(err, driver.ErrNoSandbox):
-		return errNoSandbox
-	case errors.Is(err, sandbox.ErrNoWorker):
-		return errNoRoom
-	case errors.Is(err, sandbox.ErrCrashed), errors.Is(err, sandbox.ErrOperating):
-		return errSandboxBusy
-	case err != nil:
+	workspace, err := a.workspaceOf(r, session)
+	if err != nil {
 		return err
 	}
 	defer workspace.Close()
-	finishLookup(ctx)
 	ctx = workspace.Context
 	asked := url.Values{}
 	for _, name := range []string{"command", "tty", "stdin"} {

@@ -31,14 +31,14 @@ const (
 )
 
 // admission limits what requests take at once, all together and for each
-// caller.
+// caller. The store itself limits how many of them use the database.
 type admission struct {
 	// calls are the requests at work, and bodies the bytes of those that are
 	// parsed in memory.
 	calls, bodies *capacity.Limit[store.Person]
 	// connections are the requests that wait or pass something on, for hours
 	// if need be, and take little else: event streams, terminals, files, and
-	// calls that wait for their task.
+	// whatever waits for a task or a sandbox.
 	connections *capacity.Limit[store.Person]
 	// controls are a reserve. A message to an agent that finds no place at
 	// work is read there, since it may be a cancellation or an answer.
@@ -61,21 +61,7 @@ func newAdmission(maxMessage int64, m *metrics.Metrics) admission {
 	}
 }
 
-type workKey struct{}
-
-type requestWork struct {
-	bodyDone, lookupDone func()
-	place                place
-	// turnBy is when the request has waited long enough. unsized tells that
-	// it did not say how long its body is.
-	turnBy  time.Time
-	unsized bool
-}
-
-func workOf(ctx context.Context) *requestWork {
-	work, _ := ctx.Value(workKey{}).(*requestWork)
-	return work
-}
+type placeKey struct{}
 
 // place is where a request counts: among those at work or in the reserve,
 // until it leaves, and among the connections. The SDK can start a stream on a
@@ -83,63 +69,90 @@ func workOf(ctx context.Context) *requestWork {
 // whatever it has by then, and nothing can be taken after it.
 type place struct {
 	mu sync.Mutex
-	// free gives back the place at work, or the one in the reserve. It is nil
-	// once the request is over.
-	free     func()
-	reserved bool
+	// free gives back the place at work with what the body takes, or the
+	// place in the reserve. It is nil while the request has neither.
+	free             func()
+	reserved, closed bool
+	// began is when the request came to its place at work or in the reserve.
+	began time.Time
 	// disconnect gives back the connection, if there is one.
 	disconnect func()
+	// turnBy is when the request has waited long enough. unsized tells that
+	// it did not say how long its body is.
+	turnBy  time.Time
+	unsized bool
+}
+
+func placeOf(ctx context.Context) *place {
+	p, _ := ctx.Value(placeKey{}).(*place)
+	return p
+}
+
+// since tells the store from when on the request is in line for the database:
+// since it began to work, as long as it does. What waits or passes something on
+// is in line anew each time that it looks at something.
+func (p *place) since() time.Time {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.free == nil {
+		return time.Now()
+	}
+	return p.began
 }
 
 func (p *place) leave() {
-	p.free()
-	p.free, p.reserved = func() {}, false
+	if p.free != nil {
+		p.free()
+	}
+	p.free, p.reserved = nil, false
 }
 
 func (p *place) close() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.free()
-	p.free = nil
+	p.closed = true
+	p.leave()
 	if p.disconnect != nil {
 		p.disconnect()
 	}
 }
 
-// takeTurn has a request that was read in the reserve, and is no cancellation
-// or answer, wait in line like every other. It gives the reserve back first.
-func (a *admission) takeTurn(ctx context.Context, work *requestWork) error {
-	p := &work.place
+// takeTurn has an operation on tasks that was read in the reserve, and is no
+// cancellation or answer, wait in line like every other request. It gives the
+// reserve back first.
+func (a *admission) takeTurn(ctx context.Context) error {
+	p := placeOf(ctx)
+	if p == nil {
+		return nil
+	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	switch {
-	case p.free == nil:
+	case p.closed:
 		return context.Canceled
 	case !p.reserved:
 		return nil
-	case work.unsized:
+	case p.unsized:
 		// It may be as long as a message can be, and would wait in memory.
-		return capacity.ErrBusy
+		return refusedBusy(ctx, capacity.ErrBusy)
 	}
 	p.leave()
-	free, err := a.calls.Acquire(ctx, personOf(ctx), 1, time.Until(work.turnBy))
-	if err == nil {
-		p.free = free
-	}
-	return err
+	var err error
+	p.free, err = a.calls.Acquire(ctx, personOf(ctx), 1, time.Until(p.turnBy))
+	p.began = time.Now()
+	return refusedBusy(ctx, err)
 }
 
 // connect counts the request among the connections. It gives the reserve back
 // for the next cancellation, but stays at work until finishWork.
 func (a *admission) connect(ctx context.Context) error {
-	work := workOf(ctx)
-	if work == nil {
+	p := placeOf(ctx)
+	if p == nil {
 		return nil
 	}
-	p := &work.place
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.free == nil {
+	if p.closed {
 		return context.Canceled
 	}
 	if p.disconnect == nil {
@@ -159,14 +172,10 @@ func (a *admission) connect(ctx context.Context) error {
 // finishWork gives back the place at work of a connection that from now on only
 // waits, or passes something on.
 func finishWork(ctx context.Context) {
-	work := workOf(ctx)
-	if work == nil {
-		return
-	}
-	work.place.mu.Lock()
-	defer work.place.mu.Unlock()
-	if work.place.free != nil {
-		work.place.leave()
+	if p := placeOf(ctx); p != nil {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		p.leave()
 	}
 }
 
@@ -179,14 +188,40 @@ func (a *admission) stayOpen(ctx context.Context) error {
 	return err
 }
 
+// aside has a request wait for something as a connection, and take its turn
+// again once it has it. One that had no place at work goes on without.
+func (a *admission) aside(ctx context.Context, wait func() error) error {
+	p := placeOf(ctx)
+	if p == nil {
+		return wait()
+	}
+	p.mu.Lock()
+	working := p.free != nil
+	p.mu.Unlock()
+	if err := a.stayOpen(ctx); err != nil {
+		return err
+	}
+	if err := wait(); err != nil || !working {
+		return err
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.closed {
+		return context.Canceled
+	}
+	var err error
+	p.free, err = a.calls.Acquire(ctx, personOf(ctx), 1, capacity.Forever)
+	return err
+}
+
 // connectFor connects the answer to an operation that has taken effect: one
 // that waits for the task, or one that was read in the reserve. Even an
 // immediate result can block on history or a slow reader.
 func (a *admission) connectFor(ctx context.Context, id uuid.UUID, waits bool) error {
-	if work := workOf(ctx); work != nil && !waits {
-		work.place.mu.Lock()
-		waits = work.place.reserved
-		work.place.mu.Unlock()
+	if p := placeOf(ctx); p != nil && !waits {
+		p.mu.Lock()
+		waits = p.reserved
+		p.mu.Unlock()
 	}
 	if !waits {
 		return nil
@@ -196,18 +231,6 @@ func (a *admission) connectFor(ctx context.Context, id uuid.UUID, waits bool) er
 		return busyTask(id)
 	}
 	return err
-}
-
-func finishLookup(ctx context.Context) {
-	if work := workOf(ctx); work != nil {
-		work.lookupDone()
-	}
-}
-
-func finishBody(ctx context.Context) {
-	if work := workOf(ctx); work != nil {
-		work.bodyDone()
-	}
 }
 
 // admit runs after authentication, before the agent or registry lookup.
@@ -222,7 +245,7 @@ func (a *api) admit(next http.Handler) http.Handler {
 		ctx := r.Context()
 		who := personOf(ctx)
 		agent := strings.HasPrefix(r.URL.Path, "/a2a/")
-		work := &requestWork{bodyDone: func() {}, lookupDone: func() {}, turnBy: time.Now().Add(turnWait), unsized: r.ContentLength < 0}
+		p := &place{turnBy: time.Now().Add(turnWait), unsized: r.ContentLength < 0}
 		// A POST can be a cancellation or an answer on either binding, which
 		// must not stand in line.
 		early := agent && r.Method == http.MethodPost && r.ContentLength <= readFirst
@@ -230,7 +253,7 @@ func (a *api) admit(next http.Handler) http.Handler {
 			if early {
 				return 0
 			}
-			return time.Until(work.turnBy)
+			return time.Until(p.turnBy)
 		}
 		// Charge unknown lengths at the maximum. Uploads stream the file.
 		size, most := r.ContentLength, int64(maxBodyBytes)
@@ -246,29 +269,24 @@ func (a *api) admit(next http.Handler) http.Handler {
 		// A long body waits unread, and without a place that others could use.
 		body, err := a.bodies.Acquire(ctx, who, size, wait())
 		if err == nil {
-			work.bodyDone = sync.OnceFunc(body)
-			defer work.bodyDone()
-			work.place.free, err = a.calls.Acquire(ctx, who, 1, wait())
+			var work func()
+			if work, err = a.calls.Acquire(ctx, who, 1, wait()); err == nil {
+				p.free, p.began = func() { work(); body() }, time.Now()
+			} else {
+				body()
+			}
 		}
 		if errors.Is(err, capacity.ErrBusy) && early {
 			// Only the decoded operation can claim this reserve.
-			work.bodyDone()
-			work.place.reserved = true
-			work.place.free, err = a.controls.Acquire(ctx, who, 1, time.Until(work.turnBy))
+			p.free, err = a.controls.Acquire(ctx, who, 1, time.Until(p.turnBy))
+			p.reserved, p.began = true, time.Now()
 		}
 		if err != nil {
 			return err
 		}
-		defer work.place.close()
-		if !agent {
-			release, err := a.store.Request(ctx, who, false)
-			if err != nil {
-				return err
-			}
-			work.lookupDone = sync.OnceFunc(release)
-			defer work.lookupDone()
-		}
-		next.ServeHTTP(w, r.WithContext(context.WithValue(ctx, workKey{}, work)))
+		defer p.close()
+		ctx = store.ByPerson(context.WithValue(ctx, placeKey{}, p), who, p.since)
+		next.ServeHTTP(w, r.WithContext(ctx))
 		return nil
 	})
 }
@@ -282,10 +300,8 @@ func (w transfer) Write(p []byte) (int, error) {
 	return w.ResponseWriter.Write(p)
 }
 
-// Transfer a file without holding a database place. Even a one-byte
-// range costs a reader and an upstream request.
+// Even a one-byte range costs a reader and an upstream request.
 func (a *api) download(ctx context.Context, size int64) (func(), error) {
-	finishLookup(ctx)
 	cost := int64(4)
 	if size >= 0 {
 		cost = 1 + min(3, size>>20)
@@ -301,17 +317,6 @@ func (a *api) download(ctx context.Context, size int64) (func(), error) {
 	return done, nil
 }
 
-// An incoming operation may still be refused before it takes effect.
-func (a *api) request(ctx context.Context, control bool) (func(), error) {
-	if work := workOf(ctx); work != nil && !control {
-		if err := a.takeTurn(ctx, work); err != nil {
-			return nil, refusedBusy(ctx, err)
-		}
-	}
-	release, err := a.store.Request(ctx, personOf(ctx), control)
-	return release, refusedBusy(ctx, err)
-}
-
 // refusedBusy returns the A2A error for a request that found no place.
 func refusedBusy(ctx context.Context, err error) error {
 	if errors.Is(err, capacity.ErrBusy) {
@@ -319,15 +324,4 @@ func refusedBusy(ctx context.Context, err error) error {
 		return errA2ABusy
 	}
 	return err
-}
-
-// A stream opened by an answer can outlive the admission that let it
-// start. Charge subsequent reads normally and preserve the task ID if
-// the result cannot be delivered.
-func (h a2aHandler) observe(ctx context.Context, id uuid.UUID, control bool) (func(), error) {
-	release, err := h.store.Request(ctx, personOf(ctx), control)
-	if errors.Is(err, capacity.ErrBusy) {
-		return nil, busyTask(id)
-	}
-	return release, err
 }

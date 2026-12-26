@@ -4,12 +4,17 @@ package capacity
 import (
 	"context"
 	"errors"
+	"math"
 	"slices"
 	"sync"
 	"time"
 )
 
 var ErrBusy = errors.New("capacity unavailable")
+
+// Forever is how long a caller waits that is not to be refused, however long
+// the queue is. Something else has to bound how many such callers there are.
+const Forever time.Duration = math.MaxInt64
 
 // A Limit charges a cost against both the shared budget and the caller's
 // share. A zero key denotes an installation without caller identities.
@@ -24,6 +29,7 @@ type Limit[K comparable] struct {
 type waiter[K comparable] struct {
 	who   K
 	cost  int64
+	since time.Time
 	ready chan struct{}
 }
 
@@ -63,6 +69,12 @@ func (l *Limit[K]) canWait(who K) bool {
 // Acquire returns a release function on success. Waiters that cannot fit
 // their caller's share do not block another caller.
 func (l *Limit[K]) Acquire(ctx context.Context, who K, cost int64, wait time.Duration) (func(), error) {
+	return l.AcquireSince(ctx, who, cost, wait, time.Now())
+}
+
+// AcquireSince is like Acquire, for a caller that queues as if it had come at
+// that time.
+func (l *Limit[K]) AcquireSince(ctx context.Context, who K, cost int64, wait time.Duration, since time.Time) (func(), error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -72,12 +84,16 @@ func (l *Limit[K]) Acquire(ctx context.Context, who K, cost int64, wait time.Dur
 		l.mu.Unlock()
 		return release, nil
 	}
-	if wait <= 0 || !l.canWait(who) {
+	if wait <= 0 || wait != Forever && !l.canWait(who) {
 		l.mu.Unlock()
 		return nil, ErrBusy
 	}
-	w := &waiter[K]{who, cost, make(chan struct{})}
-	l.queue = append(l.queue, w)
+	w := &waiter[K]{who, cost, since, make(chan struct{})}
+	at := len(l.queue)
+	for at > 0 && l.queue[at-1].since.After(since) {
+		at--
+	}
+	l.queue = slices.Insert(l.queue, at, w)
 	l.mu.Unlock()
 	timer := time.NewTimer(wait)
 	defer timer.Stop()

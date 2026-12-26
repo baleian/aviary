@@ -363,7 +363,6 @@ func (a *api) workEvents(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	finishLookup(ctx)
 	page, err := eventsShown(events, more)
 	if err != nil {
 		return err
@@ -522,7 +521,6 @@ func (a *api) listFollowUps(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	finishLookup(ctx)
 	shown := listed[turn]
 	if shown.FollowUps == nil {
 		shown.FollowUps = []v1.Work{}

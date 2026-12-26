@@ -42,12 +42,8 @@ func (a *api) sandboxSession(r *http.Request) (store.Session, store.Delegation, 
 	if atespace == a.callers.Atespace {
 		atespace = ""
 	}
-	release, err := a.store.SandboxRequest(r.Context(), id)
-	if err != nil {
-		return store.Session{}, store.Delegation{}, err
-	}
-	defer release()
-	session, err := a.store.Session(r.Context(), id)
+	ctx := store.BySandbox(r.Context(), id)
+	session, err := a.store.Session(ctx, id)
 	if errors.Is(err, store.ErrNotFound) || (err == nil && session.Sandbox != sandbox.ID(atespace, id)) {
 		slog.WarnContext(r.Context(), "request from a sandbox refused", "path", r.URL.Path, "sandbox", atespace+"/"+name)
 		return store.Session{}, store.Delegation{}, errNoSandboxToken
@@ -55,7 +51,7 @@ func (a *api) sandboxSession(r *http.Request) (store.Session, store.Delegation, 
 	if err != nil {
 		return store.Session{}, store.Delegation{}, err
 	}
-	origin, err := a.store.SandboxCaller(r.Context(), id)
+	origin, err := a.store.SandboxCaller(ctx, id)
 	if errors.Is(err, store.ErrNotFound) {
 		return store.Session{}, store.Delegation{}, errNoActiveWork
 	}
