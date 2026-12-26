@@ -54,6 +54,12 @@ func (s *Store) PlaceHolders(ctx context.Context, sender Person) ([]PlaceHolder,
 	return holders, nil
 }
 
+// IsWorking reports whether a turn of the person has not ended, queued ones
+// included, or background work of theirs goes on.
+func (s *Store) IsWorking(ctx context.Context, person Person) (bool, error) {
+	return s.queries.IsWorking(ctx, db.IsWorkingParams{Issuer: person.Issuer, Subject: person.Subject})
+}
+
 // HasTurnAhead reports whether an earlier turn of the session has not ended.
 func (s *Store) HasTurnAhead(ctx context.Context, turn Turn) (bool, error) {
 	return s.queries.HasTurnAhead(ctx, db.HasTurnAheadParams{SessionID: turn.SessionID, Seq: int32(turn.Seq)})

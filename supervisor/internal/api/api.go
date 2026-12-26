@@ -57,6 +57,8 @@ type api struct {
 	address string
 	callers Callers
 	secrets Secrets
+	// kept remembers which tokens of callers were kept with them.
+	kept keptTokens
 	// reach sends the Supervisor's own requests to the model providers and
 	// the MCP servers, to check them.
 	reach   *http.Client
@@ -206,7 +208,7 @@ func New(ctx, serving context.Context, st *store.Store, ev *events.Streams, dr *
 	mux.Handle("DELETE /v1/sessions/{session}", handler(a.endSession))
 	mux.Handle("DELETE /v1/sessions/{session}/record", handler(a.deleteSession))
 	a.serveAgents(mux)
-	return a.logged(a.identify(a.admit(a.addressed(mux)))), changes.Wait
+	return a.logged(a.identify(a.admit(a.keepTokens(a.addressed(mux))))), changes.Wait
 }
 
 func (a *api) listHarnesses(w http.ResponseWriter, _ *http.Request) error {

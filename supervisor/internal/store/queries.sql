@@ -1244,6 +1244,12 @@ where p.issuer = @issuer::text and p.subject = @subject::text
 group by sessions.id, spaces.name
 order by sessions.id;
 
+-- name: IsWorking :one
+-- Tells whether a turn of the person has not ended, or background work of
+-- theirs goes on.
+select (exists (select from turns where ended_at is null and sender_issuer = @issuer::text and sender_subject = @subject::text)
+     or exists (select from held_worker_places where held_by = 'background' and issuer = @issuer::text and subject = @subject::text))::boolean;
+
 -- name: HasTurnAhead :one
 select exists (select from turns where session_id = @session_id and ended_at is null and seq < @seq);
 

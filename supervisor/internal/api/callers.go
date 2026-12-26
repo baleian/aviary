@@ -106,7 +106,7 @@ var (
 	errForbidden       = refusal(http.StatusForbidden, "forbidden", "the caller may not do this")
 	errNoOneToActFor   = refusal(http.StatusForbidden, "forbidden", "the session owner does not match the installation's sign-in settings")
 	errSenderTokenGone = refusal(http.StatusForbidden, "forbidden",
-		"the token of the person for whom the agent works has expired: their next message brings a new one")
+		"the token of the person for whom the agent works has expired: a new one comes once they open Aviary or send a message")
 )
 
 func probe(r *http.Request) bool {
@@ -267,30 +267,13 @@ func bearer(r *http.Request) string {
 
 // A running turn authorizes the call. The session owner supplies the identity.
 func (a *api) onBehalfOf(ctx context.Context, session store.Session) (auth.Caller, error) {
-	sender := session.Owner
-	if sender.IsZero() {
+	if session.Owner.IsZero() {
 		return auth.Caller{}, errNoOneToActFor
 	}
 	if a.secrets.Keys == nil {
 		return auth.Caller{}, errSenderTokenGone
 	}
-	sealed, found, err := a.events.Token(ctx, sender)
-	switch {
-	case err != nil:
-		return auth.Caller{}, err
-	case !found:
-		return auth.Caller{}, errSenderTokenGone
-	}
-	token, err := a.secrets.Keys.Open(sealed, sender.TokenPlace())
-	if err != nil {
-		return auth.Caller{}, err
-	}
-	person, err := a.callers.People.Caller(ctx, token)
-	if err != nil || person.Issuer != sender.Issuer || person.Subject != sender.Subject {
-		slog.InfoContext(ctx, "session owner token refused", "session", session.ID, "error", err)
-		return auth.Caller{}, errSenderTokenGone
-	}
-	return person, nil
+	return a.keptToken(ctx, session.Owner)
 }
 
 // howToSignIn answers how callers sign in, to anyone: the issuers whose
@@ -307,7 +290,8 @@ func (a *api) howToSignIn(w http.ResponseWriter, _ *http.Request) error {
 	return nil
 }
 
-// me answers who calls, and the caller's roles in the spaces.
+// me answers who calls, the caller's roles in the spaces, and whether they
+// have work.
 func (a *api) me(w http.ResponseWriter, r *http.Request) error {
 	who := callerOf(r.Context())
 	me := v1.Me{Kind: who.kind(), Admin: who.admin}
@@ -324,6 +308,9 @@ func (a *api) me(w http.ResponseWriter, r *http.Request) error {
 				}
 				me.Roles[space.Name] = role.String()
 			}
+		}
+		if me.Working, err = a.store.IsWorking(r.Context(), personOf(r.Context())); err != nil {
+			return err
 		}
 	}
 	respond(w, http.StatusOK, me)

@@ -17,31 +17,49 @@ function store(): Store {
 
 // A server whose callers sign in with a provider, and the provider: it
 // gives the tokens access-1, access-2 and so on, each with a refresh token
-// of its number, and the server takes the tokens that takes says it does.
+// of its number, which it takes in place of the one before and only once. The
+// server takes the tokens that takes says it does.
 function world({
   auth = { issuers: [issuer], cli: { issuer, client_id: "aviary-cli" } },
   takes = () => true,
   lifetime = 3600,
+  works = () => false,
+  first = () => undefined,
+  gives = () => ({}),
 }: {
   auth?: object;
   takes?: (token: string) => boolean;
   lifetime?: number;
+  // Whether the person has work that goes on.
+  works?: () => boolean;
+  // What comes before the answer from an address: it can take a while, not
+  // come at all, or be another one.
+  first?: (url: string) => Promise<unknown> | Response | undefined;
+  // What the provider answers otherwise, the first time and later.
+  gives?: (n: number) => { expires_in?: undefined; refresh_token?: undefined };
 } = {}) {
   let given = 0;
+  let refresh: unknown;
   const grants: URLSearchParams[] = [];
   const sent: (string | null)[] = [];
   const sockets: string[][] = [];
   const left: URL[] = [];
   let lost = 0;
-  const grant = () =>
-    Response.json({
+  const grant = () => {
+    const answer = {
       access_token: `access-${++given}`,
       token_type: "Bearer",
       expires_in: lifetime,
       refresh_token: `refresh-${given}`,
-    });
+      ...gives(given),
+    };
+    refresh = answer.refresh_token ?? refresh;
+    return Response.json(answer);
+  };
   const fetch: typeof globalThis.fetch = async (input, init) => {
     const url = String(input);
+    const instead = await first(url);
+    if (instead instanceof Response) return instead;
     if (url === `${issuer}/.well-known/openid-configuration`) {
       return Response.json({
         issuer,
@@ -53,7 +71,8 @@ function world({
     if (url === `${issuer}/token`) {
       const asked = new URLSearchParams(init?.body as URLSearchParams);
       grants.push(asked);
-      return asked.get("refresh_token") === "revoked"
+      return asked.get("grant_type") === "refresh_token" &&
+        asked.get("refresh_token") !== refresh
         ? Response.json({ error: "invalid_grant" }, { status: 400 })
         : grant();
     }
@@ -65,7 +84,7 @@ function world({
         ? true
         : token !== null && takes(token.replace("Bearer ", ""));
     return taken
-      ? Response.json({ ok: true })
+      ? Response.json({ kind: "person", admin: false, working: works() })
       : Response.json(
           { code: "unauthenticated", message: "no token" },
           { status: 401 },
@@ -87,6 +106,9 @@ function world({
     leave: (url) => void left.push(url),
   };
   const signIn = () => new SignIn(platform, () => void lost++);
+  const renewed = () =>
+    grants.filter((asked) => asked.get("grant_type") === "refresh_token")
+      .length;
   // The provider sends back the person who left last, with a code.
   const returned = () =>
     new URLSearchParams({
@@ -97,6 +119,7 @@ function world({
     platform,
     signIn,
     grants,
+    renewed,
     sent,
     sockets,
     left,
@@ -115,6 +138,16 @@ async function signedIn(w: ReturnType<typeof world>) {
 }
 
 afterEach(() => void vi.useRealTimers());
+
+// Has time go by for a window that no one uses.
+const real = globalThis.setTimeout;
+async function pass(seconds: number) {
+  await vi.advanceTimersByTimeAsync(seconds * 1000);
+  // What came with it ends by itself.
+  for (let n = 0; n < 20; n++) await new Promise((done) => real(done));
+}
+const held = () =>
+  vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
 
 test("sends requests as they are where callers do not sign in", async () => {
   const w = world({ auth: { issuers: [] } });
@@ -228,6 +261,287 @@ test("renews a token that the server refuses", async () => {
   expect(response.status).toBe(200);
   expect(w.sent).toEqual(["Bearer access-1", "Bearer access-2"]);
   expect(w.lost()).toBe(0);
+});
+
+test("renews the token ahead while work of the person's goes on, and brings it to the server", async () => {
+  held();
+  const w = world({ lifetime: 300, works: () => true });
+  await signedIn(w);
+  await pass(199);
+  expect(w.sent).toEqual([]);
+  await pass(2);
+  // The server is asked, and then has the new token.
+  expect(w.sent).toEqual(["Bearer access-1", "Bearer access-2"]);
+  await pass(200);
+  expect(w.sent.slice(2)).toEqual(["Bearer access-2", "Bearer access-3"]);
+  expect(w.grants.map((asked) => asked.get("refresh_token"))).toEqual([
+    null,
+    "refresh-1",
+    "refresh-2",
+  ]);
+});
+
+test("goes on with the refresh token when the provider gives no new one", async () => {
+  held();
+  const w = world({
+    lifetime: 300,
+    works: () => true,
+    gives: (n) => (n > 1 ? { refresh_token: undefined } : {}),
+  });
+  await signedIn(w);
+  await pass(402);
+  expect(w.grants.map((asked) => asked.get("refresh_token"))).toEqual([
+    null,
+    "refresh-1",
+    "refresh-1",
+  ]);
+  expect(w.sent.at(-1)).toBe("Bearer access-3");
+});
+
+test("does not renew ahead what the provider gives no way or no time to renew", async () => {
+  held();
+  for (const without of ["expires_in", "refresh_token"]) {
+    const w = world({
+      lifetime: 300,
+      works: () => true,
+      gives: () => ({ [without]: undefined }),
+    });
+    const signIn = await signedIn(w);
+    await pass(260);
+    expect(w.sent).toEqual([]);
+    await signIn.fetch(`${server}/v1/spaces`);
+    expect(w.sent).toEqual(["Bearer access-1"]);
+  }
+});
+
+test("does not renew the token ahead for a person without work", async () => {
+  held();
+  const w = world({ lifetime: 300 });
+  const signIn = await signedIn(w);
+  await pass(3600);
+  expect(w.sent).toEqual(["Bearer access-1"]);
+  expect(w.renewed()).toBe(0);
+  // A person who is back goes on as ever.
+  await signIn.fetch(`${server}/v1/spaces`);
+  expect(w.sent.slice(1)).toEqual(["Bearer access-2"]);
+});
+
+test("asks again whether there is work once the person does something", async () => {
+  held();
+  let works = false;
+  const w = world({ lifetime: 300, works: () => works });
+  const signIn = await signedIn(w);
+  await pass(250);
+  expect(w.sent).toEqual(["Bearer access-1"]);
+  works = true;
+  await signIn.fetch(`${server}/a2a/agents/a/message:stream`, {
+    method: "POST",
+  });
+  await pass(2);
+  expect(w.sent.slice(1)).toEqual([
+    "Bearer access-1",
+    "Bearer access-1",
+    "Bearer access-2",
+  ]);
+});
+
+test("asks as soon as the computer is awake again, but only once without work", async () => {
+  held();
+  let works = false;
+  const w = world({ lifetime: 300, works: () => works });
+  const signIn = await signedIn(w);
+  await pass(100);
+  // Asleep, no timer goes on.
+  vi.setSystemTime(Date.now() + 3600_000);
+  await pass(3600);
+  expect(w.sent).toEqual(["Bearer access-2"]);
+  expect(w.renewed()).toBe(1);
+  // What the person begins now goes on beyond their token.
+  await signIn.fetch(`${server}/v1/spaces`);
+  works = true;
+  await signIn.fetch(`${server}/a2a/agents/a/message:stream`, {
+    method: "POST",
+  });
+  w.sent.length = 0;
+  await pass(201);
+  expect(w.sent).toEqual(["Bearer access-3", "Bearer access-4"]);
+});
+
+test("renews once when the computer is awake again and the work went on", async () => {
+  held();
+  const w = world({ lifetime: 300, works: () => true });
+  await signedIn(w);
+  await pass(100);
+  vi.setSystemTime(Date.now() + 3600_000);
+  await pass(101);
+  expect(w.sent).toEqual(["Bearer access-2"]);
+  await pass(201);
+  expect(w.sent.slice(1)).toEqual(["Bearer access-2", "Bearer access-3"]);
+});
+
+test("tries again to renew ahead when the server or the provider was not reached", async () => {
+  held();
+  let down = `${server}/v1/me`;
+  const w = world({
+    lifetime: 300,
+    works: () => true,
+    first: (url) =>
+      url === down ? Promise.reject(new TypeError("no network")) : undefined,
+  });
+  await signedIn(w);
+  await pass(201);
+  expect(w.sent).toEqual([]);
+  down = `${issuer}/token`;
+  await pass(30);
+  expect(w.sent).toEqual(["Bearer access-1"]);
+  expect(w.renewed()).toBe(0);
+  down = "";
+  await pass(30);
+  expect(w.sent).toEqual([
+    "Bearer access-1",
+    "Bearer access-1",
+    "Bearer access-2",
+  ]);
+  // The new one counts from when it came.
+  await pass(198);
+  expect(w.renewed()).toBe(1);
+  await pass(2);
+  expect(w.renewed()).toBe(2);
+});
+
+test("tries again to renew ahead when the provider is too busy for it", async () => {
+  held();
+  let busy = true;
+  const w = world({
+    lifetime: 300,
+    works: () => true,
+    first: (url) =>
+      busy && url === `${issuer}/token`
+        ? Response.json({ error: "temporarily_unavailable" }, { status: 429 })
+        : undefined,
+  });
+  busy = false;
+  const signIn = await signedIn(w);
+  busy = true;
+  await pass(201);
+  expect(w.sent).toEqual(["Bearer access-1"]);
+  busy = false;
+  await pass(30);
+  expect(w.sent.slice(1)).toEqual(["Bearer access-1", "Bearer access-2"]);
+  // Nor does a person whose token has expired sign in again for that.
+  busy = true;
+  await expect(async () => {
+    await pass(3600);
+    await signIn.fetch(`${server}/v1/spaces`);
+  }).rejects.toThrow("The identity provider refused");
+  expect(signIn.signedIn).toBe(true);
+  busy = false;
+  expect((await signIn.fetch(`${server}/v1/spaces`)).status).toBe(200);
+});
+
+test("asks at its time for a token that lasts for months or for no time at all", async () => {
+  held();
+  const long = world({ lifetime: 60 * 86400, works: () => true });
+  await signedIn(long);
+  await pass(3600);
+  expect(long.sent).toEqual([]);
+  vi.clearAllTimers();
+
+  const none = world({ lifetime: 0, works: () => true });
+  await signedIn(none);
+  await pass(10);
+  expect(none.sent.length).toBeGreaterThan(0);
+  expect(none.sent.length).toBeLessThanOrEqual(20);
+});
+
+test("goes on with what is left of a token that the provider does not renew", async () => {
+  held();
+  const w = world({ lifetime: 300, works: () => true });
+  const signIn = await signedIn(w);
+  const tokens = w.platform.secrets.read("aviary.tokens")!;
+  w.platform.secrets.write(
+    "aviary.tokens",
+    tokens.replace("refresh-1", "revoked"),
+  );
+  await pass(260);
+  expect(w.renewed()).toBe(1);
+  await signIn.fetch(`${server}/v1/spaces`);
+  expect(w.sent).toEqual(["Bearer access-1", "Bearer access-1"]);
+  expect(w.lost()).toBe(0);
+  // The person signs in again once it has expired.
+  await pass(60);
+  void signIn.ready("/s/default/agents");
+  await vi.waitFor(() => expect(w.left).toHaveLength(2));
+  expect(signIn.signedIn).toBe(false);
+});
+
+test("stays signed out when what was asked before comes in later", async () => {
+  held();
+  for (const slow of [`${issuer}/token`, `${server}/v1/me`]) {
+    let answered = Promise.resolve();
+    const w = world({
+      lifetime: 300,
+      works: () => true,
+      first: (url) => (url === slow ? answered : undefined),
+    });
+    const signIn = await signedIn(w);
+    let answer = () => {};
+    answered = new Promise((done) => (answer = done));
+    // The app renews the token, or has the server take it for the first time.
+    await pass(201);
+    signIn.signOut();
+    answer();
+    await pass(3600);
+    expect(signIn.signedIn).toBe(false);
+    expect(w.sent.length).toBeLessThanOrEqual(1);
+  }
+});
+
+test("goes on with the newer token when the first request ends after it was renewed", async () => {
+  held();
+  let answered = Promise.resolve();
+  const w = world({
+    lifetime: 60,
+    first: (url) => (url === `${server}/v1/slow` ? answered : undefined),
+  });
+  const signIn = await signedIn(w);
+  let answer = () => {};
+  answered = new Promise((done) => (answer = done));
+  const slow = signIn.fetch(`${server}/v1/slow`);
+  await pass(35);
+  await signIn.fetch(`${server}/v1/spaces`);
+  answer();
+  await slow;
+  await signIn.fetch(`${server}/v1/spaces`);
+  expect(w.sent).toEqual([
+    "Bearer access-2",
+    "Bearer access-1",
+    "Bearer access-2",
+  ]);
+});
+
+test("asks nothing for a person who signed out", async () => {
+  held();
+  const w = world({ lifetime: 300, works: () => true });
+  (await signedIn(w)).signOut();
+  await pass(3600);
+  expect(w.sent).toEqual([]);
+});
+
+test("renews the token ahead in a window that was loaded again", async () => {
+  held();
+  const w = world({ lifetime: 300, works: () => true });
+  await signedIn(w);
+  // The timers of the page before end with it.
+  vi.clearAllTimers();
+  await pass(100);
+  const loaded = w.signIn();
+  await loaded.ready("/s/default/agents");
+  await loaded.ready("/s/default/sessions");
+  await pass(99);
+  expect(w.sent).toEqual([]);
+  await pass(2);
+  expect(w.sent).toEqual(["Bearer access-1", "Bearer access-2"]);
 });
 
 test("has the person sign in again when the server takes their token no longer", async () => {

@@ -49,12 +49,19 @@ type Roles struct {
 }
 
 // Caller is a person or a service that calls the API with a token of one of
-// the installation's issuers: Token, until Expiry.
+// the installation's issuers: Token, from Issued, which is zero if the token
+// does not tell, until Expiry.
 type Caller struct {
 	Issuer, Subject string
 	Token           string
-	Expiry          time.Time
+	Issued, Expiry  time.Time
 	claims          map[string]any
+}
+
+// IssuedBefore reports whether the caller's token was issued before the
+// other's, as far as both tell.
+func (c Caller) IssuedBefore(other Caller) bool {
+	return !c.Issued.IsZero() && c.Issued.Before(other.Issued)
 }
 
 // Matches reports whether one of the rules matches the caller.
@@ -184,7 +191,7 @@ func (p *People) Caller(ctx context.Context, token string) (Caller, error) {
 	if verified.Subject == "" {
 		return Caller{}, errors.New("the token has no subject")
 	}
-	return Caller{Issuer: verified.Issuer, Subject: verified.Subject, Token: token, Expiry: verified.Expiry, claims: claims}, nil
+	return Caller{Issuer: verified.Issuer, Subject: verified.Subject, Token: token, Issued: verified.IssuedAt, Expiry: verified.Expiry, claims: claims}, nil
 }
 
 // verifierFor returns the issuer's verifier, which it makes from the issuer's

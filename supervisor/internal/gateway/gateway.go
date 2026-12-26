@@ -168,7 +168,7 @@ func (s *Service) userToken(ctx context.Context, origin store.Origin) (string, e
 	case err != nil:
 		return "", failed(ctx, "read the token of a turn's sender", err)
 	case !found:
-		return "", status.Error(codes.PermissionDenied, "the token of the turn's sender has expired: the sender's next message brings a new one")
+		return "", status.Error(codes.PermissionDenied, "the token of the turn's sender has expired: a new one comes once they open Aviary or send a message")
 	}
 	token, err := s.Keys.Open(sealed, origin.Owner.TokenPlace())
 	if err != nil {

@@ -74,7 +74,8 @@ if the installation names one in `auth.cli`.
   "subject": "f3b1c2d4",
   "name": "ada",
   "admin": false,
-  "roles": {"default": "member", "team-a": "editor"}
+  "roles": {"default": "member", "team-a": "editor"},
+  "working": true
 }
 ```
 
@@ -85,6 +86,7 @@ if the installation names one in `auth.cli`.
 | `name` | The caller's name, from the claim that `auth.nameClaim` names, if the token has one. |
 | `admin` | True for administrators and when sign-in is disabled. |
 | `roles` | The caller's roles, `editor` or `member`, by the names of the spaces in which it has one. |
+| `working` | True while the caller has a turn that has not ended, queued turns included, or background work. A client that renews its token meanwhile and sends a request with it keeps that work [authorized](../../operate/sign-in.md#users-tokens). |
 
 ## Who may call what
 

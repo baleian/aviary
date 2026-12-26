@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -24,10 +25,12 @@ import (
 	v1 "aviary/api/v1"
 	"aviary/supervisor/internal/auth"
 	"aviary/supervisor/internal/auth/authtest"
+	"aviary/supervisor/internal/events"
 	"aviary/supervisor/internal/gateway"
 	"aviary/supervisor/internal/sandbox"
 	"aviary/supervisor/internal/sandbox/runnertest"
 	"aviary/supervisor/internal/store"
+	"aviary/supervisor/internal/store/storetest"
 )
 
 // signingIn returns an installation where callers sign in, as signInTo has
@@ -701,8 +704,7 @@ func TestSessionAnswersAndCancellation(t *testing.T) {
 
 // Where callers sign in, a provider or an MCP server at a host that the
 // installation names can take the token of the turn's sender in place of a
-// key. The egress gateway gives it the token of the sender's latest message,
-// while the token lasts.
+// key, which the egress gateway gives it.
 func TestUserTokens(t *testing.T) {
 	t.Parallel()
 	i, issuer := signingIn(t)
@@ -763,16 +765,193 @@ func TestUserTokens(t *testing.T) {
 	given.Tell("finished", finished)
 	remote := s.remoteAs(agent.ID, admin)
 	eventually(t, "the task completes", func() bool { return task(t, remote, sent.ID).Status.State == a2a.TaskStateCompleted })
-	// The owner's next message refreshes the token for this sandbox.
-	brief := issuer.TokenWith(t, map[string]any{"sub": "ada", "groups": []string{"aviary-admins"}, "exp": time.Now().Add(2 * time.Second).Unix()})
-	begin(brief, sent.ContextID)
-	if value, err := fetch(actor); err != nil || value != brief {
-		t.Errorf("the key of the provider = %q, %v, want the refreshed token", value, err)
+	// The owner's next message brings a newer token for this sandbox.
+	newer := issuer.TokenWith(t, map[string]any{"sub": "ada", "groups": []string{"aviary-admins"}, "exp": time.Now().Add(time.Hour).Unix()})
+	begin(newer, sent.ContextID)
+	if value, err := fetch(actor); err != nil || value != newer {
+		t.Errorf("the key of the provider = %q, %v, want the newer token", value, err)
 	}
-	time.Sleep(3 * time.Second)
-	if _, err := fetch(actor); status.Code(err) != codes.PermissionDenied {
-		t.Errorf("the key of the provider after the sender's token expired: %v, want PermissionDenied", err)
+}
+
+// Work goes on as its sender for as long as a client of theirs stays: of the
+// tokens that their requests bring, the one that was issued last counts, for
+// the calls of agents and the endpoints that take it alike. Nothing acts for a
+// person once it has expired, until they are back.
+func TestNewerTokensForWork(t *testing.T) {
+	t.Parallel()
+	i, issuer := signingIn(t)
+	actors := authtest.New(t)
+	i.config.SandboxAPI, i.config.MaxAgentDepth = sandboxURL, 2
+	i.tokens = auth.NewSandboxes(actors.URL, actors.Keys, sandboxURL, actors.Client())
+	gatewayHost := sandbox.Host{TLS: true, Name: "gateway.example.com", Port: 443}
+	i.userTokenHosts = []sandbox.Host{gatewayHost}
+	s := i.supervisor()
+	// A token names whole seconds, here from when the test began.
+	began := time.Now().Truncate(time.Second)
+	at := func(seconds int) time.Time { return began.Add(time.Duration(seconds) * time.Second) }
+	names := map[string]string{}
+	token := func(person, of string, issued, expires int, claims ...string) string {
+		all := map[string]any{"sub": person, "groups": []string{"aviary-admins"}, "iat": at(issued).Unix(), "exp": at(expires).Unix()}
+		for _, without := range claims {
+			all[without] = nil
+		}
+		made := issuer.TokenWith(t, all)
+		names[made] = person + "'s " + of
+		return made
 	}
+	admin := token("ada", "token", 0, 900)
+	var provider v1.Provider
+	s.requestAs(admin, "POST", "/v1/providers", `{"name": "models", "url": "https://gateway.example.com/v1", "auth": "user_token"}`, &provider)
+	register := func(name string) string {
+		var agent v1.Agent
+		s.requestAs(admin, "POST", "/v1/agents", `{"name": "`+name+`", "harness": "opencode", "model": "a-model", "provider": "`+provider.ID+`"}`, &agent)
+		return agent.ID
+	}
+	parent, child := register("parent"), register("child")
+	begin := func(token string) (*a2a.Task, string) {
+		t.Helper()
+		sent := tell(t, s.remoteAs(parent, token), saying("", "work for hours"))
+		given := s.service.TurnWith(t, string(sent.ID))
+		given.Tell("started", started)
+		return sent, given.Sandbox
+	}
+	// The endpoint of the model and another agent are asked for the session.
+	acts := func(when, session, want string, calls bool) {
+		t.Helper()
+		answer, err := s.gateway.FetchSecret(context.Background(), &credprovider.FetchSecretRequest{
+			Uri: gateway.ProviderKey(uuid.MustParse(provider.ID), gatewayHost), ActorSpiffeId: "spiffe://substrate-actor.local/actor/" + atespace + "/" + session,
+		})
+		if got := names[string(answer.GetOpaqueBytes())]; got != want || (want == "") != (status.Code(err) == codes.PermissionDenied) {
+			t.Errorf("%s: the model gets %q, %v, want %q", when, got, err, want)
+		}
+		_, err = s.sandboxRemote(child, actors.Token(t, "actor/"+atespace+"/"+session, sandboxURL)).SendMessage(t.Context(),
+			&a2a.SendMessageRequest{Message: saying("", "help"), Config: &a2a.SendMessageConfig{ReturnImmediately: true}})
+		if (err == nil) != calls {
+			t.Errorf("%s: the agent calls another: %v", when, err)
+		}
+	}
+	asks := func(token string, working bool) {
+		t.Helper()
+		var me v1.Me
+		if status, _ := s.requestAs(token, "GET", "/v1/me", "", &me); status != http.StatusOK || me.Working != working {
+			t.Errorf("GET /v1/me with %s: status %d, working = %t, want %t", names[token], status, me.Working, working)
+		}
+	}
+
+	// A script of alice's that only reads has a token that lasts for hours.
+	asks(token("alice", "script", -90, 9000), false)
+	message, window := token("alice", "message", -60, 900), token("alice", "window", -30, 600)
+	sent, alices := begin(message)
+	acts("a message", alices, "alice's message", true)
+	asks(window, true)
+	acts("a window with a newer token", alices, "alice's window", true)
+	// Another window has the token from before.
+	asks(message, true)
+	tell(t, s.remoteAs(parent, message), saying(sent.ContextID, "and this"))
+	acts("a window with an older token", alices, "alice's window", true)
+	// Alice administers nothing any more, as her newest token has it.
+	brief := token("alice", "brief token", -10, 6, "groups")
+	asks(brief, true)
+	acts("a newer token that ends sooner", alices, "alice's brief token", false)
+	time.Sleep(time.Until(at(6)))
+	acts("past the time of the newest", alices, "", false)
+	// Any request will do.
+	s.requestAs(window, "GET", "/v1/agents", "", nil)
+	acts("a window that is still there", alices, "alice's window", true)
+
+	// Of tokens that do not tell when they were issued, the last one counts.
+	first, second := token("bob", "first token", 0, 900, "iat"), token("bob", "second token", 0, 600, "iat")
+	_, bobs := begin(first)
+	asks(second, true)
+	acts("a token without its time", bobs, "bob's second token", true)
+	asks(first, true)
+	acts("the other one again", bobs, "bob's first token", true)
+}
+
+// A token that was kept can be refused before it expires, once the provider's
+// keys or the installation's settings have changed. It gives way then to one
+// that is taken, even to one that was issued before.
+func TestKeptTokenThatIsNoLongerTaken(t *testing.T) {
+	t.Parallel()
+	i, issuer := signingIn(t)
+	actors := authtest.New(t)
+	i.config.SandboxAPI, i.config.MaxAgentDepth = sandboxURL, 2
+	i.tokens = auth.NewSandboxes(actors.URL, actors.Keys, sandboxURL, actors.Client())
+	s := i.supervisor()
+	issued := func(minutes int, audience string) string {
+		return issuer.TokenWith(t, map[string]any{"sub": "alice", "groups": []string{"aviary-admins"}, "aud": []string{audience},
+			"iat": time.Now().Add(time.Duration(-minutes) * time.Minute).Unix()})
+	}
+	parent, child := s.delegationAgents(issued(0, "another"))
+	sent := tell(t, s.remoteAs(parent, issued(0, "another")), saying("", "work for hours"))
+	given := i.service.TurnWith(t, string(sent.ID))
+	given.Tell("started", started)
+
+	// From now on the installation takes only tokens for itself.
+	changed := *i
+	people, err := auth.NewPeople([]auth.Issuer{{URL: issuer.URL, CABundle: issuer.CA(), Audiences: []string{"aviary"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	changed.people, changed.store = people, storetest.Open(t, i.database)
+	next := changed.supervisor()
+	call := func() error {
+		_, err := next.sandboxRemote(child, actors.Token(t, "actor/"+atespace+"/"+given.Sandbox, sandboxURL)).SendMessage(t.Context(),
+			&a2a.SendMessageRequest{Message: saying("", "help"), Config: &a2a.SendMessageConfig{ReturnImmediately: true}})
+		return err
+	}
+	if err := call(); err == nil || !strings.Contains(err.Error(), "once they open Aviary or send a message") {
+		t.Fatalf("an agent calls with a token that is refused: %v", err)
+	}
+	if status, _ := next.requestAs(issued(1, "aviary"), "GET", "/v1/agents", "", nil); status != http.StatusOK {
+		t.Fatalf("GET /v1/agents: status %d", status)
+	}
+	if err := call(); err != nil {
+		t.Errorf("an agent calls after its sender has come with a token that is taken: %v", err)
+	}
+}
+
+type tokenlessLog struct {
+	events.Log
+	down  atomic.Bool
+	asked atomic.Int64
+}
+
+func (l *tokenlessLog) Keep(ctx context.Context, name, value string, until time.Time) error {
+	l.asked.Add(1)
+	if l.down.Load() {
+		return errors.New("event log unreachable")
+	}
+	return l.Log.Keep(ctx, name, value, until)
+}
+
+// An event log that cannot keep a token fails no request, and is not asked
+// again for each. A message is refused, whose turn could not act for its
+// sender.
+func TestTokensThatCannotBeKept(t *testing.T) {
+	t.Parallel()
+	i, issuer := signingIn(t)
+	log := &tokenlessLog{Log: i.log}
+	i.log = log
+	s := i.supervisor()
+	admin := issuer.TokenWith(t, map[string]any{"sub": "ada", "groups": []string{"aviary-admins"}})
+	agent, _ := s.delegationAgents(admin)
+	log.down.Store(true)
+	log.asked.Store(0)
+	alice := issuer.TokenWith(t, map[string]any{"sub": "alice", "groups": []string{"aviary-admins"}})
+	for range 5 {
+		if status, _ := s.requestAs(alice, "GET", "/v1/agents", "", nil); status != http.StatusOK {
+			t.Errorf("GET /v1/agents: status %d, want 200", status)
+		}
+	}
+	if asked := log.asked.Load(); asked != 1 {
+		t.Errorf("the event log was asked %d times to keep one token, want once", asked)
+	}
+	if _, err := s.sendAs(alice, agent, saying("", "hello")); err == nil {
+		t.Error("took a message whose turn has no token")
+	}
+	log.down.Store(false)
+	tell(t, s.remoteAs(agent, alice), saying("", "hello"))
 }
 
 // Where callers do not sign in, or the installation has no encryption key

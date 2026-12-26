@@ -250,17 +250,9 @@ func (h a2aHandler) accept(ctx context.Context, request *a2a.SendMessageRequest,
 	} else if err := h.takeTurn(ctx); err != nil {
 		return store.Turn{}, nil, err
 	}
-	// The token of a person's latest message is kept, sealed: while it
-	// lasts, the egress gateway puts it into the requests of the turns that
-	// the person sends to the endpoints that take it, and the agents call
-	// agents as the person in those turns.
-	if who := callerOf(ctx); who.person != nil && who.session == nil && h.secrets.Keys != nil {
-		sender := personOf(ctx)
-		sealed, err := h.secrets.Keys.Seal(who.person.Token, sender.TokenPlace())
-		if err != nil {
-			return store.Turn{}, nil, err
-		}
-		if err := h.events.KeepToken(ctx, sender, sealed, who.person.Expiry); err != nil {
+	// No turn begins that could not act for the person.
+	if h.bringsToken(ctx) {
+		if err := h.keepToken(ctx); err != nil {
 			return store.Turn{}, nil, err
 		}
 	}

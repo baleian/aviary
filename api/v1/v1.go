@@ -59,6 +59,9 @@ type Me struct {
 	// Roles are the caller's roles in spaces, by the spaces' names: "editor"
 	// or "member". A space in which the caller has none is not named.
 	Roles map[string]string `json:"roles,omitempty"`
+	// Working is true while the caller has a turn that has not ended, queued
+	// ones included, or background work.
+	Working bool `json:"working,omitempty"`
 }
 
 // Auth is how callers sign in, as GET /v1/auth tells it to anyone.

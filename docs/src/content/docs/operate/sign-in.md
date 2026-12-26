@@ -112,15 +112,25 @@ auth:
 ```
 
 The egress gateway adds the token to the requests, so the sandbox never
-holds it. The Supervisors keep each sender's latest token in the event log
+holds it. The Supervisors keep one token of each caller in the event log
 until it expires, sealed with the installation's
-[encryption key](./installation.md#encryption-keys). Without an encryption
-key, providers and servers cannot use users' tokens, and agents cannot call
-other agents.
+[encryption key](./installation.md#encryption-keys). Of the tokens that a
+caller's requests bring, it is the one that was issued last. If people use
+several clients, the hosts must take the tokens of each. Without an
+encryption key, providers and servers cannot use users' tokens, and agents
+cannot call other agents.
 
-A turn that outlasts its sender's token fails, so the identity provider's
-token lifetime bounds how long a turn can run. The sender's next message
-brings a new token.
+A turn can outlast its sender's token as long as one of their clients sends
+requests with newer ones. The app does so while it is open, even in a hidden
+tab: it renews its token ahead of time while the person has unfinished turns
+or background work. For this, the identity provider must give the app a
+refresh token, and its access tokens should last at least five minutes,
+since browsers slow down hidden tabs.
+
+When the last token expires, requests that need it are refused until the
+person opens the app again or sends a message. For agents that work
+unattended, such as overnight, give the provider or the server a key of its
+own instead.
 
 ## Clients
 
@@ -129,8 +139,7 @@ brings a new token.
 
 **Agents** in sandboxes call other agents as the sender of their turn, with
 the sender's space roles. An administrator's agent cannot cancel another
-owner's tasks. Once the sender's token expires, those calls are refused
-until the sender's next message.
+owner's tasks. Those calls need the sender's [token](#users-tokens) too.
 
 `GET /healthz`, `GET /readyz`, `GET /v1/auth` and the metrics port take no token.
 

@@ -26,6 +26,8 @@ export interface Me {
   admin: boolean;
   // The caller's roles, by the names of the spaces in which it has one.
   roles?: Record<string, Role>;
+  // Whether a turn of theirs has not ended, or background work goes on.
+  working?: boolean;
 }
 
 export type Role = "editor" | "member";

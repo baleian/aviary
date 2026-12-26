@@ -2843,6 +2843,25 @@ func (q *Queries) IsAgentBusy(ctx context.Context, agentID uuid.UUID) (bool, err
 	return exists, err
 }
 
+const isWorking = `-- name: IsWorking :one
+select (exists (select from turns where ended_at is null and sender_issuer = $1::text and sender_subject = $2::text)
+     or exists (select from held_worker_places where held_by = 'background' and issuer = $1::text and subject = $2::text))::boolean
+`
+
+type IsWorkingParams struct {
+	Issuer  string
+	Subject string
+}
+
+// Tells whether a turn of the person has not ended, or background work of
+// theirs goes on.
+func (q *Queries) IsWorking(ctx context.Context, arg IsWorkingParams) (bool, error) {
+	row := q.db.QueryRow(ctx, isWorking, arg.Issuer, arg.Subject)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const limitTurn = `-- name: LimitTurn :one
 update turns set cancel_requested_at = now(), limit_reason = $1::text, limit_message = $2::text,
        status_changed_at = greatest(status_changed_at, date_trunc('milliseconds', statement_timestamp())),

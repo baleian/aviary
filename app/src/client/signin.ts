@@ -35,8 +35,9 @@ interface Tokens {
   access: string;
   refresh?: string;
   // When the access token expires, in milliseconds since 1970, if the
-  // provider told.
+  // provider told, and when two thirds of its time are over.
   expires?: number;
+  due?: number;
   // Whether the server took the access token, or one before it.
   taken: boolean;
 }
@@ -81,6 +82,10 @@ export class SignIn {
   #found?: Promise<Provider>;
   #finishing?: Promise<string>;
   #renewing?: Promise<boolean>;
+  // When the app asks next whether the person has work, and whether it does so
+  // now.
+  #attending?: ReturnType<typeof setTimeout>;
+  #asking = false;
 
   // lost is called when the server refuses the person's token and it cannot
   // be renewed: the person is then no longer signed in.
@@ -104,7 +109,11 @@ export class SignIn {
     const auth = await this.#ask();
     if (auth.issuers.length === 0) return;
     const tokens = this.#tokens();
-    if (tokens && !expired(tokens)) return;
+    if (tokens && !expired(tokens)) {
+      // A window that was loaded again has the token from before.
+      if (this.#attending === undefined) this.#attend();
+      return;
+    }
     if (tokens && (await this.#renew())) return;
     const secrets = this.#platform.secrets;
     if (secrets.read(REFUSED)) {
@@ -213,8 +222,14 @@ export class SignIn {
       if (!tokens.taken) secrets.write(REFUSED, "1");
       this.#lost();
     } else if (!tokens.taken) {
-      secrets.write(TOKENS, JSON.stringify({ ...tokens, taken: true }));
+      // Those of now: they can have been renewed meanwhile, or forgotten.
+      const now = this.#tokens();
+      if (now) {
+        secrets.write(TOKENS, JSON.stringify({ ...now, taken: true }));
+      }
     }
+    // What a person does can begin work.
+    if (init?.method && init.method !== "GET") this.#attend();
     return response;
   };
 
@@ -263,6 +278,46 @@ export class SignIn {
     return (await this.#renew()) ? this.#tokens() : null;
   }
 
+  // Work goes on as the person for as long as the server has a token of
+  // theirs, but a window that no one sees sends no requests, and one that is
+  // seen may send none for minutes. So once two thirds of the token's time are
+  // over, the app asks the server whether the person has work, and renews the
+  // token ahead only then: a provider can take that for a sign that the person
+  // is there. A browser lets a window that no one sees act once a minute,
+  // which is soon enough for a token that lasts five.
+  #attend(ms?: number) {
+    clearTimeout(this.#attending);
+    const due = this.#tokens()?.due;
+    if (due === undefined) return;
+    this.#attending = setTimeout(
+      () => void this.#renewForWork(),
+      // The most that a timer takes. The app then asks too early.
+      Math.min(Math.max(ms ?? due - Date.now(), 1000), 2 ** 31 - 1),
+    );
+  }
+
+  async #renewForWork() {
+    if (!this.signedIn) return;
+    const server = new Api(this.#platform.server, this.fetch);
+    this.#asking = true;
+    try {
+      const { working } = await server.me();
+      // It asks again once the person does something, or a request of theirs
+      // renews the token.
+      if (!working) return;
+      if (Date.now() >= (this.#tokens()?.due ?? Infinity)) {
+        if (!(await this.#renew())) return;
+        // This brings the server the new one.
+        await server.me();
+      }
+      this.#attend();
+    } catch {
+      this.#attend(30_000);
+    } finally {
+      this.#asking = false;
+    }
+  }
+
   #tokens(): Tokens | null {
     const tokens = parse<Tokens>(this.#platform.secrets.read(TOKENS));
     return typeof tokens?.access === "string" ? tokens : null;
@@ -275,13 +330,16 @@ export class SignIn {
     const tokens: Tokens = {
       access: granted.access_token,
       refresh: granted.refresh_token ?? refresh,
-      expires:
-        granted.expires_in === undefined
-          ? undefined
-          : Date.now() + granted.expires_in * 1000,
       taken,
     };
+    if (granted.expires_in !== undefined) {
+      const lasts = granted.expires_in * 1000;
+      tokens.expires = Date.now() + lasts;
+      if (tokens.refresh) tokens.due = Date.now() + (lasts * 2) / 3;
+    }
     this.#platform.secrets.write(TOKENS, JSON.stringify(tokens));
+    // What is asked now tells whether to ask again.
+    if (!this.#asking) this.#attend();
   }
 
   // How callers sign in, as the server tells. A failure is asked again.
@@ -355,19 +413,30 @@ export class SignIn {
           tokens.refresh,
           options,
         );
-        this.#keep(
-          await oauth.processRefreshTokenResponse(server, client, response),
-          tokens,
+        const granted = await oauth.processRefreshTokenResponse(
+          server,
+          client,
+          response,
         );
-        return true;
+        // The person can have signed out meanwhile.
+        const now = this.#tokens();
+        if (now?.access === tokens.access) this.#keep(granted, now);
+        return this.signedIn;
       } catch (error) {
-        // The provider not being reached leaves the sign-in as it is.
-        if (!(error instanceof oauth.ResponseBodyError)) {
+        // The provider not being reached, or being too busy, leaves the
+        // sign-in as it is.
+        if (
+          !(error instanceof oauth.ResponseBodyError) ||
+          error.status === 429
+        ) {
           throw refusal(oauth, error);
         }
       }
     }
-    this.#platform.secrets.write(TOKENS, null);
+    // What is left of a token can still be used.
+    if (!tokens || expired(tokens)) {
+      this.#platform.secrets.write(TOKENS, null);
+    }
     return false;
   }
 }

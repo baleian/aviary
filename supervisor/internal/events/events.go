@@ -209,9 +209,9 @@ func (s *Streams) Leave(ctx context.Context, turnID, follower uuid.UUID) error {
 }
 
 // KeepToken keeps the token of a person or a service, sealed, until the
-// token expires, in place of the one kept before: the token of its latest
-// message, which the egress gateway puts into the requests of the turns that
-// it sends to the endpoints that take it.
+// token expires, in place of the one kept before. The egress gateway puts it
+// into the requests of their turns to the endpoints that take it, and agents
+// call agents with it.
 func (s *Streams) KeepToken(ctx context.Context, person store.Person, sealed []byte, until time.Time) error {
 	return s.log.Keep(ctx, tokenName(person), base64.StdEncoding.EncodeToString(sealed), until)
 }

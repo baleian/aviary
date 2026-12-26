@@ -74,8 +74,9 @@ func (i *Issuer) Token(t testing.TB, subject, audience string) string {
 	return i.TokenWith(t, map[string]any{"sub": subject, "aud": []string{audience}})
 }
 
-// TokenWith returns a token that names the issuer, with the claims. It lasts
-// 15 minutes unless the claims say otherwise.
+// TokenWith returns a token that names the issuer, with the claims, and
+// without those that are nil. It lasts 15 minutes unless the claims say
+// otherwise.
 func (i *Issuer) TokenWith(t testing.TB, claims map[string]any) string {
 	t.Helper()
 	signer, err := jose.NewSigner(jose.SigningKey{Algorithm: jose.ES256, Key: jose.JSONWebKey{Key: i.key, KeyID: "test"}},
@@ -88,7 +89,9 @@ func (i *Issuer) TokenWith(t testing.TB, claims map[string]any) string {
 		"iss": i.URL, "iat": now.Unix(), "nbf": now.Add(-5 * time.Minute).Unix(), "exp": now.Add(15 * time.Minute).Unix(),
 	}
 	for name, value := range claims {
-		all[name] = value
+		if all[name] = value; value == nil {
+			delete(all, name)
+		}
 	}
 	token, err := jwt.Signed(signer).Claims(all).Serialize()
 	if err != nil {

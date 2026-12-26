@@ -233,6 +233,53 @@ func TestConcurrentWorkerReservations(t *testing.T) {
 	}
 }
 
+// A person has work from their message on, while its turn waits as well as
+// while it runs, until the background work that it leaves is over. An open
+// terminal is no work.
+func TestIsWorking(t *testing.T) {
+	t.Parallel()
+	s := open(t)
+	alice := store.Person{Issuer: "issuer", Subject: "alice"}
+	check := func(when string, want bool) {
+		t.Helper()
+		for who, want := range map[store.Person]bool{alice: want, {Issuer: "issuer", Subject: "bob"}: false, {Issuer: "another", Subject: "alice"}: false} {
+			if got, err := s.IsWorking(ctx, who); err != nil || got != want {
+				t.Errorf("%s: %s of %s works = %t, %v, want %t", when, who.Subject, who.Issuer, got, err, want)
+			}
+		}
+	}
+	session := s.sessionAs(alice)
+	check("before the message", false)
+	queued := s.queue(session)
+	check("the turn waits", true)
+	if _, _, err := s.CancelTurn(ctx, queued.ID, alice, ""); err != nil {
+		t.Fatal(err)
+	}
+	check("the turn was cancelled", false)
+
+	pos := store.SessionPosition{ID: uuid.New(), Harness: uuid.New()}
+	turn := s.startActivity(session, pos)
+	check("the turn runs", true)
+	r := s.saveActivity(s.claimActivity(session), activity(pos, 1, 1, turn.ID, "terminal.update", `{"terminalId":"job"}`))
+	if err := s.finishActivity(turn, r.SessionPosition); err != nil {
+		t.Fatal(err)
+	}
+	check("a command goes on after the turn", true)
+	s.saveActivity(r, activity(pos, 2, 1, turn.ID, "terminal.update", `{"terminalId":"job","exitStatus":{}}`))
+	check("the agent can still respond to its end", true)
+	storetest.Exec(t, s.database, "update session_receivers set tail_until = now() - interval '1 second'")
+	check("all is over", false)
+
+	current, err := s.Session(ctx, session)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if token, err := s.ReserveWorkspace(ctx, alice, session, current.SandboxUID, 1, time.Minute); err != nil || token == uuid.Nil {
+		t.Fatal("open a terminal", token, err)
+	}
+	check("a terminal is open", false)
+}
+
 func TestWorkerPlaceRequiresOpenSession(t *testing.T) {
 	t.Parallel()
 	st := open(t)
