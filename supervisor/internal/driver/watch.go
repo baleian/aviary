@@ -4,14 +4,18 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"time"
 
+	"aviary/supervisor/internal/sandbox"
 	"aviary/supervisor/internal/store"
 )
 
-// limit returns when the turn has to end, and why. The clock can pause for a
-// person only after startup. Recovery and stopping run on wall time even
-// during a wait. A turn that is stopping has only the grace for that left.
+// limit returns when the turn has to end, and why, or a zero time if nothing
+// ends it. The clock can pause for a person only after startup. Recovery and
+// stopping run on wall time even during a wait. A turn that is stopping has
+// only the grace for that left. MaxStall is not a time that is known ahead:
+// see checkProgress.
 func (r *run) limit(config Config) (time.Time, store.Failure) {
 	c := r.turn.Clock
 	var at time.Time
@@ -29,7 +33,7 @@ func (r *run) limit(config Config) (time.Time, store.Failure) {
 		earlier(c.Cancelled.Add(config.CancelGrace), why)
 	} else {
 		end := c.Dispatched.Add(config.MaxTurn + c.Waited)
-		if c.Waiting == nil || !c.Waiting.Before(end) {
+		if config.MaxTurn > 0 && (c.Waiting == nil || !c.Waiting.Before(end)) {
 			earlier(end, store.Failure{Reason: store.FailureTimedOut, Message: fmt.Sprintf("the turn ran for longer than %s", config.MaxTurn)})
 		}
 		if !c.Started && config.MaxStartup > 0 {
@@ -39,11 +43,27 @@ func (r *run) limit(config Config) (time.Time, store.Failure) {
 			}
 			earlier(c.Dispatched.Add(config.MaxStartup), store.Failure{Reason: store.FailureStartup, Message: why})
 		}
+		if !r.answered.IsZero() {
+			earlier(r.answered.Add(config.Recovery), r.unrecovered("the runner did not confirm an answer", config))
+		}
 	}
 	if c.Deadline != nil {
-		earlier(*c.Deadline, store.Failure{Reason: store.FailureRunner, Message: "could not recover the runner while a request was open"})
+		// One that is there and stops by itself has as long: see settleRecovery.
+		what := "the runner was out of reach"
+		if r.holdup == "" {
+			what = "the runner told nothing more of the turn"
+		}
+		earlier(*c.Deadline, r.unrecovered(what, config))
 	}
 	return at, failure
+}
+
+func (r *run) unrecovered(what string, config Config) store.Failure {
+	message := what + " for " + config.Recovery.String()
+	if r.holdup != "" {
+		message += ": " + r.holdup
+	}
+	return store.Failure{Reason: store.FailureRunner, Message: message}
 }
 
 // stopAtLimit asks a running turn to stop, on the same way as a person's
@@ -101,14 +121,19 @@ func (r *run) refresh(ctx context.Context, d *Driver) error {
 	return nil
 }
 
-// MaxTurn already bounds delivery unless another request pauses it.
-// Keep one deadline until the runner has settled every pending answer.
+// startRecovery limits how long the runner can stay out of reach. Retries,
+// also by another Supervisor, do not extend that.
 func (d *Driver) startRecovery(ctx context.Context, r *run, since time.Time) error {
 	c := r.turn.Clock
-	if r.cancelled() || c.Deadline != nil || c.Waiting == nil || r.awaiting == awaitingUser {
+	if r.turn.State != store.TurnRunning || r.cancelled() || c.Deadline != nil {
 		return nil
 	}
-	until := since.Add(d.config.CancelGrace)
+	// A turn that only waits for a person needs no runner before the answer.
+	if c.Waiting != nil && r.answered.IsZero() && c.Replay.Through == 0 {
+		return nil
+	}
+	until := since.Add(d.config.Recovery)
+	slog.WarnContext(ctx, "runner out of reach", "session", r.turn.SessionID, "turn", r.turn.ID, "until", until, "error", r.holdup)
 	return d.setRecoveryDeadline(ctx, r, &until)
 }
 
@@ -133,13 +158,15 @@ func (d *Driver) setRecoveryDeadline(ctx context.Context, r *run, deadline *time
 var errInterrupted = errors.New("turn command interrupted")
 
 // A single command owns a private copy until it returns. Joining it before
-// the next decision also prevents a late resume from racing a stop.
+// the next decision also prevents a late resume from racing a stop. One that
+// hangs ends even if nothing limits the turn, and is tried again.
 func (d *Driver) command(ctx context.Context, r *run, work func(context.Context, *run) error) error {
 	at, _ := r.limit(d.config)
+	longest := d.config.Recovery
 	if r.turn.State == store.TurnRunning {
-		at = sooner(at, time.Now().Add(d.config.CancelGrace))
+		longest = d.config.CancelGrace
 	}
-	cmd, cancel := context.WithDeadline(ctx, at)
+	cmd, cancel := context.WithDeadline(ctx, sooner(at, time.Now().Add(longest)))
 	defer cancel()
 	if cmd.Err() != nil {
 		return cmd.Err()
@@ -170,6 +197,44 @@ func (d *Driver) command(ctx context.Context, r *run, work func(context.Context,
 	}
 }
 
+// stallsAt returns when a turn that has gone without progress for so long
+// reaches MaxStall at the earliest, or a zero time without that limit.
+func (d *Driver) stallsAt(stalled time.Duration) time.Time {
+	if d.config.MaxStall == 0 {
+		return time.Time{}
+	}
+	return time.Now().Add(max(d.config.MaxStall-stalled, d.again()))
+}
+
+// checkProgress stops a turn that has gone without progress for MaxStall. Only
+// its runner sees all that counts as progress, such as what a command prints,
+// so it is asked once the turn can have stalled for that long. A turn that
+// waits for one that it called is not stalled while that one goes on.
+func (d *Driver) checkProgress(ctx context.Context, r *run, c *connection) error {
+	var status sandbox.ExecutionStatus
+	err := d.command(ctx, r, func(cmd context.Context, state *run) error {
+		var err error
+		status, err = c.runner.Inspect(cmd, state.execution())
+		return err
+	})
+	if err != nil {
+		return err
+	}
+	stalled := status.Stalled
+	if stalled >= d.config.MaxStall {
+		read, done := context.WithTimeout(ctx, storeTimeout)
+		defer done()
+		if stalled, err = d.store.StalledFor(read, r.turn.ID, stalled); err != nil {
+			return err
+		}
+	}
+	if stalled < d.config.MaxStall {
+		c.stallsAt = d.stallsAt(stalled)
+		return nil
+	}
+	return d.stopAtLimit(ctx, r, store.Failure{Reason: store.FailureStalled, Message: fmt.Sprintf("the turn made no progress for %s", d.config.MaxStall)})
+}
+
 type action uint8
 
 const (
@@ -182,6 +247,7 @@ const (
 	applyEvent
 	flushRecord
 	replayStalled
+	checkProgress
 )
 
 // A queued event never outranks cancellation or a limit. Recheck input
@@ -213,6 +279,8 @@ func (c *connection) plan(r *run, config Config, now time.Time) (action, time.Ti
 		return readInput, at
 	case c.runner == nil && !c.parked:
 		return attachRunner, at
+	case !r.cancelled() && due(now, c.stallsAt):
+		return checkProgress, at
 	case !r.cancelled() && c.runner != nil && !r.surface.IsZero():
 		sleep := r.surface.Add(config.SurfaceAwake)
 		if due(now, sleep) {
@@ -224,7 +292,7 @@ func (c *connection) plan(r *run, config Config, now time.Time) (action, time.Ti
 		at = sooner(at, c.recording.flushAt)
 	}
 	if !r.cancelled() {
-		at = sooner(at, c.sleepExpiry)
+		at = sooner(sooner(at, c.sleepExpiry), c.stallsAt)
 	}
 	return waitForInput, at
 }

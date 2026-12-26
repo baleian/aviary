@@ -170,7 +170,7 @@ func TestSleepingTurnReclaimsSenderPlace(t *testing.T) {
 
 func reclaimSenderPlace(t *testing.T, handoff bool) {
 	i := install(t, func(c *Config) {
-		c.CancelGrace = time.Second
+		c.Recovery = time.Second
 		c.Idle = 10 * time.Second
 	})
 	i.service.Room(2)
@@ -199,7 +199,7 @@ func reclaimSenderPlace(t *testing.T, handoff bool) {
 		i.start(New(i.config, i.service, storetest.Open(t, i.database), i.events, metrics.New(nil)))
 	}
 
-	// The second approval keeps MaxTurn paused while the first answer needs confirmation.
+	// The first answer needs a sandbox, while the second question is still open.
 	i.answer(first.ID, "1", nil)
 	i.eventually("first answer delivered", func() bool {
 		if turn := i.turn(first.ID); turn.Quarantined || turn.EndedAt != nil {

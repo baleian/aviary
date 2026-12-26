@@ -253,7 +253,7 @@ func TestATurnRunsInTheSandboxOfItsSession(t *testing.T) {
 	// resources of the sandbox that are in use.
 	given := i.service.Turn(t)
 	if given.ID != turn.ID.String() || given.Text != "hello" || given.Instructions != "be kind" || given.BatchMilliseconds != 40 ||
-		given.ResourcesMilliseconds != reporting.Milliseconds() {
+		given.SampleMilliseconds != sampling.Milliseconds() {
 		t.Errorf("runner got %+v", given)
 	}
 	// The harness reaches the provider at its URL, and sends a placeholder in
@@ -466,6 +466,22 @@ func TestATurnThatDoesNotStartInTimeIsGivenUp(t *testing.T) {
 	again := i.service.Turn(t)
 	if again.Sandbox != given.Sandbox || again.ID != next.ID.String() || i.service.Woken(given.Sandbox) != woken {
 		t.Errorf("next turn = %+v, sandbox woken %d times", again, i.service.Woken(given.Sandbox))
+	}
+
+	// What held up the sandbox is not why the harness did not start.
+	i = install(t, func(config *Config) {
+		config.MaxStartup = 600 * time.Millisecond
+		config.CancelGrace = 400 * time.Millisecond
+	})
+	i.service.Slow(true)
+	driver, _ = i.supervisor()
+	turn = i.send(driver, i.session(store.Agent{}), "hello")
+	i.eventually("the turn leaves the queue", func() bool { return i.turn(turn.ID).State == store.TurnDispatching })
+	time.Sleep(200 * time.Millisecond)
+	i.service.Slow(false)
+	i.service.Turn(t).Stopped(t)
+	if ended := i.ended(turn.ID); !failed(ended, store.FailureStartup) || ended.Failure.Message != "the harness did not start the turn" {
+		t.Errorf("ended turn = %+v, failure = %+v", ended, ended.Failure)
 	}
 }
 

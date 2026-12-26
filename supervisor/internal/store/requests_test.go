@@ -156,7 +156,7 @@ func TestAnswerDuringSleepRelease(t *testing.T) {
 		t.Fatal(err)
 	}
 	input, err := st.ReadTurnInput(check, saved, turn.ExecutionID)
-	if err != nil || input.SleepRemaining <= 0 || len(input.Requests) != 1 || !input.Requests[0].Pending() {
+	if err != nil || input.SleepRemaining <= 0 || len(input.Requests) != 1 || !input.Requests[0].Pending() || time.Since(input.Answered) > time.Minute {
 		t.Fatal("expected a held answer", input, err)
 	}
 	if err := tx.Commit(ctx); err != nil {

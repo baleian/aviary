@@ -11,7 +11,7 @@ use support::{
     Event, Following, Home, Session, ending, names, owner, prompt, refused, runner, said, sent,
     start, status, stop_within, whole,
 };
-use tokio::time::timeout;
+use tokio::time::{sleep, timeout};
 
 const REGISTER: &str = r#"update {"sessionUpdate":"subagent_update","sessionId":"worker"}"#;
 const RUN: &str = r#"update {"sessionUpdate":"subagent_update","sessionId":"worker","state":{"state":"running"}}"#;
@@ -27,6 +27,12 @@ async fn submit(session: &Session, seq: u64, script: &str) -> Value {
     session
         .turn_with(seq, json!({"prompt":prompt(script),"session_events":true}))
         .await
+}
+
+/// Like submit, for a turn that counts how long it goes without progress.
+async fn counted(session: &Session, seq: u64, script: &str) -> Value {
+    let input = json!({"prompt":prompt(script),"session_events":true,"sample_milliseconds":10});
+    session.turn_with(seq, input).await
 }
 
 fn writer(started: &Event, rev: i64) -> Value {
@@ -435,6 +441,33 @@ async fn a_child_approval_survives_foreground_cancel_and_handoff() {
         status(&runner, json!({"inspect":second})).await["waiting"],
         json!([])
     );
+}
+
+#[tokio::test]
+async fn work_and_questions_of_a_child_keep_its_turn_from_stalling() {
+    let home = Home::new();
+    let runner = start(with_subagents(&home)).await;
+    let script = format!(
+        "{RUN} ; sleep 300 ; on worker say hi ; sleep 300 ; on worker ask-for build ; sleep 60000"
+    );
+    let turn = counted(&runner, 1, &script).await;
+    let started = runner.replay(&turn, 0).await.until("started").await;
+    let writer = writer(&started, 1);
+    let mut stream = follow(&runner, &writer, 0).await;
+    // Once before it says something, once before it asks.
+    for event in ["message.delta", "approval.requested"] {
+        assert!(runner.stalled(&turn).await < 500);
+        stream.until(event).await;
+    }
+    sleep(Duration::from_millis(500)).await;
+    assert!(runner.stalled(&turn).await < 100);
+    let answer =
+        json!({"answer_session_approval":{"writer":writer,"request":"3","option_id":"once"}});
+    assert_eq!(
+        runner.control(answer).await.status(),
+        StatusCode::NO_CONTENT
+    );
+    runner.stalls(&turn, 300).await;
 }
 
 #[tokio::test]
@@ -1059,6 +1092,46 @@ async fn v2_command_that_is_cut_short_keeps_what_it_printed() {
     let events = runner.events(&turn).await;
     assert_eq!(ending(&events).data["reason"], "harness_error");
     assert_eq!(printed(&events).unwrap(), "xxx".repeat(401_000));
+}
+
+// The turn hears of what a command prints only at the end, or of a megabyte.
+#[tokio::test]
+async fn v2_command_that_prints_is_progress() {
+    let home = Home::new();
+    let runner = start(with_terminals(&home)).await;
+    let content = r#""content":{"type":"content","content":{"type":"text","text":"more"}}"#;
+    let chunk = format!(
+        r#"update {{"sessionUpdate":"tool_call_content_chunk","toolCallId":"C",{content}}}"#
+    );
+    let mut seq = 0;
+    for (what, progress) in [
+        ("output T 1", true),
+        (
+            r#"update {"sessionUpdate":"terminal_update","terminalId":"T","output":{"data":"aA=="}}"#,
+            true,
+        ),
+        (
+            r#"update {"sessionUpdate":"tool_call_update","toolCallId":"C","status":"in_progress"}"#,
+            true,
+        ),
+        // The runner does not take these.
+        (&chunk, true),
+        ("say something", true),
+        // A state that is told again is no more work.
+        (
+            r#"update {"sessionUpdate":"state_update","state":"running"}"#,
+            false,
+        ),
+        ("title Something", false),
+        ("context 30 200", false),
+    ] {
+        seq += 1;
+        let script = format!("{BUILD} ; sleep 300 ; {what} ; sleep 60000");
+        let turn = counted(&runner, seq, &script).await;
+        assert_eq!(runner.stalls(&turn, 500).await, progress, "{what}");
+        runner.cancel(&turn).await;
+        runner.events(&turn).await;
+    }
 }
 
 // The tool keeps what was printed until then, and the work has the rest.

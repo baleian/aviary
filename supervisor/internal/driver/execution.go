@@ -20,10 +20,11 @@ func (r *run) execution() sandbox.Execution {
 	return sandbox.Execution{Owner: r.owner(), ExecutionID: r.turn.ExecutionID}
 }
 
+// startupLimit returns how long a turn may take to start, or zero for any time.
 func (d *Driver) startupLimit() time.Duration {
-	limit := d.config.MaxTurn
-	if d.config.MaxStartup > 0 {
-		limit = min(limit, d.config.MaxStartup)
+	limit := d.config.MaxStartup
+	if d.config.MaxTurn > 0 && (limit == 0 || d.config.MaxTurn < limit) {
+		limit = d.config.MaxTurn
 	}
 	return limit
 }

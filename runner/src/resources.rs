@@ -1,6 +1,7 @@
 //! How much of the sandbox's CPU and memory is in use, which a running turn
 //! reports every so often. The sandbox's kernel tells both in /proc, for the
-//! sandbox as a whole.
+//! sandbox as a whole. The same samples count how long the turn goes without
+//! progress.
 
 use std::fs;
 use std::sync::Arc;
@@ -14,14 +15,14 @@ use crate::turn::Runner;
 /// The event that reports how much of the sandbox's CPU and memory is in use.
 pub const UPDATE: &str = "resources.update";
 
-/// Reports the sandbox's resources every `every` for as long as turn `id`
-/// runs.
-pub async fn report(runner: Arc<Runner>, id: String, every: Duration) {
+/// Samples turn `id` and the sandbox's resources every `every` for as long as
+/// the turn runs.
+pub async fn sample(runner: Arc<Runner>, id: String, every: Duration) {
     let mut before = busy();
     loop {
         tokio::time::sleep(every).await;
         let now = busy();
-        if !runner.report_resources(&id, used(before, now)) {
+        if !runner.sample(&id, every, used(before, now)) {
             return;
         }
         before = now;

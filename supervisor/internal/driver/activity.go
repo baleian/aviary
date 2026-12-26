@@ -33,6 +33,8 @@ func (d *Driver) receivers(ctx context.Context) {
 				return
 			case id := <-d.receive:
 				d.followWith(ctx, id, d.receiveActivity)
+				// One that already follows looks for the harness of the turn.
+				d.tell(id, func(f *follower) chan struct{} { return f.answers })
 			case <-tick.C:
 				break wait
 			}
@@ -50,48 +52,79 @@ func (d *Driver) receiveActivity(ctx context.Context, f *follower) {
 	if err != nil {
 		return
 	}
-	for ctx.Err() == nil {
-		err = d.receiveOnce(ctx, f, &r)
-		if ctx.Err() != nil || err == nil {
+	for attempt := 1; ctx.Err() == nil; attempt++ {
+		cause := d.receiveOnce(ctx, f, &r)
+		if ctx.Err() != nil || cause == nil {
 			return
 		}
-		if errors.Is(err, store.ErrChanged) {
-			current, readErr := d.store.Receiver(ctx, id)
-			if readErr != nil || current.ID != r.ID || current.Control != r.Control || current.Harness != r.Harness {
-				return
-			}
-		}
-		if r.RecoverBy == nil {
-			until := time.Now().Add(d.config.CancelGrace)
-			if errors.Is(err, store.ErrActivityLimit) {
-				until = time.Now()
-			}
-			if interruptErr := d.store.InterruptReceiver(ctx, r, until); interruptErr != nil {
-				return
-			}
-			r.RecoverBy = &until
-		}
-		slog.WarnContext(ctx, "interrupted session events", "session", id, "error", err)
-		if due(time.Now(), *r.RecoverBy) {
-			if err = d.store.LoseReceiver(ctx, r); err != nil {
-				slog.WarnContext(ctx, "mark session work lost", "session", id, "error", err)
-			}
-			return
-		}
+		// The store tells below what an earlier signal was for.
 		select {
-		case <-ctx.Done():
-			return
-		case <-time.After(min(time.Until(*r.RecoverBy), time.Second, d.config.Sweep)):
+		case <-f.answers:
+		default:
 		}
-		previous := r.Control
-		r, err = d.store.Receiver(ctx, id)
-		if err != nil || r.Control != previous {
+		until := time.Now().Add(d.patience(cause))
+		if r.RecoverBy == nil {
+			attempt = 1
+		} else {
+			until = sooner(until, *r.RecoverBy)
+		}
+		err = d.store.InterruptReceiver(ctx, r, until)
+		if err == nil && due(time.Now(), until) {
+			if err = d.store.LoseReceiver(ctx, r); err == nil {
+				slog.WarnContext(ctx, "gave up session events", "session", id, "error", cause)
+				return
+			}
+		}
+		if err == nil && attempt == 2 {
+			// Many are over at once, as when a turn begins on another harness.
+			slog.WarnContext(ctx, "interrupted session events", "session", id, "until", until, "error", cause)
+		}
+		switch {
+		case err == nil:
+			select {
+			case <-ctx.Done():
+				return
+			case <-f.answers:
+			case <-time.After(min(time.Until(until), time.Duration(attempt)*time.Second, d.config.Sweep)):
+			}
+		case !errors.Is(err, store.ErrChanged):
+			slog.WarnContext(ctx, "recover session events", "session", id, "error", err)
 			return
+		}
+		last, changed := r, err != nil
+		r, err = d.store.Receiver(ctx, id)
+		if err != nil || r.Control != last.Control {
+			return
+		}
+		switch {
+		case r.Harness != last.Harness:
+			// A turn has started on another harness, which is followed now.
+			attempt = 0
+		case changed:
+			return // Nothing is left to recover.
 		}
 	}
 }
 
-var errRecoveryExpired = errors.New("session work was not recovered in time")
+var (
+	errRecoveryExpired = errors.New("session work was not recovered in time")
+	errSandboxGone     = errors.New("the session's sandbox is gone")
+)
+
+// patience returns for how long to try again. What is gone does not come
+// back. A runner that contradicts what is saved can be ahead of it, if the
+// next turn began on another harness and its start is about to be saved.
+func (d *Driver) patience(cause error) time.Duration {
+	var refusal *sandbox.ControlError
+	switch {
+	case errors.Is(cause, errSandboxGone), errors.Is(cause, errActorChanged), errors.Is(cause, store.ErrActivityLimit),
+		errors.Is(cause, sandbox.ErrInvalidEvent), errors.Is(cause, sandbox.ErrEventTooLarge):
+		return 0
+	case errors.Is(cause, store.ErrChanged), errors.As(cause, &refusal):
+		return d.config.CancelGrace
+	}
+	return d.config.Recovery
+}
 
 func (d *Driver) sessionRunner(ctx context.Context, f *follower, r *store.Receiver) (*sandbox.Runner, error) {
 	session, err := d.store.Session(ctx, r.Session)
@@ -102,6 +135,9 @@ func (d *Driver) sessionRunner(ctx context.Context, f *follower, r *store.Receiv
 		return nil, err
 	}
 	seen, err := d.lookupActor(ctx, session.Sandbox, session.SandboxUID)
+	if errors.Is(err, sandbox.ErrNotFound) || err == nil && seen.State == sandbox.Lost {
+		return nil, errSandboxGone
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -120,6 +156,11 @@ func (d *Driver) sessionRunner(ctx context.Context, f *follower, r *store.Receiv
 	}
 	if r.RecoverBy != nil && due(time.Now(), *r.RecoverBy) {
 		return nil, errRecoveryExpired
+	}
+	if seen.State == sandbox.Crashed {
+		// What ran there cannot come back, and ends without waiting for the
+		// next look at all sandboxes.
+		d.recover(ctx, session, seen)
 	}
 	if seen.State != sandbox.Asleep && seen.State != sandbox.Running {
 		return nil, sandbox.ErrOperating

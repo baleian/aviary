@@ -197,6 +197,10 @@ fn statuses_describe_replay_and_open_requests() {
     }
     let status = |execution, state, after, through, waiting| Status {
         execution,
+        stalled_milliseconds: match state {
+            State::Active => 4200,
+            _ => 0,
+        },
         state,
         after,
         digest: if after == 0 { [0; 32] } else { some },

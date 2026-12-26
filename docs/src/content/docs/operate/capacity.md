@@ -29,6 +29,11 @@ see how many can start in time, multiply the places on the workers by the
 wait and divide by how long a turn takes. With 8 places and an hour, that is
 48 turns of 10 minutes.
 
+A turn that hangs keeps its room until it has gone
+[without progress](../reference/api/sessions.md#turns-without-progress) for
+too long. You can also [limit](../reference/configuration.md#limits) how long
+a turn runs.
+
 More sessions at work also write more to the database. Size it along with
 the workers.
 

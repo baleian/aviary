@@ -34,6 +34,7 @@ var settings = map[string]string{
 	maxQueueWait:       "3600",
 	maxStartup:         "300",
 	maxTurn:            "1800",
+	maxStall:           "3600",
 	maxQueuedTurns:     "500",
 	maxSenderQueued:    "100",
 	maxSenderSessions:  "10",
@@ -98,7 +99,7 @@ func TestTheDriverIsConfiguredFromTheEnvironment(t *testing.T) {
 	}
 	if config.Harnesses["opencode"].Image != "registry.example.com/opencode@sha256:0123" || len(config.Hosts) != 2 ||
 		config.Hosts[1] != (sandbox.Host{Name: "pypi.example.com", Port: 8080}) || config.Localhost != "host.example.com" ||
-		config.Idle != time.Minute || config.Retention != 0 || config.MaxTurn != 30*time.Minute || config.MaxQueueWait != time.Hour ||
+		config.Idle != time.Minute || config.Retention != 0 || config.MaxTurn != 30*time.Minute || config.MaxStall != time.Hour || config.MaxQueueWait != time.Hour ||
 		config.MaxQueuedTurns != 500 || config.MaxQueuedTurnsPerSender != 100 || config.MaxActiveSessionsPerSender != 10 ||
 		config.Storage != (store.StorageLimits{ActionsPerMinute: 1024, BytesPerMinute: 1 << 30, FileBytes: 4 << 30}) ||
 		config.MaxMessageBytes != 1<<20 || config.MaxFileBytes != 512<<20 || config.UnnamedFile != 24*time.Hour ||
@@ -112,7 +113,8 @@ func TestTheDriverIsConfiguredFromTheEnvironment(t *testing.T) {
 		sandboxAnyHTTPPort: "8188",
 		sandboxLocalhost:   "localhost",
 		sandboxIdle:        "-1",
-		maxTurn:            "0",
+		maxTurn:            "-1",
+		maxStall:           "-1",
 		maxMessageBytes:    "a lot",
 		maxFileBytes:       "0",
 		maxQueuedTurns:     "-1",
@@ -134,6 +136,10 @@ func TestTheDriverIsConfiguredFromTheEnvironment(t *testing.T) {
 	setting(t, map[string]string{sandboxAnyHTTPPort: "true"})
 	if config, err := driverConfig(); err != nil || len(config.Hosts) != 3 || config.Hosts[2] != sandbox.AnyHTTP {
 		t.Errorf("with %s: %+v, %v", sandboxAnyHTTPPort, config.Hosts, err)
+	}
+	setting(t, map[string]string{maxStartup: "0", maxTurn: "0", maxStall: "0"})
+	if config, err := driverConfig(); err != nil || config.MaxStartup != 0 || config.MaxTurn != 0 || config.MaxStall != 0 {
+		t.Errorf("without limits: %+v, %v", config, err)
 	}
 	setting(t, map[string]string{maxTurn: ""})
 	if _, err := driverConfig(); err == nil || !strings.Contains(err.Error(), maxTurn+" is not set") {

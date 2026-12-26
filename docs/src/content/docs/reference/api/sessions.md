@@ -434,6 +434,31 @@ same way once something else wakes the sandbox, such as a message or a
 terminal. The outcome is `unknown` only if the turn may have done more than
 wait, as when another tool call had not ended.
 
+### Turns without progress
+
+A turn stops and fails with `stalled` once its harness has reported nothing
+for [`limits.maxStallSeconds`](../configuration.md#limits). Messages,
+thoughts, tool calls, subagents, background work and the output of commands
+are progress. Titles and context usage are not. The time does not count while
+
+- a person is asked, by the turn or by a subagent
+- the sandbox sleeps
+- another agent that the turn [called](#calls) is at work, unless that agent
+  waits for a person or for an earlier turn of its session
+
+A command that prints nothing for that long is stopped with its turn. Have it
+print its progress, or raise the limit.
+
+### When the sandbox is out of reach
+
+A turn goes on while Aviary cannot reach its sandbox, as when the network
+fails, and Aviary keeps trying. After 30 minutes Aviary stops the turn, which
+fails with `runner_error`. The same applies when a sandbox does not wake up, or
+confirm what it was told, within 30 minutes of a person's answer.
+[Background work](#background-work) that Aviary cannot follow for 30 minutes
+ends as `unknown`. If the sandbox comes back without the turn or the work, they
+end without waiting that long.
+
 ### What the agent forgets
 
 An agent remembers its session in the sandbox. When the sandbox goes back to
@@ -498,7 +523,8 @@ session goes on with other turns. The agent can also go on by itself after a
 turn, such as when a command that it waited for ends. The sandbox stays
 awake until all of this has ended.
 
-Background work is lost when the sandbox crashes, when a turn
+Background work is lost when the sandbox crashes or stays
+[out of reach](#when-the-sandbox-is-out-of-reach), when a turn
 [does not stop](#how-a-turn-stops) by itself, or when the work reports more
 than its [allowance](../configuration.md#turn-output). A command that only prints a
 lot goes on without its later output. The session's next turn after a loss

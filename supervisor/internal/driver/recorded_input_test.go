@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"aviary/supervisor/internal/events"
 	"aviary/supervisor/internal/sandbox"
@@ -23,6 +24,31 @@ func acceptOption(t *testing.T, i *installation, r *run, request string) {
 	answer := turnrecord.Answer{OptionID: "once", Message: message}
 	if got, _, err := i.store.AnswerTurnRequest(ctx, r.turn.ID, request, answer); err != nil || got != request {
 		t.Fatalf("answer %s = %s, %v", request, got, err)
+	}
+}
+
+// answeredAt returns when the person answered the request.
+func (i *installation) answeredAt(turn uuid.UUID, request string) time.Time {
+	i.t.Helper()
+	conn, err := pgx.Connect(ctx, i.database)
+	if err != nil {
+		i.t.Fatal(err)
+	}
+	defer conn.Close(ctx)
+	var at time.Time
+	if err := conn.QueryRow(ctx, "select answered_at from turn_requests where turn_id = $1 and request_id = $2", turn, request).Scan(&at); err != nil {
+		i.t.Fatal(err)
+	}
+	return at
+}
+
+// checkConfirmBy checks that the runner has the time of a recovery to confirm
+// what was answered at a time, and no other limit.
+func checkConfirmBy(t *testing.T, d *Driver, r *run, answered time.Time) {
+	t.Helper()
+	at, why := r.limit(d.config)
+	if !at.Equal(answered.Add(d.config.Recovery)) || why.Reason != store.FailureRunner || r.turn.Clock.Deadline != nil {
+		t.Fatalf("limit %v, %+v, deadline %v, want %v after %v", at, why, r.turn.Clock.Deadline, d.config.Recovery, answered)
 	}
 }
 
@@ -112,6 +138,11 @@ func stoppingSurface(t *testing.T, evacuate bool) {
 	if _, err := runner.Stop(ctx, r.execution(), time.Minute); err != nil {
 		t.Fatal(err)
 	}
+	// The first look finds that the Runner stops, and the next one acts on it.
+	readAnswers(t, d, r, c)
+	if step, _ := c.plan(r, d.config, time.Now()); step != readInput {
+		t.Fatal("did not look again", step)
+	}
 	readAnswers(t, d, r, c)
 	deadline := r.turn.Clock.Deadline
 	if c.parked || deadline == nil || !r.surface.IsZero() {
@@ -197,12 +228,16 @@ func TestOutputLimitDuringApprovalReplay(t *testing.T) {
 	if err := d.connect(t.Context(), r, c); err != nil {
 		t.Fatal(err)
 	}
-	deadline := r.turn.Clock.Deadline
-	if deadline == nil {
-		t.Fatal("unbounded replay")
-	}
 	for range 3 {
 		readRecording(t, c, r)
+	}
+	if step, _ := c.plan(r, d.config, time.Now()); step != readInput {
+		t.Fatal("did not look at the stopping Runner", step)
+	}
+	readAnswers(t, d, r, c)
+	deadline := r.turn.Clock.Deadline
+	if deadline == nil {
+		t.Fatal("unbounded stop")
 	}
 	checkStopWait(t, d, r, c, *deadline)
 	readAnswers(t, d, r, c)
@@ -230,17 +265,14 @@ func TestStoppingAtFirstQuestion(t *testing.T) {
 	}
 	c := openRecording(t, d, r, runner, time.Minute)
 	readRecording(t, c, r)
-	before := r.turn.Checkpoint.Revision()
 	readRecording(t, c, r)
+	readAnswers(t, d, r, c)
 	if r.turn.Clock.Deadline == nil || r.turn.Clock.Waiting == nil {
-		t.Fatal("paused MaxTurn on the last replayed event without a deadline")
+		t.Fatal("waits for a person whom the Runner no longer asks")
 	}
 	until := *r.turn.Clock.Deadline
 	readAnswers(t, d, r, c)
 	checkStopWait(t, d, r, c, until)
-	if r.turn.Checkpoint.Revision() != before+1 {
-		t.Fatal("expected one write for the question and its deadline")
-	}
 }
 
 func TestRecordReplayAnswerRace(t *testing.T) {
@@ -253,26 +285,22 @@ func TestRecordReplayAnswerRace(t *testing.T) {
 		readRecording(t, c, r)
 	}
 	c.disconnect()
+	before := checkpoint(t, i, r, 2, 2)
 	c = openRecording(t, d, r, runner, time.Minute)
 	readRecording(t, c, r)
-	before := checkpoint(t, i, r, 2, 2)
-	if before.Clock.Replay.Through != 2 || before.Clock.Deadline == nil {
-		t.Fatal(before.Clock)
-	}
 	acceptOption(t, i, r, "1")
 	if !readRecording(t, c, r).replayed || !c.recording.caughtUp() {
 		t.Fatal("did not finish on the same stream")
 	}
 	s := checkpoint(t, i, r, 2, 2)
-	if s.Checkpoint.Revision() != before.Checkpoint.Revision()+2 || s.Checkpoint.WriterID != before.Checkpoint.WriterID ||
-		s.Clock.Replay.Through != 0 || s.Clock.Waiting != nil || s.Clock.Deadline == nil || !s.Clock.Deadline.Equal(*before.Clock.Deadline) ||
-		!c.recording.current.record.Requests()[0].Pending() || r.turn.Clock.Waiting != nil {
-		t.Fatalf("completion lost the answer or its deadline: %+v", s)
+	if s.Checkpoint.Revision() != before.Checkpoint.Revision()+1 || s.Checkpoint.WriterID != before.Checkpoint.WriterID || s.Clock.Waiting != nil {
+		t.Fatalf("wrote more than the answer: %+v", s)
 	}
 	readAnswers(t, d, r, c)
 	if id, option := given.Answered(t); id != "1" || option != "once" {
 		t.Fatal(id, option)
 	}
+	checkConfirmBy(t, d, r, i.answeredAt(r.turn.ID, "1"))
 	given.Tell("approval.resolved", map[string]string{"id": "1", "outcome": "selected", "option_id": "once"})
 	readAnswers(t, d, r, c) // The resolution is queued, but not applied yet.
 	if c.recording.caughtUp() || checkpoint(t, i, r, 2, 2).Clock.Replay.Through != 3 {
@@ -281,7 +309,7 @@ func TestRecordReplayAnswerRace(t *testing.T) {
 	readRecording(t, c, r)
 	readAnswers(t, d, r, c)
 	s = checkpoint(t, i, r, 3, 3)
-	if given.AnswerCount() != 1 || !s.Requests[0].Resolved || s.Clock.Deadline != nil || !strings.Contains(string(s.Items[0].Item), "answer-1") {
+	if given.AnswerCount() != 1 || !s.Requests[0].Resolved || !r.answered.IsZero() || !strings.Contains(string(s.Items[0].Item), "answer-1") {
 		t.Fatal("repeated a confirmed answer or lost its public message")
 	}
 }
@@ -313,7 +341,7 @@ func TestRecordReplayAnswerFences(t *testing.T) {
 			case "expired":
 				storetest.Exec(t, i.database, "update turns set control_deadline = now() - interval '1 minute' where id = $1", r.turn.ID)
 			case "target":
-				_, err = i.store.BeginTurnReplay(ctx, cp, store.ReplayTarget{Through: 3}, nil)
+				_, err = i.store.BeginTurnReplay(ctx, cp, store.ReplayTarget{Through: 3})
 			}
 			if err != nil {
 				t.Fatal(err)
@@ -323,11 +351,27 @@ func TestRecordReplayAnswerFences(t *testing.T) {
 			if err := c.wait(t.Context(), r.follower, timer, time.Now().Add(3*time.Second)); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := d.apply(ctx, c); !errors.Is(err, store.ErrChanged) {
+			if _, err := d.apply(ctx, c); err != nil || !c.recording.caughtUp() {
 				t.Fatalf("completion = %v", err)
 			}
-			if err := d.handleInput(ctx, r, c); err == nil || given.AnswerCount() != 0 || checkpoint(t, i, r, 2, 2).Clock.Replay.Through == 0 {
-				t.Fatal("accepted a stale replay or delivered after a conflict")
+			err = d.handleInput(ctx, r, c)
+			if given.AnswerCount() != 0 {
+				t.Fatal("delivered after a conflict")
+			}
+			// Whoever still has the turn acts on what came first.
+			switch step, _ := c.plan(r, d.config, time.Now()); why {
+			case "cancel":
+				if err != nil || step != cancelExecution {
+					t.Fatal(err, step)
+				}
+			case "expired":
+				if err != nil || step != checkLimit {
+					t.Fatal(err, step)
+				}
+			default:
+				if !errors.Is(err, store.ErrChanged) {
+					t.Fatal(err)
+				}
 			}
 		})
 	}
@@ -358,20 +402,22 @@ func TestRecordedInputSweep(t *testing.T) {
 		t.Fatal("missed the last answer")
 	}
 	readAnswers(t, d, r, c)
-	if given.AnswerCount() != 1 || r.turn.Clock.Deadline != nil {
-		t.Fatal("MaxTurn should still be running")
+	answered := i.answeredAt(r.turn.ID, "1")
+	if given.AnswerCount() != 1 {
+		t.Fatal("did not deliver the answer")
 	}
+	checkConfirmBy(t, d, r, answered)
+	// Another question does not change that.
 	given.Tell("approval.requested", map[string]any{"id": "2", "options": asks["options"]})
 	readRecording(t, c, r)
-	if r.turn.Clock.Deadline == nil {
-		t.Fatal("paused MaxTurn without bounding the pending answer")
-	}
+	checkConfirmBy(t, d, r, answered)
 	if step, _ := c.plan(r, d.config, time.Now()); step != readInput {
 		t.Fatal(step)
 	}
 	readAnswers(t, d, r, c)
+	checkConfirmBy(t, d, r, answered)
 	first := checkpoint(t, i, r, 3, 3)
-	if first.Clock.Deadline == nil || first.Clock.Waiting == nil || given.AnswerCount() != 2 {
+	if first.Clock.Waiting == nil || given.AnswerCount() != 2 {
 		t.Fatal("HTTP 204 was treated as confirmation")
 	}
 	readAnswers(t, d, r, c)
@@ -395,21 +441,22 @@ func TestRecordedInputSweep(t *testing.T) {
 		readRecording(t, c, owner)
 	}
 	readAnswers(t, next, owner, c)
-	if at, _ := owner.limit(next.config); !at.Equal(*first.Clock.Deadline) || given.AnswerCount() != 4 {
-		t.Fatal("handoff restarted the deadline", at)
+	checkConfirmBy(t, next, owner, answered)
+	if given.AnswerCount() != 4 {
+		t.Fatal("handoff lost the answer")
 	}
 	for range 4 {
 		if id, option := given.Answered(t); id != "1" || option != "once" {
 			t.Fatal(id, option)
 		}
 	}
-	if step, _ := c.plan(owner, next.config, *first.Clock.Deadline); step != checkLimit {
+	if step, _ := c.plan(owner, next.config, answered.Add(next.config.Recovery)); step != checkLimit {
 		t.Fatal("unbounded wait", step)
 	}
 	given.Tell("approval.resolved", map[string]string{"id": "1", "outcome": "selected", "option_id": "once"})
 	readRecording(t, c, owner)
 	readAnswers(t, next, owner, c)
-	if owner.turn.Clock.Deadline != nil || owner.awaiting != awaitingUser || given.AnswerCount() != 4 {
+	if at, _ := owner.limit(next.config); !at.IsZero() || owner.awaiting != awaitingUser || given.AnswerCount() != 4 {
 		t.Fatal("did not resume a plain user wait")
 	}
 }
@@ -461,9 +508,10 @@ func sleepingHandoff(t *testing.T, keep bool) {
 		t.Fatal(err)
 	}
 	readAnswers(t, next, owner, c)
-	if c.parked || owner.awaiting != awaitingRunner || owner.turn.Clock.Deadline == nil {
+	if c.parked || owner.awaiting != awaitingRunner {
 		t.Fatal("did not schedule wake")
 	}
+	checkConfirmBy(t, next, owner, i.answeredAt(r.turn.ID, "2"))
 	err := next.connect(t.Context(), owner, c)
 	if !keep {
 		if err != nil || c.runner != nil || owner.givenUp == nil || given.AnswerCount() != 0 || i.service.Activations() != 1 || !checkpoint(t, i, owner, 5, 4).Requests[1].Pending() {
@@ -535,19 +583,20 @@ func TestRecordedInputSleepReservation(t *testing.T) {
 	}
 	idle(true)
 	acceptOption(t, i, r, "1")
-	idle(false) // Even before the driver starts a deadline.
+	idle(false) // Even before the driver reads it.
 	acceptOption(t, i, r, "2")
 	readAnswers(t, d, r, c)
-	first := r.turn.Clock.Deadline
-	if first == nil || given.AnswerCount() != 2 {
+	if given.AnswerCount() != 2 {
 		t.Fatal("missing pending answers")
 	}
+	checkConfirmBy(t, d, r, i.answeredAt(r.turn.ID, "1"))
 	given.Tell("approval.resolved", map[string]string{"id": "1", "outcome": "selected", "option_id": "once"})
 	readRecording(t, c, r)
 	readAnswers(t, d, r, c)
-	if r.turn.Clock.Deadline == nil || !r.turn.Clock.Deadline.Equal(*first) || given.AnswerCount() != 3 {
-		t.Fatal("second answer lost its deadline")
+	if given.AnswerCount() != 3 {
+		t.Fatal("lost the second answer")
 	}
+	checkConfirmBy(t, d, r, i.answeredAt(r.turn.ID, "2"))
 	for _, want := range []string{"1", "2", "2"} {
 		if id, _ := given.Answered(t); id != want {
 			t.Fatal(id, want)
@@ -615,11 +664,11 @@ func TestSurfaceSleepRetry(t *testing.T) {
 
 func TestRecordedInputSleepExpiry(t *testing.T) {
 	t.Parallel()
-	// The next sweep comes after the confirmation deadline. The reserving
+	// The next sweep comes after the answer has to be confirmed. The reserving
 	// Supervisor disappears without attempting Suspend or releasing its lease.
 	i := install(t, func(c *Config) {
 		c.Sweep = time.Minute
-		c.CancelGrace = 2 * time.Second
+		c.Recovery = 2 * time.Second
 	})
 	d, _ := i.supervisor()
 	turn := i.send(d, i.session(store.Agent{}), "ask")
@@ -634,18 +683,7 @@ func TestRecordedInputSleepExpiry(t *testing.T) {
 		t.Fatal("sleep reservation", err)
 	}
 	i.answer(turn.ID, "1", nil)
-	var deadline time.Time
-	i.eventually("confirmation clock started", func() bool {
-		s, err := i.store.FollowTurn(ctx, turn.ID)
-		if err != nil || s.Clock.Deadline == nil {
-			return false
-		}
-		deadline = *s.Clock.Deadline
-		return true
-	})
-	if !time.Now().Before(until) || !until.Before(deadline) || given.AnswerCount() != 0 {
-		t.Fatal("answer was not held until lease expiry", until, deadline)
-	}
+	deadline := i.answeredAt(turn.ID, "1").Add(i.config.Recovery)
 	i.eventually("delivery without another signal", func() bool {
 		if !time.Now().Before(deadline) {
 			t.Fatal("missed the interval between lease expiry and the deadline")
@@ -655,14 +693,11 @@ func TestRecordedInputSleepExpiry(t *testing.T) {
 	if id, option := given.Answered(t); id != "1" || option != "once" || time.Now().Before(until) {
 		t.Fatal("unexpected delivery", id, option)
 	}
-	s, err := i.store.FollowTurn(ctx, turn.ID)
-	if err != nil || s.Clock.Deadline == nil || !s.Clock.Deadline.Equal(deadline) {
-		t.Fatal("changed deadline", s.Clock, err)
-	}
 	given.Tell("approval.resolved", map[string]string{"id": "1", "outcome": "selected", "option_id": "once"})
 	i.eventually("confirmation", func() bool { return i.turn(turn.ID).RecordedSeq == 4 })
-	s, err = i.store.FollowTurn(ctx, turn.ID)
-	if err != nil || s.Clock.Deadline != nil || s.Clock.Waiting == nil || given.AnswerCount() != 1 {
+	time.Sleep(time.Until(deadline) + 100*time.Millisecond)
+	s, err := i.store.FollowTurn(ctx, turn.ID)
+	if err != nil || s.EndedAt != nil || s.Failure != nil || s.Clock.Waiting == nil || given.AnswerCount() != 1 {
 		t.Fatal("did not return to a plain user wait", s.Clock, err)
 	}
 }
@@ -690,6 +725,9 @@ func TestRecordedInputDuringSleep(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			i, d, r, runner := recordingTurn(t)
+			if test.refused {
+				d.config.Recovery = 4 * time.Second // Less than the lease of a sleep.
+			}
 			i.service.KeepProcesses()
 			if _, err := d.attempt(ctx, r); err != nil {
 				t.Fatal(err)
@@ -720,11 +758,12 @@ func TestRecordedInputDuringSleep(t *testing.T) {
 				if given.AnswerCount() != 0 || !c.recording.current.record.Requests()[0].Pending() {
 					t.Fatal("lost or delivered an answer before Suspend")
 				}
+				checkConfirmBy(t, d, r, i.answeredAt(r.turn.ID, "1"))
 				if test.refused {
-					deadline := r.turn.Clock.Deadline
+					confirm, _ := r.limit(d.config)
 					step, wake := c.plan(r, d.config, time.Now())
-					if deadline == nil || !deadline.Before(c.sleepExpiry) || step != waitForInput || !wake.Equal(*deadline) {
-						t.Fatal("lease displaced confirmation deadline", deadline, wake)
+					if !confirm.Before(c.sleepExpiry) || step != waitForInput || !wake.Equal(confirm) {
+						t.Fatal("lease displaced confirmation deadline", confirm, wake)
 					}
 				} else {
 					// The stream can close before the sleep reservation is released.
@@ -740,10 +779,9 @@ func TestRecordedInputDuringSleep(t *testing.T) {
 			if notices.turn != r.turn.ID {
 				t.Fatal("did not announce the held answer on release", notices.turn)
 			}
-			deadline := r.turn.Clock.Deadline
 			if test.refused {
-				if !errors.Is(err, sandbox.ErrOperating) || deadline == nil {
-					t.Fatal("missing confirmation deadline", err)
+				if !errors.Is(err, sandbox.ErrOperating) {
+					t.Fatal("slept against the refusal", err)
 				}
 				d.sweep(ctx)
 				select {
@@ -752,7 +790,7 @@ func TestRecordedInputDuringSleep(t *testing.T) {
 					t.Fatal("no retry after a refused sleep")
 				}
 			} else {
-				if err != nil || deadline != nil || i.service.State(given.Sandbox) != sandbox.Asleep {
+				if err != nil || i.service.State(given.Sandbox) != sandbox.Asleep {
 					t.Fatal("did not sleep with the answer pending", err)
 				}
 				readAnswers(t, d, r, c)
@@ -767,14 +805,14 @@ func TestRecordedInputDuringSleep(t *testing.T) {
 				}
 			}
 			readAnswers(t, d, r, c)
-			if id, option := given.Answered(t); id != "1" || option != "once" || r.execution() != execution || !c.sleepExpiry.IsZero() ||
-				(deadline != nil && (r.turn.Clock.Deadline == nil || !r.turn.Clock.Deadline.Equal(*deadline))) {
+			if id, option := given.Answered(t); id != "1" || option != "once" || r.execution() != execution || !c.sleepExpiry.IsZero() {
 				t.Fatal("wrong delivery after sleep", id, option, r.turn.Clock)
 			}
+			checkConfirmBy(t, d, r, i.answeredAt(r.turn.ID, "1"))
 			given.Tell("approval.resolved", map[string]string{"id": "1", "outcome": "selected", "option_id": "once"})
 			readRecording(t, c, r)
 			readAnswers(t, d, r, c)
-			if given.AnswerCount() != 1 || r.turn.Clock.Deadline != nil || r.awaiting != test.remaining {
+			if given.AnswerCount() != 1 || !r.answered.IsZero() || r.awaiting != test.remaining {
 				t.Fatal("did not settle the pending answer")
 			}
 		})

@@ -58,7 +58,8 @@ func startReceiver(ctx context.Context, tx pgx.Tx, session, turn uuid.UUID, pos 
 		return ErrChanged
 	}
 	// StartTurn already holds the session lock. A replacement process
-	// cannot finish work accepted by its predecessor.
+	// cannot finish work accepted by its predecessor, and is not held back
+	// by a loss of what that one told.
 	var stream, harness uuid.UUID
 	var through int64
 	err := tx.QueryRow(ctx, `select stream_id, harness_id, through from session_receivers
@@ -89,7 +90,7 @@ func startReceiver(ctx context.Context, tx pgx.Tx, session, turn uuid.UUID, pos 
 		tail_until = case when r.stream_id = $2 and r.harness_id = $3 then r.tail_until end,
 		model_until = case when r.stream_id = $2 and r.harness_id = $3 then r.model_until end,
 		lost_at = null, recover_by = least(excluded.recover_by, case when r.harness_id = $3 then r.recover_by end)
-		where r.lost_at is null or r.sandbox_uid is distinct from excluded.sandbox_uid`,
+		where r.lost_at is null or r.harness_id <> $3`,
 		session, pos.ID, pos.Harness, turn, pos.Through, through, until)
 	if err == nil && tag.RowsAffected() == 0 {
 		return ErrSessionLost
@@ -190,10 +191,10 @@ func (s *Store) InterruptReceiver(ctx context.Context, r Receiver, until time.Ti
 			select id, sandbox_state, sandbox_sleep_lease_until from sessions where id = $1 for share
 		)
 		update session_receivers r set recover_by = least(recover_by, $4)
-		from actor s where r.session_id = s.id and r.stream_id = $2 and r.control_seq = $3 and r.listening
+		from actor s where r.session_id = s.id and r.stream_id = $2 and r.harness_id = $5 and r.control_seq = $3 and r.listening
 		and (r.busy or r.through < r.required_through or
 			(s.sandbox_state is distinct from 'asleep' and
-			(s.sandbox_sleep_lease_until is null or s.sandbox_sleep_lease_until <= clock_timestamp())))`, r.Session, r.ID, r.Control, until)
+			(s.sandbox_sleep_lease_until is null or s.sandbox_sleep_lease_until <= clock_timestamp())))`, r.Session, r.ID, r.Control, until, r.Harness)
 	if err == nil && tag.RowsAffected() == 0 {
 		return ErrChanged
 	}

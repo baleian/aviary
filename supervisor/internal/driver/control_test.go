@@ -510,7 +510,7 @@ func TestSurfaceInputWithLostReplies(t *testing.T) {
 			}
 			json.NewEncoder(w).Encode(map[string]any{
 				"execution": execution, "state": status.State, "after": 0, "digest": strings.Repeat("0", 64), "through": status.Through,
-				"generation": status.Generation, "waiting": status.Waiting,
+				"generation": status.Generation, "stalled_milliseconds": 0, "waiting": status.Waiting,
 			})
 		case command["answer_surface"] != nil:
 			if answers.Add(1) <= 2 {
@@ -550,7 +550,7 @@ func TestSurfaceInputWithLostReplies(t *testing.T) {
 }
 
 func testAnswerHandoff(t *testing.T, failFirst bool) {
-	i := install(t, func(c *Config) { c.CancelGrace = time.Second })
+	i := install(t, func(c *Config) { c.CancelGrace, c.Recovery = time.Second, 1500*time.Millisecond })
 	target := i.service.Runners.Runner("actor")
 	var answers, streams, answerStream atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
@@ -589,10 +589,11 @@ func testAnswerHandoff(t *testing.T, failFirst bool) {
 	given.Tell("approval.requested", map[string]any{"id": "2", "options": asks["options"]})
 	i.eventually("two requests", func() bool { return len(i.told(turn.ID)) == 3 })
 	i.answer(turn.ID, "1", nil)
+	until := i.answeredAt(turn.ID, "1").Add(i.config.Recovery)
 	given.Answered(t)
 	before, err := i.store.FollowTurn(ctx, turn.ID)
-	if err != nil || before.Clock.Waiting == nil || before.Clock.Deadline == nil {
-		t.Fatalf("no recovery deadline: %+v attempts %d, %v", before.Clock, answers.Load(), err)
+	if err != nil || before.Clock.Waiting == nil {
+		t.Fatalf("no other question: %+v attempts %d, %v", before.Clock, answers.Load(), err)
 	}
 	if streams.Load() != 1 {
 		t.Fatalf("a control reply restarted the event stream: %d streams", streams.Load())
@@ -601,28 +602,29 @@ func testAnswerHandoff(t *testing.T, failFirst bool) {
 	i.eventually("reconnected and retried", func() bool { return answerStream.Load() >= 2 })
 	leave()
 	retried, err := i.store.FollowTurn(ctx, turn.ID)
-	if err != nil || retried.Checkpoint.RecordedSeq != before.Checkpoint.RecordedSeq || retried.Checkpoint.Digest != before.Checkpoint.Digest || retried.Clock.Replay.Through != 0 || retried.Clock.Deadline == nil || !retried.Clock.Deadline.Equal(*before.Clock.Deadline) {
-		t.Fatalf("retry rewrote recovery: %+v, %v", retried.Clock, err)
+	if err != nil || retried.Checkpoint.RecordedSeq != before.Checkpoint.RecordedSeq || retried.Checkpoint.Digest != before.Checkpoint.Digest || retried.Clock.Replay.Through != 0 {
+		t.Fatalf("retry rewrote the record: %+v, %v", retried.Clock, err)
 	}
 	sent := answers.Load()
 	next := driver()
 	i.start(next)
 	i.eventually("successor retries accepted answer", func() bool { return answers.Load() > sent })
 	after, err := i.store.FollowTurn(ctx, turn.ID)
-	if err != nil || after.Clock.Deadline == nil || !before.Clock.Deadline.Equal(*after.Clock.Deadline) || after.Checkpoint.WriterID == before.Checkpoint.WriterID {
-		t.Fatalf("deadline changed: %+v, %v", after.Clock, err)
+	if err != nil || after.Checkpoint.WriterID == before.Checkpoint.WriterID {
+		t.Fatalf("no successor: %+v, %v", after.Clock, err)
 	}
-	if ended := i.ended(turn.ID); !failed(ended, store.FailureRunner) || ended.EndedAt.Before(*before.Clock.Deadline) || !ended.OutcomeUnknown {
-		t.Fatalf("ended: %+v", ended)
+	ended := i.ended(turn.ID)
+	if !failed(ended, store.FailureRunner) || !strings.Contains(ended.Failure.Message, "did not confirm an answer for 1.5s") ||
+		ended.EndedAt.Before(until) || ended.EndedAt.After(until.Add(i.config.CancelGrace)) || !ended.OutcomeUnknown {
+		t.Fatalf("ended: %+v, %+v, want at %v", ended, ended.Failure, until)
 	}
 	i.left(next, turn.ID)
 }
 
 func TestUnconfirmedAnswerOnHealthyStream(t *testing.T) {
-	i := install(t, func(c *Config) { c.CancelGrace = 500 * time.Millisecond })
+	i := install(t, func(c *Config) { c.CancelGrace, c.Recovery = 500*time.Millisecond, 500*time.Millisecond })
 	target := i.service.Runners.Runner("actor")
 	var streams, keepalives, answers atomic.Int32
-	firstSend := make(chan time.Time, 1)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		body, _ := io.ReadAll(req.Body)
 		req.Body = io.NopCloser(bytes.NewReader(body))
@@ -636,9 +638,7 @@ func TestUnconfirmedAnswerOnHealthyStream(t *testing.T) {
 		}
 		switch {
 		case cmd.Answer != nil:
-			if answers.Add(1) == 1 {
-				firstSend <- time.Now()
-			}
+			answers.Add(1)
 			w.WriteHeader(http.StatusNoContent)
 		case cmd.Events != nil:
 			streams.Add(1)
@@ -677,11 +677,8 @@ func TestUnconfirmedAnswerOnHealthyStream(t *testing.T) {
 	i.eventually("two requests", func() bool { return len(i.told(turn.ID)) == 3 })
 	i.answer(turn.ID, "1", nil)
 	i.eventually("HTTP 204 on both send and retry", func() bool { return answers.Load() >= 2 })
-	before, err := i.store.FollowTurn(ctx, turn.ID)
-	if err != nil || before.Clock.Waiting == nil || before.Clock.Deadline == nil || before.Clock.Deadline.After((<-firstSend).Add(i.config.CancelGrace)) {
-		t.Fatalf("missing or late recovery deadline: %+v, %v", before.Clock, err)
-	}
-	if ended := i.ended(turn.ID); !failed(ended, store.FailureRunner) || ended.EndedAt.Before(*before.Clock.Deadline) || !ended.OutcomeUnknown {
+	until := i.answeredAt(turn.ID, "1").Add(i.config.Recovery)
+	if ended := i.ended(turn.ID); !failed(ended, store.FailureRunner) || ended.EndedAt.Before(until) || !ended.OutcomeUnknown {
 		t.Fatalf("ended: %+v", ended)
 	}
 	if streams.Load() != 1 || keepalives.Load() < 2 {
@@ -690,7 +687,7 @@ func TestUnconfirmedAnswerOnHealthyStream(t *testing.T) {
 }
 
 func TestUnconfirmedAnswerWithOverlappingRequests(t *testing.T) {
-	i := install(t, func(c *Config) { c.CancelGrace = time.Second })
+	i := install(t, func(c *Config) { c.Recovery = time.Second })
 	driver, _ := i.supervisor()
 	turn := i.send(driver, i.session(store.Agent{}), "questions")
 	given := i.service.Turn(t)
@@ -708,14 +705,12 @@ func TestUnconfirmedAnswerWithOverlappingRequests(t *testing.T) {
 	original := current()
 	i.answer(turn.ID, "1", nil)
 	given.Answered(t)
-	if single := current(); single.Clock.Waiting != nil || single.Clock.Deadline != nil || single.Checkpoint.Revision() != original.Checkpoint.Revision()+1 {
-		t.Fatalf("MaxTurn already bounds the only answer: %+v", single.Clock)
+	if single := current(); single.Clock.Waiting != nil || single.Checkpoint.Revision() != original.Checkpoint.Revision()+1 {
+		t.Fatalf("an answer took more than one write: %+v", single.Clock)
 	}
 
 	// The next question pauses MaxTurn before the first answer is confirmed.
 	given.Tell("approval.requested", map[string]any{"id": "2", "options": asks["options"]})
-	i.eventually("paused with a deadline", func() bool { return current().Clock.Deadline != nil })
-	before := current()
 	given.Tell("surface.update", map[string]any{"id": "mail", "message": map[string]string{}})
 	given.Tell("surface.waiting", map[string]string{"id": "mail", "request": "3"})
 	i.eventually("surface request", func() bool { return len(i.told(turn.ID)) == 5 })
@@ -727,14 +722,14 @@ func TestUnconfirmedAnswerWithOverlappingRequests(t *testing.T) {
 		told := i.told(turn.ID)
 		return told[len(told)-1] == "message.delta"
 	})
-	if partial := current(); partial.Checkpoint.RecordedSeq != 7 || partial.Clock.Deadline == nil || !partial.Clock.Deadline.Equal(*before.Clock.Deadline) {
+	if partial := current(); partial.Checkpoint.RecordedSeq != 7 {
 		t.Fatalf("lost the pending surface answer: %+v", partial.Clock)
 	}
 	given.Tell("surface.answered", map[string]string{"id": "mail", "request": "3", "text": "Send"})
-	i.eventually("all answers confirmed", func() bool { return current().Clock.Deadline == nil })
+	i.eventually("all answers confirmed", func() bool { return current().Checkpoint.RecordedSeq == 8 })
 	confirmed := current()
-	time.Sleep(time.Until(*before.Clock.Deadline) + i.config.Sweep)
-	if waiting := current(); waiting.Clock.Waiting == nil || waiting.Clock.Deadline != nil || waiting.Checkpoint != confirmed.Checkpoint || waiting.Checkpoint.RecordedSeq != 8 {
+	time.Sleep(i.config.Recovery + i.config.Sweep)
+	if waiting := current(); waiting.Clock.Waiting == nil || waiting.Failure != nil || waiting.Checkpoint != confirmed.Checkpoint {
 		t.Fatalf("only human input remains: %+v, revision %d", waiting.Clock, waiting.Checkpoint.Revision())
 	}
 	given.Tell("approval.resolved", map[string]string{"id": "2", "outcome": "cancelled"})

@@ -327,6 +327,18 @@ impl Updates {
         notification: acp::UpdateSessionNotification,
     ) -> Result<bool, Error> {
         use acp::SessionUpdate as U;
+        // As in v1. An agent can repeat its state, which is no more work.
+        if !matches!(
+            notification.update,
+            U::AvailableCommandsUpdate(_)
+                | U::ConfigOptionUpdate(_)
+                | U::Notice(_)
+                | U::SessionInfoUpdate(_)
+                | U::StateUpdate(_)
+                | U::UsageUpdate(_)
+        ) {
+            report.runner.progressed();
+        }
         let session = SessionId::new(notification.session_id.0);
         let parent = report.parent.get() == Some(&session);
         let foreground = report.origin(&session) == Origin::Prompt;

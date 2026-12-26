@@ -102,10 +102,11 @@ pub struct Start {
     /// at a time, as its model does. With 0, each piece is an event.
     #[serde(default)]
     pub batch_milliseconds: u64,
-    /// How often the turn reports how much of the sandbox's CPU and memory
-    /// is in use, in milliseconds. With 0, it reports none.
+    /// How often a sample is taken while the turn runs, in milliseconds: it
+    /// reports how much of the sandbox's CPU and memory is in use, and counts
+    /// how long the turn goes without progress. With 0, there are none.
     #[serde(default)]
-    pub resources_milliseconds: u64,
+    pub sample_milliseconds: u64,
     /// Whether the agent draws surfaces in the turn: the harness gets the
     /// runner's MCP server and the skill that teaches to draw. A harness
     /// keeps what it started with too.
@@ -240,6 +241,8 @@ struct Turn {
     approvals: BTreeMap<u64, Approval>,
     /// The call of show that waits for a person to answer, if any.
     waiting: Option<Waiting>,
+    /// How long the harness has told of no work, though it could have.
+    stalled: Duration,
 }
 
 #[derive(PartialEq)]
@@ -356,6 +359,23 @@ struct Gathered {
     message: Option<Value>,
     /// Its number among the texts that the turn gathered.
     nth: u64,
+}
+
+impl Session {
+    /// Whether there is room for more of what the harness says. A turn that
+    /// has ended says no more, so it takes none.
+    fn has_room(&self) -> bool {
+        let turn = self.current.as_ref().filter(|t| t.phase != Phase::Ended);
+        let unsaved = turn.map_or(0, |turn| turn.log.room())
+            + self.activity.as_ref().map_or(0, |a| a.unsaved());
+        unsaved < UNSAVED
+    }
+
+    fn progressed(&mut self) {
+        if let Some(turn) = &mut self.current {
+            turn.stalled = Duration::ZERO;
+        }
+    }
 }
 
 impl cut::Ahead for Turn {
@@ -597,9 +617,9 @@ impl Runner {
             left: true,
             waiting: None,
         });
-        if start.resources_milliseconds > 0 {
-            let every = Duration::from_millis(start.resources_milliseconds);
-            tokio::spawn(resources::report(Arc::clone(self), id.clone(), every));
+        if start.sample_milliseconds > 0 {
+            let every = Duration::from_millis(start.sample_milliseconds);
+            tokio::spawn(resources::sample(Arc::clone(self), id.clone(), every));
         }
         let (tell, told) = mpsc::unbounded();
         let turn = session.current.insert(Turn {
@@ -625,6 +645,7 @@ impl Runner {
             requests: 0,
             approvals: BTreeMap::new(),
             waiting: None,
+            stalled: Duration::ZERO,
         });
         let _ = self.orders.unbounded_send(Order {
             start,
@@ -633,6 +654,14 @@ impl Runner {
         });
         self.changed.send_replace(());
         turn
+    }
+
+    /// The harness told of what the agent, or something that it started, does.
+    pub fn progressed(&self) {
+        self.session
+            .lock()
+            .expect("session lock poisoned")
+            .progressed();
     }
 
     /// Appends what the harness tells of a tool call to the running turn, with
@@ -739,21 +768,33 @@ impl Runner {
         self.changed.send_replace(());
     }
 
+    /// Counts the time since the last sample as time without progress, unless
+    /// a person is asked or the harness is not read. Whoever samples tells how
+    /// often it does, so that the time that the sandbox slept is left out.
+    ///
     /// Sampling must not exhaust a turn while its clock waits for a person.
     /// Check the turn and publish under one lock so a late sample cannot
     /// spend the next turn's allowance.
-    pub fn report_resources(&self, id: &str, sample: Option<Value>) -> bool {
+    pub fn sample(&self, id: &str, since: Duration, resources: Option<Value>) -> bool {
         let mut session = self.session.lock().expect("session lock poisoned");
-        let Some(turn) = session.current.as_mut().filter(|turn| {
+        let read = session.has_room();
+        let Session {
+            current, activity, ..
+        } = &mut *session;
+        let Some(turn) = current.as_mut().filter(|turn| {
             turn.id == id
                 && matches!(turn.phase, Phase::Starting | Phase::Running)
                 && !turn.exhausted
         }) else {
             return false;
         };
-        if let Some(data) = sample
-            && turn.approvals.is_empty()
-            && turn.waiting.is_none()
+        let asks = !turn.approvals.is_empty() || turn.waiting.is_some();
+        turn.stalled = match asks || activity.as_ref().is_some_and(|a| a.asks()) || !read {
+            true => Duration::ZERO,
+            false => turn.stalled + since,
+        };
+        if let Some(data) = resources
+            && !asks
         {
             turn.report();
             turn.push(resources::UPDATE, &data);
@@ -771,6 +812,7 @@ impl Runner {
         origin: Origin,
     ) -> Result<bool, AcpError> {
         let mut session = self.session.lock().expect("session lock poisoned");
+        session.progressed();
         let mut data = event::requested("", &request);
         titles.mark(&mut data["tool_call"]);
         let options = request
@@ -1070,18 +1112,13 @@ impl Runner {
         }
     }
 
-    /// Is ready while there is room for more of what the harness says. A turn
-    /// that has ended says no more, so it takes none.
+    /// Is ready while there is room for more of what the harness says.
     pub fn poll_room(&self, cx: &Context<'_>) -> Poll<()> {
         self.reader.register(cx.waker());
         let session = self.session.lock().expect("session lock poisoned");
-        let turn = session.current.as_ref().filter(|t| t.phase != Phase::Ended);
-        let unsaved = turn.map_or(0, |turn| turn.log.room())
-            + session.activity.as_ref().map_or(0, |a| a.unsaved());
-        if unsaved < UNSAVED {
-            Poll::Ready(())
-        } else {
-            Poll::Pending
+        match session.has_room() {
+            true => Poll::Ready(()),
+            false => Poll::Pending,
         }
     }
 

@@ -159,13 +159,12 @@ func (q *Queries) BeginSandboxSleep(ctx context.Context, arg BeginSandboxSleepPa
 
 const beginTurnReplay = `-- name: BeginTurnReplay :one
 update turns set replay_through = $1::bigint, replay_finished = $2::bool,
-       control_deadline = coalesce(control_deadline, $3::timestamptz),
        record_revision = record_revision + 1
-where id = $4 and writer_id = $5::uuid and record_revision = $6
+where id = $3 and writer_id = $4::uuid and record_revision = $5
   and state = 'running' and failure_reason is null
-  and $1::bigint > 0
-  and (($1::bigint = greatest(recorded_seq, replay_through) and $2::bool = replay_finished)
-    or ($1::bigint > greatest(recorded_seq, replay_through) and not replay_finished))
+  and $1::bigint > recorded_seq
+  and (($1::bigint = replay_through and $2::bool = replay_finished)
+    or ($1::bigint > replay_through and not replay_finished))
   and (control_deadline is null or control_deadline > clock_timestamp())
 returning record_revision
 `
@@ -173,7 +172,6 @@ returning record_revision
 type BeginTurnReplayParams struct {
 	Through  int64
 	Finished bool
-	Deadline *time.Time
 	ID       uuid.UUID
 	Writer   uuid.UUID
 	Revision int64
@@ -184,7 +182,6 @@ func (q *Queries) BeginTurnReplay(ctx context.Context, arg BeginTurnReplayParams
 	row := q.db.QueryRow(ctx, beginTurnReplay,
 		arg.Through,
 		arg.Finished,
-		arg.Deadline,
 		arg.ID,
 		arg.Writer,
 		arg.Revision,
@@ -203,7 +200,7 @@ select exists (
       and t.recorded_seq = 0 and s.id = $5 and s.sandbox = $6::text and s.sandbox_uid = $7::text
       and not exists (select from session_receivers r where r.session_id = s.id and r.sandbox_uid = s.sandbox_uid
                       and r.lost_at is not null)
-      and clock_timestamp() < t.dispatched_at + make_interval(secs => $8::float8)
+      and ($8::float8 = 0 or clock_timestamp() < t.dispatched_at + make_interval(secs => $8))
 )
 `
 
@@ -515,43 +512,6 @@ delete from session_mcp_servers where session_id = $1
 func (q *Queries) ClearSessionMcpServers(ctx context.Context, sessionID uuid.UUID) error {
 	_, err := q.db.Exec(ctx, clearSessionMcpServers, sessionID)
 	return err
-}
-
-const completeTurnReplay = `-- name: CompleteTurnReplay :one
-update turns t set replay_through = 0, record_revision = record_revision + 1,
-       control_deadline = case when $1::bool or exists (
-           select 1 from turn_requests r where r.turn_id = t.id
-             and r.answered_at is not null and r.resolved_seq is null
-       ) then control_deadline end
-where t.id = $2 and writer_id = $3::uuid and record_revision = $4
-  and state = 'running' and failure_reason is null
-  and replay_through > 0 and recorded_seq = replay_through
-  and (control_deadline is null or control_deadline > clock_timestamp())
-returning record_revision, control_deadline
-`
-
-type CompleteTurnReplayParams struct {
-	RunnerStopping bool
-	ID             uuid.UUID
-	Writer         uuid.UUID
-	Revision       int64
-}
-
-type CompleteTurnReplayRow struct {
-	RecordRevision  int64
-	ControlDeadline *time.Time
-}
-
-func (q *Queries) CompleteTurnReplay(ctx context.Context, arg CompleteTurnReplayParams) (CompleteTurnReplayRow, error) {
-	row := q.db.QueryRow(ctx, completeTurnReplay,
-		arg.RunnerStopping,
-		arg.ID,
-		arg.Writer,
-		arg.Revision,
-	)
-	var i CompleteTurnReplayRow
-	err := row.Scan(&i.RecordRevision, &i.ControlDeadline)
-	return i, err
 }
 
 const countDelegatedTurns = `-- name: CountDelegatedTurns :one
@@ -1618,9 +1578,7 @@ update turns set ended_at = statement_timestamp(), state = case ending.result wh
        last_output_seq = $3::bigint,
        record_digest = $4::bytea,
        replay_through = 0, replay_finished = false, outcome_unknown = $5::bool,
-       record_incomplete = turns.record_incomplete or $6::bool
-           or turns.replay_through > $1::bigint
-           or (turns.replay_through > 0 and turns.replay_through = turns.recorded_seq),
+       record_incomplete = turns.record_incomplete or $6::bool or turns.replay_through > $1::bigint,
        stop_reason = case when ending.result <> 'limited' then nullif($7::text, '') end,
        total_tokens = $8, input_tokens = $9, output_tokens = $10,
        thought_tokens = $11, cached_read_tokens = $12, cached_write_tokens = $13,
@@ -2665,7 +2623,7 @@ with actor as (
 )
 update turns set state = 'running', execution_id = $1::uuid, record_revision = record_revision + 1
 from ready
-where turns.id = ready.id and clock_timestamp() < ready.dispatched_at + make_interval(secs => $2::float8)
+where turns.id = ready.id and ($2::float8 = 0 or clock_timestamp() < ready.dispatched_at + make_interval(secs => $2))
 returning turns.record_revision
 `
 
@@ -5992,27 +5950,10 @@ with advanced as (
            last_output_seq = $12::bigint,
            record_digest = $13::bytea,
            replay_through = case when $10::bigint >= replay_through then 0 else replay_through end,
-           control_deadline = case
-               -- A question can pause MaxTurn while the Runner still owes a confirmation.
-               when $14::timestamptz is not null and cancel_requested_at is null
-                    and failure_reason is null and ($15::bool or replay_through > $10::bigint or exists (
-                        select 1 from turn_requests r where r.turn_id = turns.id
-                          and r.answered_at is not null and r.resolved_seq is null
-                    )) then coalesce(control_deadline, $14::timestamptz)
-               -- The request transition follows this update in the same transaction.
-               when not $15::bool
-                    and (replay_through = $10::bigint or (replay_through = 0 and $16::text <> ''))
-                    and failure_reason is null and control_deadline > clock_timestamp() and not exists (
-                   select 1 from turn_requests r where r.turn_id = turns.id
-                     and r.answered_at is not null and r.resolved_seq is null
-                     and r.request_id <> $16::text
-               ) then null
-               else control_deadline
-           end,
            record_revision = record_revision + 1
-    where id = $17 and state = 'running' and ended_at is null
-      and writer_id = $18::uuid and record_revision = $19
-      and recorded_seq = $20::bigint and recorded_seq < $10::bigint
+    where id = $14 and state = 'running' and ended_at is null
+      and writer_id = $15::uuid and record_revision = $16
+      and recorded_seq = $17::bigint and recorded_seq < $10::bigint
       and (not replay_finished or $10::bigint < replay_through)
       and (replay_through = 0 or (failure_reason is null and
            (control_deadline is null or control_deadline > clock_timestamp())))
@@ -6025,26 +5966,23 @@ select record_revision from advanced where aviary_save_items(id,
 `
 
 type SaveTurnCheckpointParams struct {
-	Seqs             []int32
-	Items            [][]byte
-	MessageIds       []string
-	Fields           [][]byte
-	Patches          []int32
-	Names            []string
-	Offsets          []int64
-	Bodies           [][]byte
-	Digests          [][]byte
-	Through          int64
-	GeneratedBytes   int64
-	LastOutput       int64
-	Digest           []byte
-	RecoveryDeadline *time.Time
-	RunnerStopping   bool
-	Resolving        string
-	ID               uuid.UUID
-	Writer           uuid.UUID
-	Revision         int64
-	PreviousSeq      int64
+	Seqs           []int32
+	Items          [][]byte
+	MessageIds     []string
+	Fields         [][]byte
+	Patches        []int32
+	Names          []string
+	Offsets        []int64
+	Bodies         [][]byte
+	Digests        [][]byte
+	Through        int64
+	GeneratedBytes int64
+	LastOutput     int64
+	Digest         []byte
+	ID             uuid.UUID
+	Writer         uuid.UUID
+	Revision       int64
+	PreviousSeq    int64
 }
 
 // The items can only be written through the row that advanced the cursor.
@@ -6063,9 +6001,6 @@ func (q *Queries) SaveTurnCheckpoint(ctx context.Context, arg SaveTurnCheckpoint
 		arg.GeneratedBytes,
 		arg.LastOutput,
 		arg.Digest,
-		arg.RecoveryDeadline,
-		arg.RunnerStopping,
-		arg.Resolving,
 		arg.ID,
 		arg.Writer,
 		arg.Revision,
@@ -6486,6 +6421,33 @@ func (q *Queries) SpaceSessions(ctx context.Context, arg SpaceSessionsParams) ([
 		return nil, err
 	}
 	return items, nil
+}
+
+const stalledFor = `-- name: StalledFor :one
+select (case when bool_or(c.ended_at is null and c.waiting_since is null
+             and (c.failure_reason is null or c.control_deadline > now())
+             and (c.state <> 'queued' or not exists (select from turns ahead
+                 where ahead.session_id = c.session_id and ahead.ended_at is null and ahead.seq < c.seq))) then 0
+        else least($1::float8, extract(epoch from now() - max(c.ended_at))::float8) end)::float8 as stalled
+from turns t join turns c on c.root_turn_id = coalesce(t.root_turn_id, t.id) and c.parent_turn_id = t.id
+where t.id = $2
+`
+
+type StalledForParams struct {
+	Counted float64
+	ID      uuid.UUID
+}
+
+// Returns how many of the counted seconds the turn has gone without progress.
+// While a turn that it began runs, or is next to run, there are none, and
+// they start again when one ends. A turn that waits for a person, behind
+// another of its session or for its stop to be confirmed does not count: it
+// may never end, or only after this one.
+func (q *Queries) StalledFor(ctx context.Context, arg StalledForParams) (float64, error) {
+	row := q.db.QueryRow(ctx, stalledFor, arg.Counted, arg.ID)
+	var stalled float64
+	err := row.Scan(&stalled)
+	return stalled, err
 }
 
 const startTurn = `-- name: StartTurn :one

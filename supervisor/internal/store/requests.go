@@ -65,9 +65,12 @@ func (s *Store) FirstWaitingRequest(ctx context.Context, id uuid.UUID) (*turnrec
 }
 
 type TurnInput struct {
-	Clock          TurnClock
-	Checkpoint     TurnCheckpoint
-	Requests       []turnrecord.Request
+	Clock      TurnClock
+	Checkpoint TurnCheckpoint
+	Requests   []turnrecord.Request
+	// Answered is when the first of the answers was given that the runner has
+	// not confirmed, or zero without any.
+	Answered       time.Time
 	SleepRemaining time.Duration
 }
 
@@ -104,8 +107,14 @@ func (s *Store) ReadTurnInput(ctx context.Context, from TurnCheckpoint, executio
 	if err := tx.Commit(ctx); err != nil {
 		return TurnInput{}, err
 	}
-	requests, err := requestsFrom(rows)
-	return TurnInput{Clock: clockOf(row), Checkpoint: from, Requests: requests, SleepRemaining: seconds(current.SleepRemaining)}, err
+	input := TurnInput{Clock: clockOf(row), Checkpoint: from, SleepRemaining: seconds(current.SleepRemaining)}
+	for _, asked := range rows {
+		if at := asked.AnsweredAt; at != nil && (input.Answered.IsZero() || at.Before(input.Answered)) {
+			input.Answered = *at
+		}
+	}
+	input.Requests, err = requestsFrom(rows)
+	return input, err
 }
 
 // SaveTurnRequest commits a runner request or its resolution at the same
@@ -121,11 +130,7 @@ func (s *Store) SaveTurnRequest(ctx context.Context, writer uuid.UUID, from Turn
 	}
 	defer tx.Rollback(ctx)
 	q := s.queries.WithTx(tx)
-	var resolving string
-	if request.Resolved {
-		resolving = request.ID
-	}
-	next, err := saveTurnCheckpoint(ctx, q, writer, from, progress, resolving)
+	next, err := saveTurnCheckpoint(ctx, q, writer, from, progress)
 	if err != nil {
 		return TurnCheckpoint{}, 0, err
 	}

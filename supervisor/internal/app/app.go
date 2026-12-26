@@ -78,6 +78,7 @@ const (
 	maxQueueWait       = "AVIARY_MAX_QUEUE_WAIT_SECONDS"
 	maxStartup         = "AVIARY_MAX_STARTUP_SECONDS"
 	maxTurn            = "AVIARY_MAX_TURN_SECONDS"
+	maxStall           = "AVIARY_MAX_STALL_SECONDS"
 	maxMessageBytes    = "AVIARY_MAX_MESSAGE_BYTES"
 	maxFileBytes       = "AVIARY_MAX_FILE_BYTES"
 	unnamedFile        = "AVIARY_UNNAMED_FILE_SECONDS"
@@ -825,7 +826,8 @@ func driverConfig() (driver.Config, error) {
 		{sandboxRetention, &config.Retention, 0, "a number of seconds, or 0 to keep sandboxes until their session ends"},
 		{maxQueueWait, &config.MaxQueueWait, 0, "a number of seconds, or 0 for no limit"},
 		{maxStartup, &config.MaxStartup, 0, "a number of seconds, or 0 for no limit"},
-		{maxTurn, &config.MaxTurn, 1, "a positive number of seconds"},
+		{maxTurn, &config.MaxTurn, 0, "a number of seconds, or 0 for no limit"},
+		{maxStall, &config.MaxStall, 0, "a number of seconds, or 0 for no limit"},
 		{unnamedFile, &config.UnnamedFile, 1, "a positive number of seconds"},
 	} {
 		if *setting.into, err = duration(setting.name, setting.least, setting.what); err != nil {

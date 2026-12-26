@@ -2,7 +2,6 @@ package driver
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"time"
 
@@ -48,7 +47,7 @@ func (c *connection) openRecord(ctx context.Context, d *Driver, r *run, runner *
 		return err
 	}
 	if rec.repeated.through == rec.saved.RecordedSeq {
-		if err := rec.verified(read); err != nil {
+		if err := rec.verified(); err != nil {
 			return err
 		}
 	}
@@ -57,6 +56,7 @@ func (c *connection) openRecord(ctx context.Context, d *Driver, r *run, runner *
 	c.runner = runner
 	c.confirmed = store.TurnCheckpoint{}
 	c.stream = replay(ctx, runner, status, rec.saved)
+	c.stallsAt = d.stallsAt(status.Stalled)
 	return nil
 }
 
@@ -93,7 +93,7 @@ func (r *turnRecorder) observe(status sandbox.ExecutionStatus) {
 
 // Don't republish replayed events. Continue from the database copy, which
 // also contains answers accepted independently of runner events.
-func (r *turnRecorder) verify(ctx context.Context, event sandbox.Event) error {
+func (r *turnRecorder) verify(event sandbox.Event) error {
 	h := r.repeated
 	if event.Seq != h.through+1 {
 		return fmt.Errorf("%w: event %d after %d", turnrecord.ErrConflict, event.Seq, h.through)
@@ -102,55 +102,14 @@ func (r *turnRecorder) verify(ctx context.Context, event sandbox.Event) error {
 	if h.through < r.saved.RecordedSeq {
 		return nil
 	}
-	return r.verified(ctx)
+	return r.verified()
 }
 
-func (r *turnRecorder) verified(ctx context.Context) error {
+func (r *turnRecorder) verified() error {
 	if r.repeated.digest != r.saved.Digest {
 		return fmt.Errorf("%w: different history through event %d", turnrecord.ErrConflict, r.saved.RecordedSeq)
 	}
 	r.repeated = nil
-	// When there is no suffix, no new checkpoint can release the deadline.
-	if r.saved.RecordedSeq == r.target.Through && r.owner.turn.Clock.Replay.Through != 0 {
-		write, cancel := context.WithTimeout(ctx, storeTimeout)
-		defer cancel()
-		return r.completeReplay(write)
-	}
-	return nil
-}
-
-// Completing an already saved prefix has no event batch to rebase. Reuse
-// its verification once if new answers explain the entire revision change.
-func (r *turnRecorder) completeReplay(ctx context.Context) error {
-	err := r.completeVerified(ctx, r.saved)
-	if !errors.Is(err, store.ErrChanged) {
-		return err
-	}
-	input, err := r.db.ReadTurnInput(ctx, r.saved, r.execution.ExecutionID)
-	if err != nil {
-		return err
-	}
-	clock := input.Clock
-	previous := r.owner.turn.Clock
-	if clock.Cancelled != nil || clock.StopControlSeq != 0 || clock.Replay != r.target ||
-		clock.Deadline == nil || previous.Deadline == nil || !clock.Deadline.Equal(*previous.Deadline) ||
-		due(time.Now(), *clock.Deadline) {
-		return store.ErrChanged
-	}
-	if err := r.mergeNewAnswers(input); err != nil {
-		return err
-	}
-	r.owner.turn.Clock = clock
-	return r.completeVerified(ctx, input.Checkpoint)
-}
-
-func (r *turnRecorder) completeVerified(ctx context.Context, from store.TurnCheckpoint) error {
-	next, deadline, err := r.db.CompleteTurnReplay(ctx, from, r.stopping)
-	if err != nil {
-		return err
-	}
-	r.saved, r.owner.turn.Checkpoint = next, next
-	r.owner.turn.Clock.Replay, r.owner.turn.Clock.Deadline = store.ReplayTarget{}, deadline
 	return nil
 }
 
@@ -158,30 +117,19 @@ func (r *turnRecorder) caughtUp() bool {
 	return r.err == nil && r.repeated == nil && r.current.through >= r.target.Through
 }
 
-// Recovery covers the whole advertised range, including verification of an
-// already stored prefix. Retrying the same range doesn't move its deadline.
+// Keep the advertised range, so that whoever retries reads all of it before
+// anything else.
 func (r *turnRecorder) beginReplay(ctx context.Context) error {
 	c := &r.owner.turn.Clock
-	if r.target.Through == r.saved.RecordedSeq && c.Waiting == nil {
+	if r.target.Through == r.saved.RecordedSeq || c.Replay == r.target {
 		return nil
 	}
-	var deadline *time.Time
-	if c.Waiting != nil && c.Cancelled == nil && c.Deadline == nil {
-		until := r.progressAt.Add(r.grace).Truncate(time.Microsecond)
-		deadline = &until
-	}
-	if c.Replay == r.target && deadline == nil {
-		return nil
-	}
-	next, err := r.db.BeginTurnReplay(ctx, r.saved, r.target, deadline)
+	next, err := r.db.BeginTurnReplay(ctx, r.saved, r.target)
 	if err != nil {
 		return err
 	}
 	r.saved, r.owner.turn.Checkpoint = next, next
 	c.Replay = r.target
-	if deadline != nil {
-		c.Deadline = deadline
-	}
 	return nil
 }
 
@@ -194,14 +142,13 @@ func (r *turnRecorder) afterSave(ctx context.Context, b boundary) error {
 	if b.start {
 		c.Started = true
 	}
-	completed := c.Replay.Through != 0 && r.saved.RecordedSeq >= c.Replay.Through
-	if b.request != nil || completed && c.Deadline != nil {
+	if b.request != nil {
 		clock, err := r.db.TurnClock(ctx, r.execution.Owner.TurnID, r.writer)
 		if err != nil {
 			return err
 		}
 		*c = clock
-	} else if completed {
+	} else if r.saved.RecordedSeq >= c.Replay.Through {
 		c.Replay = store.ReplayTarget{}
 	}
 	return nil

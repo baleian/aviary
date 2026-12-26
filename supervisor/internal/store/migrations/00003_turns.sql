@@ -36,8 +36,9 @@ create table turns (
     -- turn then fails with the limit, unless it completes first.
     limit_reason text,
     limit_message text,
-    -- The deadline bounds recovery until a stop decision, then confirmation.
-    -- Probes use the original stop sequence even after a writer change.
+    -- Until when a runner that is out of reach has to be back or, once a stop
+    -- is decided, until when it has to confirm that. Probes use the original
+    -- stop sequence even after a writer change.
     control_deadline timestamptz,
     stop_control_seq bigint,
 
@@ -99,7 +100,7 @@ create table turns (
     ),
     constraint turns_output_position check (last_output_seq between 0 and recorded_seq),
     constraint turns_replay_range check (
-        replay_through = 0 or (state = 'running' and replay_through >= recorded_seq and replay_through > 0)
+        replay_through = 0 or (state = 'running' and replay_through > recorded_seq)
     ),
     constraint turns_replay_terminal check (not replay_finished or replay_through > recorded_seq)
 );

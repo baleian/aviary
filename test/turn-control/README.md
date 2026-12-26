@@ -216,6 +216,15 @@ second since activation. `generation.peak` gives their independent maxima
 over those fixed intervals, including the current partial interval.
 Both readings freeze with the terminal event.
 
+`stalled_milliseconds` tells how long an active turn has gone without the
+harness telling of work: text, thoughts, tool calls, plans, output of
+commands, subagents or background work. Titles, how full the context is,
+settings, repeated states and notices are no work. The Runner counts in
+samples, one per `input.sample_milliseconds`, which leaves out the time
+that a suspended sandbox slept. The count starts over once a person who was
+asked, also by a subagent, has answered, and once the Runner reads the
+harness again. Every state but `active` has zero.
+
 ## Refusals
 
 Require the HTTP status and JSON reason to agree. A transport failure, an

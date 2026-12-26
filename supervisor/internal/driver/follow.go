@@ -20,16 +20,21 @@ const storeTimeout = 5 * time.Second
 var (
 	errParked       = errors.New("waiting for input with a sleeping sandbox")
 	errDisconnected = errors.New("sandbox is not running")
+	errUnreplayed   = errors.New("the runner did not replay its advertised history")
 )
 
 func (d *Driver) again() time.Duration { return d.config.Sweep / 10 }
 
 // Only the follower commits changes to this state. Commands receive a copy.
 type run struct {
-	turn             store.FollowedTurn
-	follower         *follower
-	holdup           string
-	givenUp          *store.Failure
+	turn     store.FollowedTurn
+	follower *follower
+	// holdup is why the last attempt to reach the runner failed, if it did.
+	holdup  string
+	givenUp *store.Failure
+	// answered is when the first of the answers was given that the runner has
+	// not confirmed, or zero without any.
+	answered         time.Time
 	surface          time.Time
 	awaiting         requestWait
 	stopAcknowledged bool
@@ -81,13 +86,16 @@ func (d *Driver) run(ctx context.Context, f *follower) {
 }
 
 type connection struct {
-	recording    *turnRecorder
-	runner       *sandbox.Runner
-	stream       stream
-	parked       bool
-	sleepExpiry  time.Time
-	retry        time.Time
-	backoff      time.Duration
+	recording   *turnRecorder
+	runner      *sandbox.Runner
+	stream      stream
+	parked      bool
+	sleepExpiry time.Time
+	retry       time.Time
+	backoff     time.Duration
+	// stallsAt is when to ask the runner again for how long the turn has gone
+	// without progress, or zero without a limit.
+	stallsAt     time.Time
 	input        bool
 	cancelNotice bool
 	next         sandbox.Event
@@ -104,6 +112,7 @@ func (c *connection) disconnect() {
 	c.runner = nil
 	c.parked = false
 	c.sleepExpiry = time.Time{}
+	c.stallsAt = time.Time{}
 	c.next = sandbox.Event{}
 	c.outputs = nil
 }
@@ -233,9 +242,12 @@ func (d *Driver) track(ctx context.Context, r *run) (*store.Turn, error) {
 			if err == nil && c.runner != nil {
 				c.retry = time.Time{}
 				c.input = true
+				r.holdup = ""
 			}
 		case replayStalled:
-			r.giveUp(store.Failure{Reason: store.FailureRunner, Message: "the runner did not replay its advertised history"})
+			err = errUnreplayed
+		case checkProgress:
+			err = d.checkProgress(ctx, r, &c)
 		case flushRecord:
 			err = c.recording.flush(ctx)
 		case waitForInput:
@@ -277,9 +289,9 @@ func (d *Driver) track(ctx context.Context, r *run) (*store.Turn, error) {
 		if r.givenUp != nil {
 			break
 		}
-		// The startup deadline can interrupt the last retry. Keep the
-		// failure that prompted it for the timeout report.
-		if r.turn.State == store.TurnDispatching && !errors.Is(err, context.DeadlineExceeded) {
+		// A deadline can interrupt the last retry. Keep the failure that
+		// prompted it for the report.
+		if !errors.Is(err, context.DeadlineExceeded) {
 			r.holdup = err.Error()
 		}
 		if err := d.startRecovery(ctx, r, attempted); err != nil {

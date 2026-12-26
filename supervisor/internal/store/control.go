@@ -65,25 +65,15 @@ func (s *Store) TurnClock(ctx context.Context, turnID, writer uuid.UUID) (TurnCl
 }
 
 // BeginTurnReplay retains the advertised position across a disconnect or
-// writer change. Only a paused execution needs a recovery deadline.
-func (s *Store) BeginTurnReplay(ctx context.Context, from TurnCheckpoint, target ReplayTarget, deadline *time.Time) (TurnCheckpoint, error) {
+// writer change.
+func (s *Store) BeginTurnReplay(ctx context.Context, from TurnCheckpoint, target ReplayTarget) (TurnCheckpoint, error) {
 	return from.advanced(s.queries.BeginTurnReplay(ctx, db.BeginTurnReplayParams{
 		ID: from.turnID, Writer: from.WriterID, Revision: from.revision,
-		Through: int64(target.Through), Finished: target.Finished, Deadline: deadline,
+		Through: int64(target.Through), Finished: target.Finished,
 	}))
 }
 
-// CompleteTurnReplay releases the recovery deadline after verification,
-// unless an answer or the Runner's shutdown still needs confirmation.
-func (s *Store) CompleteTurnReplay(ctx context.Context, from TurnCheckpoint, runnerStopping bool) (TurnCheckpoint, *time.Time, error) {
-	row, err := s.queries.CompleteTurnReplay(ctx, db.CompleteTurnReplayParams{
-		ID: from.turnID, Writer: from.WriterID, Revision: from.revision, RunnerStopping: runnerStopping,
-	})
-	next, err := from.advanced(row.RecordRevision, err)
-	return next, row.ControlDeadline, err
-}
-
-// SetRecoveryDeadline starts a bounded recovery or clears it after progress.
+// SetRecoveryDeadline starts a bounded recovery or, with nil, ends it.
 func (s *Store) SetRecoveryDeadline(ctx context.Context, from TurnCheckpoint, deadline *time.Time) (TurnCheckpoint, error) {
 	return from.advanced(s.queries.SetRecoveryDeadline(ctx, db.SetRecoveryDeadlineParams{
 		ID: from.turnID, Writer: from.WriterID, Revision: from.revision, Deadline: deadline,
@@ -102,6 +92,14 @@ func (s *Store) LimitTurn(ctx context.Context, from TurnCheckpoint, limit Failur
 		return next, time.Time{}, err
 	}
 	return next, *row.CancelRequestedAt, nil
+}
+
+// StalledFor returns for how long the turn has gone without progress, out of
+// the time that its runner counted. A runner does not know of the turns that
+// its own began: while one of them goes on, their result can still come.
+func (s *Store) StalledFor(ctx context.Context, id uuid.UUID, counted time.Duration) (time.Duration, error) {
+	stalled, err := s.queries.StalledFor(ctx, db.StalledForParams{ID: id, Counted: counted.Seconds()})
+	return seconds(stalled), err
 }
 
 type StopDecision struct {

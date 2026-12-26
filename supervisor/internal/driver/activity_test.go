@@ -289,6 +289,177 @@ func TestSetupChangeDuringActivityHandoff(t *testing.T) {
 	}
 }
 
+// sessionLog plays the session's stream of a runner, which tells whatever
+// comes after the position that it is asked for, and only on this stream.
+type sessionLog struct {
+	mu     sync.Mutex
+	pos    store.SessionPosition
+	events []string
+	told   chan struct{}
+}
+
+func newSessionLog() *sessionLog {
+	return &sessionLog{pos: store.SessionPosition{ID: uuid.New(), Harness: uuid.New()}, told: make(chan struct{})}
+}
+
+func (l *sessionLog) position() store.SessionPosition {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.pos
+}
+
+// change has the runner do something at once, as far as anyone can tell.
+func (l *sessionLog) change(do func(tell func(name, data string))) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	do(func(name, data string) {
+		l.pos.Through++
+		l.events = append(l.events, fmt.Sprintf("id: %d\nevent: %s\ndata: {\"harness_id\":%q,\"session_id\":\"s\",%s}\n\n", l.pos.Through, name, l.pos.Harness, data))
+	})
+	close(l.told)
+	l.told = make(chan struct{})
+}
+
+// serve returns false if it refused the writer of another stream.
+func (l *sessionLog) serve(w http.ResponseWriter, req *http.Request, op string, raw json.RawMessage) bool {
+	var cmd sessionCommand
+	_ = json.Unmarshal(raw, &cmd)
+	if op != "session_events" {
+		w.WriteHeader(http.StatusNoContent)
+		return true
+	}
+	for open := false; ; open = true {
+		l.mu.Lock()
+		stream, events, told := l.pos.ID, l.events, l.told
+		l.mu.Unlock()
+		switch {
+		case stream == cmd.Writer.StreamID:
+		case open:
+			return true
+		default:
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusConflict)
+			fmt.Fprint(w, `{"reason":"execution_mismatch"}`)
+			return false
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		for ; cmd.After < int64(len(events)); cmd.After++ {
+			fmt.Fprint(w, events[cmd.After])
+		}
+		w.(http.Flusher).Flush()
+		select {
+		case <-told:
+		case <-req.Context().Done():
+			return true
+		}
+	}
+}
+
+// The next turn can begin on another harness while the last one's work is
+// still followed. Its events can come before its start is saved, or after.
+// Neither may fail the turn or hold up its end until the next scan.
+func TestTurnOnAnotherHarnessThanTheOneFollowed(t *testing.T) {
+	for _, tc := range []struct {
+		name                string
+		runner, start, late bool
+	}{
+		{"it tells of something first", false, false, false},
+		{"its start is saved first", false, true, false},
+		{"another runner is noticed first", true, false, false},
+		{"the start on another runner is saved first", true, true, false},
+		{"another runner takes long to start", true, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			i := install(t, func(c *Config) {
+				c.Sweep = 10 * time.Second
+				if tc.late {
+					c.CancelGrace = 300 * time.Millisecond
+				}
+			})
+			log := newSessionLog()
+			var refused atomic.Bool
+			i.service.SessionControl = func(w http.ResponseWriter, req *http.Request, op string, raw json.RawMessage) {
+				refused.Store(!log.serve(w, req, op, raw))
+			}
+			d, _ := i.supervisor()
+			session := i.session(store.Agent{})
+			first := i.send(d, session, "start a server")
+			given := i.service.Turn(t)
+			given.Tell("started", map[string]any{"harness_session_id": "s", "session_stream": log.position()})
+			log.change(func(tell func(name, data string)) {
+				tell("terminal.update", fmt.Sprintf(`"work":{"start":1,"turn_id":%q},"data":{"terminalId":"T"}`, first.ID))
+			})
+			given.Tell("finished", map[string]any{"stop_reason": "end_turn", "session_stream": log.position()})
+			i.ended(first.ID)
+			i.eventually("the server is followed", func() bool { r, err := i.store.Receiver(ctx, session.ID); return err == nil && r.Busy })
+
+			next := i.send(d, session, "and then")
+			given = i.service.Turn(t)
+			begin := log.position()
+			start := func() {
+				given.Tell("started", map[string]any{"harness_session_id": "s", "session_stream": begin})
+				i.eventually("the start is saved", func() bool { return i.turn(next.ID).StartedAt != nil })
+			}
+			title := func(tell func(name, data string)) { tell("session.update", `"data":{"title":"A server"}`) }
+			begin.Harness = uuid.New()
+			if tc.runner {
+				begin.ID, begin.Through = uuid.New(), 0
+			} else {
+				begin.Through++ // The end of the last harness.
+			}
+			if tc.start && !tc.runner {
+				start()
+			}
+			log.change(func(tell func(name, data string)) {
+				if tc.runner {
+					log.pos, log.events = begin, nil
+					return
+				}
+				tell("harness.ended", `"reason":"disconnected"`)
+				log.pos.Harness = begin.Harness
+				title(tell)
+			})
+			if tc.start && tc.runner {
+				start() // Before it refuses whoever still wants the last stream.
+			}
+			if !tc.start {
+				i.eventually("the other harness is noticed", func() bool {
+					r, err := i.store.Receiver(ctx, session.ID)
+					return refused.Load() || !tc.runner && err == nil && r.RecoverBy != nil
+				})
+				time.Sleep(100 * time.Millisecond)
+				if _, err := i.store.Receiver(ctx, session.ID); err != nil {
+					t.Fatal("the last harness was given up before the next could start: ", err)
+				}
+				if tc.late {
+					i.eventually("the last harness is given up", func() bool {
+						_, err := i.store.Receiver(ctx, session.ID)
+						return errors.Is(err, store.ErrNotFound)
+					})
+				}
+				start()
+			}
+			log.change(title)
+			begun := time.Now()
+			i.eventually("the next harness is followed", func() bool {
+				r, err := i.store.Receiver(ctx, session.ID)
+				return err == nil && r.SessionPosition == log.position() && r.RecoverBy == nil
+			})
+			if took := time.Since(begun); took > 700*time.Millisecond {
+				t.Errorf("it was followed after %v", took)
+			}
+			given.Tell("finished", map[string]any{"stop_reason": "end_turn", "session_stream": log.position()})
+			if ended := i.ended(next.ID); ended.State != store.TurnCompleted {
+				t.Fatalf("ended turn = %+v, failure = %+v", ended, ended.Failure)
+			}
+			if work, err := i.store.EndedWork(ctx, session.ID, uuid.Nil, 10); err != nil || len(work) != 1 || work[0].State != "unknown" {
+				t.Fatalf("work = %+v, %v", work, err)
+			}
+		})
+	}
+}
+
 func TestMissingSessionPrefix(t *testing.T) {
 	i := install(t, func(c *Config) { c.CancelGrace = 300 * time.Millisecond })
 	i.holdSessionEvents()
@@ -329,7 +500,8 @@ func TestMissingSessionPrefix(t *testing.T) {
 // The snapshot that a crashed sandbox goes back to has a stream that ends
 // before what the Supervisor saved of it.
 func TestWorkEndsWithTheCrashOfItsSandbox(t *testing.T) {
-	i := install(t, func(c *Config) { c.Sweep = 20 * time.Millisecond })
+	// The next look at all sandboxes is half a minute away.
+	i := install(t, func(c *Config) { c.Sweep = 5 * time.Second })
 	output := i.holdSessionEvents()
 	d, _ := i.supervisor()
 	session := i.session(store.Agent{})
@@ -343,6 +515,7 @@ func TestWorkEndsWithTheCrashOfItsSandbox(t *testing.T) {
 	i.ended(turn.ID)
 
 	i.service.Crash(given.Sandbox, atMemoryLimit)
+	output <- ""
 	i.eventually("the work is given up at once", func() bool {
 		_, err := i.store.Receiver(ctx, session.ID)
 		return errors.Is(err, store.ErrNotFound)

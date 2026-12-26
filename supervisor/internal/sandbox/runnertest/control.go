@@ -162,12 +162,14 @@ func (rn *Runner) command(w http.ResponseWriter, r *http.Request) {
 		}
 		if c.held != nil {
 			rn.turn, c.held = c.held, nil
+			rn.turn.Progress()
 			rn.runners.mu.Lock()
 			rn.runners.given = append(rn.runners.given, rn.turn)
 			rn.runners.mu.Unlock()
 		}
 	}
 	state, after, through, generated := "prepared", 0, 0, 0
+	var stalled time.Duration
 	var digest [sha256.Size]byte
 	waiting := []string{}
 	if op == "stop" && c.held != nil {
@@ -226,9 +228,12 @@ func (rn *Runner) command(w http.ResponseWriter, r *http.Request) {
 		}
 		if state == "active" {
 			waiting = append(waiting, t.waiting...)
+			if len(waiting) == 0 {
+				stalled = time.Since(t.progressed)
+			}
 		}
 	}
-	answer(w, 200, map[string]any{"execution": c.execution, "state": state, "after": after, "digest": hex.EncodeToString(digest[:]), "through": through, "generation": map[string]int{"bytes": generated}, "waiting": waiting})
+	answer(w, 200, map[string]any{"execution": c.execution, "state": state, "after": after, "digest": hex.EncodeToString(digest[:]), "through": through, "generation": map[string]int{"bytes": generated}, "stalled_milliseconds": stalled.Milliseconds(), "waiting": waiting})
 }
 
 // confirm drops the events through a position, of which the runner keeps only

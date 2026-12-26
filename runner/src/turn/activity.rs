@@ -186,9 +186,13 @@ impl Activity {
         self.changed.send_replace(());
     }
 
+    pub(super) fn asks(&self) -> bool {
+        !self.questions.is_empty()
+    }
+
     pub(super) fn active(&self) -> bool {
         self.parent.is_some()
-            || !self.questions.is_empty()
+            || self.asks()
             || self.terminals.values().any(|t| t.work.is_some())
             || self.children.values().any(|c| c.work.is_some())
     }

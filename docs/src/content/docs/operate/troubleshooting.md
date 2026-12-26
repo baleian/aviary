@@ -89,6 +89,14 @@ pulls the first time it runs it. Raise the startup limit in
 [background work](../reference/api/sessions.md#background-work) goes on. Stop
 the work, or send the message again once it has ended.
 
+## Turns fail with `stalled`
+
+The harness reported nothing for as long as the installation allows, as when a
+command waits for input. The turn's last tool call shows where it stopped. The
+agent's files are kept, so a new message can go on from there. If commands
+take that long without printing anything, have them print their progress, or
+raise the limit in [Limits](../reference/configuration.md#limits).
+
 ## Turns fail with `harness_error`
 
 The harness could not start, or the model provider refused its requests.

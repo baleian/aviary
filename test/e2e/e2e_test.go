@@ -322,6 +322,22 @@ func agentOf(t *testing.T, harness string, more ...func(*v1.Agent)) string {
 	return create(t, "/v1/agents", agent)
 }
 
+// instruct changes the agent's instructions. The next turn of each of its
+// sessions needs a new harness.
+func instruct(t *testing.T, agent, instructions string) {
+	t.Helper()
+	var changed v1.Agent
+	request(t, "GET", "/v1/agents/"+agent, "", &changed)
+	changed.Instructions = instructions
+	body, err := json.Marshal(changed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status := request(t, "PUT", "/v1/agents/"+agent, string(body), nil); status != http.StatusOK {
+		t.Fatalf("change the agent's instructions: status %d", status)
+	}
+}
+
 // A2A.
 
 // activity is the URI of the extension with which an agent tells a turn as

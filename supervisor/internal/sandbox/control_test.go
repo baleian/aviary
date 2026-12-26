@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 )
@@ -123,11 +124,11 @@ func TestControlStatus(t *testing.T) {
 	// The digest of three events stands for that of any.
 	some := cases.History[2].Digest
 	want := []ExecutionStatus{
-		{first, Prepared, 0, 0, Digest{}, Generation{}, []string{}},
-		{next, Active, 4, 21, some, Generation{Bytes: 672, Peak: Rate{21, 672}}, []string{"2", "10"}},
-		{next, Stopping, 4, 23, some, Generation{Bytes: 736, Peak: Rate{23, 736}}, []string{}},
-		{next, Finished, 4, 24, some, Generation{Bytes: 768, Peak: Rate{24, 768}}, []string{}},
-		{first, Aborted, 0, 0, Digest{}, Generation{}, []string{}},
+		{first, Prepared, 0, 0, Digest{}, Generation{}, 0, []string{}},
+		{next, Active, 4, 21, some, Generation{Bytes: 672, Peak: Rate{21, 672}}, 4200 * time.Millisecond, []string{"2", "10"}},
+		{next, Stopping, 4, 23, some, Generation{Bytes: 736, Peak: Rate{23, 736}}, 0, []string{}},
+		{next, Finished, 4, 24, some, Generation{Bytes: 768, Peak: Rate{24, 768}}, 0, []string{}},
+		{first, Aborted, 0, 0, Digest{}, Generation{}, 0, []string{}},
 	}
 	if len(want) != len(cases.Statuses) {
 		t.Fatal("status examples are incomplete")
@@ -187,6 +188,7 @@ func TestControlRejectsInconsistentStatus(t *testing.T) {
 		{"digest", ""}, {"digest", "null"}, {"digest", `"00"`}, {"digest", `"` + strings.Repeat("0", 64) + `"`}, {"digest", `"` + strings.Repeat("x", 64) + `"`},
 		{"waiting", `["2","2"]`}, {"waiting", `["2","1"]`}, {"waiting", `["01"]`},
 		{"waiting", `["22"]`}, {"waiting", `[""]`}, {"waiting", "null"},
+		{"stalled_milliseconds", ""}, {"stalled_milliseconds", "-1"}, {"stalled_milliseconds", "9223372036855"},
 	} {
 		var fields map[string]json.RawMessage
 		if err := json.Unmarshal(body, &fields); err != nil {
@@ -204,6 +206,11 @@ func TestControlRejectsInconsistentStatus(t *testing.T) {
 		if _, err := readStatus(invalid, next); err == nil {
 			t.Errorf("accepted %s = %s", change[0], change[1])
 		}
+	}
+	// Only an active turn can stall.
+	stopping := bytes.Replace(cases.Statuses[2], []byte(`"stalled_milliseconds": 0`), []byte(`"stalled_milliseconds": 1`), 1)
+	if _, err := readStatus(stopping, next); err == nil || bytes.Equal(stopping, cases.Statuses[2]) {
+		t.Error("accepted a stopping turn that stalls")
 	}
 	for _, key := range []string{"after", "After"} {
 		extra := append([]byte(`{"`+key+`":4,`), body[1:]...)

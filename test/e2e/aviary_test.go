@@ -365,16 +365,7 @@ func longValues(t *testing.T) {
 	// A harness reads its settings as it starts, and other instructions of its
 	// agent start another one.
 	write("opencode.json", []byte(`{"permission": {"bash": "ask"}}`))
-	var asks v1.Agent
-	request(t, "GET", "/v1/agents/"+agent, "", &asks)
-	asks.Instructions = "Ask first."
-	changed, err := json.Marshal(asks)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if status := request(t, "PUT", "/v1/agents/"+agent, string(changed), nil); status != http.StatusOK {
-		t.Fatalf("change the agent's instructions: status %d", status)
-	}
+	instruct(t, agent, "Ask first.")
 	command := "echo '" + strings.Repeat("a long line of a command\n", 4000) + "the end' | wc -c"
 	task := c.send("run " + command)
 	var asking v1.Turn
@@ -409,11 +400,12 @@ func background(t *testing.T, harness string) {
 	if flag == "0\n" {
 		t.Skip("image does not declare ACP subagents")
 	}
+	runs := agentOf(t, harness)
 	var shell *conversation
 	var command v1.Work
 	var read int64
 	if flag == "2\n" {
-		shell = talk(t, agent)
+		shell = talk(t, runs)
 		began := shell.run("terminal echo up; until test -e ready; do sleep 0.2; done; echo down")
 		eventually(t, soon, "the output of the background command is not listed", func() bool {
 			work := workOf(t, shell.session, false).Work
@@ -449,6 +441,12 @@ func background(t *testing.T, harness string) {
 		})
 		if printed, _ := toldBy(t, shell.session, command, read); !strings.Contains(printed, "down") || strings.Contains(printed, "up") {
 			t.Errorf("the command then printed %q", printed)
+		}
+		// The next turn needs a new harness, which tells of the session as it
+		// starts, while the end of the command is still followed.
+		instruct(t, runs, "Go on.")
+		if reply := shell.run("say third"); strings.TrimSpace(reply.said()) != "third" {
+			t.Fatalf("unexpected reply of a new harness: %+v", reply)
 		}
 	}
 	if sessionOf(t, c.session).Sandbox != "awake" {

@@ -7,8 +7,10 @@ import (
 	"encoding/json"
 	jsonv2 "encoding/json/v2"
 	"errors"
+	"math"
 	"net/http"
 	"strconv"
+	"time"
 
 	"github.com/google/uuid"
 )
@@ -117,6 +119,8 @@ type Rate struct {
 
 // ExecutionStatus describes a single observation. Events in (After, Through]
 // are available for replay. Digest is that of the events through After.
+// Stalled is how long an active execution has gone without progress, not
+// counting the time that a person was asked or that the sandbox slept.
 // Waiting lists open requests in issuance order.
 type ExecutionStatus struct {
 	Execution      Execution
@@ -124,6 +128,7 @@ type ExecutionStatus struct {
 	After, Through int64
 	Digest         Digest
 	Generation     Generation
+	Stalled        time.Duration
 	Waiting        []string
 }
 
@@ -166,6 +171,7 @@ func readStatus(body []byte, want Execution) (ExecutionStatus, error) {
 		Through    *int64         `json:"through"`
 		Digest     *Digest        `json:"digest"`
 		Generation *Generation    `json:"generation"`
+		Stalled    *int64         `json:"stalled_milliseconds"`
 		Waiting    []string       `json:"waiting"`
 	}
 	if err := jsonv2.Unmarshal(body, &reply, jsonv2.RejectUnknownMembers(true)); err != nil ||
@@ -174,10 +180,14 @@ func readStatus(body []byte, want Execution) (ExecutionStatus, error) {
 		reply.After == nil || reply.Through == nil || *reply.After < 0 || *reply.After > *reply.Through ||
 		reply.Digest == nil || (*reply.Digest == Digest{}) != (*reply.After == 0) ||
 		reply.Generation == nil || reply.Generation.Bytes < *reply.Through ||
-		*reply.Through == 0 && reply.Generation.Bytes != 0 || reply.Waiting == nil {
+		*reply.Through == 0 && reply.Generation.Bytes != 0 || reply.Waiting == nil ||
+		reply.Stalled == nil || *reply.Stalled < 0 || *reply.Stalled > math.MaxInt64/int64(time.Millisecond) {
 		return ExecutionStatus{}, errInvalidControl
 	}
-	s := ExecutionStatus{reply.Execution, reply.State, *reply.After, *reply.Through, *reply.Digest, *reply.Generation, reply.Waiting}
+	s := ExecutionStatus{
+		reply.Execution, reply.State, *reply.After, *reply.Through, *reply.Digest, *reply.Generation,
+		time.Duration(*reply.Stalled) * time.Millisecond, reply.Waiting,
+	}
 	switch s.State {
 	case Prepared, Aborted:
 		if s.Through != 0 {
@@ -191,7 +201,7 @@ func readStatus(body []byte, want Execution) (ExecutionStatus, error) {
 	default:
 		return ExecutionStatus{}, errInvalidControl
 	}
-	if len(s.Waiting) != 0 && s.State != Active {
+	if (len(s.Waiting) != 0 || s.Stalled != 0) && s.State != Active {
 		return ExecutionStatus{}, errInvalidControl
 	}
 	var previous int64

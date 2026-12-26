@@ -448,6 +448,15 @@ func TestGrantRequiresTheSameActorAndDeadline(t *testing.T) {
 	if turn := st.turn(id); turn.State != store.TurnDispatching || turn.ExecutionID != uuid.Nil {
 		t.Fatalf("unexpected grant: %+v", turn)
 	}
+	// Without a limit it does not matter when the turn left the queue.
+	if _, err := st.GrantTurn(ctx, st.writer, claimed, g, 0); err != nil {
+		t.Fatalf("Grant without a limit: %v", err)
+	}
+	for limit, want := range map[time.Duration]bool{0: true, time.Minute: false} {
+		if ok, err := st.CanActivate(ctx, claimed, g, limit); err != nil || ok != want {
+			t.Fatalf("CanActivate within %v = %t, %v", limit, ok, err)
+		}
+	}
 }
 
 func TestRunnerStartHandoff(t *testing.T) {

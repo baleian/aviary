@@ -400,6 +400,9 @@ const (
 	FailureResume = "resume_failed"
 	// FailureTimedOut means that the turn ran longer than a turn may.
 	FailureTimedOut = "timed_out"
+	// FailureStalled means that the turn went longer without progress than a
+	// turn may.
+	FailureStalled = "stalled"
 	// FailureSandboxLost means that the session's sandbox was lost with the
 	// agent's files, or crashed and went back to its last snapshot.
 	FailureSandboxLost = "sandbox_lost"
@@ -424,7 +427,7 @@ const (
 
 // FailureReasons are the failure reasons.
 var FailureReasons = []string{
-	FailureHarness, FailureStartup, FailureResume, FailureTimedOut, FailureSandboxLost, FailureOutOfMemory,
+	FailureHarness, FailureStartup, FailureResume, FailureTimedOut, FailureStalled, FailureSandboxLost, FailureOutOfMemory,
 	FailureSessionExpired, FailureMessageLost, FailureOutputLimit, FailureRunner,
 }
 

@@ -208,8 +208,13 @@ limits:
   maxStartupSeconds: 120
   # Seconds a turn may run after it leaves the queue, not counting the time
   # it waits for a person's answer. Recovery and stop confirmation have
-  # separate deadlines. Must be positive.
+  # separate deadlines. 0 means no limit.
   maxTurnSeconds: 1800
+  # Seconds a turn may go without progress: without anything that its harness
+  # tells of the agent, its subagents or its commands. The time does not count
+  # while a person is asked or another agent that the turn called is at work.
+  # 0 means no limit.
+  maxStallSeconds: 3600
   # Bytes of a request that sends an agent a message, at most, with the bytes
   # of the files and pictures in it. The database keeps each message. Larger
   # files are uploaded for a message to name.

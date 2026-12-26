@@ -239,6 +239,9 @@ pub struct Status {
     pub digest: [u8; 32],
     pub through: i64,
     pub generation: Generation,
+    /// How long an active turn has gone without progress, not counting the
+    /// time that a person was asked or that the sandbox slept.
+    pub stalled_milliseconds: u64,
     pub waiting: Vec<String>,
 }
 

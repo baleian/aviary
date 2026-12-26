@@ -164,6 +164,8 @@ spec:
               value: {{ .Values.limits.maxStartupSeconds | int64 | quote }}
             - name: AVIARY_MAX_TURN_SECONDS
               value: {{ .Values.limits.maxTurnSeconds | int64 | quote }}
+            - name: AVIARY_MAX_STALL_SECONDS
+              value: {{ .Values.limits.maxStallSeconds | int64 | quote }}
             - name: AVIARY_MAX_MESSAGE_BYTES
               value: {{ .Values.limits.maxMessageBytes | int64 | quote }}
             - name: AVIARY_MAX_FILE_BYTES

@@ -56,6 +56,9 @@ drives it over the [Agent Client Protocol](https://agentclientprotocol.com)
   after it, and may give it to the session. Tell of a tool call as it begins
   and as soon as it ends, by which the turn has its times.
   Include token usage in the v1 prompt response or the v2 idle update.
+  Send what a command prints while it runs, with tool call updates in v1 and
+  terminal updates in v2. Aviary stops a turn whose harness reports
+  [nothing for too long](../reference/api/sessions.md#turns-without-progress).
 - **Background work.** The runner tracks
   [v1 subagents](https://agentclientprotocol.com/protocol/v1/subagents)
   when enabled. With ACP v2 it tracks child sessions and

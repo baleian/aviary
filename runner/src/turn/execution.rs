@@ -43,6 +43,7 @@ impl Reservation {
             digest: [0; 32],
             through: 0,
             generation: Default::default(),
+            stalled_milliseconds: 0,
             waiting: Vec::new(),
         }
     }
@@ -55,6 +56,10 @@ impl Turn {
             Phase::Stopping => State::Stopping,
             Phase::Ended => State::Finished,
         };
+        let stalled = match state {
+            State::Active => self.stalled.as_millis() as u64,
+            _ => 0,
+        };
         Status {
             execution: self.execution,
             state,
@@ -62,6 +67,7 @@ impl Turn {
             digest: self.digest,
             through: self.log.through() as i64,
             generation: self.generated.read(self.phase == Phase::Ended),
+            stalled_milliseconds: stalled,
             waiting: Vec::new(),
         }
     }

@@ -151,9 +151,9 @@ type Turn struct {
 	OutputLimit struct{ Events, Bytes int64 } `json:"output_limit"`
 	// BatchMilliseconds is how long the runner is to gather text.
 	BatchMilliseconds int64 `json:"batch_milliseconds"`
-	// ResourcesMilliseconds is how often the runner is to report the
-	// resources of its sandbox that are in use.
-	ResourcesMilliseconds int64 `json:"resources_milliseconds"`
+	// SampleMilliseconds is how often the runner is to report the resources
+	// of its sandbox that are in use, and to count time without progress.
+	SampleMilliseconds int64 `json:"sample_milliseconds"`
 	// Surfaces reports whether the agent draws surfaces in the turn.
 	Surfaces bool `json:"surfaces"`
 	// Action is the action of a button on a surface that the turn's message
@@ -171,6 +171,8 @@ type Turn struct {
 	digest    [sha256.Size]byte
 	ended     bool
 	waiting   []string
+	// progressed is when the harness last told of work or was answered.
+	progressed time.Time
 	// stops counts the cancellations, answers holds the request and the
 	// option of each answer, and replies the request and the body of each
 	// answer on a surface. seenStops, seenAnswers and seenReplies count those
@@ -368,6 +370,11 @@ func (t *Turn) Tell(name string, data any) {
 	}
 	t.events = append(t.events, event{name, encoded})
 	switch name {
+	case "resources.update", "context.update", "session.update":
+	default:
+		t.progressed = time.Now()
+	}
+	switch name {
 	case "approval.requested", "approval.resolved", "surface.waiting", "surface.answered", "surface.cancelled":
 		var q struct{ ID, Request string }
 		if json.Unmarshal(encoded, &q) == nil {
@@ -384,6 +391,14 @@ func (t *Turn) Tell(name string, data any) {
 	}
 	t.ended = name == "finished" || name == "failed"
 	t.change()
+}
+
+// Progress has the runner hear of work that it does not tell of yet, as when a
+// command prints.
+func (t *Turn) Progress() {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.progressed = time.Now()
 }
 
 // Body tells the pieces of a long value, as the runner does ahead of the event

@@ -552,19 +552,13 @@ data: {"id":"1","options":[{"id":"once"}]}
 		if c.recording.caughtUp() {
 			t.Fatal("missing advertised event")
 		}
-		if r.turn.Clock.Deadline == nil {
-			t.Fatal("no replay deadline")
-		}
-		if attempt == 0 {
-			first = *r.turn.Clock.Deadline
-		} else if c.recording.saved != before {
-			t.Fatalf("attempt %d wrote the same range again", attempt)
-		}
-		if step, at := c.plan(r, d.config, first.Add(-1)); step != waitForInput || !at.Equal(first) {
-			t.Fatalf("attempt %d: step %v, wake %v, want %v", attempt, step, at, first)
-		}
-		if step, at := c.plan(r, d.config, first); step != checkLimit {
-			t.Fatalf("attempt %d still waiting at original limit, next wake %v later", attempt, at.Sub(first))
+		if attempt > 0 {
+			if c.recording.saved != before {
+				t.Fatalf("attempt %d wrote the same range again", attempt)
+			}
+			if step, at := c.plan(r, d.config, first); step != checkLimit {
+				t.Fatalf("attempt %d still waiting at original limit, next wake %v later", attempt, at.Sub(first))
+			}
 		}
 		err := c.wait(t.Context(), r.follower, timer, time.Now().Add(3*time.Second))
 		if !errors.Is(err, errDisconnected) {
@@ -574,8 +568,15 @@ data: {"id":"1","options":[{"id":"once"}]}
 		if err := disconnected(r, err); err != nil {
 			t.Fatal(err)
 		}
-		if err := d.startRecovery(ctx, r, time.Now()); err != nil {
+		// The question can be over by the event that is missing.
+		since := time.Now()
+		if err := d.startRecovery(ctx, r, since); err != nil {
 			t.Fatal(err)
+		}
+		if attempt == 0 {
+			if first = since.Add(d.config.Recovery).Truncate(time.Microsecond); r.turn.Clock.Deadline == nil {
+				t.Fatal("no recovery deadline")
+			}
 		}
 		clock, err := i.store.TurnClock(ctx, r.turn.ID, r.follower.id)
 		if err != nil || clock.Deadline == nil || !clock.Deadline.Equal(first) || clock.Replay.Through != 3 {
@@ -629,12 +630,15 @@ func TestRecordReplayWaitStartsDuringCatchUp(t *testing.T) {
 		t.Fatalf("running clock = %+v", s.Clock)
 	}
 	readRecording(t, c, r)
+	c.disconnect()
+	if err := d.startRecovery(ctx, r, time.Now()); err != nil {
+		t.Fatal(err)
+	}
 	waiting := checkpoint(t, i, r, 2, 2)
 	if waiting.Clock.Deadline == nil || waiting.Clock.Waiting == nil || waiting.Clock.Replay.Through != 3 {
 		t.Fatalf("paused clock = %+v", waiting.Clock)
 	}
 	first := *waiting.Clock.Deadline
-	c.disconnect()
 	given.Tell("context.update", map[string]int{"used": 45, "size": 200})
 	c = openRecording(t, d, r, runner, time.Minute)
 	revision := c.recording.saved.Revision()
@@ -648,30 +652,36 @@ func TestRecordReplayWaitStartsDuringCatchUp(t *testing.T) {
 		t.Fatal("partial replay bought more time", step)
 	}
 	readRecording(t, c, r)
-	done := checkpoint(t, i, r, 4, 2)
-	if done.Checkpoint.Revision() != revision+1 {
-		t.Fatal("expected one write for final output and replay completion")
+	if step, _ := c.plan(r, d.config, time.Now()); step != readInput || !c.recording.caughtUp() {
+		t.Fatal("did not settle the recovery", step)
 	}
-	if !c.recording.caughtUp() || done.Clock.Deadline != nil || done.Clock.Replay.Through != 0 || done.Clock.Waiting == nil {
+	readAnswers(t, d, r, c)
+	done := checkpoint(t, i, r, 4, 2)
+	if done.Checkpoint.Revision() != revision+2 {
+		t.Fatal("expected one write for the final output and one for the end of the recovery")
+	}
+	if done.Clock.Deadline != nil || done.Clock.Replay.Through != 0 || done.Clock.Waiting == nil {
 		t.Fatalf("caught up = %+v", done.Clock)
 	}
 	if at, _ := r.limit(d.config); !at.IsZero() {
 		t.Fatalf("timed a human wait: %v", at)
 	}
+	// The next time nothing is missing, and the turn only waits.
 	c.disconnect()
-	c = openRecording(t, d, r, runner, time.Minute)
-	if r.turn.Clock.Deadline == nil {
-		t.Fatal("unbounded prefix verification")
+	if err := d.startRecovery(ctx, r, time.Now()); err != nil {
+		t.Fatal(err)
 	}
+	c = openRecording(t, d, r, runner, time.Minute)
 	for range 4 {
 		readRecording(t, c, r)
 	}
-	if clock := checkpoint(t, i, r, 4, 2).Clock; clock.Deadline != nil || clock.Replay.Through != 0 {
-		t.Fatal("verified prefix still timed", clock)
+	readAnswers(t, d, r, c)
+	if checkpoint(t, i, r, 4, 2).Checkpoint != done.Checkpoint {
+		t.Fatal("wrote although nothing changed")
 	}
 }
 
-func TestRecordReplayKeepsAnswerDeadline(t *testing.T) {
+func TestRecoveryDoesNotExtendAnAnswer(t *testing.T) {
 	i, d, r, runner := recordingTurn(t)
 	c := openRecording(t, d, r, runner, time.Minute)
 	given := i.service.Turn(t)
@@ -694,15 +704,21 @@ func TestRecordReplayKeepsAnswerDeadline(t *testing.T) {
 	for range 4 {
 		readRecording(t, c, r)
 	}
-	clock := checkpoint(t, i, r, 4, 3).Clock
-	if clock.Deadline == nil || !clock.Deadline.Equal(until) || clock.Replay.Through != 0 || !c.recording.caughtUp() {
-		t.Fatalf("unconfirmed answer = %+v", clock)
+	if clock := checkpoint(t, i, r, 4, 3).Clock; clock.Deadline == nil || !clock.Deadline.Equal(until) || clock.Replay.Through != 0 || !c.recording.caughtUp() {
+		t.Fatalf("recovery = %+v", clock)
 	}
+	// The runner is back, but has not confirmed the answer.
+	readAnswers(t, d, r, c)
+	checkConfirmBy(t, d, r, i.answeredAt(r.turn.ID, "1"))
 	c.disconnect()
 	given.Tell("approval.resolved", map[string]string{"id": "1", "outcome": "selected", "option_id": "once"})
 	c = openRecording(t, d, r, runner, time.Minute)
 	for range 5 {
 		readRecording(t, c, r)
+	}
+	readAnswers(t, d, r, c)
+	if at, _ := r.limit(d.config); !at.IsZero() {
+		t.Fatal("still timed after the resolution", at)
 	}
 	if clock := checkpoint(t, i, r, 5, 5).Clock; clock.Deadline != nil || clock.Replay.Through != 0 || clock.Waiting == nil {
 		t.Fatalf("after resolution = %+v", clock)

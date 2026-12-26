@@ -239,6 +239,7 @@ impl Session {
     pub async fn cancel(&self, execution: &Value) {
         let stopped = status(self, stop(execution)).await;
         assert_eq!(stopped["execution"], *execution);
+        assert_eq!(stopped["stalled_milliseconds"], 0);
         assert!(matches!(
             stopped["state"].as_str(),
             Some("stopping" | "finished")
@@ -264,6 +265,34 @@ impl Session {
         }
         time::sleep(Duration::from_millis(500)).await;
         status(self, inspect).await
+    }
+
+    /// Returns how long the turn has gone without progress, in milliseconds.
+    pub async fn stalled(&self, execution: &Value) -> u64 {
+        let seen = status(self, json!({"inspect":execution})).await;
+        assert_eq!(seen["state"], "active", "{seen}");
+        seen["stalled_milliseconds"].as_u64().unwrap()
+    }
+
+    /// Waits until the turn has gone without progress for `most` milliseconds,
+    /// and returns whether it had less than that in between.
+    pub async fn stalls(&self, execution: &Value, most: u64) -> bool {
+        let deadline = time::Instant::now() + PATIENCE;
+        let mut progressed = false;
+        let mut before = 0;
+        loop {
+            let stalled = self.stalled(execution).await;
+            progressed |= stalled < before;
+            before = stalled;
+            if stalled >= most {
+                return progressed;
+            }
+            assert!(
+                time::Instant::now() < deadline,
+                "still at {stalled} ms of {most}"
+            );
+            time::sleep(Duration::from_millis(5)).await;
+        }
     }
 
     pub async fn answer(&self, execution: &Value, request: &str, option: &str) {
@@ -472,6 +501,7 @@ pub async fn reserve(runner: &Session, command: Value) -> Value {
         prepared,
         json!({
             "execution":execution, "state":"prepared", "after":0, "digest":"0".repeat(64), "through":0, "waiting":[],
+            "stalled_milliseconds":0,
             "generation":{"bytes":0,"last_second":{"events":0,"bytes":0},"peak":{"events":0,"bytes":0}},
         })
     );

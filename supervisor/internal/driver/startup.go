@@ -219,7 +219,7 @@ func (d *Driver) attempt(ctx context.Context, r *run) (*attachment, error) {
 		Fresh:         fresh,
 		SessionEvents: true, Prompt: prompt, Instructions: turn.Instructions, Environment: set.environment, McpServers: set.servers,
 		OutputLimit:       sandbox.OutputLimit{Events: store.MaxTurnEvents, Bytes: store.MaxTurnBytes},
-		BatchMilliseconds: d.config.Batch.Milliseconds(), ResourcesMilliseconds: reporting.Milliseconds(),
+		BatchMilliseconds: d.config.Batch.Milliseconds(), SampleMilliseconds: sampling.Milliseconds(),
 		Surfaces: set.surfaces, Action: actionOf(turn.Message),
 	})
 }

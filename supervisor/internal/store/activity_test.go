@@ -41,7 +41,7 @@ func (s supervisor) startActivity(session uuid.UUID, pos store.SessionPosition) 
 	}
 	until := time.Now().Add(time.Minute)
 	turn.Checkpoint, _, err = s.StartTurnRecord(ctx, s.writer, turn.Checkpoint, store.TurnProgress{
-		Through: 1, LastOutput: 1, GeneratedBytes: 100, SessionStream: &pos, RecoveryDeadline: &until,
+		Through: 1, LastOutput: 1, GeneratedBytes: 100, SessionStream: &pos, SessionDeadline: &until,
 	}, nil)
 	if err != nil {
 		s.t.Fatal(err)
@@ -493,6 +493,56 @@ func TestSessionLossDuringStartup(t *testing.T) {
 			}
 			if _, err := s.Receiver(ctx, session); !errors.Is(err, store.ErrNotFound) {
 				t.Fatal("receiver replaced on the same sandbox", err)
+			}
+		})
+	}
+}
+
+// The runner replaces a harness only once nothing of it goes on, so what was
+// lost of that one holds back no turn on the next.
+func TestSessionLossBeforeAnotherHarness(t *testing.T) {
+	for what, next := range map[string]func(*store.SessionPosition){
+		"on the same stream": func(pos *store.SessionPosition) { pos.Harness = uuid.New() },
+		"of another runner":  func(pos *store.SessionPosition) { *pos = store.SessionPosition{ID: uuid.New(), Harness: uuid.New()} },
+	} {
+		t.Run(what, func(t *testing.T) {
+			t.Parallel()
+			s := open(t)
+			session := s.session()
+			pos := store.SessionPosition{ID: uuid.New(), Harness: uuid.New()}
+			first := s.startActivity(session, pos)
+			r := s.saveActivity(s.claimActivity(session), activity(pos, 1, 1, first.ID, "subagent.update", `{"sessionId":"child","state":{"state":"running"}}`))
+			if err := s.finishActivity(first, r.SessionPosition); err != nil {
+				t.Fatal(err)
+			}
+			_, from, grant := s.prepareActivity(session)
+			granted, err := s.GrantTurn(ctx, s.writer, from, grant, time.Minute)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := s.another().LoseReceiver(ctx, r); err != nil {
+				t.Fatal(err)
+			}
+			pos = r.SessionPosition
+			next(&pos)
+			if _, _, err = s.StartTurnRecord(ctx, s.writer, granted, store.TurnProgress{Through: 1, LastOutput: 1, GeneratedBytes: 100, SessionStream: &pos}, nil); err != nil {
+				t.Fatal("start after the loss of another harness", err)
+			}
+			if got, err := s.Receiver(ctx, session); err != nil || got.SessionPosition != pos || got.Busy || got.RecoverBy != nil {
+				t.Fatalf("receiver = %+v, %v, want %+v", got, err, pos)
+			}
+			if _, err := s.SandboxCaller(ctx, session); err != nil {
+				t.Fatal("the turn has no authority", err)
+			}
+			// Whoever followed the last harness can be late to notice.
+			if err := s.InterruptReceiver(ctx, r, time.Now()); !errors.Is(err, store.ErrChanged) {
+				t.Fatal("interrupted the next harness", err)
+			}
+			if err := s.LoseReceiver(ctx, r); !errors.Is(err, store.ErrChanged) {
+				t.Fatal("lost the next harness", err)
+			}
+			if got, err := s.Receiver(ctx, session); err != nil || got.RecoverBy != nil {
+				t.Fatalf("receiver = %+v, %v", got, err)
 			}
 		})
 	}

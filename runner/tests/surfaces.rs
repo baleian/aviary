@@ -326,6 +326,24 @@ async fn a_turn_that_does_not_draw_takes_no_call() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_turn_does_not_stall_while_a_person_can_answer_on_a_surface() {
+    let home = Home::new();
+    let runner = start(runner(&home)).await;
+    let call = json!({"ui": DRAFT, "waits": "mail"});
+    let script = format!("sleep 300 ; show {call} ; sleep 60000");
+    let input = json!({"prompt": prompt(&script), "surfaces": true, "sample_milliseconds": 10});
+    let turn = runner.turn_with(1, input).await;
+    let mut log = runner.replay(&turn, 0).await;
+    log.until("surface.waiting").await;
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    assert!(runner.stalled(&turn).await < 100);
+    runner
+        .answer_surface(&turn, "1", json!({"text": "Send"}))
+        .await;
+    runner.stalls(&turn, 300).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_call_that_waits_returns_the_answer_of_a_person() {
     let home = Home::new();
     let runner = start(runner(&home)).await;

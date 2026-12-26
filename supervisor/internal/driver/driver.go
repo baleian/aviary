@@ -37,13 +37,16 @@ const (
 	// booking is how often a dispatch checks whether a worker took a waking
 	// sandbox.
 	booking = 50 * time.Millisecond
-	// reporting is how often the runner of a turn reports how much of the
-	// sandbox's CPU and memory is in use.
-	reporting = 2 * time.Second
+	// sampling is how often the runner of a turn reports how much of the
+	// sandbox's CPU and memory is in use, and counts time without progress.
+	sampling = 2 * time.Second
 	// Sweep is the default interval for turn recovery and lease renewal.
 	Sweep = 10 * time.Second
-	// CancelGrace bounds cancellation, paused recovery and stop confirmation.
+	// CancelGrace bounds cancellation and stop confirmation.
 	CancelGrace = 30 * time.Second
+	// Recovery is how long a runner can be out of reach, or an answer without
+	// its confirmation, before the turn or the background work is given up.
+	Recovery = 30 * time.Minute
 )
 
 // Sandboxes manages the sandbox of each session. It is implemented by
@@ -86,8 +89,11 @@ type Config struct {
 	// no limit.
 	MaxStartup time.Duration
 	// MaxTurn limits the time a turn runs after it is dispatched, not
-	// counting the time that it waits for a person.
+	// counting the time that it waits for a person. Zero means no limit.
 	MaxTurn time.Duration
+	// MaxStall limits the time a turn goes without progress, which its runner
+	// counts. Zero means no limit.
+	MaxStall time.Duration
 	// Batch is how long a runner gathers what an agent says or thinks
 	// before it reports it as one event: a harness sends it a piece at a
 	// time, as its model does. Zero has each piece reported as it comes.
@@ -123,10 +129,11 @@ type Config struct {
 	// MaxAgentDepth limits how many agents a chain of agents that call each
 	// other may hold below the session that a client opened.
 	MaxAgentDepth int
-	// Sweep, CancelGrace and SurfaceAwake default to the constants of the
-	// same name.
+	// Sweep, CancelGrace, Recovery and SurfaceAwake default to the constants
+	// of the same name.
 	Sweep        time.Duration
 	CancelGrace  time.Duration
+	Recovery     time.Duration
 	SurfaceAwake time.Duration
 }
 
@@ -159,6 +166,9 @@ func New(config Config, sandboxes Sandboxes, st *store.Store, ev *events.Streams
 	}
 	if config.CancelGrace == 0 {
 		config.CancelGrace = CancelGrace
+	}
+	if config.Recovery == 0 {
+		config.Recovery = Recovery
 	}
 	if config.SurfaceAwake == 0 {
 		config.SurfaceAwake = SurfaceAwake

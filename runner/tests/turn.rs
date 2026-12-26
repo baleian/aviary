@@ -39,7 +39,7 @@ async fn idle_reports_cannot_exhaust_a_turn_waiting_for_approval() {
     let home = Home::new();
     let runner = start(runner(&home)).await;
     // Room for a second of reports, as they go on until the harness asks.
-    let input = json!({"prompt":prompt("ask"),"resources_milliseconds":20,
+    let input = json!({"prompt":prompt("ask"),"sample_milliseconds":20,
         "output_limit":{"events":50,"bytes":65536}});
     let execution = runner.turn_with(1, input).await;
     let mut log = runner.replay(&execution, 0).await;
@@ -283,7 +283,7 @@ async fn context_that_the_harness_tells_is_reported() {
 async fn resources_in_use_are_reported_as_often_as_the_turn_says() {
     let home = Home::new();
     let runner = start(runner(&home)).await;
-    let reports = json!({"prompt": prompt("sleep 500 ; say done"), "resources_milliseconds": 20});
+    let reports = json!({"prompt": prompt("sleep 500 ; say done"), "sample_milliseconds": 20});
     let execution = runner.turn_with(1, reports).await;
     let events = runner.events(&execution).await;
     let reported: Vec<&Event> = events
@@ -306,6 +306,117 @@ async fn resources_in_use_are_reported_as_often_as_the_turn_says() {
     // A turn that does not say reports none, also right after one that did.
     let events = runner.run(2, "sleep 100 ; say done").await;
     assert_eq!(names(&events), ["started", "message.delta", "finished"]);
+}
+
+/// A turn that counts how long it goes without progress.
+fn counted(script: &str) -> Value {
+    json!({"prompt": prompt(script), "sample_milliseconds": 10})
+}
+
+/// Says that the harness is quiet, does something, and is quiet for good.
+fn quiet_but_for(what: &str) -> String {
+    format!("sleep 300 ; {what} ; sleep 60000")
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn only_work_that_the_harness_tells_of_is_progress() {
+    let home = Home::new();
+    let runner = start(runner(&home)).await;
+    let mut seq = 0;
+    for (what, progress) in [
+        ("say something", true),
+        ("think something", true),
+        ("tool ls", true),
+        (
+            r#"update {"sessionUpdate":"tool_call_update","toolCallId":"build","rawOutput":"more"}"#,
+            true,
+        ),
+        ("plan something", true),
+        ("title Something", false),
+        ("context 30 200", false),
+        ("notice Something", false),
+        (
+            r#"update {"sessionUpdate":"available_commands_update","availableCommands":[]}"#,
+            false,
+        ),
+        (
+            r#"update {"sessionUpdate":"current_mode_update","currentModeId":"ask"}"#,
+            false,
+        ),
+        (
+            r#"update {"sessionUpdate":"config_option_update","configOptions":[]}"#,
+            false,
+        ),
+    ] {
+        seq += 1;
+        let turn = runner.turn_with(seq, counted(&quiet_but_for(what))).await;
+        assert_eq!(runner.stalls(&turn, 500).await, progress, "{what}");
+        runner.cancel(&turn).await;
+        runner.events(&turn).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn time_to_start_the_harness_is_without_progress() {
+    let home = Home::new();
+    let mut command = runner(&home);
+    command.env("FAKE_HARNESS_START_MS", "60000");
+    let runner = start(command).await;
+    let turn = runner.turn_with(1, counted("say too late")).await;
+    assert!(!runner.stalls(&turn, 300).await);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn time_that_a_person_is_asked_is_not_without_progress() {
+    let home = Home::new();
+    let runner = start(runner(&home)).await;
+    // The runner counts seldom enough to tell what the questions themselves do.
+    let input =
+        json!({"prompt": prompt("sleep 600 ; ask 2 ; sleep 60000"), "sample_milliseconds": 400});
+    let turn = runner.turn_with(1, input).await;
+    let mut log = runner.replay(&turn, 0).await;
+    for request in ["1", "2"] {
+        assert_eq!(log.until("approval.requested").await.data["id"], request);
+        assert_eq!(runner.stalled(&turn).await, 0);
+    }
+    for request in ["1", "2"] {
+        time::sleep(Duration::from_millis(500)).await;
+        assert_eq!(runner.stalled(&turn).await, 0);
+        runner.answer(&turn, request, "once").await;
+    }
+    runner.stalls(&turn, 400).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn time_that_the_harness_is_not_read_is_not_without_progress() {
+    let home = Home::new();
+    let runner = start(runner(&home)).await;
+    let much = ["big 1000000"; 12].join(" ; ");
+    let turn = runner.turn_with(1, counted(&much)).await;
+    let waiting = runner.stuck(&turn, 8 << 20).await;
+    assert_eq!(waiting["stalled_milliseconds"], 0, "{waiting}");
+}
+
+/// A sandbox that sleeps stops its processes, whose clock goes on.
+#[tokio::test(flavor = "multi_thread")]
+async fn time_that_the_sandbox_sleeps_is_not_without_progress() {
+    let home = Home::new();
+    let runner = start(runner(&home)).await;
+    let turn = runner.turn_with(1, counted("sleep 60000")).await;
+    runner.stalls(&turn, 100).await;
+    let id = runner.child.id().unwrap() as i32;
+    let signal = |signal| {
+        // SAFETY: the runner is a child that has not been waited for.
+        assert_eq!(unsafe { libc::kill(id, signal) }, 0);
+    };
+    signal(libc::SIGSTOP);
+    let before = time::Instant::now();
+    time::sleep(Duration::from_secs(2)).await;
+    signal(libc::SIGCONT);
+    let stalled = runner.stalled(&turn).await;
+    let asleep = before.elapsed().as_millis() as u64;
+    assert!(stalled >= 100 && stalled < asleep / 2, "{stalled} ms");
+    runner.stalls(&turn, stalled + 100).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

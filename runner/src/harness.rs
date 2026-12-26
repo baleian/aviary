@@ -447,6 +447,9 @@ async fn run_harness(
                         let report = report.clone();
                         let mut follow_up = None;
                         async move |notification: SessionNotification, _| {
+                            if tells_of_work(&notification.update) {
+                                report.runner.progressed();
+                            }
                             dispatch(report.update(notification, &mut follow_up)).await
                         }
                     },
@@ -626,6 +629,20 @@ async fn run_turn(
             },
         }
     }
+}
+
+/// Whether an update tells of work, rather than of the session itself. What
+/// the runner does not know counts: a turn that works must not seem stalled.
+fn tells_of_work(update: &SessionUpdate) -> bool {
+    !matches!(
+        update,
+        SessionUpdate::AvailableCommandsUpdate(_)
+            | SessionUpdate::ConfigOptionUpdate(_)
+            | SessionUpdate::CurrentModeUpdate(_)
+            | SessionUpdate::Notice(_)
+            | SessionUpdate::SessionInfoUpdate(_)
+            | SessionUpdate::UsageUpdate(_)
+    )
 }
 
 // A callback error alone does not stop dispatch. At the session limit

@@ -30,6 +30,10 @@ func TestTurnClockBoundaries(t *testing.T) {
 			c.Cancelled = &at
 		}, 7 * time.Second, store.FailureRunner},
 		{"recovery", func(c *store.TurnClock, now time.Time) {
+			at := now.Add(2 * time.Second)
+			c.Deadline = &at
+		}, 2 * time.Second, store.FailureRunner},
+		{"recovery during a wait", func(c *store.TurnClock, now time.Time) {
 			c.Waiting = &now
 			at := now.Add(2 * time.Second)
 			c.Deadline = &at
@@ -65,6 +69,68 @@ func TestTurnClockBoundaries(t *testing.T) {
 					time.Sleep(time.Nanosecond)
 				}
 			})
+		})
+	}
+}
+
+// Without the limits, only a runner that owes something ends a turn.
+func TestTurnClockWithoutLimits(t *testing.T) {
+	now := time.Now()
+	config := Config{CancelGrace: time.Second, Recovery: time.Minute}
+	for _, test := range []struct {
+		name  string
+		clock store.TurnClock
+		// answered is when the first unconfirmed answer was given.
+		answered time.Time
+		want     time.Time
+	}{
+		{"startup", store.TurnClock{}, time.Time{}, time.Time{}},
+		{"run", store.TurnClock{Started: true}, time.Time{}, time.Time{}},
+		{"wait", store.TurnClock{Started: true, Waiting: &now}, time.Time{}, time.Time{}},
+		{"answer", store.TurnClock{Started: true}, now, now.Add(time.Minute)},
+		{"answer beside a question", store.TurnClock{Started: true, Waiting: &now}, now, now.Add(time.Minute)},
+		{"recovery", store.TurnClock{Started: true, Deadline: &now}, time.Time{}, now},
+		{"cancellation", store.TurnClock{Started: true, Cancelled: &now}, now, now.Add(time.Second)},
+	} {
+		r := run{turn: store.FollowedTurn{Clock: test.clock}, answered: test.answered}
+		r.turn.Clock.Dispatched = now.Add(-time.Hour)
+		if at, why := r.limit(config); !at.Equal(test.want) || !at.IsZero() && why.Reason != store.FailureRunner {
+			t.Errorf("%s: limit %v, %+v, want %v", test.name, at, why, test.want)
+		}
+	}
+	for holdup, want := range map[string]string{
+		"no route": "the runner was out of reach for 1m0s: no route",
+		"":         "the runner told nothing more of the turn for 1m0s",
+	} {
+		r := run{turn: store.FollowedTurn{Clock: store.TurnClock{Started: true, Deadline: &now}}, holdup: holdup}
+		if _, why := r.limit(config); why.Message != want {
+			t.Errorf("failure %q, want %q", why.Message, want)
+		}
+	}
+	for _, test := range []struct{ startup, turn, want time.Duration }{
+		{0, 0, 0}, {time.Minute, 0, time.Minute}, {0, time.Hour, time.Hour}, {time.Minute, time.Hour, time.Minute}, {time.Hour, time.Minute, time.Minute},
+	} {
+		d := New(Config{MaxStartup: test.startup, MaxTurn: test.turn}, nil, nil, nil, nil)
+		if got := d.startupLimit(); got != test.want {
+			t.Errorf("startup within %v of a turn of %v: %v, want %v", test.startup, test.turn, got, test.want)
+		}
+	}
+}
+
+func TestCommandEndsWithoutLimits(t *testing.T) {
+	for state, longest := range map[string]time.Duration{store.TurnDispatching: Recovery, store.TurnRunning: CancelGrace} {
+		synctest.Test(t, func(t *testing.T) {
+			d := New(Config{}, nil, nil, nil, nil)
+			r := &run{follower: &follower{}}
+			r.turn.State = state
+			start := time.Now()
+			err := d.command(t.Context(), r, func(ctx context.Context, _ *run) error {
+				<-ctx.Done()
+				return nil
+			})
+			if took := time.Since(start); !errors.Is(err, context.DeadlineExceeded) || took != longest {
+				t.Fatalf("%s: a command that hangs ended with %v after %v, want after %v", state, err, took, longest)
+			}
 		})
 	}
 }
@@ -132,21 +198,28 @@ func TestInputPriority(t *testing.T) {
 		dispatched               time.Time
 		connected, parked, input bool
 		seq                      uint64
-		want                     action
+		// stalls is when the turn can have stalled.
+		stalls time.Time
+		want   action
 	}{
-		{"cancel during preparation", store.TurnDispatching, &now, now, false, false, false, 0, endCancelled},
-		{"cancel while reading", store.TurnRunning, &now, now, true, false, true, 5, cancelExecution},
-		{"deadline during stream", store.TurnRunning, nil, past, true, false, true, 5, checkLimit},
-		{"cancel grace expired", store.TurnRunning, &past, now, true, false, true, 5, checkLimit},
-		{"answer while parked", store.TurnRunning, nil, now, false, true, true, 0, readInput},
-		{"still parked", store.TurnRunning, nil, now, false, true, false, 0, waitForInput},
-		{"ready to resume", store.TurnRunning, nil, now, false, false, false, 0, attachRunner},
-		{"event before answer", store.TurnRunning, nil, now, true, false, true, 5, applyEvent},
+		{"cancel during preparation", store.TurnDispatching, &now, now, false, false, false, 0, time.Time{}, endCancelled},
+		{"cancel while reading", store.TurnRunning, &now, now, true, false, true, 5, time.Time{}, cancelExecution},
+		{"deadline during stream", store.TurnRunning, nil, past, true, false, true, 5, time.Time{}, checkLimit},
+		{"cancel grace expired", store.TurnRunning, &past, now, true, false, true, 5, time.Time{}, checkLimit},
+		{"answer while parked", store.TurnRunning, nil, now, false, true, true, 0, time.Time{}, readInput},
+		{"still parked", store.TurnRunning, nil, now, false, true, false, 0, time.Time{}, waitForInput},
+		{"ready to resume", store.TurnRunning, nil, now, false, false, false, 0, time.Time{}, attachRunner},
+		{"event before answer", store.TurnRunning, nil, now, true, false, true, 5, time.Time{}, applyEvent},
+		{"no progress", store.TurnRunning, nil, now, true, false, false, 0, now, checkProgress},
+		{"no progress yet", store.TurnRunning, nil, now, true, false, false, 0, now.Add(1), waitForInput},
+		{"answer before progress", store.TurnRunning, nil, now, true, false, true, 0, now, readInput},
+		{"event before progress", store.TurnRunning, nil, now, true, false, false, 5, now, applyEvent},
+		{"cancel before progress", store.TurnRunning, &now, now, true, false, false, 0, now, cancelExecution},
 	} {
 		var r run
 		r.turn.State = tc.state
 		r.turn.Clock = store.TurnClock{Dispatched: tc.dispatched, Cancelled: tc.cancelled}
-		c := connection{parked: tc.parked, input: tc.input}
+		c := connection{parked: tc.parked, input: tc.input, stallsAt: tc.stalls}
 		if tc.connected {
 			c.runner = sandbox.RunnerAt("http://localhost")
 		}
@@ -154,5 +227,12 @@ func TestInputPriority(t *testing.T) {
 		if got, _ := c.plan(&r, cfg, now); got != tc.want {
 			t.Errorf("%s: got %d, want %d", tc.name, got, tc.want)
 		}
+	}
+	// A turn that stops is not asked for its progress any more.
+	r := run{stopAcknowledged: true}
+	r.turn.State, r.turn.Clock = store.TurnRunning, store.TurnClock{Dispatched: now, Cancelled: &now}
+	c := connection{runner: sandbox.RunnerAt("http://localhost"), stallsAt: now}
+	if got, at := c.plan(&r, cfg, now); got != waitForInput || !at.Equal(now.Add(cfg.CancelGrace)) {
+		t.Errorf("stopping: got %d until %v", got, at)
 	}
 }

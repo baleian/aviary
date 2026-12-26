@@ -145,6 +145,8 @@ type Grant struct {
 	Sandbox, SandboxUID    string
 }
 
+// GrantTurn lets the reserved execution run, unless the turn was dispatched
+// longer than limit ago. A zero limit is none.
 func (s *Store) GrantTurn(ctx context.Context, writer uuid.UUID, from TurnCheckpoint, grant Grant, limit time.Duration) (TurnCheckpoint, error) {
 	if writer == uuid.Nil || writer != from.WriterID || grant.ExecutionID == uuid.Nil || from.RecordedSeq != 0 {
 		return TurnCheckpoint{}, ErrChanged
@@ -178,23 +180,18 @@ func (from TurnCheckpoint) advanced(revision int64, err error) (TurnCheckpoint, 
 // SaveTurnCheckpoint commits the changes through a runner event. ErrChanged
 // means the writer no longer owns this version of the running turn.
 func (s *Store) SaveTurnCheckpoint(ctx context.Context, writer uuid.UUID, from TurnCheckpoint, progress TurnProgress) (TurnCheckpoint, error) {
-	return saveTurnCheckpoint(ctx, s.queries, writer, from, progress, "")
+	return saveTurnCheckpoint(ctx, s.queries, writer, from, progress)
 }
 
-func saveTurnCheckpoint(ctx context.Context, queries *db.Queries, writer uuid.UUID, from TurnCheckpoint, progress TurnProgress, resolving string) (TurnCheckpoint, error) {
+func saveTurnCheckpoint(ctx context.Context, queries *db.Queries, writer uuid.UUID, from TurnCheckpoint, progress TurnProgress) (TurnCheckpoint, error) {
 	next, items, err := from.prepare(writer, &progress)
 	if err != nil {
 		return TurnCheckpoint{}, err
 	}
-	return writeCheckpoint(ctx, queries, from, next, progress, items, resolving)
-}
-
-func writeCheckpoint(ctx context.Context, queries *db.Queries, from, next TurnCheckpoint, progress TurnProgress, items db.UpsertTurnItemsParams, resolving string) (TurnCheckpoint, error) {
 	return next.advanced(queries.SaveTurnCheckpoint(ctx, db.SaveTurnCheckpointParams{
 		ID: from.turnID, Writer: from.WriterID, Revision: from.revision, PreviousSeq: int64(from.RecordedSeq),
 		Through: int64(next.RecordedSeq), GeneratedBytes: next.GeneratedBytes,
 		LastOutput: int64(next.LastOutputSeq), Digest: next.Digest[:],
-		RecoveryDeadline: progress.RecoveryDeadline, Resolving: resolving, RunnerStopping: progress.RunnerStopping,
 		Seqs: items.Seqs, Items: items.Items, MessageIds: items.MessageIds, Fields: items.Fields, Patches: items.Patches,
 		Names: items.Names, Offsets: items.Offsets, Bodies: items.Bodies, Digests: items.Digests,
 	}))
@@ -212,9 +209,9 @@ type TurnProgress struct {
 	// Bodies are the pieces that the runner sent. An item of this progress or
 	// of a later one names them.
 	Bodies []turnrecord.Body
-	// RecoveryDeadline bounds session catch-up at startup or outstanding work when a wait opens.
-	RecoveryDeadline *time.Time
-	RunnerStopping   bool
+	// SessionDeadline is until when the session's stream has to catch up with
+	// SessionStream at the start of the turn.
+	SessionDeadline *time.Time
 }
 
 func (from TurnCheckpoint) prepare(writer uuid.UUID, progress *TurnProgress) (TurnCheckpoint, db.UpsertTurnItemsParams, error) {

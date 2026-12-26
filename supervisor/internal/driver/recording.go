@@ -165,7 +165,7 @@ func (r *turnRecorder) restore(ctx context.Context) error {
 	return nil
 }
 
-func (r *turnRecorder) append(ctx context.Context, event sandbox.Event, now time.Time) (boundary, error) {
+func (r *turnRecorder) append(event sandbox.Event, now time.Time) (boundary, error) {
 	if event.Seq <= r.target.Through {
 		terminal := event.Name == "finished" || event.Name == "failed"
 		wantTerminal := r.target.Finished && event.Seq == r.target.Through
@@ -175,7 +175,7 @@ func (r *turnRecorder) append(ctx context.Context, event sandbox.Event, now time
 		r.progressAt = now
 	}
 	if r.repeated != nil {
-		return boundary{}, r.verify(ctx, event)
+		return boundary{}, r.verify(event)
 	}
 	b, err := r.current.add(event)
 	if err != nil {
@@ -201,7 +201,7 @@ func (c *connection) accept(ctx context.Context, event sandbox.Event, now time.T
 	}
 	replayed := r.repeated != nil
 	prev := r.current.output
-	b, err := r.append(ctx, event, now)
+	b, err := r.append(event, now)
 	if err != nil || replayed {
 		r.err = err
 		return recordChange{replayed: replayed}, err
@@ -213,7 +213,7 @@ func (c *connection) accept(ctx context.Context, event sandbox.Event, now time.T
 	output := r.current.output == event.Seq
 	if b.flush || r.atLimit(now) {
 		if shared(event) {
-			c.appendTools(ctx, now)
+			c.appendTools(now)
 		}
 		change, err = r.save(ctx, b)
 		if err != nil {
@@ -233,7 +233,7 @@ func (c *connection) accept(ctx context.Context, event sandbox.Event, now time.T
 
 // Share a required checkpoint with consecutive tools already in the stream.
 // Leave the next boundary or invalid event for the normal input loop.
-func (c *connection) appendTools(ctx context.Context, now time.Time) {
+func (c *connection) appendTools(now time.Time) {
 	r := c.recording
 	// This is the sole receiver. Take at most what was already queued.
 	for range min(len(c.stream.events), toolBatchSize-1) {
@@ -246,7 +246,7 @@ func (c *connection) appendTools(ctx context.Context, now time.Time) {
 			return
 		}
 		prev := r.current.output
-		if _, err := r.append(ctx, e, now); err != nil {
+		if _, err := r.append(e, now); err != nil {
 			c.next = e
 			return
 		}
@@ -368,7 +368,7 @@ func (r *turnRecorder) commit(ctx context.Context, b boundary) (recordChange, er
 	}
 	p := store.TurnProgress{
 		SessionStream: b.stream, Through: r.current.through, LastOutput: r.current.output, GeneratedBytes: r.current.generatedBytes,
-		Digest: r.current.digest, Items: changed, Bodies: r.current.bodies, RunnerStopping: r.stopping,
+		Digest: r.current.digest, Items: changed, Bodies: r.current.bodies,
 	}
 	var next store.TurnCheckpoint
 	var result recordChange
@@ -395,19 +395,11 @@ func (r *turnRecorder) commit(ctx context.Context, b boundary) (recordChange, er
 	case b.start:
 		if b.stream != nil && b.stream.Through > 0 {
 			until := time.Now().Add(r.grace)
-			p.RecoveryDeadline = &until
+			p.SessionDeadline = &until
 		}
 		result.listening = b.stream != nil
 		next, result.startup, err = r.db.StartTurnRecord(ctx, r.writer, r.saved, p, b.remembered)
 	case b.request != nil:
-		if b.request.Waiting() {
-			since := time.Now()
-			if p.Through < r.target.Through {
-				since = r.progressAt
-			}
-			until := since.Add(r.grace)
-			p.RecoveryDeadline = &until
-		}
 		next, result.waited, err = r.db.SaveTurnRequest(ctx, r.writer, r.saved, p, *b.request)
 	default:
 		next, err = r.db.SaveTurnCheckpoint(ctx, r.writer, r.saved, p)

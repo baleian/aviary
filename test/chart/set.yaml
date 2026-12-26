@@ -71,7 +71,8 @@ limits:
   maxFileBytesPerSender: 227
   maxQueueWaitSeconds: 13
   maxStartupSeconds: 17
-  maxTurnSeconds: 7200
+  maxTurnSeconds: 0
+  maxStallSeconds: 19
   maxMessageBytes: 37
   maxFileBytes: 41
   unnamedFileSeconds: 43

@@ -788,7 +788,7 @@ with actor as (
 )
 update turns set state = 'running', execution_id = @execution::uuid, record_revision = record_revision + 1
 from ready
-where turns.id = ready.id and clock_timestamp() < ready.dispatched_at + make_interval(secs => @seconds::float8)
+where turns.id = ready.id and (@seconds::float8 = 0 or clock_timestamp() < ready.dispatched_at + make_interval(secs => @seconds))
 returning turns.record_revision;
 
 -- name: CanActivate :one
@@ -800,33 +800,20 @@ select exists (
       and t.recorded_seq = 0 and s.id = @session_id and s.sandbox = @name::text and s.sandbox_uid = @uid::text
       and not exists (select from session_receivers r where r.session_id = s.id and r.sandbox_uid = s.sandbox_uid
                       and r.lost_at is not null)
-      and clock_timestamp() < t.dispatched_at + make_interval(secs => @seconds::float8)
+      and (@seconds::float8 = 0 or clock_timestamp() < t.dispatched_at + make_interval(secs => @seconds))
 );
 
 -- name: BeginTurnReplay :one
 -- Finishing appends an event. No event can follow a terminal one.
 update turns set replay_through = @through::bigint, replay_finished = @finished::bool,
-       control_deadline = coalesce(control_deadline, sqlc.narg(deadline)::timestamptz),
        record_revision = record_revision + 1
 where id = @id and writer_id = @writer::uuid and record_revision = @revision
   and state = 'running' and failure_reason is null
-  and @through::bigint > 0
-  and ((@through::bigint = greatest(recorded_seq, replay_through) and @finished::bool = replay_finished)
-    or (@through::bigint > greatest(recorded_seq, replay_through) and not replay_finished))
+  and @through::bigint > recorded_seq
+  and ((@through::bigint = replay_through and @finished::bool = replay_finished)
+    or (@through::bigint > replay_through and not replay_finished))
   and (control_deadline is null or control_deadline > clock_timestamp())
 returning record_revision;
-
--- name: CompleteTurnReplay :one
-update turns t set replay_through = 0, record_revision = record_revision + 1,
-       control_deadline = case when @runner_stopping::bool or exists (
-           select 1 from turn_requests r where r.turn_id = t.id
-             and r.answered_at is not null and r.resolved_seq is null
-       ) then control_deadline end
-where t.id = @id and writer_id = @writer::uuid and record_revision = @revision
-  and state = 'running' and failure_reason is null
-  and replay_through > 0 and recorded_seq = replay_through
-  and (control_deadline is null or control_deadline > clock_timestamp())
-returning record_revision, control_deadline;
 
 -- name: SetRecoveryDeadline :one
 -- A retry cannot extend an existing deadline or clear an expired one.
@@ -882,23 +869,6 @@ with advanced as (
            last_output_seq = @last_output::bigint,
            record_digest = sqlc.narg(digest)::bytea,
            replay_through = case when @through::bigint >= replay_through then 0 else replay_through end,
-           control_deadline = case
-               -- A question can pause MaxTurn while the Runner still owes a confirmation.
-               when sqlc.narg(recovery_deadline)::timestamptz is not null and cancel_requested_at is null
-                    and failure_reason is null and (@runner_stopping::bool or replay_through > @through::bigint or exists (
-                        select 1 from turn_requests r where r.turn_id = turns.id
-                          and r.answered_at is not null and r.resolved_seq is null
-                    )) then coalesce(control_deadline, sqlc.narg(recovery_deadline)::timestamptz)
-               -- The request transition follows this update in the same transaction.
-               when not @runner_stopping::bool
-                    and (replay_through = @through::bigint or (replay_through = 0 and @resolving::text <> ''))
-                    and failure_reason is null and control_deadline > clock_timestamp() and not exists (
-                   select 1 from turn_requests r where r.turn_id = turns.id
-                     and r.answered_at is not null and r.resolved_seq is null
-                     and r.request_id <> @resolving::text
-               ) then null
-               else control_deadline
-           end,
            record_revision = record_revision + 1
     where id = @id and state = 'running' and ended_at is null
       and writer_id = @writer::uuid and record_revision = @revision
@@ -1243,6 +1213,20 @@ join spaces on spaces.id = agents.space_id
 where p.issuer = @issuer::text and p.subject = @subject::text
 group by sessions.id, spaces.name
 order by sessions.id;
+
+-- name: StalledFor :one
+-- Returns how many of the counted seconds the turn has gone without progress.
+-- While a turn that it began runs, or is next to run, there are none, and
+-- they start again when one ends. A turn that waits for a person, behind
+-- another of its session or for its stop to be confirmed does not count: it
+-- may never end, or only after this one.
+select (case when bool_or(c.ended_at is null and c.waiting_since is null
+             and (c.failure_reason is null or c.control_deadline > now())
+             and (c.state <> 'queued' or not exists (select from turns ahead
+                 where ahead.session_id = c.session_id and ahead.ended_at is null and ahead.seq < c.seq))) then 0
+        else least(@counted::float8, extract(epoch from now() - max(c.ended_at))::float8) end)::float8 as stalled
+from turns t join turns c on c.root_turn_id = coalesce(t.root_turn_id, t.id) and c.parent_turn_id = t.id
+where t.id = @id;
 
 -- name: IsWorking :one
 -- Tells whether a turn of the person has not ended, or background work of
@@ -1667,9 +1651,7 @@ update turns set ended_at = statement_timestamp(), state = case ending.result wh
        last_output_seq = @last_output::bigint,
        record_digest = sqlc.narg(digest)::bytea,
        replay_through = 0, replay_finished = false, outcome_unknown = @unknown::bool,
-       record_incomplete = turns.record_incomplete or @incomplete::bool
-           or turns.replay_through > @through::bigint
-           or (turns.replay_through > 0 and turns.replay_through = turns.recorded_seq),
+       record_incomplete = turns.record_incomplete or @incomplete::bool or turns.replay_through > @through::bigint,
        stop_reason = case when ending.result <> 'limited' then nullif(@stop_reason::text, '') end,
        total_tokens = @total_tokens, input_tokens = @input_tokens, output_tokens = @output_tokens,
        thought_tokens = @thought_tokens, cached_read_tokens = @cached_read_tokens, cached_write_tokens = @cached_write_tokens,

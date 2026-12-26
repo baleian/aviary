@@ -41,7 +41,7 @@ func (s *Store) StartTurnRecord(ctx context.Context, writer uuid.UUID, from Turn
 		}
 	}
 	if progress.SessionStream != nil {
-		if err := startReceiver(ctx, tx, turn.SessionID, from.turnID, *progress.SessionStream, progress.RecoveryDeadline); err != nil {
+		if err := startReceiver(ctx, tx, turn.SessionID, from.turnID, *progress.SessionStream, progress.SessionDeadline); err != nil {
 			return TurnCheckpoint{}, 0, err
 		}
 	}
