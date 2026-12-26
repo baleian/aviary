@@ -4,6 +4,7 @@
 import {
   type Background,
   type Block,
+  type Body,
   type Person,
   type Session,
   together,
@@ -677,66 +678,53 @@ export function goOn(session: Session, signal?: AbortSignal | null) {
   signal?.addEventListener("abort", () => clearInterval(timer));
 }
 
-// How much a list has of each field of a call.
-const large = 8 << 10;
-
-const sizeOf = (value: unknown) => JSON.stringify(value)?.length ?? 0;
-
-// The bytes of the file that a block has, if it has one.
-function fileOf({ type, data, resource }: Block) {
-  const held = type === "resource" ? resource?.blob : data;
-  if (held !== undefined) {
-    return Uint8Array.from(atob(held), (byte) => byte.charCodeAt(0));
-  }
-  return resource?.text && new TextEncoder().encode(resource.text);
-}
-
-// The event as a list has it, with the sizes of what that leaves out: of the
-// files in a long content, in place of their bytes, and of long fields.
-function shownOf({ data, ...event }: WorkEvent): WorkEvent {
-  if (!event.type.startsWith("tool.")) return { ...event, data };
-  const omitted: Record<string, number> = {};
-  const fields = Object.entries(data).flatMap(([field, value]) => {
-    const size = sizeOf(value);
-    if (size <= large) return [[field, value]];
-    if (field === "content") {
-      const all = (value as Block[]).map((block) => {
-        const { data: _bytes, resource, ...rest } = block;
-        const file = fileOf(block);
-        return file
-          ? {
-              ...rest,
-              ...(resource && {
-                resource: { uri: resource.uri, mimeType: resource.mimeType },
-              }),
-              size: file.length,
-            }
-          : block;
-      });
-      if (sizeOf(all) <= large) return [[field, all]];
-      omitted[field] = size;
-      const files = all.filter((_, at) => fileOf((value as Block[])[at]!));
-      return files.length > 0 ? [[field, files]] : [];
+// The event as the server has it, with the long texts of a call in places of
+// their own, and those texts by the names that they have there.
+function apart({ data, ...event }: WorkEvent) {
+  const texts = new Map<string, string>();
+  const bodies: Body[] = [];
+  const cut = (value: unknown, at: string): unknown => {
+    if (typeof value === "string" && value.length > 1 << 10) {
+      const body = `${event.seq}.${texts.size}`;
+      texts.set(body, value);
+      const { size: end } = new Blob([value]);
+      bodies.push({ at, body, end, sha256: digestOf(value) });
+      return "";
     }
-    omitted[field] = size;
-    return [];
-  });
+    if (Array.isArray(value))
+      return value.map((one, nth) => cut(one, `${at}/${nth}`));
+    if (typeof value !== "object" || value === null) return value;
+    return Object.fromEntries(
+      Object.entries(value).map(([name, one]) => [
+        name,
+        cut(one, `${at}/${name}`),
+      ]),
+    );
+  };
+  if (!event.type.startsWith("tool."))
+    return { event: { ...event, data }, texts };
+  const short = cut(data, "") as WorkEvent["data"];
   return {
-    ...event,
-    data: Object.fromEntries(fields) as WorkEvent["data"],
-    ...(Object.keys(omitted).length > 0 && { omitted }),
+    event: { ...event, data: short, ...(bodies.length > 0 && { bodies }) },
+    texts,
   };
 }
 
-// The nth file in the content of the event, as the server sends it.
-function mediaOf({ data }: WorkEvent, nth: number): Response {
-  const files = ((data.content ?? []) as Block[]).filter(fileOf);
-  const block = files[nth - 1];
-  if (!block) return notFound("no such file");
-  const type = block.mimeType ?? block.resource?.mimeType;
-  return new Response(fileOf(block) as Uint8Array<ArrayBuffer>, {
-    headers: { "content-type": type ?? "application/octet-stream" },
-  });
+// What tells a text from the others here, as its SHA-256 does at the server.
+const digestOf = (text: string) =>
+  String([...text].reduce((sum, one) => (sum * 31 + one.charCodeAt(0)) | 0, 0));
+
+// A text that the events have not, or the file that it is in base64.
+function bodyOf(events: WorkEvent[], name: string, asked: URLSearchParams) {
+  const seq = Number(name.split(".")[0]);
+  const event = events.find((other) => other.seq === seq);
+  const text = event && apart(event).texts.get(name);
+  if (text === undefined) return notFound("no such body");
+  return new Response(
+    asked.get("decode") === "base64"
+      ? Uint8Array.from(atob(text), (byte) => byte.charCodeAt(0))
+      : text,
+  );
 }
 
 // A page of the events, from the end unless the request names a position.
@@ -749,7 +737,7 @@ function page(events: WorkEvent[], asked: URLSearchParams): WorkEvents {
   );
   const shown = after === null ? those.slice(-limit) : those.slice(0, limit);
   return {
-    events: structuredClone(shown.map(shownOf)),
+    events: structuredClone(shown.map((event) => apart(event).event)),
     first: shown[0]?.seq,
     last: shown.at(-1)?.seq,
     ...(shown.length < those.length && { more: true }),
@@ -764,9 +752,7 @@ export function attendBeside(
   init?: RequestInit,
 ): Response | null {
   const asked = /^\/v1\/sessions\/[^/]+\/(.*)$/.exec(url.pathname)?.[1] ?? "";
-  const [part, named, what, seq, , nth] = asked
-    .split("/")
-    .map(decodeURIComponent);
+  const [part, named, what, body] = asked.split("/").map(decodeURIComponent);
   const method = init?.method ?? "GET";
   const of = beside.get(session.id) ?? none;
   if (part === "turns" && what === "follow-ups") {
@@ -814,10 +800,10 @@ export function attendBeside(
   const kept = of.kept.find(({ work }) => work.id === named);
   if (!kept) return notFound("no such work");
   if (what === "events" && method === "GET") {
-    if (!seq) return Response.json(page(kept.events, url.searchParams));
-    const event = kept.events.find((other) => other.seq === Number(seq));
-    if (!event) return notFound("no such event");
-    return nth ? mediaOf(event, Number(nth)) : Response.json(event);
+    return Response.json(page(kept.events, url.searchParams));
+  }
+  if (what === "bodies" && body) {
+    return bodyOf(kept.events, body, url.searchParams);
   }
   if (what === "cancel" && method === "POST") {
     if (!manages(me, session)) return forbidden();

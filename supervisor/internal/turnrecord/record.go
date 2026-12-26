@@ -3,10 +3,16 @@ package turnrecord
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
 	"encoding/json/jsontext"
 	"errors"
+	"fmt"
 	"maps"
+	"slices"
+	"strconv"
+
+	v1 "aviary/api/v1"
 )
 
 // Runner events that make up the items of a turn.
@@ -25,6 +31,10 @@ const (
 	SurfaceAnswered   = "surface.answered"
 	SurfaceCancelled  = "surface.cancelled"
 )
+
+// BodyPiece is the runner event that has a part of a body. It comes before the
+// event that names the body, and no client sees it.
+const BodyPiece = "body"
 
 // Item types.
 const (
@@ -45,11 +55,9 @@ type Record struct {
 	items []*item
 	// New items are the suffix after saved. Only edits to older items
 	// need tracking, so readers never have to build this index.
-	saved     int
-	savedBody int // Index in the retained buffer, never a storage offset.
-	savedEnd  int64
-	released  int
-	edits     map[int]bool
+	saved    int
+	released int
+	edits    map[int]bool
 	// Tools and surfaces can be updated after other items have begun.
 	tools    map[string]*item
 	surfaces map[string]*item
@@ -60,39 +68,62 @@ type Record struct {
 
 func New() *Record {
 	return &Record{
-		tools: map[string]*item{}, surfaces: map[string]*item{},
+		edits: map[int]bool{}, tools: map[string]*item{}, surfaces: map[string]*item{},
 		requests: map[string]*Request{},
 	}
-}
-
-// Item is a verified, complete item at its one-based position in the turn.
-type Item struct {
-	Seq  int
-	Item json.RawMessage
-	// MessageID is the runner's JSON message_id, empty when omitted.
-	// It determines whether a later delta continues this item.
-	MessageID string
 }
 
 type item struct {
 	seq  int
 	kind string
-	// messageID is set for messages and thoughts, and either text or blocks,
-	// the content blocks that are not text.
-	messageID     json.RawMessage
-	text          []byte
-	blocks        []json.RawMessage
-	blockEnd      int64
-	discarded     int64
-	changedFields map[string]bool
-	// fields is set for all other kinds. stored tells of the values that only
-	// the database still has, and writing of those that the last write had.
-	fields  map[string]json.RawMessage
-	stored  map[string]Stored
-	writing map[string]Stored
+	// messageID is set for messages and thoughts, and either said or content,
+	// the blocks that are not text.
+	messageID json.RawMessage
+	said      *speech
+	content   *Value
+	// fields is set for all other kinds. stored tells the values that only
+	// the database still has from others.
+	fields  map[string]Value
+	stored  map[string][sha256.Size]byte
+	changed map[string]bool
+	// bodies are what the values name that the next save has to write.
+	bodies []Body
 	// messages and asked are set for surfaces.
 	messages []json.RawMessage
 	asked    bool
+}
+
+// speech is the text of a message or a thought. It only grows. A writer lets
+// go of what is saved, but for the beginning.
+type speech struct {
+	body string
+	head []byte
+	// text is what follows the first gone bytes. The first saved bytes are
+	// stored.
+	text        []byte
+	gone, saved int64
+}
+
+func (s *speech) end() int64 { return s.gone + int64(len(s.text)) }
+
+func (s *speech) add(text string) {
+	if s.end() == int64(len(s.head)) {
+		s.head = append(s.head, text[:min(len(text), Inline+1-len(s.head))]...)
+		if len(s.head) > Inline {
+			s.head = bytes.Clone(headOf(s.head))
+		}
+	}
+	s.text = append(s.text, text...)
+}
+
+// value returns what an item has of the text, and where the bytes before end
+// are.
+func (s *speech) value(shown []byte, end int64) Value {
+	v := Value{JSON: quoted(shown)}
+	if end > 0 {
+		v.Bodies = []v1.Body{{At: "/text", ID: s.body, End: end}}
+	}
+	return v
 }
 
 // Delta describes new content and transitions that require a checkpoint.
@@ -106,8 +137,9 @@ type Delta struct {
 	Thought bool
 	// ToolBoundary marks a call or a terminal status, including edits to old calls.
 	ToolBoundary bool
-	ToolItem     int
-	ToolID       string
+	// Names reports whether the event names bodies, which a client can read
+	// once they are saved.
+	Names bool
 	// Request is set when the runner opens or resolves a request.
 	Request *Request
 }
@@ -131,9 +163,9 @@ func requestDelta(a Request) Delta {
 	return Delta{Request: &a}
 }
 
-// Add applies a runner event and returns any new content or request transition.
-// Events unrelated to the record have no effect.
-func (r *Record) Add(eventType, data string) (Delta, error) {
+// Add applies the runner event with the sequence number and returns any new
+// content or request transition. Events unrelated to the record have no effect.
+func (r *Record) Add(seq uint64, eventType, data string) (Delta, error) {
 	var kind string
 	switch eventType {
 	case messageDelta:
@@ -155,13 +187,20 @@ func (r *Record) Add(eventType, data string) (Delta, error) {
 	default:
 		return Delta{}, nil
 	}
-	var fields map[string]json.RawMessage
-	if err := json.Unmarshal([]byte(data), &fields); err != nil {
+	event, bodies, err := EventBodies([]byte(data))
+	if err != nil {
 		return Delta{}, err
 	}
-	if fields == nil {
-		return Delta{}, errors.New("missing event fields")
+	fields, err := valuesOf(event, bodies)
+	if err != nil {
+		return Delta{}, err
 	}
+	for name, value := range fields {
+		if len(value.JSON) > maxValue && !cuts(kind, name) {
+			return Delta{}, fmt.Errorf("%w: %s has %d bytes", ErrConflict, name, len(value.JSON))
+		}
+	}
+	var delta Delta
 	switch kind {
 	case itemToolCall:
 		// An update holds only the fields that changed.
@@ -172,50 +211,51 @@ func (r *Record) Add(eventType, data string) (Delta, error) {
 		call, found := r.tools[id]
 		if !found {
 			call = r.begin(itemToolCall)
-			call.fields = map[string]json.RawMessage{}
+			call.fields = map[string]Value{}
 			r.tools[id] = call
 		}
 		r.merge(call, fields)
-		boundary := eventType == toolCall || final(fields["status"])
-		return Delta{ToolItem: call.seq, ToolID: id, ToolBoundary: boundary}, nil
+		delta.ToolBoundary = eventType == toolCall || final(fields["status"])
 	case itemPlan:
 		if r.plan == nil {
 			r.plan = r.begin(itemPlan)
 		}
-		if r.changed(r.plan) || !r.plan.holds(fields) {
+		if !r.plan.holds(fields) {
 			r.plan.fields, r.plan.stored = fields, nil
 			r.edited(r.plan)
 		}
 	case itemMcpUnsupported, itemSubagent:
 		r.begin(kind).fields = fields
 	case itemApproval:
-		return r.ask(eventType, data, fields)
+		delta, err = r.ask(seq, eventType, data, fields)
 	case itemSurface:
-		return r.draw(eventType, fields)
+		delta, err = r.draw(seq, eventType, fields)
 	default:
-		return r.say(kind, fields)
+		delta, err = r.say(seq, kind, fields)
 	}
-	return Delta{}, nil
+	delta.Names = len(bodies) > 0
+	return delta, err
 }
 
 // say adds a message or thought delta, and returns the text or the block
 // that it adds. It extends the last item if that is the same message or
 // thought, of text or of blocks as the delta is, and starts a new item
 // otherwise.
-func (r *Record) say(kind string, fields map[string]json.RawMessage) (Delta, error) {
+func (r *Record) say(seq uint64, kind string, fields map[string]Value) (Delta, error) {
 	var said Delta
 	if piece, found := fields["text"]; found {
-		if err := json.Unmarshal(piece, &said.Text); err != nil {
+		if err := json.Unmarshal(piece.JSON, &said.Text); err != nil {
 			return Delta{}, err
 		}
 	}
-	if block, found := fields["content"]; found && string(block) != "null" {
-		said.Text, said.Block = "", block
+	block, found := fields["content"]
+	if found && string(block.JSON) != "null" {
+		said.Text, said.Block = "", block.JSON
 	}
 	if said.Text == "" && said.Block == nil {
 		return Delta{}, nil
 	}
-	messageID := fields["message_id"]
+	messageID := json.RawMessage(fields["message_id"].JSON)
 	if len(messageID) > 0 && messageID[0] != '"' && string(messageID) != "null" {
 		return Delta{}, errors.New("invalid message ID")
 	}
@@ -223,20 +263,47 @@ func (r *Record) say(kind string, fields map[string]json.RawMessage) (Delta, err
 	if len(r.items) > 0 {
 		last = r.items[len(r.items)-1]
 	}
-	if last == nil || last.kind != kind || !sameValue(last.messageID, messageID) || (last.blocks != nil) != (said.Block != nil) {
+	if last == nil || last.kind != kind || !bytes.Equal(last.messageID, messageID) || !last.takes(said.Block != nil) {
 		last = r.begin(kind)
 		last.messageID = messageID
 		said.Begins = true
 	}
 	if said.Block != nil {
-		last.blocks = append(last.blocks, said.Block)
-		last.blockEnd = 0
+		last.append(block)
 	} else {
-		last.text = append(last.text, said.Text...)
+		if last.said == nil {
+			last.said = &speech{body: strconv.FormatUint(seq, 10) + saidSuffix}
+		}
+		last.said.add(said.Text)
 	}
 	r.edited(last)
 	said.Thought = kind == itemThought
 	return said, nil
+}
+
+// takes reports whether the message goes on with a block, or else with text.
+// So that no item grows without end, one has only so many blocks.
+func (it *item) takes(block bool) bool {
+	if block {
+		return it.content != nil && len(it.content.JSON) < Inline
+	}
+	return it.said != nil
+}
+
+// append adds a block to the content, where its bodies get another place.
+func (it *item) append(block Value) {
+	var blocks []json.RawMessage
+	if it.content == nil {
+		it.content = &Value{}
+	} else {
+		_ = json.Unmarshal(it.content.JSON, &blocks)
+	}
+	n := len(blocks)
+	it.content.JSON, _ = json.Marshal(append(blocks, block.JSON))
+	for _, b := range block.Bodies {
+		b.At = "/content/" + strconv.Itoa(n) + b.At[len("/content"):]
+		it.content.Bodies = append(it.content.Bodies, b)
+	}
 }
 
 func (r *Record) begin(kind string) *item {
@@ -246,43 +313,21 @@ func (r *Record) begin(kind string) *item {
 }
 
 // final reports whether the status is that of a tool call that has ended.
-func final(status json.RawMessage) bool {
-	return sameValue(status, json.RawMessage(`"completed"`)) || sameValue(status, json.RawMessage(`"failed"`))
+func final(status Value) bool {
+	return string(status.JSON) == `"completed"` || string(status.JSON) == `"failed"`
 }
 
-func itemID(fields map[string]json.RawMessage) (string, error) {
-	id, err := jsontext.AppendUnquote(nil, fields["id"])
-	if err != nil || len(id) == 0 {
+func itemID(fields map[string]Value) (string, error) {
+	id, err := jsontext.AppendUnquote(nil, fields["id"].JSON)
+	if err != nil || len(id) == 0 || fields["id"].Bodies != nil {
 		return "", errors.New("missing or invalid item ID")
 	}
 	return string(id), nil
 }
 
-// Storage can change whitespace, key order and string escapes. Compare the
-// JSON without converting numbers to floating point.
-func sameValue(a, b json.RawMessage) bool {
-	if bytes.Equal(a, b) {
-		return true
-	}
-	if len(a) == 0 || len(b) == 0 {
-		return false
-	}
-	if a[0] == '"' && !bytes.ContainsRune(a, '\\') && !bytes.ContainsRune(b, '\\') {
-		return false
-	}
-	left, err := jsontext.AppendFormat(nil, a, jsontext.ReorderRawObjects(true))
-	if err != nil {
-		return false
-	}
-	right, err := jsontext.AppendFormat(nil, b, jsontext.ReorderRawObjects(true))
-	return err == nil && bytes.Equal(left, right)
-}
-
-func (r *Record) merge(it *item, fields map[string]json.RawMessage) {
-	if it.seq > r.saved {
-		maps.Copy(it.fields, fields)
-		return
-	}
+// merge gives the item the values that it does not have. The runner writes
+// the same value in the same way each time.
+func (r *Record) merge(it *item, fields map[string]Value) {
 	for name, value := range fields {
 		if !it.has(name, value) {
 			it.fields[name] = value
@@ -294,37 +339,17 @@ func (r *Record) merge(it *item, fields map[string]json.RawMessage) {
 
 // has reports whether the value is what the item has in the field, also if
 // only the database still has it.
-func (it *item) has(name string, value json.RawMessage) bool {
+func (it *item) has(name string, value Value) bool {
 	if held, ok := it.fields[name]; ok {
-		return sameValue(held, value)
+		return held.is(value)
 	}
-	if _, ok := it.stored[name]; !ok {
-		return false
-	}
-	c := Change{Fields: make(map[string]Field)}
-	if err := c.add(it.kind, name, value); err != nil {
-		return false
-	}
-	if _, media := it.stored[blockData]; name == "content" && media != (c.Fields[blockData].Data != nil) {
-		return false
-	}
-	for name, field := range c.Fields {
-		if !it.stored[name].is(field) {
-			return false
-		}
-	}
-	return true
+	stored, ok := it.stored[name]
+	return ok && stored == value.digest()
 }
 
 // holds reports whether the item has these fields and no others.
-func (it *item) holds(fields map[string]json.RawMessage) bool {
-	n := len(it.fields)
-	for name := range it.stored {
-		if name != blockData {
-			n++
-		}
-	}
-	if n != len(fields) {
+func (it *item) holds(fields map[string]Value) bool {
+	if len(it.fields)+len(it.stored) != len(fields) {
 		return false
 	}
 	for name, value := range fields {
@@ -335,64 +360,93 @@ func (it *item) holds(fields map[string]json.RawMessage) bool {
 	return true
 }
 
-func (r *Record) changed(it *item) bool {
-	return it.seq > r.saved || r.edits[it.seq]
-}
-
 func (r *Record) edited(it *item, fields ...string) {
 	if it.seq > r.saved {
 		return
 	}
 	r.edits[it.seq] = true
 	for _, name := range fields {
-		if it.changedFields == nil {
-			it.changedFields = make(map[string]bool)
+		if it.changed == nil {
+			it.changed = make(map[string]bool)
 		}
-		it.changedFields[name] = true
+		it.changed[name] = true
 	}
 }
 
-func (it *item) bodyLen() int {
-	if it.blocks != nil {
-		return len(it.blocks)
+// ChangedItems returns what the next save has to write of the items.
+func (r *Record) ChangedItems() ([]Change, error) {
+	changes := make([]Change, 0, len(r.edits)+len(r.items)-r.saved)
+	for _, seq := range slices.Sorted(maps.Keys(r.edits)) {
+		change, err := r.items[seq-1].change(true)
+		if err != nil {
+			return nil, err
+		}
+		changes = append(changes, change)
 	}
-	return len(it.text)
+	for _, it := range r.items[r.saved:] {
+		change, err := it.change(false)
+		if err != nil {
+			return nil, err
+		}
+		changes = append(changes, change)
+	}
+	return changes, nil
+}
+
+func (it *item) change(edit bool) (Change, error) {
+	c := Change{Seq: it.seq, MessageID: string(it.messageID), Fields: make(map[string]Value), Bodies: it.bodies}
+	c.Partial = edit && (it.kind == itemToolCall || it.kind == itemApproval || it.kind == itemSurface)
+	header := map[string]json.RawMessage{"type": json.RawMessage(`"` + it.kind + `"`)}
+	switch {
+	case it.said != nil:
+		s := it.said
+		c.Fields["text"] = s.value(s.head, s.end())
+		if rest := s.text[s.saved-s.gone:]; len(rest) > 0 {
+			c.Bodies = append(slices.Clip(c.Bodies), Body{ID: s.body, Start: s.saved, Data: rest})
+		}
+	case it.content != nil:
+		c.Fields["content"] = *it.content
+	}
+	for name, value := range it.fields {
+		switch {
+		case name == "type":
+		case inHeader(name):
+			header[name] = value.JSON
+		case !c.Partial || it.changed[name]:
+			c.Fields[name] = value
+		}
+	}
+	if it.asked {
+		header["asked"] = json.RawMessage("true")
+	}
+	var err error
+	c.Header, err = json.Marshal(header)
+	return c, err
 }
 
 // MarkSaved acknowledges the current items after their transaction commits,
 // before adding the next event.
 func (r *Record) MarkSaved() {
 	for seq := range r.edits {
-		r.items[seq-1].changedFields = nil
+		r.items[seq-1].marked()
 	}
+	for _, it := range r.items[r.saved:] {
+		it.marked()
+	}
+	clear(r.edits)
 	r.saved = len(r.items)
-	if r.saved > 0 {
-		last := r.items[r.saved-1]
-		r.savedBody = last.bodyLen()
-		r.savedEnd = last.discarded + int64(len(last.text))
-		if last.blocks != nil {
-			// Writers already counted the framed bytes in ChangedItems.
-			// A reader can mark a prefix without preparing a write.
-			if last.blockEnd == 0 {
-				last.blockEnd = last.discarded
-				for _, block := range last.blocks {
-					line, _ := splitBlock(block)
-					last.blockEnd += int64(len(line) + 1)
-				}
-			}
-			r.savedEnd = last.blockEnd
-		}
-	}
-	if r.edits == nil {
-		r.edits = make(map[int]bool)
-	} else {
-		clear(r.edits)
+}
+
+func (it *item) marked() {
+	it.changed, it.bodies = nil, nil
+	if it.said != nil {
+		it.said.saved = it.said.end()
 	}
 }
 
 // Release is MarkSaved for a writer. Of what the database has, it keeps only
 // what a later change needs: the heads of the items, what tells a value that
-// comes again, the messages of the surfaces, and where the last text ends.
+// comes again, the messages of the surfaces, and the last message.
 func (r *Record) Release() {
 	for seq := range r.edits {
 		r.items[seq-1].release()
@@ -401,99 +455,47 @@ func (r *Record) Release() {
 		it.release()
 	}
 	r.MarkSaved()
-	for r.released < r.saved-1 {
-		i := r.released
-		switch r.items[i].kind {
+	for ; r.released < r.saved-1; r.released++ {
+		switch r.items[r.released].kind {
 		case itemMessage, itemThought:
-			r.items[i] = nil
-		}
-		r.released++
-	}
-	if r.savedBody > 0 {
-		last := r.items[r.saved-1]
-		last.discarded = r.savedEnd
-		r.savedBody = 0
-		last.text = nil
-		if last.blocks != nil {
-			last.blocks = []json.RawMessage{}
+			r.items[r.released] = nil
 		}
 	}
 }
 
-// release leaves the values of the last write to the database.
 func (it *item) release() {
-	if len(it.writing) != 0 && it.stored == nil {
-		it.stored = make(map[string]Stored, len(it.writing))
-	}
-	if _, ok := it.writing["content"]; ok {
-		delete(it.stored, blockData)
-	}
-	for name, stored := range it.writing {
-		it.stored[name] = stored
-		if !inHeader(name) {
-			delete(it.fields, name)
+	for name, value := range it.fields {
+		if name == "type" || inHeader(name) {
+			continue
 		}
+		if it.stored == nil {
+			it.stored = make(map[string][sha256.Size]byte)
+		}
+		it.stored[name] = value.digest()
+		delete(it.fields, name)
 	}
-	it.writing = nil
+	if s := it.said; s != nil {
+		s.gone, s.text = s.end(), nil
+	}
 }
 
 // Items returns the items of the events so far.
-func (r *Record) Items() ([]json.RawMessage, error) {
-	encoded := make([]json.RawMessage, len(r.items))
-	for i, item := range r.items {
-		if item == nil || item.discarded != 0 || len(item.stored) != 0 {
+func (r *Record) Items() ([]Item, error) {
+	items := make([]Item, len(r.items))
+	for i, it := range r.items {
+		if it == nil || len(it.stored) != 0 {
 			return nil, errors.New("turn already released")
 		}
-		var err error
-		if encoded[i], err = item.encode(); err != nil {
-			return nil, err
-		}
-	}
-	return encoded, nil
-}
-
-func (i *item) encode() (json.RawMessage, error) {
-	if i.kind == itemMessage || i.kind == itemThought {
-		if i.blocks != nil {
-			return json.Marshal(struct {
-				Type    string            `json:"type"`
-				Content []json.RawMessage `json:"content"`
-			}{i.kind, i.blocks})
-		}
-		return encodeText(i.kind, string(i.text))
-	}
-	fields := map[string]json.RawMessage{}
-	maps.Copy(fields, i.fields)
-	fields["type"] = json.RawMessage(`"` + i.kind + `"`)
-	if i.kind == itemSurface {
-		messages, err := json.Marshal(i.messages)
+		change, err := it.change(false)
 		if err != nil {
 			return nil, err
 		}
-		fields["messages"] = messages
-		if i.asked {
-			fields["asked"] = json.RawMessage("true")
+		if s := it.said; s != nil && s.gone == 0 {
+			change.Fields["text"] = s.value(s.text, s.saved)
 		}
-	}
-	return json.Marshal(fields)
-}
-
-func encodeText(kind, text string) (json.RawMessage, error) {
-	return json.Marshal(struct {
-		Type string `json:"type"`
-		Text string `json:"text"`
-	}{kind, text})
-}
-
-// Snapshot includes the message identities needed to resume assembly.
-func (r *Record) Snapshot() ([]Item, error) {
-	bodies, err := r.Items()
-	if err != nil {
-		return nil, err
-	}
-	var items []Item
-	for i, body := range bodies {
-		items = append(items, Item{Seq: i + 1, Item: body, MessageID: string(r.items[i].messageID)})
+		if items[i], err = Assemble(it.seq, change.MessageID, change.Header, change.Fields); err != nil {
+			return nil, err
+		}
 	}
 	return items, nil
 }

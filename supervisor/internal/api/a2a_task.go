@@ -2,7 +2,9 @@ package api
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
+	"path"
 	"slices"
 	"strconv"
 	"strings"
@@ -83,18 +85,16 @@ func taskOf(ctx context.Context, v *turnView, names named, message json.RawMessa
 	if waiting != nil {
 		r := requests[0]
 		if r.Surface != "" && !hasDrawing(task, turn, r.Surface) {
-			if r.ItemSeq > 0 && r.ItemSeq <= len(v.items) {
-				r.Question = v.items[r.ItemSeq-1]
-			}
-			var surface struct{ Messages []json.RawMessage }
-			if json.Unmarshal(r.Question, &surface) == nil && len(surface.Messages) > 0 {
-				task.Status.Message.Parts = append(task.Status.Message.Parts, drawing(surface.Messages))
+			surface := v.itemOf(r)
+			parts := drawnIn(base, surface)
+			if len(parts) == 1 {
 				task.Status.Message.Extensions = []string{a2uiExtension}
 			}
+			task.Status.Message.Parts = append(task.Status.Message.Parts, parts...)
 		}
-		v.addLinks(task.Status.Message, base, r.ItemSeq, "messages", "tool_call", "options")
-	} else if task.Status.Message != nil {
-		v.addLinks(task.Status.Message, base, 0, "failure.message")
+		task.Status.Message.Parts = append(task.Status.Message.Parts, links(base, v.itemOf(r), "tool_call")...)
+	} else if task.Status.Message != nil && v.card != nil {
+		task.Status.Message.Parts = append(task.Status.Message.Parts, linksOf(base, v.card.Excerpts, "failure")...)
 	}
 	if activity {
 		contents.card = v.card
@@ -108,31 +108,22 @@ func taskOf(ctx context.Context, v *turnView, names named, message json.RawMessa
 
 type taskContent struct {
 	initial string
-	sources []v1.Source
+	sources []v1.Excerpt
 	card    *store.Card
 }
 
-func (v *turnView) addLinks(message *a2a.Message, base string, seq int, fields ...string) {
-	if v.card == nil {
-		return
+// itemOf returns the item that asks, as far as the view has it.
+func (v *turnView) itemOf(r turnrecord.Request) turnrecord.Item {
+	if r.ItemSeq > 0 && r.ItemSeq <= len(v.items) {
+		return v.items[r.ItemSeq-1]
 	}
-	var links []*a2a.Part
-	for _, ref := range v.card.Excerpts {
-		if ref.Item == seq && slices.Contains(fields, ref.Field) {
-			part := sourcePart(base, ref)
-			if kind := v.card.Media[seq]; kind != "" {
-				if ref.Field == "content" {
-					continue
-				}
-				part.MediaType = kind
-			}
-			links = append(links, part)
-		}
-	}
-	if len(links) != 0 {
-		message.Parts = append(message.Parts, a2a.NewTextPart("\nPreview only. Read the linked files for the complete content."))
-		message.Parts = append(message.Parts, links...)
-	}
+	return askedIn(r)
+}
+
+// askedIn returns what an approval request says as its item.
+func askedIn(r turnrecord.Request) turnrecord.Item {
+	asked, bodies, _ := turnrecord.EventBodies(r.Question)
+	return turnrecord.Item{Seq: r.ItemSeq, Item: asked, Bodies: bodies}
 }
 
 // projectItems shares message parts between history and the response
@@ -155,16 +146,17 @@ func (v *turnView) projectItems(task *a2a.Task, base string, message json.RawMes
 		if len(task.History) > 0 {
 			input := task.History[0]
 			contents.initial = input.ID
-			v.addLinks(input, base, 0, "message")
+			if v.card != nil {
+				input.Parts = append(input.Parts, linksOf(base, v.card.Excerpts, "message")...)
+			}
 		}
 	}
 	turn := v.turn
-	sources := v.sources
 	items := v.items
 	if v.card != nil && v.card.Final != nil {
-		items = append(items[:len(items):len(items)], v.card.Final)
+		items = append(items[:len(items):len(items)], *v.card.Final)
 	}
-	for index, encoded := range items {
+	for index, saved := range items {
 		i := index
 		if index == len(v.items) {
 			i = v.card.LastMessageItem - 1
@@ -182,40 +174,23 @@ func (v *turnView) projectItems(task *a2a.Task, base string, message json.RawMes
 			}
 		}
 		var item struct {
-			Type, Text, ID string
-			Asked          bool
-			Content        []json.RawMessage
-			Answer         json.RawMessage
-			Messages       []json.RawMessage
+			Type, Text string
+			Asked      bool
+			Answer     json.RawMessage
 		}
 		// The items are the Supervisor's own records.
-		_ = json.Unmarshal(encoded, &item)
-		var source v1.Source
-		committed := len(sources) > 0 && sources[0].Item == i+1
-		if committed {
-			source, sources = sources[0], sources[1:]
-		}
-		if committed && activity && artifacts && index < len(v.items) {
-			contents.sources = append(contents.sources, source)
+		_ = json.Unmarshal(saved.Item, &item)
+		_, source := saved.Excerpts(turn.ID.String())
+		if source != nil && activity && artifacts && index < len(v.items) {
+			contents.sources = append(contents.sources, *source)
 		}
 		switch {
 		case item.Type == "message":
-			parts := []*a2a.Part{a2a.NewTextPart(item.Text)}
-			if committed {
-				parts[0].Metadata = map[string]any{"aviarySource": source}
-			}
-			if item.Content != nil {
-				parts = parts[:0]
-				for _, block := range item.Content {
-					parts = append(parts, partOf(block))
-				}
-			}
-			if item.Text == "" && item.Content == nil {
-				parts = nil
+			parts := saidIn(base, saved)
+			if source != nil {
+				parts[0].Metadata = map[string]any{"aviarySource": *source}
 			}
 			said := a2a.NewMessageForTask(a2a.MessageRoleAgent, task, parts...)
-			v.addLinks(said, base, i+1, "text", "content", "content.data")
-			parts = said.Parts
 			if history {
 				// The same message has the same ID, however often it is read.
 				said.ID = uuid.NewSHA1(turn.ID, []byte("message "+strconv.Itoa(i))).String()
@@ -235,26 +210,23 @@ func (v *turnView) projectItems(task *a2a.Task, base string, message json.RawMes
 			if artifacts && !item.Asked && limit != nil {
 				surfacePositions = append(surfacePositions, len(task.History))
 			}
-			task.History = append(task.History, v.surfaceMessage(task, base, i+1, item.ID, item.Messages))
+			task.History = append(task.History, v.surfaceMessage(task, base, saved))
 		case !history:
 			continue
 		case item.Type == "approval":
-			if request, err := asking(encoded); err == nil {
+			if request, err := asking(saved.Item); err == nil {
 				m := request.status(turn, task).Message
-				v.addLinks(m, base, i+1, "tool_call", "options")
+				m.Parts = append(m.Parts, links(base, saved, "tool_call")...)
 				task.History = append(task.History, m)
 			}
 			fallthrough
 		case item.Type == "answer":
-			if item.Answer != nil {
+			if parts := links(base, saved, "answer"); parts != nil {
+				m := a2a.NewMessageForTask(a2a.MessageRoleUser, task, parts...)
+				m.ID = uuid.NewSHA1(turn.ID, []byte("answer "+strconv.Itoa(i))).String()
+				task.History = append(task.History, m)
+			} else if item.Answer != nil {
 				kept(item.Answer)
-			} else {
-				m := a2a.NewMessageForTask(a2a.MessageRoleUser, task)
-				v.addLinks(m, base, i+1, "answer")
-				if len(m.Parts) > 0 {
-					m.ID = uuid.NewSHA1(turn.ID, []byte("answer "+strconv.Itoa(i))).String()
-					task.History = append(task.History, m)
-				}
 			}
 		}
 	}
@@ -301,18 +273,35 @@ func (v *turnView) projectItems(task *a2a.Task, base string, message json.RawMes
 // that is not text: its bytes as raw, a link as a URL, and another block as
 // data, as the harness sent it.
 func partOf(block json.RawMessage) *a2a.Part {
-	if media, ok := turnrecord.MediaOf(block); ok {
-		return &a2a.Part{Content: a2a.Raw(media.Data), Filename: media.Name, MediaType: media.Type}
-	}
 	var sent struct {
 		Type     string `json:"type"`
+		Data     string `json:"data"`
 		MimeType string `json:"mimeType"`
 		URI      string `json:"uri"`
 		Name     string `json:"name"`
+		Resource struct {
+			URI      string  `json:"uri"`
+			MimeType string  `json:"mimeType"`
+			Text     *string `json:"text"`
+			Blob     *string `json:"blob"`
+		} `json:"resource"`
 	}
 	// The block comes from the sandbox: one that does not read as an ACP
 	// block is data.
 	_ = json.Unmarshal(block, &sent)
+	file := sent.Resource
+	switch {
+	case (sent.Type == "image" || sent.Type == "audio") && sent.Data != "":
+		if data, err := base64.StdEncoding.DecodeString(sent.Data); err == nil {
+			return &a2a.Part{Content: a2a.Raw(data), MediaType: sent.MimeType}
+		}
+	case sent.Type == "resource" && file.Text != nil:
+		return &a2a.Part{Content: a2a.Raw(*file.Text), Filename: path.Base(file.URI), MediaType: file.MimeType}
+	case sent.Type == "resource" && file.Blob != nil:
+		if data, err := base64.StdEncoding.DecodeString(*file.Blob); err == nil {
+			return &a2a.Part{Content: a2a.Raw(data), Filename: path.Base(file.URI), MediaType: file.MimeType}
+		}
+	}
 	if sent.URI != "" && (sent.Type == "image" || sent.Type == "resource_link") {
 		return &a2a.Part{Content: a2a.URL(sent.URI), Filename: sent.Name, MediaType: sent.MimeType}
 	}

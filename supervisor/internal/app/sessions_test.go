@@ -2,8 +2,6 @@ package app
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -859,7 +857,7 @@ func TestLargeItemMetadata(t *testing.T) {
 			runner.Tell("started", started)
 			ids := []string{
 				strings.Repeat("a", 1<<10), strings.Repeat("b", 2<<10),
-				strings.Repeat("가<", 20<<10),
+				strings.Repeat("가<", 7<<10),
 				strings.Repeat("d", 3<<10), strings.Repeat("e", 5<<10),
 			}
 			for _, id := range ids {
@@ -942,14 +940,11 @@ func TestLargeHistoryPages(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		fields := func(text string) map[string]turnrecord.Field {
-			return map[string]turnrecord.Field{"text": {Format: turnrecord.UTF8, Data: []byte(text)}}
-		}
 		final := store.TurnProgress{Through: 3, LastOutput: 2, GeneratedBytes: 3, Items: []turnrecord.Change{
-			{Seq: 1, Header: json.RawMessage(`{"type":"message"}`), Fields: fields(strconv.Itoa(seq))},
+			storetest.Change(1, fmt.Sprintf(`{"type":"message","text":"%d"}`, seq)),
 		}}
 		if seq == 2 {
-			final.Items = append(final.Items, turnrecord.Change{Seq: 2, Header: json.RawMessage(`{"type":"thought"}`), Fields: fields(strings.Repeat("x", large))})
+			final.Items = append(final.Items, storetest.Change(2, `{"type":"thought","text":"`+strings.Repeat("x", large)+`"}`))
 		}
 		if _, err := s.store.FinishTurnRecord(t.Context(), writer, saved.Checkpoint, &final, store.Outcome{StopReason: "end_turn", Incomplete: seq == 2}); err != nil {
 			t.Fatal(err)
@@ -980,18 +975,16 @@ func TestLargeHistoryPages(t *testing.T) {
 				t.Fatal("large turn lost its preview, source or incomplete flag")
 			}
 			ref := turn.Excerpts[0]
-			target := path + "/" + turn.ID + "/source?item=2&field=thought&generation=1&end=" + strconv.Itoa(large)
-			s.refused(410, "GET", target, "")
-			target = strings.Replace(target, "field=thought", "field="+ref.Field, 1)
-			res, err := httpClient.Get(s.api + target)
+			target := path + "/" + turn.ID + "/bodies/" + ref.ID + "?end="
+			s.refused(410, "GET", target+strconv.Itoa(large+1), "")
+			res, err := httpClient.Get(s.api + target + strconv.Itoa(large))
 			if err != nil {
 				t.Fatal(err)
 			}
-			h := sha256.New()
-			n, err := io.Copy(h, res.Body)
+			body, err := io.ReadAll(res.Body)
 			res.Body.Close()
-			if err != nil || res.StatusCode != 200 || n != large || hex.EncodeToString(h.Sum(nil)) != ref.SHA256 {
-				t.Fatalf("source: %d %d %v", res.StatusCode, n, err)
+			if err != nil || res.StatusCode != 200 || string(body) != strings.Repeat("x", large) {
+				t.Fatalf("the thought: %d %d %v", res.StatusCode, len(body), err)
 			}
 		}
 		listed, err := remote.ListTasks(t.Context(), req)
@@ -1024,9 +1017,11 @@ func TestCardLastMessage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	var seq uint64
 	add := func(kind, data string) {
 		t.Helper()
-		if _, err := record.Add(kind, data); err != nil {
+		seq++
+		if _, err := record.Add(seq, kind, data); err != nil {
 			t.Fatal(err)
 		}
 	}

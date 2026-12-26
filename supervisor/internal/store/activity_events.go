@@ -4,10 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strconv"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+
+	v1 "aviary/api/v1"
+	"aviary/supervisor/internal/turnrecord"
 )
 
 type ActivityEvent struct {
@@ -23,7 +27,10 @@ type envelope struct {
 		Start int64
 		Turn  uuid.UUID `json:"turn_id"`
 	}
-	Data json.RawMessage
+	Data   json.RawMessage
+	Bodies []v1.Body
+	// Reason is why the harness is gone.
+	Reason string
 }
 
 var ErrActivityLimit = errors.New("session output grant exhausted")
@@ -58,13 +65,43 @@ func (s *Store) SaveActivity(ctx context.Context, r Receiver, events []ActivityE
 	}
 
 	ended := false
+	var reason string
 	followUp := false
 	parentRunning := false
 	charges := make(map[int64]uuid.UUID)
 	grants := make(map[uuid.UUID]*grant)
 	truncated := make(map[int64]bool)
 	rows := make([][]any, 0, len(events))
+	var pieces segments
 	for _, event := range events {
+		if event.Name == turnrecord.BodyPiece {
+			piece, err := turnrecord.PieceOf(event.Body)
+			if err != nil || event.Seq != r.Through+1 || ended {
+				return r, ErrChanged
+			}
+			// The turn that runs, or else the last one, pays for what is told
+			// ahead of the event that says whose it is.
+			g, err := grantOf(ctx, tx, grants, turn, turn)
+			if err != nil {
+				return r, err
+			}
+			// Without room the piece is lost, and so is what follows it. What
+			// names the body says so.
+			stored, err := storedBefore(ctx, tx, r, pieces, piece.ID, piece.Start)
+			if err != nil {
+				return r, err
+			}
+			if stored > piece.Start {
+				return r, ErrChanged
+			}
+			if stored == piece.Start && g.hasRoom(len(event.Name)+len(event.Body)) {
+				pieces.add(piece)
+				g.added.Events++
+				g.added.Bytes += int64(len(event.Name) + len(event.Body))
+			}
+			r.Through++
+			continue
+		}
 		var e envelope
 		// PostgreSQL has no NUL in what the harness names. The body keeps it.
 		if event.Seq != r.Through+1 || json.Unmarshal(withoutNUL(event.Body), &e) != nil || e.Harness == uuid.Nil {
@@ -74,6 +111,9 @@ func (s *Store) SaveActivity(ctx context.Context, r Receiver, events []ActivityE
 			return r, ErrChanged
 		}
 		ended = e.Harness == r.Harness && event.Name == "harness.ended"
+		if ended && e.Reason == FailureOutputLimit {
+			reason = e.Reason
+		}
 		origin := turn
 		var work *int64
 		if e.Work != nil {
@@ -100,8 +140,7 @@ func (s *Store) SaveActivity(ctx context.Context, r Receiver, events []ActivityE
 		if err != nil {
 			return r, err
 		}
-		var body json.RawMessage
-		var brief []byte
+		body := event.Body
 		cut := false
 		if work != nil && (event.Name == "terminal.output" || event.Name == "terminal.update") {
 			had, known := truncated[*work]
@@ -115,14 +154,25 @@ func (s *Store) SaveActivity(ctx context.Context, r Receiver, events []ActivityE
 			if body, truncated[*work], err = keptOutput(event, *work == event.Seq, had, g); err != nil {
 				return r, err
 			}
-			cut = truncated[*work] && !had
-		} else {
-			body, brief = keptResult(event, e.Data, g)
+			if cut = truncated[*work] && !had; truncated[*work] {
+				e.Bodies = slices.DeleteFunc(e.Bodies, func(b v1.Body) bool { return b.Field() == "output" })
+			}
 		}
 		if body != nil {
-			rows = append(rows, []any{r.Session, r.ID, event.Seq, e.Harness, work, event.Name, []byte(body), brief})
+			var bodies []byte
+			for i, b := range e.Bodies {
+				stored, err := storedBefore(ctx, tx, r, pieces, b.ID, b.End)
+				if err != nil {
+					return r, err
+				}
+				e.Bodies[i].Dropped = stored < b.End
+			}
+			if len(e.Bodies) > 0 {
+				bodies, _ = json.Marshal(e.Bodies)
+			}
+			rows = append(rows, []any{r.Session, r.ID, event.Seq, e.Harness, work, event.Name, []byte(body), bodies})
 			g.added.Events++
-			g.added.Bytes += int64(len(event.Name) + len(body) + len(brief))
+			g.added.Bytes += int64(len(event.Name) + len(body))
 		}
 		if e.Harness == r.Harness && !ended {
 			switch event.Name {
@@ -162,12 +212,19 @@ func (s *Store) SaveActivity(ctx context.Context, r Receiver, events []ActivityE
 			return r, err
 		}
 	}
-	_, err = tx.CopyFrom(ctx, pgx.Identifier{"session_events"}, []string{"session_id", "stream_id", "seq", "harness_id", "work", "name", "body", "brief"}, pgx.CopyFromRows(rows))
+	_, err = tx.CopyFrom(ctx, pgx.Identifier{"session_events"}, []string{"session_id", "stream_id", "seq", "harness_id", "work", "name", "body", "bodies"}, pgx.CopyFromRows(rows))
 	if err != nil {
 		return r, err
 	}
+	if len(pieces.names) > 0 {
+		if _, err = tx.Exec(ctx, `insert into session_bodies (session_id, owner, body, start_byte, data, digest)
+			select $1, $2, unnest($3::text[]), unnest($4::bigint[]), unnest($5::bytea[]), unnest($6::bytea[])`,
+			r.Session, r.ID, pieces.names, pieces.offsets, pieces.bodies, pieces.digests); err != nil {
+			return r, err
+		}
+	}
 	if ended {
-		if _, err = tx.Exec(ctx, `select aviary_lose_activity($1, null)`, r.Session); err != nil {
+		if _, err = tx.Exec(ctx, `select aviary_lose_activity($1, nullif($2, ''))`, r.Session, reason); err != nil {
 			return r, err
 		}
 		// Lock the session's status before the owner's storage, as turns do.
@@ -228,21 +285,19 @@ func (g *grant) hasRoom(bytes int) bool {
 	return 4*(g.stored.Bytes+g.added.Bytes+int64(bytes)) <= 3*MaxTurnBytes
 }
 
-// keptResult returns what to store of any other event, and its brief. A
-// message or a tool call that has no room is stored as lists show it: the
-// files and the long fields that it had are gone, but not that it had them.
-func keptResult(event ActivityEvent, data json.RawMessage, g *grant) (json.RawMessage, []byte) {
-	if len(data) <= BriefBytes {
-		return event.Body, nil
+// storedBefore returns how much of the body is stored, or is among the pieces
+// that are about to be, counting only pieces that begin before the position.
+func storedBefore(ctx context.Context, tx pgx.Tx, r Receiver, pieces segments, id string, position int64) (int64, error) {
+	for n, name := range slices.Backward(pieces.names) {
+		if name == id && pieces.offsets[n] < position {
+			return pieces.offsets[n] + int64(len(pieces.bodies[n])), nil
+		}
 	}
-	body, brief := briefOf(event.Name, event.Body, data)
-	if g.hasRoom(len(event.Name) + len(body) + len(brief)) {
-		return body, brief
-	}
-	if short := shortened(event.Name, event.Body); short != nil {
-		return short, nil
-	}
-	return body, brief
+	var end int64
+	err := tx.QueryRow(ctx, `select coalesce(max(start_byte + octet_length(data)), 0) from (
+		select start_byte, data from session_bodies where session_id = $1 and owner = $2 and body = $3 and start_byte < $4
+		order by start_byte desc limit 1) last`, r.Session, r.ID, id, position).Scan(&end)
+	return end, err
 }
 
 // keptOutput returns what to store of an event of a command, or nil for

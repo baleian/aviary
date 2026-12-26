@@ -17,8 +17,8 @@ use tokio::sync::watch;
 use uuid::{NonNilUuid, Uuid};
 
 use super::{
-    Approval, Event, Log, Origin, Phase, REQUESTED, RESOLVED, Runner, Session, SessionWriter,
-    generation::Limit,
+    Approval, Event, Log, Origin, Phase, REQUESTED, RESOLVED, Runner, SUBAGENT, Session,
+    SessionWriter, cut, generation::Limit, piece,
 };
 use crate::control::Rejection;
 use crate::event;
@@ -63,6 +63,7 @@ pub(super) struct Activity {
     changed: watch::Sender<()>,
     harness_id: NonNilUuid,
     log: Log,
+    items: HashMap<SessionId, cut::Items>,
     /// What else counts towards the limit: open work and questions.
     held: usize,
     limit: Limit,
@@ -73,6 +74,24 @@ pub(super) struct Activity {
     questions: BTreeMap<usize, Question>,
     stop: AbortHandle,
 }
+
+impl cut::Ahead for Activity {
+    fn next(&self) -> usize {
+        self.log.through() + 1
+    }
+
+    fn append(&mut self, name: &'static str, data: &Value) -> bool {
+        let data = data.to_string();
+        let fits = !self.stop.is_aborted() && self.fits(name.len() + data.len());
+        if fits {
+            self.push(name, data);
+        }
+        fits
+    }
+}
+
+/// Why work ends that told more than the runner takes.
+pub const OUTPUT_LIMIT: &str = "output_limit";
 
 fn identifier() -> NonNilUuid {
     Uuid::new_v4().try_into().expect("non-nil v4 UUID")
@@ -89,6 +108,7 @@ impl Activity {
             changed: watch::Sender::new(()),
             harness_id: identifier(),
             log: Log::default(),
+            items: HashMap::new(),
             held: 0,
             limit: Limit::default(),
             parent: None,
@@ -158,7 +178,7 @@ impl Activity {
         self.log.next(after)
     }
 
-    fn append(&mut self, name: &'static str, data: String) {
+    fn push(&mut self, name: &'static str, data: String) {
         self.log.push(Event {
             name,
             data: Arc::from(data),
@@ -173,7 +193,15 @@ impl Activity {
             || self.children.values().any(|c| c.work.is_some())
     }
 
+    /// What was sent is only worth remembering while something goes on.
+    fn forget_items(&mut self) {
+        if !self.active() {
+            self.items.clear();
+        }
+    }
+
     fn forget_work(&mut self) {
+        self.items.clear();
         self.parent = None;
         for ((session, id), terminal) in self.terminals.drain() {
             self.held -= session.0.len() + id.0.len() + terminal.size();
@@ -199,10 +227,30 @@ impl Activity {
             self.held -= question.reserved;
             let _ = question.approval.cancel();
         }
-        self.append(
+        self.push(
             "harness.ended",
             json!({"harness_id":self.harness_id,"reason":reason}).to_string(),
         );
+    }
+
+    /// Sends what is long in the data of an event ahead of it, so before
+    /// anything uses the number of the event. Returns how the event names it,
+    /// or `None` if the harness was ended for it.
+    fn ahead(
+        &mut self,
+        from: &SessionId,
+        name: &'static str,
+        data: &mut Value,
+    ) -> Option<Vec<cut::Ref>> {
+        let mut items = self.items.remove(from).unwrap_or_default();
+        let bodies = cut::cut(name, data, &mut items, self);
+        if !items.is_empty() {
+            self.items.insert(from.clone(), items);
+        }
+        if bodies.is_none() {
+            self.overflow();
+        }
+        bodies
     }
 
     fn record(
@@ -211,6 +259,7 @@ impl Activity {
         work: Option<Work>,
         name: &'static str,
         data: Value,
+        bodies: Vec<cut::Ref>,
     ) -> bool {
         if self.stop.is_aborted() {
             return false;
@@ -222,6 +271,8 @@ impl Activity {
             #[serde(skip_serializing_if = "Option::is_none")]
             work: Option<Work>,
             data: Value,
+            #[serde(skip_serializing_if = "Vec::is_empty")]
+            bodies: Vec<cut::Ref>,
         }
 
         let body = serde_json::to_string(&Entry {
@@ -229,6 +280,7 @@ impl Activity {
             session_id: from,
             work,
             data,
+            bodies,
         })
         .expect("encode session event");
         // Outstanding approvals reserve a resolution even after confirmation.
@@ -236,12 +288,18 @@ impl Activity {
         if !self.fits(name.len() + body.len()) {
             return false;
         }
-        self.append(name, body);
+        self.push(name, body);
         true
     }
 
+    fn overflow(&mut self) {
+        self.end(OUTPUT_LIMIT);
+        self.stop.abort();
+    }
+
     fn fits(&mut self, extra: usize) -> bool {
-        if self.log.bytes() + self.held + extra + 256 > self.limit.bytes as usize
+        if extra > cut::EVENT
+            || self.log.bytes() + self.held + extra + 256 > self.limit.bytes as usize
             || self.log.len()
                 + self.terminals.len()
                 + self.children.len()
@@ -249,25 +307,44 @@ impl Activity {
                 + 2
                 > self.limit.events
         {
-            self.end("output_limit");
-            self.stop.abort();
+            self.overflow();
             return false;
         }
         true
     }
 
+    fn work_of(&self, session: &SessionId) -> Option<Work> {
+        let child = self.children.get(session).and_then(|c| c.work);
+        let parent = self.parent.as_ref().filter(|p| p.session == *session);
+        child.or_else(|| parent.map(|p| p.work))
+    }
+
+    /// Records what a session says and does, with the work that it is of.
     pub(super) fn output(&mut self, from: &SessionId, name: &'static str, data: Value) -> bool {
-        self.record(
-            from,
-            self.children.get(from).and_then(|c| c.work).or_else(|| {
-                self.parent
-                    .as_ref()
-                    .filter(|p| p.session == *from)
-                    .map(|p| p.work)
-            }),
-            name,
-            data,
-        )
+        self.output_with(from, name, data, Vec::new())
+    }
+
+    /// Records an event like output. It also names what was sent before.
+    fn output_with(
+        &mut self,
+        from: &SessionId,
+        name: &'static str,
+        mut data: Value,
+        sent: Vec<cut::Ref>,
+    ) -> bool {
+        let work = self.work_of(from);
+        if let Some((text, message)) = piece(name, &data) {
+            if message.is_some_and(cut::too_long) {
+                self.overflow();
+            }
+            return cut::said(text, message)
+                .all(|data| self.record(from, work, name, data, Vec::new()));
+        }
+        let Some(mut bodies) = self.ahead(from, name, &mut data) else {
+            return false;
+        };
+        bodies.extend(sent);
+        self.record(from, work, name, data, bodies)
     }
 
     fn child(
@@ -280,6 +357,13 @@ impl Activity {
             return false;
         }
         let id = &update.session_id;
+        if self.children.get(id).is_some_and(|c| c.parent != *from) {
+            return true;
+        }
+        let mut data = json!(update);
+        let Some(bodies) = self.ahead(from, "subagent.update", &mut data) else {
+            return false;
+        };
         let start = self.log.through() + 1;
         let turn_id = origin.or_else(|| self.children.get(from)?.work?.turn_id);
         let child = self.children.entry(id.clone()).or_insert_with(|| {
@@ -292,9 +376,6 @@ impl Activity {
                 stopping: None,
             }
         });
-        if child.parent != *from {
-            return true;
-        }
         if let Some(capabilities) = update.capabilities.as_opt_ref() {
             child.cancel = capabilities.is_some_and(|c| c.cancel.is_some());
         }
@@ -318,8 +399,9 @@ impl Activity {
                 child.asked_before_state = false;
                 child.stopping = None;
             }
+            self.forget_items();
         }
-        self.record(from, work, "subagent.update", json!(update))
+        self.record(from, work, "subagent.update", data, bodies)
     }
 
     fn cancel_questions(&mut self, session: &SessionId, since: usize) {
@@ -417,6 +499,10 @@ impl Activity {
         {
             child.asked_before_state = true;
         }
+        let Some(bodies) = self.ahead(&session, REQUESTED, &mut data) else {
+            let _ = approval.cancel();
+            return false;
+        };
         let id = self.log.through() + 1;
         data["id"] = json!(id.to_string());
         // Even after confirmation the responder retains its options and
@@ -434,7 +520,8 @@ impl Activity {
                 reserved,
             },
         );
-        self.output(&session, REQUESTED, data)
+        let work = self.work_of(&session);
+        self.record(&session, work, REQUESTED, data, bodies)
     }
 
     pub(super) fn withdraw_permissions(&mut self) {
@@ -509,16 +596,22 @@ impl Runner {
         session.activity.as_mut().expect("attached harness").harness = Some(harness);
     }
 
-    pub fn detach(&self) {
+    /// The harness is gone. The reason says why its work ends.
+    pub fn detach(&self, reason: &str) {
         let mut session = self.session.lock().expect("session lock poisoned");
-        if let Some(activity) = &mut session.activity {
+        let Session {
+            current, activity, ..
+        } = &mut *session;
+        if let Some(activity) = activity {
             activity.harness = None;
+            activity.leave_terminals(current);
             if activity.active() {
-                activity.end("disconnected");
+                activity.end(reason);
             } else {
                 activity.forget_work();
             }
         }
+        self.changed.send_replace(());
     }
 
     // Only autonomous runs need a separate hold. A prompt joining one
@@ -538,7 +631,7 @@ impl Runner {
             stopping: None,
         });
         let data = json!({"capabilities":{"cancel":{}}});
-        a.record(from, Some(work), "parent.running", data)
+        a.record(from, Some(work), "parent.running", data, Vec::new())
     }
 
     /// Ends the response that the parent gives by itself, if it gives one.
@@ -560,7 +653,11 @@ impl Runner {
         if let Some(usage) = usage {
             data["usage"] = event::usage(usage);
         }
-        a.record(from, Some(parent.work), "parent.idle", data)
+        let Some(bodies) = a.ahead(from, "parent.idle", &mut data) else {
+            return false;
+        };
+        a.forget_items();
+        a.record(from, Some(parent.work), "parent.idle", data, bodies)
     }
 
     pub fn session_update(&self, from: &SessionId, name: &'static str, data: Value) -> bool {
@@ -592,7 +689,7 @@ impl Runner {
             && let Some(turn) = turn.filter(|turn| turn.phase != Phase::Ended && !turn.exhausted)
         {
             turn.report();
-            turn.push("subagent.started", &json!({"id": id}));
+            turn.record(SUBAGENT, json!({"id": id}));
             self.changed.send_replace(());
         }
         going

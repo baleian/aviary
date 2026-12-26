@@ -5,6 +5,9 @@ package storetest
 import (
 	"context"
 	"crypto/rand"
+	"encoding/json"
+	"errors"
+	"fmt"
 	"log/slog"
 	"net/url"
 	"os"
@@ -121,26 +124,58 @@ func Age(t testing.TB, database string, by time.Duration, turns ...uuid.UUID) {
 		ended_at = ended_at - $2::interval, waiting_since = waiting_since - $2::interval where id = any($1)`, turns, by)
 }
 
+// Change returns what a save writes of the item at the position after the last
+// of the events, which each have the item's type too, with what came before
+// saved already. A message has the body "<position>.said".
+func Change(seq int, events ...string) turnrecord.Change {
+	record := turnrecord.New()
+	kinds := map[string]string{"message": "message.delta", "thought": "thought.delta", "tool_call": "tool.update", "plan": "plan.update"}
+	for _, event := range events {
+		record.MarkSaved()
+		var item struct{ Type string }
+		err := json.Unmarshal([]byte(event), &item)
+		if err == nil {
+			_, err = record.Add(uint64(seq), kinds[item.Type], event)
+		}
+		if err != nil {
+			panic(err)
+		}
+	}
+	changes, err := record.ChangedItems()
+	if err != nil || len(changes) != 1 {
+		panic(fmt.Sprintf("%d changes: %v", len(changes), err))
+	}
+	changes[0].Seq = seq
+	return changes[0]
+}
+
 type Record struct {
 	store.TurnSnapshot
 	Items []turnrecord.Item
 }
 
 // ReadRecord reads what the database has of the turn, with the whole items,
-// which a writer does not restore.
+// which neither a writer nor a page has.
 func ReadRecord(ctx context.Context, st *store.Store, id uuid.UUID) (Record, error) {
 	for {
 		snapshot, _, err := st.RestoreTurn(ctx, id)
 		if err != nil {
 			return Record{}, err
 		}
-		items, err := st.ItemsOf(ctx, []uuid.UUID{id})
+		items, err := st.ItemsOf(ctx, id)
 		if err != nil {
 			return Record{}, err
 		}
+		for i, item := range items {
+			if items[i], err = item.Whole(func(body string, end int64) ([]byte, error) {
+				return st.TurnBody(ctx, id, body, end, 0, end)
+			}); err != nil {
+				break
+			}
+		}
 		// The turn can go on between the two.
-		if again, _, err := st.RestoreTurn(ctx, id); err != nil || again.Checkpoint == snapshot.Checkpoint {
-			return Record{snapshot, items[id]}, err
+		if again, _, failed := st.RestoreTurn(ctx, id); failed != nil || again.Checkpoint == snapshot.Checkpoint {
+			return Record{snapshot, items}, errors.Join(failed, err)
 		}
 	}
 }

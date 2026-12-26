@@ -1,6 +1,7 @@
 import { createMemoryHistory } from "@tanstack/react-router";
 import { render, screen, within } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
+import { vi } from "vitest";
 import { App } from "./App.tsx";
 import { exampleFetch } from "./example/fetch.ts";
 import { accessToken, approve } from "./example/provider.ts";
@@ -30,6 +31,26 @@ export function store(): Store {
 // and not sent, for as long as the test runs.
 export function device() {
   return { settings: store(), secrets: store(), drafts: store() };
+}
+
+// Nothing is laid out in a test, so nothing comes near of itself. This has the
+// places of pictures come near, and nothing else.
+export function nearPictures() {
+  vi.stubGlobal(
+    "IntersectionObserver",
+    class {
+      readonly #seen: IntersectionObserverCallback;
+      constructor(seen: IntersectionObserverCallback) {
+        this.#seen = seen;
+      }
+      observe(element: Element) {
+        const isIntersecting = element.matches("[aria-label=Pictures] span");
+        const entry = { isIntersecting } as IntersectionObserverEntry;
+        this.#seen([entry], this as unknown as IntersectionObserver);
+      }
+      disconnect() {}
+    },
+  );
 }
 
 // open renders the app at the path, on the example installation unless send

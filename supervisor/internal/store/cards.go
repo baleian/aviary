@@ -1,15 +1,9 @@
 package store
 
 import (
-	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"maps"
-	"slices"
-	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -21,21 +15,20 @@ import (
 
 // A card contains display values only. Never resume a writer from this view.
 type Card struct {
-	Media map[int]string
 	Turn
-	Revision                         int64
-	SenderName, CancellerName        string
-	ParentSession                    uuid.UUID
-	Message                          json.RawMessage
-	Items                            []turnrecord.Item
-	Sources                          []v1.Source
+	Revision                  int64
+	SenderName, CancellerName string
+	ParentSession             uuid.UUID
+	Message                   json.RawMessage
+	Items                     []turnrecord.Item
+	// Excerpts tell of the turn's message and failure. Each item has its own.
 	Excerpts                         []v1.Excerpt
 	NextItem, LastMessageItem        int
 	Waiting                          []turnrecord.Request
-	Final                            json.RawMessage
+	Final                            *turnrecord.Item
 	Earlier                          bool
 	LastSurfaceItem, previousSurface int
-	SingleSurface                    json.RawMessage
+	SingleSurface                    *turnrecord.Item
 }
 
 func cardTurn(r db.ListTurnCardsRow) db.Turn {
@@ -135,14 +128,14 @@ func cardsFrom(rows []db.ListTurnCardsRow) []Card {
 				preview["referenceTaskIds"] = []string{row.SurfaceTask}
 			}
 			c.Message, _ = json.Marshal(preview)
-			c.detail("message", turnrecord.JSON, row.MessageBytes, 1)
+			c.detail("/message", MessageBody, row.MessageBytes, true)
 			c.Excerpts[len(c.Excerpts)-1].Media = row.PreviewFiles
 		}
 		if row.FailureBytes > int32(len(row.FailureMessage)) {
-			c.detail("failure.message", turnrecord.UTF8, row.FailureBytes, failureGeneration(c.EndedAt != nil))
+			c.detail("/failure/message", FailureMessageBody, row.FailureBytes, false)
 		}
 		if row.DataBytes > 0 && row.FailureData == nil {
-			c.detail("failure.data", turnrecord.JSON, row.DataBytes, failureGeneration(c.EndedAt != nil))
+			c.detail("/failure/data", FailureDataBody, row.DataBytes, true)
 		}
 	}
 	return cards
@@ -179,15 +172,8 @@ func (s *Store) CardCurrent(ctx context.Context, id uuid.UUID, revision int64) (
 	return current, err
 }
 
-func failureGeneration(ended bool) int64 {
-	if ended {
-		return 2
-	}
-	return 1
-}
-
-func (c *Card) detail(name, format string, n int32, gen int64) {
-	c.Excerpts = append(c.Excerpts, v1.Excerpt{Source: v1.Source{TurnID: c.ID.String(), Field: name, Generation: gen, End: int64(n)}, Format: format})
+func (c *Card) detail(at, id string, size int32, isJSON bool) {
+	c.Excerpts = append(c.Excerpts, v1.Excerpt{TurnID: c.ID.String(), Body: v1.Body{At: at, ID: id, End: int64(size), JSON: isJSON}})
 }
 
 // CardItems continues a page only if no checkpoint or answer changed it.
@@ -235,10 +221,10 @@ func readCards(ctx context.Context, tx pgx.Tx, cards []Card, after int) error {
 	rows, err := tx.Query(ctx, `select k.n, i.seq,
 			case when i.seq <= $4::bigint then i.item end,
 			case when i.seq <= $4 then i.message_id else '' end,
-			case when i.seq <= $4 then i.sources end
+			case when i.seq <= $4 then i.fields end
 		from unnest($1::uuid[]) with ordinality k(id,n)
 		cross join lateral (
-			select seq, item, message_id, sources from turn_items
+			select seq, item, message_id, fields from turn_items
 			where turn_id=k.id and seq>$2 order by seq limit $3
 		) i order by k.n, i.seq`, ids, after, CardItemLimit+1, int64(after)+CardItemLimit)
 	if err != nil {
@@ -247,9 +233,9 @@ func readCards(ctx context.Context, tx pgx.Tx, cards []Card, after int) error {
 	defer rows.Close()
 	for rows.Next() {
 		var n, seq int
-		var header, manifest []byte
+		var header, fields []byte
 		var message string
-		if err := rows.Scan(&n, &seq, &header, &message, &manifest); err != nil {
+		if err := rows.Scan(&n, &seq, &header, &message, &fields); err != nil {
 			return err
 		}
 		c := &cards[n-1]
@@ -260,78 +246,18 @@ func readCards(ctx context.Context, tx pgx.Tx, cards []Card, after int) error {
 			c.NextItem = seq - 1
 			continue
 		}
-		if err := c.append(seq, message, header, manifest); err != nil {
+		item, err := itemFrom(seq, message, header, fields)
+		if err != nil {
 			return err
 		}
+		c.Items = append(c.Items, item)
 	}
 	return rows.Err()
 }
 
+// Partial reports whether the card lacks what a live record goes on from.
 func (c *Card) Partial() bool {
-	return c.NextItem != 0 || slices.ContainsFunc(c.Excerpts, func(e v1.Excerpt) bool { return e.Item > 0 })
-}
-
-func (c *Card) append(seq int, message string, header, manifest []byte) error {
-	var versions map[string]fieldVersion
-	var meta struct{ Type string }
-	if json.Unmarshal(manifest, &versions) != nil || json.Unmarshal(header, &meta) != nil {
-		return turnrecord.ErrConflict
-	}
-	fields := make(map[string]turnrecord.Field, len(versions))
-	blocks := versions["content"].Format == turnrecord.Blocks && (versions["content"].End > InlineBytes || versions["content.data"].End > InlineBytes)
-	// A single image or audio block occupies the whole binary field.
-	// Mixed blocks keep their ordered descriptors and byte stream.
-	if blocks && meta.Type == "message" && versions["content.data"].End > 0 {
-		var b struct {
-			Type, MimeType string
-			Data           int64
-		}
-		if json.Unmarshal(versions["content"].Head, &b) == nil && (b.Type == "image" || b.Type == "audio") && b.Data == versions["content.data"].End && b.MimeType != "" {
-			if c.Media == nil {
-				c.Media = make(map[int]string)
-			}
-			c.Media[seq] = b.MimeType
-		}
-	}
-	for _, name := range slices.Sorted(maps.Keys(versions)) {
-		v := versions[name]
-		if v.Generation <= 0 || v.End < 0 || int64(len(v.Head)) != previewLength(v.Format, v.End) || len(v.Digest) != sha256.Size {
-			return turnrecord.ErrConflict
-		}
-		ref := v1.Source{TurnID: c.ID.String(), Item: seq, Field: name, Generation: v.Generation, End: v.End}
-		if name == "text" && (meta.Type == "message" || meta.Type == "thought") {
-			c.Sources = append(c.Sources, ref)
-		}
-		if v.End > InlineBytes || blocks && (name == "content" || name == "content.data") {
-			c.Excerpts = append(c.Excerpts, v1.Excerpt{Source: ref, Format: v.Format, SHA256: hex.EncodeToString(v.Digest), NoDiff: v.NoDiff, Media: v.Media, Preview: v.Preview})
-			if v.Format == turnrecord.UTF8 {
-				head := v.Head
-				for i := 0; i < utf8.UTFMax-1 && !utf8.Valid(head); i++ {
-					head = head[:len(head)-1]
-				}
-				if !utf8.Valid(head) {
-					return turnrecord.ErrConflict
-				}
-				fields[name] = turnrecord.Field{Format: v.Format, Data: head}
-			}
-			continue
-		}
-		sum := sha256.Sum256(v.Head)
-		if !bytes.Equal(sum[:], v.Digest) {
-			return turnrecord.ErrConflict
-		}
-		fields[name] = turnrecord.Field{Format: v.Format, Data: v.Head}
-	}
-	if blocks && (meta.Type == "message" || meta.Type == "thought") || meta.Type == "surface" && fields["messages"].Data == nil {
-		c.Items = append(c.Items, turnrecord.Item{Seq: seq, MessageID: message, Item: header})
-		return nil
-	}
-	item, err := turnrecord.Assemble(seq, message, header, fields)
-	if err != nil {
-		return err
-	}
-	c.Items = append(c.Items, item)
-	return nil
+	return c.NextItem != 0 || !turnrecord.Continues(c.Items)
 }
 
 // SurfaceAsked checks a follow-up action without loading any bodies.

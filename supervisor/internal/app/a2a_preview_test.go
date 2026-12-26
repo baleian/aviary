@@ -159,33 +159,55 @@ func TestLinkedApproval(t *testing.T) {
 			t.Parallel()
 			s := install(t).supervisor()
 			remote := s.remote(s.agent(), binding, activity)
-			for _, n := range []int{1, 9000} {
+			// The runner takes long texts out of a call. A call of many short
+			// values is a body as a whole.
+			for _, long := range []string{"", "text", "call"} {
 				sent := tell(t, remote, saying("", "go"))
 				runner := s.service.TurnWith(t, string(sent.ID))
 				runner.Tell("started", started)
-				call := map[string]any{"id": "approve", "input": map[string]any{"target": int64(9007199254740993), "other": strings.Repeat("q", n)}}
-				runner.Tell("approval.requested", map[string]any{"id": "1", "tool_call": call, "options": asks["options"]})
+				other := "q"
+				if long != "" {
+					other = strings.Repeat("q", 9000)
+				}
+				input := map[string]any{"target": int64(9007199254740993), "other": other}
+				call := map[string]any{"id": "approve", "input": input}
+				raw, _ := json.Marshal(call)
+				request := map[string]any{"id": "1", "tool_call": call, "options": asks["options"]}
+				kind, whole := "text/plain", other
+				var body v1.Body
+				switch long {
+				case "text":
+					body = runner.Body("/tool_call/input/other", other)
+					input["other"] = other[:1024]
+				case "call":
+					kind, whole = "application/json", string(raw)
+					body = runner.Body("/tool_call", whole)
+					body.JSON, request["tool_call"] = true, nil
+				}
+				if long != "" {
+					request["bodies"] = []v1.Body{body}
+				}
+				runner.Tell("approval.requested", request)
 				var got *a2a.Task
 				eventually(t, "approval", func() bool { got = task(t, remote, sent.ID); return got.Status.State == a2a.TaskStateInputRequired })
 				data, _ := json.Marshal(got)
-				if n == 1 {
+				if long == "" {
 					if strings.Contains(string(data), "9007199254740992") || strings.Count(string(data), "9007199254740993") < 3 {
 						t.Fatal(string(data))
 					}
 				} else {
-					if len(data) > 8192 {
+					if len(data) > 16<<10 {
 						t.Fatal(len(data))
 					}
-					link := sourceURL(t, got.Status.Message.Parts, "application/json")
-					raw, _ := json.Marshal(call)
-					checkSource(t, link, string(raw), 200)
+					link := sourceURL(t, got.Status.Message.Parts, kind)
+					checkSource(t, link, whole, 200)
 					list, err := remote.ListTasks(t.Context(), &a2a.ListTasksRequest{ContextID: sent.ContextID, HistoryLength: new(int)})
-					if err != nil || len(list.Tasks) != 1 || len(list.Tasks[0].Artifacts) > 0 || sourceURL(t, list.Tasks[0].Status.Message.Parts, "application/json") != link {
+					if err != nil || len(list.Tasks) != 1 || len(list.Tasks[0].Artifacts) > 0 || sourceURL(t, list.Tasks[0].Status.Message.Parts, kind) != link {
 						t.Fatal(err)
 					}
 					wrong := a2a.NewMessageForTask(a2a.MessageRoleUser, got, a2a.NewTextPart("maybe"))
 					again := tell(t, remote, wrong)
-					if again.Status.State != a2a.TaskStateInputRequired || !strings.Contains(again.Status.Message.Parts[0].Text(), "not taken") || sourceURL(t, again.Status.Message.Parts, "application/json") != link {
+					if again.Status.State != a2a.TaskStateInputRequired || !strings.Contains(again.Status.Message.Parts[0].Text(), "not taken") || sourceURL(t, again.Status.Message.Parts, kind) != link {
 						t.Fatal("lost retry or source", again.Status)
 					}
 				}
@@ -255,7 +277,9 @@ func TestLinkedMessageList(t *testing.T) {
 			t.Fatal(link, res.StatusCode, len(files), err)
 		}
 		for i, group := range files {
-			checkSource(t, sourceURL(t, group, "text/plain"), fmt.Sprint(i+17), 200)
+			if len(group) != 1 || group[0].Text() != fmt.Sprint(i+17) {
+				t.Fatal(i, group)
+			}
 		}
 	}
 }
@@ -269,7 +293,8 @@ func TestLinkedImage(t *testing.T) {
 	runner := s.service.TurnWith(t, string(sent.ID))
 	runner.Tell("started", started)
 	body := strings.Repeat("image", 4096)
-	runner.Tell("message.delta", map[string]any{"content": map[string]string{"type": "image", "mimeType": "image/png", "data": base64.StdEncoding.EncodeToString([]byte(body))}})
+	data := runner.Body("/content/data", base64.StdEncoding.EncodeToString([]byte(body)))
+	runner.Tell("message.delta", map[string]any{"content": map[string]string{"type": "image", "mimeType": "image/png", "data": ""}, "bodies": []v1.Body{data}})
 	runner.Tell("finished", finished)
 	eventually(t, "image ready", func() bool { return task(t, remote, sent.ID).Status.State == a2a.TaskStateCompleted })
 	for _, binding := range bindings {
@@ -440,8 +465,15 @@ func TestSurfaceIndex(t *testing.T) {
 	for i := range 32 {
 		given.Tell("tool.call", map[string]string{"id": fmt.Sprint(i), "status": "completed"})
 	}
+	surface := func(i int) string {
+		title := "short"
+		if i == 0 {
+			title = strings.Repeat("long", 2000)
+		}
+		return fmt.Sprintf(`{"createSurface":{"surfaceId":"%d","title":"%s"}}`, i, title)
+	}
 	for i := range 33 {
-		given.Tell("surface.update", map[string]any{"id": fmt.Sprint(i), "message": map[string]any{"createSurface": map[string]string{"surfaceId": fmt.Sprint(i)}}})
+		given.Tell("surface.update", map[string]any{"id": fmt.Sprint(i), "message": json.RawMessage(surface(i))})
 	}
 	given.Tell("surface.update", map[string]any{"id": "mail", "message": created})
 	given.Tell("surface.waiting", map[string]string{"id": "mail", "request": "1"})
@@ -461,8 +493,10 @@ func TestSurfaceIndex(t *testing.T) {
 	if err != nil || len(groups) != 33 {
 		t.Fatalf("got %d surfaces, %v", len(groups), err)
 	}
-	for _, n := range []int{0, 32} {
-		checkSource(t, sourceURL(t, groups[n], "application/a2ui+json"), fmt.Sprintf(`[{"createSurface":{"surfaceId":"%d"}}]`, n), 200)
+	checkSource(t, sourceURL(t, groups[0], "application/a2ui+json"), "["+surface(0)+"]", 200)
+	var last any
+	if err := json.Unmarshal([]byte(surface(32)), &last); err != nil || !drawsIn(&a2a.Message{Parts: groups[32]}, last) {
+		t.Fatal(groups[32], err)
 	}
 	checkSource(t, strings.Replace(link, agent, s.agent(), 1), "", 404)
 	given.Tell("surface.cancelled", map[string]string{"id": "mail", "request": "1"})
@@ -834,7 +868,8 @@ func TestContinuousActivity(t *testing.T) {
 			for i := range 100 {
 				runner.Tell("tool.call", map[string]string{"id": fmt.Sprint(i), "status": "completed", "title": "read", "output": strings.Repeat("x", 740)})
 			}
-			runner.Tell("tool.update", map[string]string{"id": "3", "output": strings.Repeat("log", 3000)})
+			output := runner.Body("/output", strings.Repeat("log", 3000))
+			runner.Tell("tool.update", map[string]any{"id": "3", "output": "log", "bodies": []v1.Body{output}})
 			for range 10 {
 				runner.Tell("thought.delta", map[string]string{"text": strings.Repeat("t", 7200)})
 			}
@@ -913,27 +948,24 @@ func TestActivityAfterOversizedImage(t *testing.T) {
 					return update.Metadata[activity].(map[string]any)
 				}
 			}
-			image := func(kind, pattern string) map[string]any {
-				runner.Tell(kind, map[string]any{"id": "draw", "content": []any{map[string]string{"type": "image", "mimeType": "image/png", "data": strings.Repeat(pattern, 20000)}}})
-				return next(kind)
+			picture := func(pattern string) v1.Body {
+				return runner.Body("/content/0/data", strings.Repeat(pattern, 20000))
 			}
-			source := func(patch map[string]any) string {
+			image := func(kind string, body v1.Body) string {
 				t.Helper()
-				raw, _ := json.Marshal(patch)
-				var update struct{ Excerpts []v1.Excerpt }
-				if len(raw) > 2048 || json.Unmarshal(raw, &update) != nil || len(update.Excerpts) != 2 || update.Excerpts[0].Field != "content" {
-					t.Fatalf("invalid preview (%d bytes)", len(raw))
+				runner.Tell(kind, map[string]any{"id": "draw", "content": []any{map[string]string{"type": "image", "mimeType": "image/png", "data": ""}}, "bodies": []v1.Body{body}})
+				raw, _ := json.Marshal(next(kind)["data"])
+				var update struct{ Bodies []v1.Body }
+				if len(raw) > 2048 || json.Unmarshal(raw, &update) != nil || len(update.Bodies) != 1 || update.Bodies[0] != body {
+					t.Fatalf("the event does not say where the picture is: %.2000s", raw)
 				}
-				ref := update.Excerpts[1]
-				if ref.Field != "content.data" || ref.Item != 1 || ref.TurnID != string(first.ID) || ref.End != 60000 {
-					t.Fatal(ref)
-				}
-				return fmt.Sprintf("%s/v1/sessions/%s/turns/%s/source?item=1&field=content.data&generation=%d&end=%d", s.api, first.ContextID, first.ID, ref.Generation, ref.End)
+				return fmt.Sprintf("%s/v1/sessions/%s/turns/%s/bodies/%s?end=%d&decode=base64", s.api, first.ContextID, first.ID, body.ID, body.End)
 			}
 			// Empty pieces advance the log but cannot occupy a source position.
 			runner.Tell("message.delta", map[string]any{"text": "", "content": nil})
 			runner.Tell("thought.delta", map[string]string{"text": ""})
-			old := source(image("tool.call", "AQID"))
+			blue := picture("AQID")
+			old := image("tool.call", blue)
 			checkSource(t, old, strings.Repeat("\x01\x02\x03", 20000), 200)
 			runner.Tell("thought.delta", map[string]string{"text": " "})
 			if data := next("thought.delta")["data"].(map[string]any); data["begins"] != true || data["text"] != " " {
@@ -966,11 +998,11 @@ func TestActivityAfterOversizedImage(t *testing.T) {
 				received:
 				}
 			}
-			if image("tool.update", "AQID")["excerpts"] != nil {
-				t.Fatal("rewrote identical image")
+			if image("tool.update", blue) != old {
+				t.Fatal("the same picture has another place")
 			}
 			checkSource(t, old, "", 200)
-			latest := source(image("tool.update", "BAUG"))
+			latest := image("tool.update", picture("BAUG"))
 			checkSource(t, old, "", 410)
 			checkSource(t, latest, strings.Repeat("\x04\x05\x06", 20000), 200)
 			runner.Tell("tool.update", map[string]any{"id": "draw", "status": "completed", "content": []any{map[string]string{"type": "text", "text": "done"}}})
@@ -980,8 +1012,8 @@ func TestActivityAfterOversizedImage(t *testing.T) {
 			for _, subscriber := range []*updates{stream, plain} {
 				for {
 					if e, ok := subscriber.next().(*a2a.TaskStatusUpdateEvent); ok && e.Status.State == a2a.TaskStateCompleted {
-						if subscriber == stream && toldIn(t, e.Metadata) != "turn.snapshot" {
-							t.Fatal("missing final snapshot")
+						if subscriber == stream && toldIn(t, e.Metadata) != "turn.completed" {
+							t.Fatal("a turn of short events ends with", toldIn(t, e.Metadata))
 						}
 						break
 					}
@@ -1078,14 +1110,15 @@ func TestActivityApprovalBeforeTool(t *testing.T) {
 					t.Fatal(ctx.Err())
 				}
 				runner.Tell("approval.requested", asks)
-				draw := map[string]any{"id": "draw", "content": []any{map[string]string{"type": "image", "mimeType": "image/png", "data": strings.Repeat("AQID", 20000)}}}
+				picture := runner.Body("/content/0/data", strings.Repeat("AQID", 20000))
+				draw := map[string]any{"id": "draw", "content": []any{map[string]string{"type": "image", "mimeType": "image/png", "data": ""}}, "bodies": []v1.Body{picture}}
 				if imageAt == "tool.call" {
 					runner.Tell("tool.call", draw)
 				} else {
 					runner.Tell("tool.call", map[string]string{"id": "draw", "title": "draw"})
 				}
 				runner.Tell("tool.call", map[string]any{"id": "other", "content": []any{map[string]string{"type": "text", "text": "separate"}}})
-				last := uint64(4)
+				last := uint64(5)
 				if imageAt == "tool.update" {
 					runner.Tell("tool.update", draw)
 					last++
@@ -1109,14 +1142,13 @@ func TestActivityApprovalBeforeTool(t *testing.T) {
 						if err := json.Unmarshal(raw, &record); err != nil {
 							t.Fatal(err)
 						}
-						if update.Status.State != a2a.TaskStateInputRequired || len(record.Items) != 3 || record.Items[0].Type != "approval" || record.Items[0].ID != "1" || record.Items[1].ID != "draw" || record.Items[2].ID != "other" || len(record.Excerpts) != 2 {
+						if update.Status.State != a2a.TaskStateInputRequired || len(record.Items) != 3 || record.Items[0].Type != "approval" || record.Items[0].ID != "1" || record.Items[1].ID != "draw" || record.Items[2].ID != "other" || len(record.Excerpts) != 1 {
 							t.Fatalf("status %v, items %v, excerpts %v", update.Status.State, record.Items, record.Excerpts)
 						}
-						ref := record.Excerpts[1]
-						if record.Excerpts[0].Item != 2 || ref.Item != 2 || ref.Field != "content.data" {
+						if ref := record.Excerpts[0]; ref != (v1.Excerpt{TurnID: string(first.ID), Item: 2, Body: picture}) {
 							t.Fatal(record.Excerpts)
 						}
-						link := fmt.Sprintf("%s/v1/sessions/%s/turns/%s/source?item=2&field=content.data&generation=%d&end=%d", s.api, first.ContextID, first.ID, ref.Generation, ref.End)
+						link := fmt.Sprintf("%s/v1/sessions/%s/turns/%s/bodies/%s?end=%d&decode=base64", s.api, first.ContextID, first.ID, picture.ID, picture.End)
 						checkSource(t, link, strings.Repeat("\x01\x02\x03", 20000), 200)
 						stream.ended()
 						return

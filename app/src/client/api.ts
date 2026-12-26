@@ -2,6 +2,7 @@
 // responses, as its reference describes them.
 import { EventSourceParserStream } from "eventsource-parser/stream";
 import type { Fetch } from "../platform/platform.ts";
+import { addressed, bodyPath } from "./bodies.ts";
 import { limited } from "./limited.ts";
 
 // How callers sign in to the API.
@@ -407,26 +408,33 @@ export interface Call {
   session: Session;
 }
 
-export interface Source {
-  turn_id: string;
-  item: number;
-  field: string;
-  generation: number;
+// A long value, of which an item or an event has only the beginning, or
+// nothing: its place as a JSON Pointer, the text that has the whole of it, and
+// how many bytes of that text are of the value.
+export interface Body {
+  at: string;
+  body: string;
   end: number;
-}
-export interface Excerpt extends Source {
-  format: "utf8" | "json" | "blocks" | "binary";
   sha256?: string;
-  no_diff?: boolean;
-  preview?: string;
-  media?: boolean;
+  // The text follows what is at the place, as the head of a data URL.
+  appends?: boolean;
+  // The text is the JSON of the value.
+  json?: boolean;
   // There is nothing to read: the server had no room to keep it.
   dropped?: boolean;
+}
+
+// A long value of a turn's item, by its number from 1. The turn itself, with
+// its message and why it failed, is 0.
+export interface Excerpt extends Body {
+  turn_id: string;
+  item: number;
+  // Whether a message has files that its beginning does not tell of.
+  media?: boolean;
 }
 export interface ItemPage {
   surface_requests?: SurfaceRequest[];
   items?: Item[];
-  sources?: Source[];
   excerpts?: Excerpt[];
   revision?: number;
   next_item?: number;
@@ -495,17 +503,14 @@ export interface Work {
   events?: WorkEvents;
 }
 
-// An event of work, as those of a turn are. omitted has the size of each
-// field of a tool call that a list leaves out, and dropped that of each that
-// the server had no room to keep. A file in a long content has its size there
-// in place of its bytes.
+// An event of work, as those of a turn are, and the long values that its data
+// has not.
 export interface WorkEvent {
   seq: number;
   type: string;
   at: string;
   data: Record<string, unknown>;
-  omitted?: Record<string, number>;
-  dropped?: Record<string, number>;
+  bodies?: Body[];
 }
 
 // Events of work, in order, the positions that they cover, and whether
@@ -525,6 +530,7 @@ export interface WorkApproval extends Pick<
   "id" | "tool_call" | "options" | "option_id"
 > {
   work_id?: string;
+  bodies?: Body[];
   asked_at: string;
   answered_at?: string;
   confirm_by?: string;
@@ -692,7 +698,8 @@ export interface AnswerItem {
   surface: string;
   request?: string;
   text?: string;
-  action?: { name: string; context?: Record<string, unknown> };
+  // It is null where the button sent more than an item has.
+  action?: { name: string; context?: Record<string, unknown> } | null;
   answered_by?: Person;
 }
 
@@ -711,7 +718,6 @@ export interface Approval {
   type: "approval";
   id: string;
   tool_call?: Omit<ToolCall, "type">;
-  tool_call_json?: string;
   options?: ApprovalOption[];
   waiting?: boolean;
   answer?: Message;
@@ -770,12 +776,12 @@ export interface ToolCall {
 // picture or a sound with its bytes, in base64, what a file is named and
 // where it is, or a file with its text or its bytes.
 export interface Block {
-  bytes?: Blob;
-  // How large the block's file is, in bytes, and where the file is read, if
-  // the block may have come without it. The server had no room to keep one
-  // that was dropped.
+  // How large the block's file is, in bytes, where the file is read, and what
+  // tells it from others, if the block came without it. The server had no room
+  // to keep one that was dropped.
   size?: number;
   url?: string;
+  digest?: string;
   dropped?: boolean;
   // image, audio, resource_link, or resource.
   type: string;
@@ -1068,7 +1074,9 @@ export class Api {
       `/v1/sessions/${encodeURIComponent(session)}/turns?${query}`,
       signal,
     );
-    return listed.turns;
+    return listed.turns.map((turn) =>
+      addressed(turn, turnPath(session, turn.id)),
+    );
   }
 
   // A page of what the session's agent asked of others, newest first: what
@@ -1089,7 +1097,8 @@ export class Api {
       `/v1/sessions/${encodeURIComponent(session)}/turns?turn=${encodeURIComponent(id)}`,
       signal,
     );
-    return page.turns.find((turn) => turn.id === id) ?? null;
+    const turn = page.turns.find((turn) => turn.id === id);
+    return turn ? addressed(turn, turnPath(session, id)) : null;
   }
 
   async items(
@@ -1100,54 +1109,44 @@ export class Api {
   ): Promise<ItemPage> {
     const query = new URLSearchParams({ revision: String(turn.revision ?? 0) });
     if (after) query.set("after", String(after));
-    const page = await this.#get<ItemPage>(
-      `/v1/sessions/${encodeURIComponent(session)}/turns/${encodeURIComponent(turn.id)}/items?${query}`,
-      signal,
-    );
+    const base = turnPath(session, turn.id);
+    const page = await this.#get<ItemPage>(`${base}/items?${query}`, signal);
     if (
       page.revision !== (turn.revision ?? 0) ||
       (page.next_item !== undefined &&
         (!page.items?.length || page.next_item !== after + page.items.length))
     )
       throw new Error("The turn changed. Reload the conversation.");
-    return page;
+    return addressed(page, base, after);
   }
 
-  // One field of a turn, or a part of it.
-  source(
-    session: string,
-    ref: Excerpt,
+  // The text of a long value of what is at the base, a turn, a work or a
+  // request, or the rest of it from a byte on.
+  body(
+    base: string,
+    ref: Body,
     start = 0,
-    end = ref.end,
     signal?: AbortSignal,
-  ): Promise<Blob> {
-    const query = new URLSearchParams({
-      item: String(ref.item),
-      field: ref.field,
-      generation: String(ref.generation),
-      end: String(ref.end),
-    });
-    const partial = start !== 0 || end !== ref.end;
+  ): Promise<string> {
     return this.#file(async () => {
-      const response = await this.#ask(
-        `/v1/sessions/${encodeURIComponent(session)}/turns/${encodeURIComponent(ref.turn_id)}/source?${query}`,
-        {
-          signal,
-          headers: partial ? { Range: `bytes=${start}-${end - 1}` } : undefined,
-        },
-      );
+      const response = await this.#ask(bodyPath(base, ref), {
+        signal,
+        headers: start > 0 ? { Range: `bytes=${start}-` } : undefined,
+      });
+      const range = `bytes ${start}-${ref.end - 1}/${ref.end}`;
       if (
-        (!partial && response.status !== 200) ||
-        (partial &&
-          (response.status !== 206 ||
-            response.headers.get("content-range") !==
-              `bytes ${start}-${end - 1}/${ref.end}`))
+        start > 0
+          ? response.status !== 206 ||
+            response.headers.get("content-range") !== range
+          : response.status !== 200
       )
-        throw new Error("Unexpected range of turn data.");
-      const body = await response.blob();
-      if (body.size !== end - start)
-        throw new Error("The full field could not be read.");
-      return body;
+        throw new Error("Unexpected range of the value.");
+      const bytes = await response.arrayBuffer();
+      if (bytes.byteLength !== ref.end - start)
+        throw new Error("The whole value could not be read.");
+      return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(
+        bytes,
+      );
     });
   }
 
@@ -1195,11 +1194,6 @@ export class Api {
     );
   }
 
-  // The event of the work with all that it has.
-  workEvent(session: string, work: string, seq: number): Promise<WorkEvent> {
-    return this.#get(`${workOf(session, work)}/events/${seq}`);
-  }
-
   // Asks the harness to stop the work alone. The work has ended only once
   // the session's stream tells so.
   cancelWork(session: string, work: string): Promise<Work> {
@@ -1212,11 +1206,9 @@ export class Api {
     approval: string,
     option: string,
   ): Promise<WorkApproval> {
-    return this.#send(
-      "POST",
-      `/v1/sessions/${encodeURIComponent(session)}/approvals/${encodeURIComponent(approval)}`,
-      { body: { option_id: option } },
-    );
+    return this.#send("POST", approvalPath(session, approval), {
+      body: { option_id: option },
+    });
   }
 
   // The responses that the agent began by itself after the turn, before the
@@ -1296,11 +1288,12 @@ export class Api {
   }
 
   // The bytes of a file that a message or an event names by the URL, or with
-  // first as many of them from its beginning. They are read at the API's
-  // address here, whichever address the URL has for it.
+  // first as many of them from its beginning, or from its end if that is
+  // negative. They are read at the API's address here, whichever address the
+  // URL has for it.
   read(url: string, first?: number, signal?: AbortSignal): Promise<Read> {
-    const { pathname } = new URL(url, "http://api.invalid");
-    return this.#file(() => this.#bytes(pathname, first, signal));
+    const { pathname, search } = new URL(url, "http://api.invalid");
+    return this.#file(() => this.#bytes(pathname + search, first, signal));
   }
 
   // A page of the directory at the path of the session's workspace, or of
@@ -1644,7 +1637,7 @@ export class Api {
     const send = this.#fetch;
     const response = await send(this.#base + path, {
       ...(first !== undefined && {
-        headers: { range: `bytes=0-${first - 1}` },
+        headers: { range: `bytes=${first < 0 ? first : `0-${first - 1}`}` },
       }),
       signal,
     });
@@ -1707,6 +1700,15 @@ export class Api {
 // The path of the requests about the session's workspace.
 function workspaceOf(session: string): string {
   return `/v1/sessions/${encodeURIComponent(session)}/workspace`;
+}
+
+// The path of a turn of the session, and of an open request of its work, where
+// their long values are.
+export function turnPath(session: string, turn: string): string {
+  return `/v1/sessions/${encodeURIComponent(session)}/turns/${encodeURIComponent(turn)}`;
+}
+export function approvalPath(session: string, approval: string): string {
+  return `/v1/sessions/${encodeURIComponent(session)}/approvals/${encodeURIComponent(approval)}`;
 }
 
 // The path of the requests about a work of the session.

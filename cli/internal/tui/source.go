@@ -3,7 +3,6 @@ package tui
 import (
 	"bytes"
 	"context"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"slices"
@@ -43,11 +42,11 @@ func (s *chatScreen) readSources() tea.Cmd {
 			choices = append(choices, reading{seq: b.seq, ref: ref})
 		}
 		if b.nextItem != 0 {
-			choices = append(choices, reading{seq: b.seq, revision: b.revision, after: b.nextItem, ref: v1.Excerpt{Source: v1.Source{TurnID: b.id}}})
+			choices = append(choices, reading{seq: b.seq, revision: b.revision, after: b.nextItem, ref: v1.Excerpt{TurnID: b.id}})
 		}
 	}
 	if len(choices) == 0 {
-		return told("No more items or fields to read.")
+		return told("No more items or values to read.")
 	}
 	ctx, cancel := context.WithCancel(s.ctx)
 	return push(&sourceScreen{ctx: ctx, cancel: cancel, api: s.env.api, session: s.session.ID, choices: choices, scroll: viewport.New()})
@@ -57,11 +56,11 @@ func (s *sourceScreen) close()        { s.cancel() }
 func (s *sourceScreen) title() string { return "Turn details" }
 func (s *sourceScreen) init() tea.Cmd { return nil }
 func (s *sourceScreen) hints() []hint {
-	return []hint{{"tab", "next field"}, {"enter", "read / continue"}, {"↑ ↓", "scroll"}, {"esc", "back"}}
+	return []hint{{"tab", "next value"}, {"enter", "read / continue"}, {"↑ ↓", "scroll"}, {"esc", "back"}}
 }
 func (s *sourceScreen) view(width, height int) string {
 	c := s.choices[s.at]
-	label := fmt.Sprintf("Turn %d · item %d · %s · %d/%d bytes", c.seq, c.ref.Item, c.ref.Field, s.offset, c.ref.End)
+	label := fmt.Sprintf("Turn %d · item %d · %s · %d/%d bytes", c.seq, c.ref.Item, c.ref.At, s.offset, c.ref.End)
 	if c.after != 0 {
 		after := c.shown
 		if after == 0 {
@@ -153,11 +152,8 @@ func (s *sourceScreen) read(c reading, start int64) sourceRead {
 	}
 	end := start + min(16<<10, c.ref.End-start)
 	var data bytes.Buffer
-	if err := s.api.WriteSource(s.ctx, s.session, c.ref, start, end, &data); err != nil {
+	if err := s.api.WriteBody(s.ctx, s.session, c.ref, start, end, &data); err != nil {
 		return sourceRead{err: err}
-	}
-	if c.ref.Format == "binary" {
-		return sourceRead{text: hex.Dump(data.Bytes()), offset: end}
 	}
 	b := data.Bytes()
 	if end < c.ref.End {
@@ -166,7 +162,7 @@ func (s *sourceScreen) read(c reading, start int64) sourceRead {
 		}
 	}
 	if !utf8.Valid(b) || len(b) == 0 {
-		return sourceRead{err: fmt.Errorf("invalid UTF-8 in %s", c.ref.Field)}
+		return sourceRead{err: fmt.Errorf("invalid UTF-8 at %s", c.ref.At)}
 	}
 	return sourceRead{text: string(b), offset: start + int64(len(b))}
 }

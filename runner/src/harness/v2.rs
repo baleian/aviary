@@ -332,24 +332,12 @@ impl Updates {
         let foreground = report.origin(&session) == Origin::Prompt;
         let update = match notification.update {
             U::TerminalUpdate(update) => {
-                return Ok(report.runner.terminal(
-                    &session,
-                    update,
-                    false,
-                    &report.titles,
-                    foreground,
-                ));
+                return Ok(report.runner.terminal(&session, update, false, foreground));
             }
             U::TerminalOutputChunk(chunk) => {
                 let update = acp::TerminalUpdate::new(chunk.terminal_id)
                     .output(acp::TerminalOutput::new(chunk.data));
-                return Ok(report.runner.terminal(
-                    &session,
-                    update,
-                    true,
-                    &report.titles,
-                    foreground,
-                ));
+                return Ok(report.runner.terminal(&session, update, true, foreground));
             }
             U::UserMessage(message) if parent => {
                 report

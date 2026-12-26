@@ -1,17 +1,19 @@
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, beforeAll, expect, test, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest";
 import { messageOf } from "../../client/a2a.ts";
-import type { Excerpt, Item, Message, Turn } from "../../client/api.ts";
+import type { Item, Message, Turn } from "../../client/api.ts";
 import { exampleFetch } from "../../example/fetch.ts";
 import { sessions } from "../../example/sessions.ts";
 import { surface } from "../../example/surfaces.ts";
-import { open, sidebar } from "../../testing.tsx";
+import { nearPictures, open, sidebar } from "../../testing.tsx";
 
 // The renderer of surfaces is read before a test waits for what it draws.
 beforeAll(async () => {
   await import("../../a2ui/Surface.tsx");
 }, 60_000);
+
+beforeEach(nearPictures);
 
 const session = sessions.find((s) => s.title === "Sign-ups this month")!;
 const path = "/s/research/chat/" + session.id;
@@ -192,9 +194,9 @@ test.each([
           {
             turn_id: t.id,
             item: 0,
-            field: "message",
-            generation: 1,
-            format: "json",
+            at: "/message",
+            body: "message",
+            json: true,
             end: new TextEncoder().encode(data).length,
           },
         ],
@@ -210,8 +212,8 @@ test.each([
             return Response.json({
               turns: [...previews.toReversed(), another, original],
             });
-          if (url.pathname.endsWith("/source")) {
-            const id = url.pathname.split("/").at(-2)!;
+          if (url.pathname.endsWith("/bodies/message")) {
+            const id = url.pathname.split("/").at(-3)!;
             reads.push(id);
             if (id === "turn-" + secondEdit) await later;
             return new Response(bodies.get(id));
@@ -273,7 +275,7 @@ const activity =
 // Hold the first send between acceptance and the read back from history.
 function liveTurn(
   items?: (url: URL) => Promise<Response>,
-  source?: (url: URL) => Promise<Response>,
+  body?: (id: string) => Promise<Response>,
 ) {
   const original = turn(1, [form("a", "initial"), form("b", "separate")]);
   const presses: Message[] = [];
@@ -289,10 +291,10 @@ function liveTurn(
         return Response.json({ turns: saved ? [saved, original] : [original] });
       }
       if (items && url.pathname.endsWith("/items")) return items(url);
-      if (url.pathname.endsWith("/source")) {
-        reads.push(url.pathname);
-        if (source) return source(url);
-        return Response.json(presses[0]);
+      const read = /\/bodies\/(.*)$/.exec(url.pathname)?.[1];
+      if (read) {
+        reads.push(read);
+        return body ? body(read) : Response.json(presses[0]);
       }
       if (url.pathname.endsWith("/message:stream")) {
         presses.push(JSON.parse(String(init?.body)).message);
@@ -340,7 +342,7 @@ function liveTurn(
       },
     });
   };
-  const tell = (type: string, data: object, excerpts?: Excerpt[]) =>
+  const tell = (type: string, data: object) =>
     write({
       statusUpdate: {
         taskId: id,
@@ -348,7 +350,7 @@ function liveTurn(
         status: status(
           type === "turn.completed" ? "TASK_STATE_COMPLETED" : undefined,
         ),
-        metadata: { [activity]: { type, data, excerpts } },
+        metadata: { [activity]: { type, data } },
       },
     });
   function record(items: Item[]) {
@@ -369,9 +371,9 @@ function liveTurn(
         {
           turn_id: id,
           item: 0,
-          field: "message",
-          format: "json",
-          generation: 1,
+          at: "/message",
+          body: "message",
+          json: true,
           end,
         },
       ];
@@ -624,44 +626,37 @@ test("an open image keeps its place as another takes it", async () => {
   await next("Left", "C");
 });
 
+// A picture whose bytes the content has not, and where they are.
+const { data: _data, ...unread } = picture("");
+const apart = (name: string, body: string, at = 0) => ({
+  content: { ...unread, name: name + ".svg", data: "" },
+  ref: {
+    at: `/content/${at}/data`,
+    body,
+    end: picture(name).data.length,
+    sha256: name,
+  },
+});
+
 test("later tools and text flow while a replaced image is still loading", async () => {
   const user = userEvent.setup();
   const inspect = inspectImages(user);
   let release!: (value: Response) => void;
   const slow = new Promise<Response>((resolve) => (release = resolve));
-  const image = (name: string) =>
-    JSON.stringify({ ...picture(name), data: svg(name).length }) + "\n";
-  const live = liveTurn(undefined, async (url) => {
-    const first = url.searchParams.get("generation") === "3";
-    if (url.searchParams.get("field") === "content")
-      return new Response(image(first ? "A" : "B"));
-    return first ? slow : new Response(svg("B"));
-  });
+  const live = liveTurn(undefined, async (id) =>
+    id === "3" ? slow : new Response(svg("B")),
+  );
   await user.click(
     (await screen.findAllByRole("button", { name: "Save name" }))[0]!,
   );
   await waitFor(() => expect(live.presses).toHaveLength(1));
   live.accept();
-  const refs = (generation: number): Excerpt[] => [
-    {
-      turn_id: "turn-2",
-      item: 1,
-      generation,
-      field: "content",
-      format: "blocks",
-      end: image("A").length,
-    },
-    {
-      turn_id: "turn-2",
-      item: 1,
-      generation,
-      field: "content.data",
-      format: "binary",
-      end: svg("A").length,
-    },
-  ];
-  live.tell("tool.call", { id: "draw", status: "in_progress" }, refs(3));
-  await waitFor(() => expect(live.reads).toHaveLength(2));
+  const drew = (name: string, body: string) => {
+    const { content, ref } = apart(name, body);
+    return { id: "draw", content: [content], bodies: [ref] };
+  };
+  live.tell("tool.call", { status: "in_progress", ...drew("A", "3") });
+  await waitFor(() => expect(live.reads).toEqual(["3"]));
   live.tell("tool.call", {
     id: "read",
     status: "completed",
@@ -670,64 +665,62 @@ test("later tools and text flow while a replaced image is still loading", async 
   live.tell("message.delta", { text: "Already streaming" });
   await screen.findByText("Already streaming");
   await screen.findByText("2 steps");
-  live.tell("tool.update", { id: "draw" }, refs(4));
+  live.tell("tool.update", drew("B", "4"));
   await inspect("B");
   release(
-    Response.json({ code: "expired", message: "Changed" }, { status: 410 }),
+    Response.json({ code: "body_gone", message: "Changed" }, { status: 410 }),
   );
   live.tell("tool.update", { id: "draw", status: "completed" });
   live.tell("message.delta", { text: " while loading" });
   await screen.findByText("Already streaming while loading");
   await inspect("B");
-  expect(screen.queryByText("Retry")).toBeNull();
+  expect(screen.queryByRole("button", { name: "Open A.svg" })).toBeNull();
   const final = { id: "draw", content: [picture("C")] };
   live.tell("tool.update", final);
   await inspect("C");
   expect(screen.queryByRole("button", { name: "Open B.svg" })).toBeNull();
-  expect(live.reads).toHaveLength(4);
+  expect(new Set(live.reads)).toEqual(new Set(["3", "4"]));
   await live.finish([{ type: "tool_call", ...final }]);
   await inspect("C");
 });
 
 test.each(["tool_call", "message", "thought"] as const)(
-  "open %s media automatically, even with the work folded",
+  "open the pictures of a %s automatically, even with the work folded",
   async (type) => {
     const user = userEvent.setup();
     const inspect = inspectImages(user);
-    const parts = ["A", "B"]
-      .map((n) => JSON.stringify({ ...picture(n), data: svg(n).length }) + "\n")
-      .join("");
-    const data = svg("A") + svg("B");
-    const saved = turn(1, [{ type, id: "image", status: "completed" }]);
-    const fields: Record<string, string> = {
-      content: parts,
-      "content.data": data,
-    };
-    saved.excerpts = Object.entries(fields).map(([field, body]) => ({
+    const names = ["A", "B"];
+    const pictures = names.map((name, at) => apart(name, name, at));
+    const saved = turn(1, [
+      {
+        type,
+        id: "image",
+        status: "completed",
+        content: pictures.map(({ content }) => content),
+      } as Item,
+    ]);
+    saved.excerpts = pictures.map(({ ref }) => ({
+      ...ref,
       turn_id: saved.id,
       item: 1,
-      field,
-      generation: 4,
-      end: body.length,
-      format: field === "content" ? "blocks" : "binary",
     }));
-    const reads: string[] = [];
+    const reads = new Set<string>();
     open(path, {
       send: async (input, init) => {
         const url = new URL(String(input));
         if (url.pathname.endsWith("/turns"))
           return Response.json({ turns: [saved] });
-        if (url.pathname.endsWith("/source")) {
-          const field = url.searchParams.get("field")!;
-          reads.push(field);
-          return new Response(fields[field]);
+        const read = /\/turn-1\/bodies\/(.*)$/.exec(url.pathname)?.[1];
+        if (read) {
+          reads.add(read);
+          expect(url.searchParams.get("decode")).toBe("base64");
+          return new Response(svg(read));
         }
         return exampleFetch(input, init);
       },
     });
-    await inspect("A", type === "tool_call");
-    await inspect("B", type === "tool_call");
-    expect(reads).toEqual(["content", "content.data"]);
+    for (const name of names) await inspect(name, type === "tool_call");
+    expect([...reads].sort()).toEqual(names);
   },
 );
 
@@ -744,7 +737,10 @@ test("one folded group spans all pages, with lazy output for only the long call"
       : undefined,
   }));
   const text = "Start log\n" + "x".repeat(8000) + "\nEnd log";
-  const body = JSON.stringify({ type: "text", text }) + "\n";
+  tools[99] = {
+    ...(tools[99] as Extract<Item, { type: "tool_call" }>),
+    content: [{ type: "text", text: "Start log" }],
+  };
   const pages: number[] = [];
   const reads: string[] = [];
   open(path, {
@@ -769,20 +765,18 @@ test("one folded group spans all pages, with lazy output for only the long call"
                   {
                     turn_id: "turn-1",
                     item: 100,
-                    field: "content",
-                    generation: 4,
-                    end: body.length,
-                    format: "blocks",
-                    preview: "Start log",
+                    at: "/content/0/text",
+                    body: "301",
+                    end: text.length,
                   },
                 ],
               }
             : { items: tools.slice(start, start + 32), next_item: start + 32 }),
         });
       }
-      if (url.pathname.endsWith("/source")) {
-        reads.push(url.searchParams.get("item")!);
-        return new Response(body);
+      if (url.pathname.includes("/bodies/")) {
+        reads.push(url.pathname.split("/").at(-1)!);
+        return new Response(text);
       }
       return exampleFetch(input, init);
     },
@@ -806,7 +800,7 @@ test("one folded group spans all pages, with lazy output for only the long call"
   expect(reads).toEqual([]);
   await user.click(screen.getByText("Show full result"));
   expect(await screen.findByText(/End log/)).toBeTruthy();
-  expect(reads).toEqual(["100"]);
+  expect(reads).toEqual(["301"]);
   expect(screen.queryByText(/truncated/)).toBeNull();
 });
 
@@ -904,9 +898,8 @@ test("the final snapshot keeps streamed steps and text on screen until its last 
         {
           turn_id: "turn-2",
           item: 34,
-          field: "text",
-          format: "utf8",
-          generation: 2,
+          at: "/text",
+          body: "34",
           end: prefix.length + 5,
         },
       ],
@@ -919,6 +912,18 @@ test("the final snapshot keeps streamed steps and text on screen until its last 
   expect(screen.queryByText(/piece$/)).toBeNull();
   expect(screen.getByText(did)).toBeTruthy();
   await live.finish(tools);
+});
+
+// A long change of a file, whose lines are in a body.
+const apartIn = (content: ReturnType<typeof patch>, body: string) => ({
+  content: [{ ...content, patch: { ...content.patch, text: "" } }],
+  bodies: [
+    {
+      at: "/content/0/patch/text",
+      body,
+      end: content.patch.text.length,
+    },
+  ],
 });
 
 const patch = (path: string, before: string, after: string) => ({
@@ -934,101 +939,83 @@ test.each([true, false])(
   "Changes follows live edits without rereading an earlier patch (delayed %s)",
   async (delayed) => {
     const user = userEvent.setup();
-    const bodies = [
+    const patches = [
       patch("/a.ts", "original", "middle"),
       patch("/c.ts", "first", "second"),
       patch("/c.ts", "first", "replacement"),
-    ].map((p) => JSON.stringify(p) + "\n");
-    const reads: number[] = [];
+    ];
+    const long = (nth: number) => apartIn(patches[nth]!, String(nth));
     let release!: () => void;
     const gate = new Promise<void>((resolve) => (release = resolve));
-    const live = liveTurn(undefined, async (url) => {
-      const generation = Number(url.searchParams.get("generation"));
-      reads.push(generation);
-      if (delayed && generation === 1) await gate;
-      return new Response(bodies[generation - 1]);
+    const live = liveTurn(undefined, async (id) => {
+      if (delayed && id === "0") await gate;
+      return new Response(patches[Number(id)]!.patch.text);
     });
-    const refs = (item: number, generation: number): Excerpt[] => [
-      {
-        turn_id: "turn-2",
-        item,
-        field: "content",
-        format: "blocks",
-        generation,
-        end: bodies[generation - 1]!.length,
-      },
-    ];
     await user.click(
       (await screen.findAllByRole("button", { name: "Save name" }))[0]!,
     );
     await waitFor(() => expect(live.presses).toHaveLength(1));
     live.accept();
-    live.tell("tool.call", { id: "a", status: "completed" }, refs(1, 1));
+    live.tell("tool.call", { id: "a", status: "completed", ...long(0) });
     await user.click(await screen.findByRole("button", { name: "Changes" }));
     const panel = within(
       await screen.findByRole("region", { name: "Changes" }),
     );
-    await waitFor(() => expect(reads).toEqual([1]));
+    await waitFor(() => expect(live.reads).toEqual(["0"]));
     if (!delayed) expect(await panel.findByText("middle")).toBeTruthy();
     live.tell("tool.call", {
       id: "b",
       status: "completed",
       content: [patch("/a.ts", "middle", "final")],
     });
-    live.tell("tool.call", { id: "c", status: "in_progress" }, refs(3, 2));
+    live.tell("tool.call", { id: "c", status: "in_progress", ...long(1) });
     live.tell("message.delta", { text: "Still working" });
     await screen.findByText("Still working");
     release();
     expect(await panel.findByText("final")).toBeTruthy();
     expect(panel.getByText("original")).toBeTruthy();
     expect(panel.queryByText("middle")).toBeNull();
-    expect(reads).toEqual([1]);
+    expect(live.reads).toEqual(["0"]);
     await user.click(panel.getByRole("button", { name: "Collapse all" }));
     expect(panel.queryByText("final")).toBeNull();
     live.tell("tool.update", { id: "c", status: "completed" });
     expect(await panel.findByText("second")).toBeTruthy();
     expect(panel.queryByText("final")).toBeNull();
-    live.tell("tool.update", { id: "c" }, refs(3, 3));
+    live.tell("tool.update", { id: "c", ...long(2) });
     expect(await panel.findByText("replacement")).toBeTruthy();
     expect(panel.queryByText("second")).toBeNull();
     expect(panel.queryByText("final")).toBeNull();
     await user.click(panel.getByRole("button", { name: /^a[.]ts/ }));
     expect(panel.getByText("final")).toBeTruthy();
-    expect(reads).toEqual([1, 2, 3]);
+    expect(live.reads).toEqual(["0", "1", "2"]);
     await live.finish();
   },
 );
 
 test("Changes keeps the search, its focus and what is scrolled while a later edit is read", async () => {
   const user = userEvent.setup();
-  const bodies = [
+  const patches = [
     patch("/src/0.ts", "old 0", "new 0"),
     patch("/src/late.ts", "early", "late"),
-  ].map((p) => JSON.stringify(p) + "\n");
+  ];
   let release!: () => void;
   const gate = new Promise<void>((resolve) => (release = resolve));
-  const live = liveTurn(undefined, async (url) => {
-    const generation = Number(url.searchParams.get("generation"));
-    if (generation === 2) await gate;
-    return new Response(bodies[generation - 1]);
+  const live = liveTurn(undefined, async (id) => {
+    if (id === "1") await gate;
+    return new Response(patches[Number(id)]!.patch.text);
   });
-  const tell = (item: number, generation: number) =>
-    live.tell("tool.call", { id: String(item), status: "completed" }, [
-      {
-        turn_id: "turn-2",
-        item,
-        field: "content",
-        format: "blocks",
-        generation,
-        end: bodies[generation - 1]!.length,
-      },
-    ]);
+  const tell = (item: number, nth: number) =>
+    live.tell("tool.call", {
+      id: String(item),
+      status: "completed",
+      ...apartIn(patches[nth]!, String(nth)),
+    });
   await user.click(
     (await screen.findAllByRole("button", { name: "Save name" }))[0]!,
   );
   await waitFor(() => expect(live.presses).toHaveLength(1));
   live.accept();
-  tell(1, 1);
+  tell(1, 0);
   for (let at = 1; at < 8; at++)
     live.tell("tool.call", {
       id: String(at + 1),
@@ -1045,7 +1032,7 @@ test("Changes keeps the search, its focus and what is scrolled while a later edi
   const line = panel.getByText("new 5");
   expect(panel.getByText("+8")).toBeTruthy();
 
-  tell(9, 2);
+  tell(9, 1);
   // The last review is not told as the result of the edit.
   await panel.findByText("Checking for changes…");
   expect(panel.queryByText("+8")).toBeNull();

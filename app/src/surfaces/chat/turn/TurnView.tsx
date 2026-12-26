@@ -4,13 +4,14 @@ import type { ActionPayload } from "@a2ui/web_core";
 import type { ReactNode } from "react";
 import type {
   Approval,
-  Block,
   Call,
   SurfaceRequest,
   Turn,
   Work as SubagentWork,
 } from "../../../client/api.ts";
 import { sendFailure } from "../../../client/a2a.ts";
+import { turnPath } from "../../../client/api.ts";
+import { cutsInput } from "../../../client/bodies.ts";
 import { blocked, unanswered } from "../../../client/turn.ts";
 import { useApi } from "../../../shell/queries.ts";
 import { Dot } from "../../../ui/Dot.tsx";
@@ -107,8 +108,13 @@ export const TurnView = memo(function TurnView({
   onWork?: (work: string) => void;
   followUps?: FollowUps;
 }) {
-  const { turn, live, fields, media, previews, incomplete, input, failures } =
-    useDetails(original, session, restoreInput, onMessage);
+  const { turn, live, fields, previews, incomplete, input, failures } =
+    useDetails(
+      original,
+      turnPath(session, original.id),
+      restoreInput,
+      onMessage,
+    );
   const { parts } = turn.message;
   const text = parts.flatMap((part) => part.text ?? []).join("\n");
   const api = useApi();
@@ -129,35 +135,6 @@ export const TurnView = memo(function TurnView({
     turn.items?.some((item) => item.type === "surface" && !item.asked);
   useKeptPurposes(session, turn.items);
   const items = turn.items ?? [];
-  // File positions are absolute, even when work is folded.
-  const fileKey = useMemo(() => {
-    const positions = new Map<Block[], string>();
-    const versions = new Map<number, string>();
-    for (const ref of original.excerpts ?? []) {
-      if (ref.field === "content" || ref.field === "content.data")
-        versions.set(
-          ref.item,
-          (versions.get(ref.item) ?? "source") +
-            ":" +
-            ref.generation +
-            ":" +
-            ref.end,
-        );
-    }
-    turn.items?.forEach((item, index) => {
-      if (
-        (item.type === "message" ||
-          item.type === "thought" ||
-          (item.type === "tool_call" && turn.revision !== undefined)) &&
-        item.content?.length
-      )
-        positions.set(
-          item.content,
-          `${turn.id}:${versions.get(index + 1) ?? turn.revision ?? "live"}:${index + 1}`,
-        );
-    });
-    return (pieces?: Block[]) => (pieces ? (positions.get(pieces) ?? "") : "");
-  }, [turn.id, turn.revision, turn.items, original.excerpts]);
   const said = blocks(items, accepts, incomplete);
   const waiting = new Map<string, NonNullable<Approval["tool_call"]>>();
   if (accepts) {
@@ -178,10 +155,8 @@ export const TurnView = memo(function TurnView({
     Array.isArray(block) ? (
       <Work
         key={index}
-        of={turn.revision === undefined ? undefined : fileKey}
         items={block}
         fields={fields}
-        media={media}
         waiting={waiting}
         active={!ended && index === atWork(all)}
         // The end of the turn's last block is what it tells now.
@@ -201,7 +176,7 @@ export const TurnView = memo(function TurnView({
             <Reply text={block.item.text} loading={previews.has(block.item)} />
           ))}
         {block.item.content?.length ? (
-          <Given of={fileKey(block.item.content)} pieces={block.item.content} />
+          <Given pieces={block.item.content} />
         ) : null}
         {detailNodes(fields.get(block.item))}
       </Fragment>
@@ -269,7 +244,7 @@ export const TurnView = memo(function TurnView({
       <Fragment key={index}>
         <p className={styles.answered}>
           <Icon glyph={CornerDownRight} size={14} />
-          <span data-pressed={block.action ? "" : undefined}>
+          <span data-pressed={block.action === undefined ? undefined : ""}>
             {block.text ?? block.action?.name}
           </span>
           {!mine && block.answered_by?.name && (
@@ -306,11 +281,7 @@ export const TurnView = memo(function TurnView({
         {text && (
           <div
             className={styles.bubble}
-            data-preview={
-              turn.excerpts?.some(
-                (ref) => ref.field === "message" && !ref.item,
-              ) || undefined
-            }
+            data-preview={cutsInput(turn) || undefined}
           >
             {text}
           </div>
@@ -385,13 +356,7 @@ export const TurnView = memo(function TurnView({
           agent={agent}
           stoppedBy={stoppedBy}
           answers={onAnswer !== undefined}
-          onAgain={
-            turn.excerpts?.some(
-              (ref) => ref.item === 0 && ref.field === "message",
-            )
-              ? undefined
-              : onAgain
-          }
+          onAgain={cutsInput(turn) ? undefined : onAgain}
         />
         {!goesOn &&
           turn.state === "completed" &&

@@ -1,10 +1,13 @@
 package turnrecord
 
 import (
+	"bytes"
 	"encoding/json"
+	"encoding/json/jsontext"
 	"errors"
 	"fmt"
 	"maps"
+	"strconv"
 )
 
 // ErrConflict means two observations cannot belong to the same turn record.
@@ -17,7 +20,9 @@ func conflict(id string) error {
 // Request identifies an approval or one wait on a surface. Multiple waits
 // may share a surface item. Only open approvals need a separate question.
 type Request struct {
-	ID       string
+	ID string
+	// Seq is that of the runner event that opened it.
+	Seq      uint64
 	ItemSeq  int
 	Surface  string
 	Question json.RawMessage
@@ -96,7 +101,7 @@ func (q *Request) resolve(cancelled bool) Delta {
 	return requestDelta(*q)
 }
 
-func (r *Record) ask(eventType, data string, fields map[string]json.RawMessage) (Delta, error) {
+func (r *Record) ask(seq uint64, eventType, data string, fields map[string]Value) (Delta, error) {
 	id, err := itemID(fields)
 	if err != nil {
 		return Delta{}, err
@@ -104,35 +109,35 @@ func (r *Record) ask(eventType, data string, fields map[string]json.RawMessage) 
 	q := r.requests[id]
 	if eventType == ApprovalRequested {
 		if q != nil {
-			if q.Surface == "" && sameValue(q.Question, json.RawMessage(data)) {
+			if q.Surface == "" && sameJSON(q.Question, json.RawMessage(data)) {
 				return Delta{}, nil
 			}
 			return Delta{}, conflict(id)
 		}
 		for _, key := range []string{"type", "outcome", "option_id", "answer", "answered_by"} {
-			if fields[key] != nil {
+			if fields[key].JSON != nil {
 				return Delta{}, fmt.Errorf("unexpected %s on approval request", key)
 			}
 		}
 		shown := r.begin(itemApproval)
 		shown.fields = fields
-		q = r.addRequest(Request{ID: id, ItemSeq: shown.seq, Question: json.RawMessage(data)})
+		q = r.addRequest(Request{ID: id, Seq: seq, ItemSeq: shown.seq, Question: json.RawMessage(data)})
 		return requestDelta(*q), nil
 	}
 	if q == nil || q.Surface != "" {
 		return Delta{}, conflict(id)
 	}
 	var outcome, option string
-	if json.Unmarshal(fields["outcome"], &outcome) != nil {
+	if json.Unmarshal(fields["outcome"].JSON, &outcome) != nil {
 		return Delta{}, conflict(id)
 	}
 	switch outcome {
 	case "selected":
-		if json.Unmarshal(fields["option_id"], &option) != nil || option == "" || q.Pending() && q.OptionID != option {
+		if json.Unmarshal(fields["option_id"].JSON, &option) != nil || option == "" || q.Pending() && q.OptionID != option {
 			return Delta{}, conflict(id)
 		}
 	case "cancelled":
-		if fields["option_id"] != nil {
+		if fields["option_id"].JSON != nil {
 			return Delta{}, conflict(id)
 		}
 	default:
@@ -140,7 +145,7 @@ func (r *Record) ask(eventType, data string, fields map[string]json.RawMessage) 
 	}
 	shown := r.items[q.ItemSeq-1]
 	if q.Resolved {
-		if !sameValue(shown.fields["outcome"], fields["outcome"]) || !sameValue(shown.fields["option_id"], fields["option_id"]) {
+		if !shown.fields["outcome"].is(fields["outcome"]) || !shown.fields["option_id"].is(fields["option_id"]) {
 			return Delta{}, conflict(id)
 		}
 		return Delta{}, nil
@@ -153,29 +158,27 @@ func (r *Record) ask(eventType, data string, fields map[string]json.RawMessage) 
 	return q.resolve(outcome == "cancelled"), nil
 }
 
-func (r *Record) draw(eventType string, fields map[string]json.RawMessage) (Delta, error) {
+func (r *Record) draw(seq uint64, eventType string, fields map[string]Value) (Delta, error) {
 	id, err := itemID(fields)
 	if err != nil {
 		return Delta{}, err
 	}
 	surface := r.surfaces[id]
 	if eventType == SurfaceUpdate {
-		message := fields["message"]
+		message := fields["message"].JSON
 		if message == nil {
 			return Delta{}, errors.New("a surface.update event without a message")
 		}
 		if surface == nil {
 			surface = r.begin(itemSurface)
-			surface.fields = map[string]json.RawMessage{"id": fields["id"]}
+			surface.fields = map[string]Value{"id": fields["id"]}
 			r.surfaces[id] = surface
 		}
-		surface.messages = append(surface.messages, message)
-		r.edited(surface, "messages")
-		return Delta{}, nil
+		return Delta{}, r.drawOn(surface, seq, message)
 	}
 	var request string
 	requestID := fields["request"]
-	if err := json.Unmarshal(requestID, &request); err != nil || request == "" || surface == nil {
+	if err := json.Unmarshal(requestID.JSON, &request); err != nil || request == "" || surface == nil {
 		return Delta{}, fmt.Errorf("invalid %s on surface %q", eventType, id)
 	}
 	q := r.requests[request]
@@ -190,7 +193,7 @@ func (r *Record) draw(eventType string, fields map[string]json.RawMessage) (Delt
 			surface.asked = true
 			r.edited(surface)
 		}
-		q = r.addRequest(Request{ID: request, ItemSeq: surface.seq, Surface: id})
+		q = r.addRequest(Request{ID: request, Seq: seq, ItemSeq: surface.seq, Surface: id})
 		return requestDelta(*q), nil
 	}
 	if q == nil || q.Surface != id {
@@ -208,15 +211,18 @@ func (r *Record) draw(eventType string, fields map[string]json.RawMessage) (Delt
 	if q.Resolved {
 		return Delta{}, conflict(request)
 	}
-	reply := fields
-	delete(reply, "id")
-	delete(reply, "request")
+	reply := make(map[string]json.RawMessage, len(fields))
+	for name, value := range fields {
+		if name != "id" && name != "request" {
+			reply[name] = value.JSON
+		}
+	}
 	if err := validateReply(reply); err != nil {
 		return Delta{}, err
 	}
 	if q.Pending() {
 		accepted, err := surfaceReply(q.Reply)
-		if err != nil || !maps.EqualFunc(accepted, reply, sameValue) {
+		if err != nil || !maps.EqualFunc(accepted, reply, sameJSON) {
 			return Delta{}, conflict(request)
 		}
 	}
@@ -229,15 +235,60 @@ func (r *Record) draw(eventType string, fields map[string]json.RawMessage) (Delt
 		if err != nil {
 			return Delta{}, err
 		}
-		surface.messages = append(surface.messages, set)
-		r.edited(surface, "messages")
+		if err := r.drawOn(surface, seq, set); err != nil {
+			return Delta{}, err
+		}
 	}
 	answer := r.begin(itemAnswer)
+	answer.fields = map[string]Value{"surface": surface.fields["id"], "request": requestID}
 	delete(reply, "data")
-	reply["surface"], reply["request"] = surface.fields["id"], requestID
-	answer.fields = reply
-	q.show(answer.fields)
+	for name, value := range reply {
+		answer.keep(seq, name, value)
+	}
+	q.show(answer, q.Seq)
 	return q.resolve(false), nil
+}
+
+// drawOn adds a message to those that draw the surface.
+func (r *Record) drawOn(surface *item, seq uint64, message json.RawMessage) error {
+	surface.messages = append(surface.messages, message)
+	all, err := json.Marshal(surface.messages)
+	if err != nil {
+		return err
+	}
+	// Only the last version is stored.
+	surface.bodies = nil
+	surface.keep(seq, "messages", all)
+	r.edited(surface, "messages")
+	return nil
+}
+
+// keep gives the item a value that no runner cut. The value takes its name and
+// the number of the event for its body, if it needs one.
+func (it *item) keep(seq uint64, name string, raw json.RawMessage) {
+	value, body := kept(strconv.FormatUint(seq, 10), name, raw)
+	it.fields[name] = value
+	delete(it.stored, name)
+	if body != nil {
+		it.bodies = append(it.bodies, *body)
+	}
+}
+
+// Storage and clients can change whitespace, key order and string escapes.
+// Compare the JSON without converting numbers to floating point.
+func sameJSON(a, b json.RawMessage) bool {
+	if bytes.Equal(a, b) {
+		return true
+	}
+	if len(a) == 0 || len(b) == 0 {
+		return false
+	}
+	left, err := jsontext.AppendFormat(nil, a, jsontext.ReorderRawObjects(true))
+	if err != nil {
+		return false
+	}
+	right, err := jsontext.AppendFormat(nil, b, jsontext.ReorderRawObjects(true))
+	return err == nil && bytes.Equal(left, right)
 }
 
 func surfaceReply(raw json.RawMessage) (map[string]json.RawMessage, error) {

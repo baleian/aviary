@@ -19,6 +19,7 @@ import (
 	"github.com/a2aproject/a2a-go/v2/a2asrv"
 	"github.com/google/uuid"
 
+	v1 "aviary/api/v1"
 	"aviary/supervisor/internal/events"
 	"aviary/supervisor/internal/store"
 	"aviary/supervisor/internal/turnrecord"
@@ -69,7 +70,7 @@ func (a *api) serveAgents(mux *http.ServeMux) {
 	alive := a2asrv.WithTransportKeepAlive(keepalive)
 	responses := a.responses
 	const fields = "GET /a2a/agents/{agent}/sessions/{session}/turns/{turn}/"
-	mux.Handle(fields+"source", a.forAgent(handler(a.readSource)))
+	mux.Handle(fields+"bodies/{body}", a.forAgent(handler(a.readTurnBody)))
 	mux.Handle(fields+"messages", a.forAgent(handler(a.readMessages)))
 	mux.Handle("GET /a2a/agents/{agent}/.well-known/agent-card.json", a.forAgent(handler(a.agentCard)))
 	mux.Handle("POST /a2a/agents/{agent}", a.forAgent(responses.wrap(a2asrv.NewJSONRPCHandler(served, alive))))
@@ -508,20 +509,20 @@ func (a *api) untilStopping(ctx context.Context) (context.Context, context.Cance
 	return waiting, cancel
 }
 
-func responseChunk(task *a2a.Task, delta turnrecord.Delta, said *bool) a2a.Event {
-	var piece *a2a.Part
+func responseChunk(task *a2a.Task, base string, delta turnrecord.Delta, bodies []v1.Body, said *bool) a2a.Event {
+	var pieces []*a2a.Part
 	switch {
 	case delta.Thought:
 	case delta.Block != nil:
-		piece = partOf(delta.Block)
+		pieces = blockIn(base, 0, delta.Block, bodies, "/content")
 	case delta.Text != "":
 		if delta.Begins && *said {
 			delta.Text = "\n\n" + delta.Text
 		}
-		piece = a2a.NewTextPart(delta.Text)
+		pieces = append(pieces, a2a.NewTextPart(delta.Text))
 	}
-	if piece != nil {
-		chunk := a2a.NewArtifactUpdateEvent(task, responseArtifact, piece)
+	if pieces != nil {
+		chunk := a2a.NewArtifactUpdateEvent(task, responseArtifact, pieces...)
 		chunk.Artifact.Name, chunk.Append = responseArtifact, *said
 		*said = true
 		return chunk

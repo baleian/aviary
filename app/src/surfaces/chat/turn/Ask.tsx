@@ -85,10 +85,7 @@ export function Ask({
         <pre className={styles.about} data-kind={call.kind}>
           {what}
         </pre>
-        {request.tool_call_json ? (
-          <pre>{request.tool_call_json}</pre>
-        ) : (
-          rest !== undefined &&
+        {rest !== undefined &&
           (changes.length > 0 ? (
             <details>
               <summary>Request</summary>
@@ -96,8 +93,7 @@ export function Ask({
             </details>
           ) : (
             <pre>{JSON.stringify(rest, null, 2)}</pre>
-          ))
-        )}
+          ))}
         {changes.map(({ content, line }, index) => (
           <div key={index}>
             {content.operation && <pre>{content.path}</pre>}

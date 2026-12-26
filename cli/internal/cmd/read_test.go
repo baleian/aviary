@@ -21,9 +21,14 @@ func TestReadTurn(t *testing.T) {
 			if q.Get("after") != "1" || q.Get("revision") != "4" {
 				t.Error(r.URL)
 			}
-			fmt.Fprint(w, `{"revision":4,"items":[{"type":"message","text":"h"}],"excerpts":[{"turn_id":"t","item":2,"field":"text","format":"utf8","generation":1,"end":5,"sha256":"2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"}]}`)
-		case "/v1/sessions/s/turns/t/source":
-			if q.Get("item") != "2" || q.Get("field") != "text" || q.Get("generation") != "1" || q.Get("end") != "5" {
+			fmt.Fprint(w, `{"revision":4,"items":[{"type":"message","text":"h"}],"excerpts":[{"turn_id":"t","item":2,"at":"/text","body":"3.said","end":5,"sha256":"2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"},{"turn_id":"t","item":2,"at":"/content/0/data","body":"9","end":8}]}`)
+		case "/v1/sessions/s/turns/t/bodies/9":
+			if q.Get("end") != "8" || q.Get("decode") != "base64" {
+				t.Error(r.URL)
+			}
+			fmt.Fprint(w, "\x89PNG")
+		case "/v1/sessions/s/turns/t/bodies/3.said":
+			if q.Get("end") != "5" || q.Has("decode") {
 				t.Error(r.URL)
 			}
 			switch r.Header.Get("Range") {
@@ -47,13 +52,16 @@ func TestReadTurn(t *testing.T) {
 	if out, err := read("--after", "1", "--revision", "4"); err != nil || !strings.Contains(out, `"excerpts"`) {
 		t.Fatal(out, err)
 	}
-	if out, err := read("--item", "2", "--field", "text"); err != nil || out != "hello" {
+	if out, err := read("--item", "2", "--at", "/text"); err != nil || out != "hello" {
 		t.Fatal(out, err)
 	}
-	if out, err := read("--item", "2", "--field", "text", "--revision", "4", "--offset", "2"); err != nil || out != "llo" {
+	if out, err := read("--item", "2", "--at", "/text", "--revision", "4", "--offset", "2"); err != nil || out != "llo" {
 		t.Fatal(out, err)
 	}
-	for _, args := range [][]string{{"--after", "1"}, {"--after", "1", "--revision", "3"}, {"--field", "text", "--item", "2", "--offset", "3", "--revision", "4"}} {
+	if out, err := read("--item", "2", "--at", "/content/0/data", "--decode"); err != nil || out != "\x89PNG" {
+		t.Fatal(out, err)
+	}
+	for _, args := range [][]string{{"--after", "1"}, {"--after", "1", "--revision", "3"}, {"--at", "/text", "--item", "2", "--offset", "3", "--revision", "4"}, {"--item", "2", "--at", "/output"}, {"--decode"}} {
 		if out, err := read(args...); err == nil {
 			t.Fatal("accepted stale page or wrong range", args, out)
 		}

@@ -341,8 +341,8 @@ type sourceReader struct {
 	offsets []int64
 }
 
-func (r *sourceReader) WriteSource(_ context.Context, session string, ref v1.Excerpt, start, end int64, out io.Writer) error {
-	if session != "s" || ref.TurnID != "t" || ref.Generation != 8 || end > int64(len(r.body)) {
+func (r *sourceReader) WriteBody(_ context.Context, session string, ref v1.Excerpt, start, end int64, out io.Writer) error {
+	if session != "s" || ref.TurnID != "t" || ref.ID != "8.said" || end > int64(len(r.body)) {
 		return errors.New("unexpected source")
 	}
 	r.offsets = append(r.offsets, start)
@@ -359,7 +359,7 @@ func TestSnapshotSuffix(t *testing.T) {
 	turn := turn{conversation: c, task: &a2a.Task{ID: "t"}}
 	turn.say(prefix)
 	for _, end := range []int{8192, 8192, len(body)} {
-		record := map[string]any{"id": "t", "items": []any{map[string]any{"type": "message", "text": prefix}}, "excerpts": []any{map[string]any{"turn_id": "t", "item": 1, "field": "text", "end": end, "generation": 8}}}
+		record := map[string]any{"id": "t", "items": []any{map[string]any{"type": "message", "text": prefix}}, "excerpts": []any{map[string]any{"turn_id": "t", "item": 1, "at": "/text", "end": end, "body": "8.said"}}}
 		saved := &a2a.TaskStatusUpdateEvent{Metadata: map[string]any{Activity: map[string]any{"type": "turn.snapshot", "data": record}}}
 		if err := turn.tell(t.Context(), saved); err != nil {
 			t.Fatal(err)

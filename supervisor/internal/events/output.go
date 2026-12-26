@@ -21,9 +21,6 @@ var (
 	ErrPersistent = errors.New("stream has no expiry")
 )
 
-// ToolPreview carries a committed tool patch and its source references.
-const ToolPreview = "tool.preview"
-
 // RunnerOutput is the allowlist of runner events passed directly to
 // clients. The supervisor supplies its own start and final notices.
 func RunnerOutput(kind string) bool {
@@ -55,7 +52,7 @@ type Output struct {
 func OutputID(seq uint64) string { return strconv.FormatUint(seq, 10) + "-0" }
 
 func (o Output) Event() (Event, error) {
-	if o.Seq > math.MaxInt64 || o.Type != TurnStarted && o.Type != ToolPreview && !RunnerOutput(o.Type) && !IsLast(o.Type) {
+	if o.Seq > math.MaxInt64 || o.Type != TurnStarted && !RunnerOutput(o.Type) && !IsLast(o.Type) {
 		return Event{}, ErrConflict
 	}
 	prev := strconv.FormatUint(o.Prev, 10)

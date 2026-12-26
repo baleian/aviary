@@ -140,7 +140,7 @@ func TestRecordedAnswer(t *testing.T) {
 	push := func(kind, body string) {
 		t.Helper()
 		seq++
-		delta, err := record.Add(kind, body)
+		delta, err := record.Add(seq, kind, body)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -200,7 +200,7 @@ func TestRecordedAnswer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if waiting := waitingIn(view.record); len(waiting) != 2 || waiting[0].ID != "1" || waiting[1].ID != "3" || len(view.shown().Surfaces) != 1 {
+	if waiting := waitingIn(view.record); len(waiting) != 2 || waiting[0].ID != "1" || waiting[1].ID != "3" || len(shown(view).Surfaces) != 1 {
 		t.Fatal(waiting)
 	}
 	log.tail = nil
@@ -251,7 +251,7 @@ func TestRecordedAnswer(t *testing.T) {
 func TestPendingRequestBudget(t *testing.T) {
 	ctx, st, turn, cp := newRecordedTurn(t)
 	record := turnrecord.New()
-	delta, err := record.Add("approval.requested", `{"id":"1","options":[{"id":"once"}]}`)
+	delta, err := record.Add(1, "approval.requested", `{"id":"1","options":[{"id":"once"}]}`)
 	if err != nil {
 		t.Fatal(err)
 	}

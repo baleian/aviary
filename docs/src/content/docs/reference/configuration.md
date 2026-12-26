@@ -95,8 +95,9 @@ count once. The worker limit still applies when the queue limit is off.
 A turn can generate up to 32,768 events or 32 MiB, whichever it reaches
 first. This includes event names, JSON data and room to close open requests
 and report the outcome. Sustained bursts slow down. If the output does
-not fit, the turn fails with `output_limit`. Check the recorded work
-before asking the agent to continue.
+not fit, or the harness sends more than 64 MiB in one message, the turn fails
+with `output_limit`. Check the recorded work before asking the agent to
+continue.
 
 What [background work](./api/sessions.md#background-work) reports counts
 toward a second allowance of the same size for the turn that started it.

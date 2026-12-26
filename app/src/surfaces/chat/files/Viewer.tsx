@@ -53,12 +53,7 @@ export function Viewer({
     },
     // A file does not change.
     staleTime: Infinity,
-    initialData: file.liveImage && {
-      bytes: file.liveImage,
-      size: file.liveImage.size,
-      text: undefined,
-    },
-    gcTime: file.liveImage ? 0 : 60_000,
+    gcTime: 60_000,
     retry: false,
   });
   // What was learned of a file when it was shown, as how large a picture

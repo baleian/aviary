@@ -763,7 +763,7 @@ func TestReplacementSnapshot(t *testing.T) {
 	replacement := statusOf("t3", "s1", a2a.TaskStateCompleted, "turn.snapshot", map[string]any{
 		"id": "t3", "seq": 3, "session_id": "s1", "state": "completed", "revision": 3,
 		"items":    []any{map[string]any{"type": "message", "text": "Saved prefix"}},
-		"excerpts": []any{map[string]any{"turn_id": "t3", "field": "text", "item": 1, "generation": 1, "end": 9000}},
+		"excerpts": []any{map[string]any{"turn_id": "t3", "at": "/text", "item": 1, "body": "2.said", "end": 9000}},
 	})
 	agent := newFakeAgent(map[string][]a2a.Event{
 		"Send": {taskOf("t3", "s1", 3, a2a.TaskStateWorking, "Send", "ada"), pieceOf("t3", "s1", "Partial", true), replacement},
@@ -866,7 +866,7 @@ func TestApprovalPreviewTarget(t *testing.T) {
 	}
 }
 
-func TestFollowingSurfaceToolSources(t *testing.T) {
+func TestFollowingToolBodies(t *testing.T) {
 	responses := installation()
 	sessions(responses)
 	responses["GET /v1/sessions/s1/events"] = sse("id: 1-0\nevent: task\n" + `data: {"task":"t3","seq":3}` + "\n\n")
@@ -875,12 +875,8 @@ func TestFollowingSurfaceToolSources(t *testing.T) {
 	}
 	surface := event("surface.update", map[string]any{"id": "chart", "message": map[string]any{"createSurface": map[string]any{"surfaceId": "chart"}}})
 	subagent := event("subagent.started", map[string]any{"id": "worker"})
-	draw := event("tool.call", map[string]any{"id": "draw", "title": "Draw"})
-	refs := []v1.Excerpt{
-		{Source: v1.Source{TurnID: "t3", Item: 3, Field: "content", Generation: 1, End: 100}},
-		{Source: v1.Source{TurnID: "t3", Item: 3, Field: "content.data", Generation: 1, End: 80000}},
-	}
-	draw.Metadata[chat.Activity].(map[string]any)["excerpts"] = refs
+	picture := v1.Body{At: "/content/0/data", ID: "7", End: 80000}
+	draw := event("tool.call", map[string]any{"id": "draw", "title": "Draw", "content": []any{map[string]string{"type": "image", "data": ""}}, "bodies": []v1.Body{picture}})
 	inline := func(kind, id string) *a2a.TaskStatusUpdateEvent {
 		return event(kind, map[string]any{"id": id, "content": []any{map[string]string{"type": "text", "text": "small"}}})
 	}
@@ -895,12 +891,12 @@ func TestFollowingSurfaceToolSources(t *testing.T) {
 		t.Fatal("did not follow the second tool")
 	}
 	press(t, a, "ctrl+r")
-	if details, ok := a.top().(*sourceScreen); !ok || len(details.choices) != 2 || details.choices[0].ref != refs[0] || details.choices[1].ref != refs[1] {
-		t.Fatalf("another tool changed the available sources: %+v", b.excerpts)
+	if details, ok := a.top().(*sourceScreen); !ok || len(details.choices) != 1 || details.choices[0].ref != (v1.Excerpt{TurnID: "t3", Item: 3, Body: picture}) {
+		t.Fatalf("the values to read are %+v", b.excerpts)
 	}
 	press(t, a, "esc")
 	s.apply(b.by, inline("tool.update", "draw"))
 	if len(b.excerpts) != 0 {
-		t.Fatalf("replaced tool kept old sources: %+v", b.excerpts)
+		t.Fatalf("the replaced picture is still there: %+v", b.excerpts)
 	}
 }

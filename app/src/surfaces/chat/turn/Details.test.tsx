@@ -1,5 +1,6 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
+  act,
   fireEvent,
   render as draw,
   type RenderOptions,
@@ -9,7 +10,7 @@ import {
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactElement } from "react";
-import { expect, onTestFinished, test, vi } from "vitest";
+import { beforeEach, expect, onTestFinished, test, vi } from "vitest";
 import type { A2A } from "../../../client/a2a.ts";
 import { after } from "../../../client/turn.ts";
 import { Talk } from "../../../client/talk.ts";
@@ -27,6 +28,8 @@ import { Step } from "./Steps.tsx";
 import { remainingItems } from "../queries.ts";
 import { Details } from "./Details.tsx";
 
+beforeEach(() => vi.stubGlobal("IntersectionObserver", undefined));
+
 const send = vi.fn<typeof fetch>();
 const api = new Api("https://api.example.com", send);
 vi.mock("../../../shell/queries.ts", () => ({ useApi: () => api }));
@@ -34,9 +37,8 @@ vi.mock("../../../shell/queries.ts", () => ({ useApi: () => api }));
 const ref: Excerpt = {
   turn_id: "t",
   item: 1,
-  field: "text",
-  format: "utf8",
-  generation: 1,
+  at: "/text",
+  body: "7",
   end: 65539,
 };
 const turn: Turn = {
@@ -63,56 +65,73 @@ const render = (ui: ReactElement, options?: RenderOptions) => {
   });
 };
 
-test("continue at the first unread byte when a range splits a character", async () => {
+test("reads all the long values of a field and puts each in its place", async () => {
   const user = userEvent.setup();
-  const bytes = new TextEncoder().encode("a".repeat(65535) + "🐈");
-  send.mockReset().mockImplementation(async (_, options) => {
-    const range = new Headers(options?.headers).get("Range");
-    const first = range === "bytes=0-65535";
-    expect(range).toBe(first ? "bytes=0-65535" : "bytes=65535-65538");
-    return new Response(first ? bytes.slice(0, 65536) : bytes.slice(65535), {
-      status: 206,
-      headers: {
-        "Content-Range": first
-          ? "bytes 0-65535/65539"
-          : "bytes 65535-65538/65539",
-      },
-    });
+  const show = vi.fn();
+  const texts = new Map([
+    ["1", "# Notes 🐈"],
+    ["2", '{"lines":[1,2],"id":9007199254740993}'],
+  ]);
+  send.mockReset().mockImplementation(async (input) => {
+    const url = new URL(String(input));
+    const [, base, body] = /^(.*)\/bodies\/(.*)$/.exec(url.pathname)!;
+    expect(base).toBe("/v1/sessions/s/turns/t");
+    const text = texts.get(body!)!;
+    expect(url.search).toBe(`?end=${new Blob([text]).size}`);
+    return new Response(text);
+  });
+  const at = (at: string, body: string, json?: boolean): Excerpt => ({
+    ...ref,
+    at,
+    body,
+    json,
+    end: new Blob([texts.get(body)!]).size,
   });
   render(
     <Details
-      session="s"
-      source={{ ...ref, field: "output" }}
+      base="/v1/sessions/s/turns/t"
+      name="input"
+      refs={[at("/input/files/0/a~1b.md", "1"), at("/input/of", "2", true)]}
+      item={{ type: "tool_call", id: "write" }}
+      value={{ files: [{ "a/b.md": "# Not" }], of: null, mode: "w" }}
       expanded={false}
-      show={vi.fn()}
+      show={show}
     />,
   );
   expect(send).not.toHaveBeenCalled();
-  await user.click(screen.getByRole("button", { name: "Read output" }));
-  await user.click(
-    await screen.findByRole("button", { name: "Continue reading" }),
+  await user.click(screen.getByRole("button", { name: "Show full input" }));
+  await waitFor(() =>
+    expect(show).toHaveBeenCalledExactlyOnceWith({
+      files: [{ "a/b.md": "# Notes 🐈" }],
+      of: { lines: [1, 2], id: "9007199254740993" },
+      mode: "w",
+    }),
   );
-  expect(await screen.findByText("🐈")).toBeTruthy();
-  expect(send).toHaveBeenCalledTimes(2);
 });
 
-test("join a waiting item, then open its exact generation before answering", async () => {
+test("join a waiting item, then open all of it before answering", async () => {
   const user = userEvent.setup();
   const show = vi.fn();
-  const text =
-    '{"id":"call","title":"read file","input":{"target":9007199254740993}}';
-  const field = {
-    ...ref,
-    item: 41,
-    field: "tool_call",
-    format: "json",
-    end: text.length,
-    generation: 8,
-  };
+  const text = `{"target":9007199254740993,"why":"${"x".repeat(1 << 20)}"}`;
   const page = {
     revision: 3,
-    items: [{ type: "approval", id: "9" }],
-    excerpts: [field],
+    items: [
+      {
+        type: "approval",
+        id: "9",
+        tool_call: { id: "call", title: "read file", input: null },
+      },
+    ],
+    excerpts: [
+      {
+        ...ref,
+        item: 41,
+        at: "/tool_call/input",
+        body: "8",
+        end: text.length,
+        json: true,
+      },
+    ],
   };
   send
     .mockReset()
@@ -139,13 +158,17 @@ test("join a waiting item, then open its exact generation before answering", asy
   expect(next.next_item).toBeUndefined();
   expect(next.items).toHaveLength(41);
   render(<TurnView {...props} turn={{ ...first, ...next }} onAnswer={show} />);
+  // It is not read of itself: it is very long.
   expect(screen.queryByText(/9007199254740993/)).toBeNull();
+  expect(screen.queryByRole("group")).toBeNull();
   await user.click(screen.getByRole("button", { name: "Load full approval" }));
   await screen.findByText(/9007199254740993/);
+  expect(
+    screen.getByRole("group", { name: "Waits for an answer" }),
+  ).toBeTruthy();
   expect(String(send.mock.calls[1]![0])).toContain(
-    "/turns/t/source?item=41&field=tool_call&generation=8",
+    `/turns/t/bodies/8?end=${text.length}`,
   );
-  expect(screen.getByText(/9007199254740993/)).toBeTruthy();
   expect(screen.queryByText(/9007199254740992/)).toBeNull();
 });
 
@@ -155,8 +178,9 @@ test("a short response never enables reuse of an input preview", async () => {
   send.mockReset().mockResolvedValueOnce(new Response("{}"));
   render(
     <Details
-      session="s"
-      source={{ ...ref, item: 0, field: "message", format: "json" }}
+      base=""
+      name="message"
+      refs={[{ ...ref, item: 0, at: "/message", json: true }]}
       expanded={false}
       show={show}
     />,
@@ -212,7 +236,7 @@ test.each([
       next_item: paged ? 32 : undefined,
       excerpts: paged
         ? []
-        : [{ ...ref, field: "messages", format: "json", end: messages.length }],
+        : [{ ...ref, at: "/messages", json: true, end: messages.length }],
     };
     send
       .mockReset()
@@ -260,7 +284,7 @@ test("show the scope of step counts and request searches", async () => {
     message: { ...turn.message, parts: [{ text: text.slice(0, 512) }] },
     items: tools.slice(0, 32),
     next_item: 32,
-    excerpts: [{ ...ref, item: 0, field: "message", format: "json" }],
+    excerpts: [{ ...ref, item: 0, at: "/message", json: true }],
   };
   render(
     <TurnIndex
@@ -322,7 +346,7 @@ test.each([false, true])(
     for (const page of [live, null]) {
       send.mockReset().mockImplementation(async (input) => {
         const url = new URL(String(input));
-        if (url.pathname.endsWith("source")) return new Response(text);
+        if (url.pathname.includes("/bodies/")) return new Response(text);
         const offset = Number(url.searchParams.get("after"));
         const count = Math.min(32, 129 - offset);
         const more = offset + count < 129;
@@ -368,13 +392,16 @@ test.each([false, true])(
 function toolPictures() {
   const client = new QueryClient();
   const cache = client.getQueryCache();
+  // What the page reads of files. The others are let go of after a while.
   const files = () =>
     cache
       .getAll()
-      .filter((q) =>
-        ["picture", "file", "thumbnail", "size"].includes(
-          String(q.queryKey[0]),
-        ),
+      .filter(
+        (q) =>
+          q.isActive() &&
+          ["picture", "file", "thumbnail", "size"].includes(
+            String(q.queryKey[0]),
+          ),
       );
   const image = (name: string) => ({
     type: "image",
@@ -468,69 +495,78 @@ test("shows a picture that two calls got once, until each call shows its own", a
   ).toEqual(["Open a.svg", "Open copy.svg", "Open b.svg"]);
 });
 
-test("keeps a place for each picture that is still read, until it comes or fails", async () => {
-  // Two calls got the same picture, and a third one another.
-  const files = ["same", "same", "other"];
+test("reads each picture by its address once it is near, and one too large only when it is asked for", async () => {
+  const come: (() => void)[] = [];
+  vi.stubGlobal(
+    "IntersectionObserver",
+    class {
+      readonly #seen: IntersectionObserverCallback;
+      constructor(seen: IntersectionObserverCallback) {
+        this.#seen = seen;
+      }
+      observe() {
+        const entry = { isIntersecting: true } as IntersectionObserverEntry;
+        const self = this as unknown as IntersectionObserver;
+        come.push(() => this.#seen([entry], self));
+      }
+      disconnect() {}
+    },
+  );
   const waiting = new Map<string, (response: Response) => void>();
   send.mockReset().mockImplementation((input) => {
-    const { searchParams } = new URL(String(input));
-    const [item, field] = [searchParams.get("item"), searchParams.get("field")];
-    return new Promise((answer) => waiting.set(`${item} ${field}`, answer));
+    const { pathname, search } = new URL(String(input));
+    expect(search).toBe("?end=12&decode=base64");
+    return new Promise((answer) => waiting.set(pathname.at(-1)!, answer));
   });
-  const line = '{"type":"image","mimeType":"image/svg+xml","data":3}\n';
-  const source = (item: number, field: string, of: Partial<Excerpt>) =>
-    ({ turn_id: "t", item, field, generation: 1, ...of }) as Excerpt;
+  // Two calls got the same picture, and two others another.
+  const pictures = [
+    { sha256: "same", size: 9 },
+    { sha256: "same", size: 9 },
+    { sha256: "other", size: 9 },
+    { sha256: "large", size: 48 * 2 ** 20 },
+  ];
   render(
-    <QueryClientProvider client={new QueryClient()}>
-      <TurnView
-        {...props}
-        turn={{
-          ...turn,
-          items: [
-            ...files.map((_, at): Item => ({
-              type: "tool_call",
-              id: `call-${at}`,
-              title: "draw",
-              status: "completed",
-            })),
-            { type: "message", text: "Two pictures." },
-          ],
-          excerpts: files.flatMap((sha256, at) => [
-            source(at + 1, "content", { format: "blocks", end: line.length }),
-            source(at + 1, "content.data", {
-              format: "binary",
-              end: 3,
-              sha256,
-            }),
-          ]),
-        }}
-      />
-    </QueryClientProvider>,
+    <TurnView
+      {...props}
+      turn={{
+        ...turn,
+        excerpts: [],
+        items: [
+          ...pictures.map(({ sha256, size }, at): Item => ({
+            type: "tool_call",
+            id: `call-${at}`,
+            title: "draw",
+            status: "completed",
+            content: [
+              {
+                type: "image",
+                name: `${at}.svg`,
+                mimeType: "image/svg+xml",
+                digest: sha256,
+                size,
+                url: `/v1/sessions/s/turns/t/bodies/${at}?end=12&decode=base64`,
+              },
+            ],
+          })),
+          { type: "message", text: "Three pictures." },
+        ],
+      }}
+    />,
   );
-  const answer = async (key: string, response: Response) => {
-    await waitFor(() => expect(waiting.has(key)).toBe(true));
-    waiting.get(key)!(response);
-  };
-  // Whether there is a picture in each place.
-  const places = () =>
-    within(screen.getByRole("list", { name: "Pictures" }))
-      .getAllByRole("listitem")
-      .map((place) => !!within(place).queryByRole("button"));
-  expect(places()).toEqual([false, false]);
-
-  // The last comes first, and has the last place.
-  await answer("3 content", new Response(line));
-  await answer("3 content.data", new Response("one"));
-  await waitFor(() => expect(places()).toEqual([false, true]));
-
-  // The other call can still get what this one could not.
-  await answer("1 content", Response.json({}, { status: 500 }));
-  await waitFor(() =>
-    expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy(),
-  );
-  expect(places()).toEqual([false, true]);
-  await answer("2 content", Response.json({}, { status: 500 }));
-  await waitFor(() => expect(places()).toEqual([true]));
+  const drawn = screen.getByRole("list", { name: "Pictures" });
+  expect(drawn.children).toHaveLength(3);
+  expect(waiting.size).toBe(0);
+  act(() => come.forEach((near) => near()));
+  await waitFor(() => expect([...waiting.keys()].sort()).toEqual(["0", "2"]));
+  waiting.get("2")!(new Response("<svg/>"));
+  expect(
+    await screen.findByRole("button", { name: "Open 2.svg" }),
+  ).toBeTruthy();
+  // One that could not be read is still told of.
+  waiting.get("0")!(Response.json({}, { status: 410 }));
+  expect(await screen.findByTitle("0.svg")).toBeTruthy();
+  expect(screen.getByText("48.0 MB")).toBeTruthy();
+  expect([...waiting.keys()]).not.toContain("3");
 });
 
 test("shows the top of a picture that is too long to make out whole", async () => {
@@ -579,7 +615,6 @@ test("release replaced tool pictures and viewer data while keeping the current i
   }
   await open("C");
   await waitFor(() => expect(files().length).toBe(1));
-  expect(files()[0]?.getObserversCount()).toBe(1);
   unmount();
   await waitFor(() => expect(files().length).toBe(0));
 });
@@ -597,7 +632,6 @@ test("release file card queries after a broken live picture is replaced or remov
       const keys = files().map((q) => q.queryKey);
       expect(keys.map(([kind]) => kind).sort()).toEqual([
         "picture",
-        "size",
         "thumbnail",
       ]);
       expect(new Set(keys.map(([, key]) => key)).size).toBe(1);
@@ -689,7 +723,7 @@ test("while watching a snapshot read only the growing text suffix, then start wi
   expect(await screen.findByText(first)).toBeTruthy();
   active.rerender(<TurnView {...props} turn={saved} />);
   expect(await screen.findByText(first + suffix)).toBeTruthy();
-  expect(ranges).toEqual([null, `bytes=${first.length}-${total - 1}`]);
+  expect(ranges).toEqual([null, `bytes=${first.length}-`]);
   active.unmount();
   render(<TurnView {...props} turn={saved} />);
   expect(screen.getByText("first")).toBeTruthy();
@@ -912,15 +946,26 @@ test("a live tool result can expand independently of the text that follows it", 
       type: "tool_call",
       id: "check",
       title: "Long log",
-      content: [{ type: "text", text }],
+      content: [{ type: "text", text: text.slice(0, 1024) }],
     },
     { type: "message", text: "message " + "m".repeat(5500) + " complete" },
   ];
-  send.mockReset();
+  send.mockReset().mockResolvedValueOnce(new Response(text));
   render(
     <TurnView
       {...props}
-      turn={{ ...turn, state: "running", items, excerpts: [] }}
+      turn={{
+        ...turn,
+        state: "running",
+        items,
+        // The tool gave the same as its output.
+        excerpts: ["/content/0/text", "/output"].map((at) => ({
+          ...ref,
+          at,
+          end: text.length,
+          sha256: "same",
+        })),
+      }}
     />,
   );
   // The work folds into its line once the agent speaks.
@@ -930,13 +975,16 @@ test("a live tool result can expand independently of the text that follows it", 
   expect(screen.getByText(/truncated.*bytes/)).toBeTruthy();
   expect(screen.queryByText(/Tool end/)).toBeNull();
   expect(screen.getByText(/ complete$/)).toBeTruthy();
-  await user.click(screen.getByText("Show full result"));
-  expect(screen.getByText(text)).toBeTruthy();
   expect(send).not.toHaveBeenCalled();
+  expect(screen.queryByText("Show full output")).toBeNull();
+  await user.click(screen.getByText("Show full result"));
+  expect(await screen.findByText(text)).toBeTruthy();
+  await user.click(screen.getByText("Show less"));
+  expect(screen.queryByText(/Tool end/)).toBeNull();
 });
 
-test.each(["input", "meta", "output"])(
-  "the %s excerpt keeps the tool error visible exactly once",
+test.each(["input", "output"])(
+  "the long %s keeps the tool error visible exactly once",
   async (field) => {
     const errors = vi.spyOn(console, "error");
     onTestFinished(() => errors.mockRestore());
@@ -949,11 +997,8 @@ test.each(["input", "meta", "output"])(
       output: "ERROR-1234",
     };
     const full = call.output + " " + "x".repeat(5000);
-    const data = JSON.stringify(full);
-    send.mockReset().mockResolvedValueOnce(new Response(data));
-    const excerpts = [
-      { ...ref, field, format: "json" as const, end: data.length },
-    ];
+    send.mockReset().mockResolvedValueOnce(new Response(full));
+    const excerpts = [{ ...ref, at: `/${field}`, end: full.length }];
     const view = render(
       <TurnView
         {...props}
@@ -970,7 +1015,7 @@ test.each(["input", "meta", "output"])(
       await user.click(screen.getByText("Show less"));
       expect(screen.getAllByText(call.output)).toHaveLength(1);
     } else {
-      expect(screen.getByText("Read " + field)).toBeTruthy();
+      expect(screen.getByText("Show full input")).toBeTruthy();
       view.rerender(
         <TurnView
           {...props}
@@ -986,7 +1031,7 @@ test.each(["input", "meta", "output"])(
       );
       expect(screen.getByText("actual result")).toBeTruthy();
       expect(screen.queryByText("ERROR-1234")).toBeNull();
-      expect(screen.getByText("Read " + field)).toBeTruthy();
+      expect(screen.getByText("Show full input")).toBeTruthy();
     }
     expect(errors).not.toHaveBeenCalled();
   },

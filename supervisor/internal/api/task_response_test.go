@@ -26,6 +26,7 @@ import (
 	"aviary/supervisor/internal/events/memory"
 	"aviary/supervisor/internal/store"
 	"aviary/supervisor/internal/store/storetest"
+	"aviary/supervisor/internal/turnrecord"
 )
 
 func pageHeld(t *testing.T, q *taskResponses) bool {
@@ -348,7 +349,7 @@ func (w admittedWriter) SetWriteDeadline(time.Time) error {
 
 func TestLargeTaskBindings(t *testing.T) {
 	ctx, st, turn, cp := newRecordedTurn(t)
-	progress := messageProgress(1, 0, strings.Repeat("x", historyBytes))
+	progress := messageProgress(1, "", strings.Repeat("x", historyBytes))
 	if _, err := st.FinishTurnRecord(ctx, cp.WriterID, cp, &progress, store.Outcome{StopReason: "end_turn"}); err != nil {
 		t.Fatal(err)
 	}
@@ -414,11 +415,11 @@ func TestLargeTaskBindings(t *testing.T) {
 
 func TestTaskContent(t *testing.T) {
 	turn := store.Turn{ID: uuid.New(), State: store.TurnCompleted}
-	v := &turnView{turn: turn, items: []json.RawMessage{
-		json.RawMessage(`{"type":"message","text":"first"}`),
-		json.RawMessage(`{"type":"thought","text":"hidden"}`),
-		json.RawMessage(`{"type":"message","text":"second"}`),
-		json.RawMessage(`{"type":"message","content":[{"type":"resource_link","uri":"https://example.org/file"}]}`),
+	v := &turnView{turn: turn, items: []turnrecord.Item{
+		{Seq: 1, Item: json.RawMessage(`{"type":"message","text":"first"}`)},
+		{Seq: 2, Item: json.RawMessage(`{"type":"thought","text":"hidden"}`)},
+		{Seq: 3, Item: json.RawMessage(`{"type":"message","text":"second"}`)},
+		{Seq: 4, Item: json.RawMessage(`{"type":"message","content":[{"type":"resource_link","uri":"https://example.org/file"}]}`)},
 	}}
 	limit := 2
 	task, err := taskOf(t.Context(), v, named{}, nil, true, &limit)
@@ -451,7 +452,7 @@ func TestLargeTaskSubscription(t *testing.T) {
 		t.Fatal(ok, err)
 	}
 	prefix := strings.Repeat("A", 4<<20)
-	cp, err := st.SaveTurnCheckpoint(ctx, cp.WriterID, cp, messageProgress(2, 0, prefix))
+	cp, err := st.SaveTurnCheckpoint(ctx, cp.WriterID, cp, messageProgress(2, "", prefix))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -537,7 +538,7 @@ func TestLargeTaskCancelWhileBusy(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		progress := messageProgress(2, 0, strings.Repeat("x", historyBytes))
+		progress := messageProgress(2, "", strings.Repeat("x", historyBytes))
 		end, err := st.FinishTurnRecord(ctx, cp.WriterID, saved.Checkpoint, &progress, store.Outcome{StopReason: "cancelled"})
 		if err != nil || end.State != store.TurnCancelled {
 			t.Fatal(end.State, err)
@@ -605,7 +606,7 @@ func TestShortSessionUsesSelectedTurns(t *testing.T) {
 // must leave a page for someone else, across both protocols.
 func TestSharedHistoryBudget(t *testing.T) {
 	ctx, st, turn, cp := newRecordedTurn(t)
-	progress := messageProgress(1, 0, "done")
+	progress := messageProgress(1, "", "done")
 	if _, err := st.FinishTurnRecord(ctx, cp.WriterID, cp, &progress, store.Outcome{StopReason: "end_turn"}); err != nil {
 		t.Fatal(err)
 	}

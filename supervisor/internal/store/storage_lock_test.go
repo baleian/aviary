@@ -40,8 +40,8 @@ func (s supervisor) checkStorage(turns int) {
 	got := rows(s.t, s.database, `select count(*), (select records from storage_accounts) = (
 		count(*) * 4096
 		+ coalesce((select sum(octet_length(message::text)) from turn_messages), 0)
-		+ coalesce((select sum(octet_length(item::text)) from turn_items), 0)
-		+ coalesce((select sum(octet_length(body)) from turn_segments), 0)
+		+ coalesce((select sum(octet_length(item::text) + octet_length(fields::text) + octet_length(message_id)) from turn_items), 0)
+		+ coalesce((select sum(octet_length(data)) from turn_bodies), 0)
 		+ coalesce((select sum(aviary_receipt_size(r)) from turn_requests r), 0)
 	) and (select records from storage_accounts) = (select sum(bytes) from turn_storage)
 	from turns`)
@@ -79,7 +79,7 @@ func TestStorageRequestAndAdmission(t *testing.T) {
 					}
 					return err
 				}
-				record, err := turnrecord.Restore(saved.Items, saved.Requests)
+				_, record, err := st.RestoreTurn(live, turn.ID)
 				if err != nil {
 					return err
 				}
@@ -87,7 +87,8 @@ func TestStorageRequestAndAdmission(t *testing.T) {
 				if op == "close" {
 					kind, data = turnrecord.ApprovalResolved, `{"id":"1","outcome":"cancelled"}`
 				}
-				delta, err := record.Add(kind, data)
+				seq := saved.Checkpoint.RecordedSeq + 1
+				delta, err := record.Add(seq, kind, data)
 				if err != nil {
 					return err
 				}
@@ -95,7 +96,6 @@ func TestStorageRequestAndAdmission(t *testing.T) {
 				if err != nil {
 					return err
 				}
-				seq := saved.Checkpoint.RecordedSeq + 1
 				_, _, err = st.SaveTurnRequest(live, st.writer, saved.Checkpoint, progress(seq, seq, items), *delta.Request)
 				return err
 			}
@@ -162,7 +162,7 @@ func TestStorageDeleteAndChildWrite(t *testing.T) {
 				other.dispatch()
 				other.authorize(next)
 				cp := other.record(next).Checkpoint
-				final := progress(1, 1, []turnrecord.Change{textChange(0, "", "done")})
+				final := progress(1, 1, []turnrecord.Change{textChange("", "", "done")})
 				write = func(live context.Context) error {
 					_, err := other.FinishTurnRecord(live, other.writer, cp, &final, store.Outcome{StopReason: "end_turn"})
 					return err
@@ -177,7 +177,7 @@ func TestStorageDeleteAndChildWrite(t *testing.T) {
 			if op == "finish" {
 				want = store.TurnCompleted
 				items, err := other.TurnItems(ctx, next)
-				if err != nil || len(items) != 1 || string(items[0]) != `{"type":"message","text":"done"}` {
+				if err != nil || len(items) != 1 || string(items[0]) != `{"text":"done","type":"message"}` {
 					t.Fatalf("final items = %s, %v", items, err)
 				}
 			}

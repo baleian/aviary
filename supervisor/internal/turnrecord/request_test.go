@@ -4,12 +4,18 @@ import (
 	"encoding/json"
 	"errors"
 	"reflect"
+	"sync"
 	"testing"
 )
 
+// No number is that of two events of a record.
+var numbers sync.Map
+
 func addEvent(t *testing.T, r *Record, kind, data string) {
 	t.Helper()
-	if _, err := r.Add(kind, data); err != nil {
+	last, _ := numbers.LoadOrStore(r, new(uint64))
+	*last.(*uint64)++
+	if _, err := r.Add(*last.(*uint64), kind, data); err != nil {
 		t.Fatalf("%s %s: %v", kind, data, err)
 	}
 }
@@ -54,7 +60,7 @@ func TestConflictingAnswersLeaveNoEdits(t *testing.T) {
 		{SurfaceAnswered, `{"id":"mail","request":"2","text":"Send","action":{"name":"x"},"data":{"n":9007199254740993}}`},
 		{SurfaceCancelled, `{"id":"mail","request":"1"}`},
 	} {
-		if _, err := r.Add(event.kind, event.data); !errors.Is(err, ErrConflict) {
+		if _, err := r.Add(1000, event.kind, event.data); !errors.Is(err, ErrConflict) {
 			t.Errorf("accepted %s %s: %v", event.kind, event.data, err)
 		}
 	}
@@ -64,10 +70,10 @@ func TestConflictingAnswersLeaveNoEdits(t *testing.T) {
 	addEvent(t, r, ApprovalResolved, `{"id":"1","outcome":"selected","option_id":"once"}`)
 	addEvent(t, r, SurfaceCancelled, `{"id":"mail","request":"2"}`)
 	r.MarkSaved()
-	if _, err := r.Add(ApprovalResolved, `{"id":"1","outcome":"cancelled"}`); !errors.Is(err, ErrConflict) {
+	if _, err := r.Add(1000, ApprovalResolved, `{"id":"1","outcome":"cancelled"}`); !errors.Is(err, ErrConflict) {
 		t.Fatalf("cancel after selection: %v", err)
 	}
-	if _, err := r.Add(SurfaceAnswered, `{"id":"mail","request":"2","text":"Send"}`); !errors.Is(err, ErrConflict) {
+	if _, err := r.Add(1000, SurfaceAnswered, `{"id":"mail","request":"2","text":"Send"}`); !errors.Is(err, ErrConflict) {
 		t.Fatalf("answer after cancellation: %v", err)
 	}
 	if changes, err := r.ChangedItems(); err != nil || len(changes) != 0 {
@@ -84,28 +90,25 @@ func TestSurfaceConfirmation(t *testing.T) {
 		`{"id":"mail","request":"2","text":"Send","answered_by":{"subject":"s"}}`,
 		`{"id":"mail","request":"2","data":{}}`,
 	} {
-		if _, err := r.Add(SurfaceAnswered, data); err == nil {
+		if _, err := r.Add(1000, SurfaceAnswered, data); err == nil {
 			t.Fatalf("accepted %s", data)
 		}
 	}
 	const confirmed = `{"id":"mail","request":"2","text":"Send","data":{"x":1}}`
 	addEvent(t, r, SurfaceAnswered, confirmed)
-	items, err := r.Snapshot()
-	if err != nil {
-		t.Fatal(err)
-	}
-	restored, err := Restore(items, r.Requests())
+	r.MarkSaved()
+	restored, err := Restore(itemsOf(t, r), r.Requests())
 	if err != nil {
 		t.Fatal(err)
 	}
 	// A second confirmation at a new position cannot prove which data
 	// belonged to the first one. It must never append the answer twice.
 	for _, data := range []string{confirmed, `{"id":"mail","request":"2","text":"Other"}`} {
-		if _, err := restored.Add(SurfaceAnswered, data); !errors.Is(err, ErrConflict) {
+		if _, err := restored.Add(1000, SurfaceAnswered, data); !errors.Is(err, ErrConflict) {
 			t.Fatalf("second confirmation: %v", err)
 		}
 	}
-	if _, err := restored.Add(SurfaceCancelled, `{"id":"mail","request":"2"}`); !errors.Is(err, ErrConflict) {
+	if _, err := restored.Add(1000, SurfaceCancelled, `{"id":"mail","request":"2"}`); !errors.Is(err, ErrConflict) {
 		t.Fatalf("cancel after answer: %v", err)
 	}
 	checkRecord(t, r, restored)

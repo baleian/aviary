@@ -28,18 +28,15 @@ import { useNow } from "../../../ui/now.ts";
 import { duration } from "../../../ui/when.ts";
 import { Carried } from "../files/Carried.tsx";
 import { NotKept } from "../files/NotKept.tsx";
-import { Unread } from "../files/Pictured.tsx";
 import { Pictures } from "../files/Pictures.tsx";
 import {
-  given,
+  distinctOf,
+  filesIn,
   type Lost,
   lostIn,
-  type Place,
   type Shown,
 } from "../files/shown.ts";
-import { useDistinct } from "../files/useDistinct.ts";
 import { changeOf, shownBy } from "./change.ts";
-import { Expand } from "./Details.tsx";
 import { Counts, Diff } from "./Diff.tsx";
 import styles from "./Steps.module.css";
 import {
@@ -70,25 +67,19 @@ const room = 4;
 // show under that line, which is there once they are more than there is room
 // for. The pictures that the calls showed are drawn whether anything is folded
 // or not: each under the line of its call, or all, each once, under the line
-// that the work is folded into. media tells the files of the calls apart, of
-// which some are still read. live tells that the last of the items is what the
-// turn tells now, and over that the turn has ended. of tells the calls from
-// those of other turns.
+// that the work is folded into. live tells that the last of the items is what
+// the turn tells now, and over that the turn has ended.
 export function Work({
   items,
   fields,
-  media,
   waiting,
-  of,
   active,
   live,
   over,
 }: {
   items: Item[];
   fields?: ReadonlyMap<Item, FieldDetails>;
-  media?: ReadonlyMap<Item, string>;
   waiting: ReadonlyMap<string, Call>;
-  of?: (pieces?: Block[]) => string;
   active: boolean;
   live: boolean;
   over: boolean;
@@ -101,33 +92,11 @@ export function Work({
   const pictures = useMemo(
     () =>
       items.flatMap((item) =>
-        item.type === "tool_call"
-          ? filesOf(api, item, of?.(item.content)).pictures
-          : [],
+        item.type === "tool_call" ? filesOf(api, item).pictures : [],
       ),
-    [api, items, of],
+    [api, items],
   );
-  // One that is still read has its place among them, but for one that another
-  // call got too.
-  const got = new Set(
-    items.flatMap((item) =>
-      item.type === "tool_call" && item.content ? (media?.get(item) ?? []) : [],
-    ),
-  );
-  const places = items.some(
-    (item) => item.type === "tool_call" && !item.content && media?.has(item),
-  )
-    ? items.flatMap((item): Place[] => {
-        if (item.type !== "tool_call") return [];
-        const file = media?.get(item);
-        if (item.content || !file || got.has(file)) {
-          return filesOf(api, item, of?.(item.content)).pictures;
-        }
-        got.add(file);
-        return [{ key: `coming ${file}`, coming: true }];
-      })
-    : pictures;
-  const { distinct, unsure } = useDistinct(places);
+  const distinct = useMemo(() => distinctOf(pictures), [pictures]);
   const [only] = items;
   if (items.length === 1 && only?.type === "thought") {
     return (
@@ -171,8 +140,7 @@ export function Work({
           .filter(
             (item) =>
               item.type !== "tool_call" ||
-              (!waiting.has(item.id) &&
-                !filesOf(api, item, of?.(item.content)).pictures.length),
+              (!waiting.has(item.id) && !filesOf(api, item).pictures.length),
           )
       : [],
   );
@@ -243,7 +211,6 @@ export function Work({
                 <Step
                   call={item}
                   details={fields?.get(item)}
-                  of={of?.(item.content)}
                   from={start(item)}
                   over={over}
                   waiting={waiting.get(item.id)}
@@ -252,12 +219,12 @@ export function Work({
                 {(shown || rolling) && (
                   <>
                     <Pictures
-                      files={filesOf(api, item, of?.(item.content)).pictures}
+                      files={filesOf(api, item).pictures}
                       distinct={distinct}
                       className={styles.drawn}
                     />
                     <NotKept
-                      files={filesOf(api, item, of?.(item.content)).lost}
+                      files={filesOf(api, item).lost}
                       className={styles.drawn}
                     />
                   </>
@@ -275,14 +242,11 @@ export function Work({
         <>
           <Pictures files={distinct} />
           <NotKept
-            files={calls.flatMap(
-              (call) => filesOf(api, call, of?.(call.content)).lost,
-            )}
+            files={calls.flatMap((call) => filesOf(api, call).lost)}
             shown={pictures}
           />
         </>
       )}
-      {unsure && <Unread />}
     </>
   );
 }
@@ -311,28 +275,21 @@ function refusedIn(items: readonly Item[]): ReadonlySet<string> {
   );
 }
 
-// A status update keeps the content array. A replacement gets a new
-// file key even at the same position in a stream without a revision.
+// The files that a call showed. A status update keeps the content array.
 const read = new WeakMap<
   Block[],
-  { of?: string; pictures: Shown[]; others: Shown[]; lost: Lost[] }
+  { pictures: Shown[]; others: Shown[]; lost: Lost[] }
 >();
 const empty = { pictures: [], others: [], lost: [] };
-let next = 0;
 
-function filesOf(api: Api, call: ToolCall, of?: string) {
+function filesOf(api: Api, call: ToolCall) {
   const { content } = call;
   if (!content?.length) return empty;
   let files = read.get(content);
-  if (!files || files.of !== of) {
-    const key = of ?? `live:${++next}`;
+  if (!files) {
     const named = pictureOf(call);
-    const how = { live: of === undefined, named };
-    const all = content.flatMap(
-      (piece, index) => given(api, piece, `${key}:${index}`, how) ?? [],
-    );
+    const all = filesIn(api, content, named);
     files = {
-      of,
       pictures: all.filter((file) => file.kind.view === "image"),
       others: all.filter((file) => file.kind.view !== "image"),
       lost: lostIn(content, named),
@@ -419,13 +376,11 @@ const Thought = memo(function Thought({
 // given. A line whose call shows something opens to show it, but for its
 // pictures, which are drawn apart. from is since when the call is at work, over
 // tells that the turn has ended, when a call that did not end is not going on,
-// refused that a person did not allow the call, and of tells the call from those
-// of other turns. A call that is as it was is not drawn again, which a turn that
-// goes on is for every piece that it is told.
+// and refused that a person did not allow the call. A call that is as it was is
+// not drawn again, which a turn that goes on is for every piece that it is told.
 export const Step = memo(function Step({
   call,
   details,
-  of,
   from,
   over,
   waiting,
@@ -434,7 +389,6 @@ export const Step = memo(function Step({
   call: ToolCall;
   details?: FieldDetails;
   waiting?: Call;
-  of?: string;
   from?: string;
   over: boolean;
   refused?: boolean;
@@ -445,7 +399,7 @@ export const Step = memo(function Step({
       ? call.output
       : "");
   // What the call shows that is not text, such as a file that a tool made.
-  const files = filesOf(useApi(), call, of).others;
+  const files = filesOf(useApi(), call).others;
   // The files that the call changed, each with its change.
   const changes = useMemo(
     () =>
@@ -542,45 +496,13 @@ export const Step = memo(function Step({
             <Diff {...change} />
           </div>
         ))}
-        {shown && <ToolText text={shown} loaded={!!details?.has("content")} />}
+        {shown && <pre className={styles.shown}>{shown}</pre>}
         {files.length > 0 && <Carried files={files} side="start" />}
         {detailNodes(details)}
       </div>
     </details>
   );
 });
-
-// Live activity can carry the result directly, before a saved excerpt exists.
-function ToolText({ text, loaded }: { text: string; loaded: boolean }) {
-  const [full, setFull] = useState(false);
-  const size = useMemo(
-    () =>
-      !loaded && text.length > 1024 ? new TextEncoder().encode(text).length : 0,
-    [text, loaded],
-  );
-  const large = size > 4096;
-  return (
-    <>
-      <pre
-        className={styles.shown}
-        data-preview={(large && !full) || undefined}
-      >
-        {large && !full
-          ? text.slice(0, 1024).replace(/[\uD800-\uDBFF]$/, "")
-          : text}
-      </pre>
-      {large && (
-        <Expand
-          label="Show full result"
-          full={full}
-          bytes={size}
-          onClick={() => setFull(!full)}
-          overlay
-        />
-      )}
-    </>
-  );
-}
 
 const glyphs: Record<string, LucideIcon> = {
   execute: Terminal,

@@ -3,6 +3,7 @@
 
 #![allow(dead_code)]
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
@@ -487,6 +488,8 @@ pub async fn reserve(runner: &Session, command: Value) -> Value {
 pub struct Following {
     bytes: std::pin::Pin<Box<dyn futures::Stream<Item = reqwest::Result<Vec<u8>>> + Send>>,
     read: String,
+    /// The beginning of a character whose rest is on its way.
+    begun: Vec<u8>,
 }
 
 impl Following {
@@ -498,6 +501,7 @@ impl Following {
                     .map(|bytes| bytes.map(|bytes| bytes.to_vec())),
             ),
             read: String::new(),
+            begun: Vec::new(),
         }
     }
 
@@ -529,8 +533,14 @@ impl Following {
             let bytes = time::timeout_at(deadline, self.bytes.next())
                 .await
                 .expect("timed out waiting for an event")?;
-            self.read
-                .push_str(&String::from_utf8(bytes.unwrap()).unwrap());
+            self.begun.extend(bytes.unwrap());
+            let whole = match std::str::from_utf8(&self.begun) {
+                Ok(text) => text.len(),
+                Err(error) => error.valid_up_to(),
+            };
+            let rest = self.begun.split_off(whole);
+            let text = std::mem::replace(&mut self.begun, rest);
+            self.read.push_str(&String::from_utf8(text).unwrap());
         }
     }
 }
@@ -566,6 +576,80 @@ pub fn said(events: &[Event]) -> String {
         .filter(|event| event.name == "message.delta")
         .filter_map(|event| event.data["text"].as_str())
         .collect()
+}
+
+/// Returns the events with their bodies back in place, as whoever reads the
+/// record has them, and without the pieces. A body is gone once no value of
+/// its tool or plan names it, as it is for the Supervisor.
+pub fn whole(events: &[Event]) -> Vec<Event> {
+    let mut bodies: HashMap<String, String> = HashMap::new();
+    // Those that a tool or a plan names, each with the field that has it.
+    let mut named: HashMap<String, Vec<(String, String)>> = HashMap::new();
+    let mut whole = Vec::new();
+    for event in events {
+        assert!(event.data.to_string().len() <= 2 << 20, "{}", event.name);
+        let mut event = event.clone();
+        if event.name == "body" {
+            let (id, text) = (event.data["body"].as_str(), event.data["text"].as_str());
+            let (id, text) = (id.unwrap().to_owned(), text.unwrap());
+            assert!(text.len() <= 256 << 10);
+            assert!(bodies.contains_key(&id) || id == event.seq.to_string());
+            let body = bodies.entry(id).or_default();
+            assert_eq!(event.data["start"], body.len());
+            body.push_str(text);
+            continue;
+        }
+        let refs = event.data.as_object_mut().unwrap().remove("bodies");
+        let session = event.data["session_id"].to_string();
+        // The data of a session's event has the harness beside it.
+        let data = match event.data.get("harness_id").is_some() {
+            true => &mut event.data["data"],
+            false => &mut event.data,
+        };
+        let refs: Vec<Value> =
+            refs.map_or(Vec::new(), |refs| serde_json::from_value(refs).unwrap());
+        // An event of a tool has what changed of it, and one of a plan all.
+        let item = match event.name.as_str() {
+            "tool.call" | "tool.update" => Some(data["id"].to_string()),
+            "plan.update" => Some(String::new()),
+            _ => None,
+        };
+        if let Some(item) = item {
+            let named = named.entry(session + &item).or_default();
+            let before = named.clone();
+            named.retain(|(field, _)| event.name != "plan.update" && data.get(field).is_none());
+            named.extend(refs.iter().map(|named| {
+                let field = named["at"].as_str().unwrap().split('/').nth(1).unwrap();
+                let body = named["body"].as_str().unwrap();
+                (field.to_owned(), body.to_owned())
+            }));
+            for (_, body) in before {
+                if !named.iter().any(|(_, still)| *still == body) {
+                    bodies.remove(&body);
+                }
+            }
+        }
+        for named in refs {
+            let end = named["end"].as_u64().unwrap() as usize;
+            let body = &bodies[named["body"].as_str().unwrap()][..end];
+            let value = data.pointer_mut(named["at"].as_str().unwrap()).unwrap();
+            *value = match named["json"] == true {
+                true => serde_json::from_str(body).unwrap(),
+                false if named["appends"] == true => {
+                    json!(value.as_str().unwrap().to_owned() + body)
+                }
+                false => json!(body),
+            };
+        }
+        whole.push(event);
+    }
+    whole
+}
+
+/// Returns how much text the pieces of bodies have.
+pub fn sent(events: &[Event]) -> usize {
+    let pieces = events.iter().filter(|event| event.name == "body");
+    pieces.map(|e| e.data["text"].as_str().unwrap().len()).sum()
 }
 
 pub fn names(events: &[Event]) -> Vec<&str> {

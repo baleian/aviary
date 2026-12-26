@@ -2,18 +2,43 @@ import type {
   Approval,
   AnswerItem,
   Block,
-  Excerpt,
+  Body,
   Item,
   SurfaceItem,
   Turn,
 } from "./api.ts";
+import { cutsInput, excerptsOf, fieldOf, addressed } from "./bodies.ts";
 
-// An event of a turn, as the activity extension has it over A2A.
+// An event of a turn, as the activity extension has it over A2A. The long
+// values that the data has not are in its bodies.
 export interface TurnEvent {
   type: string;
   waiting?: boolean;
-  excerpts?: Excerpt[];
   data: Record<string, unknown>;
+}
+
+// The turn with the long values that an event names for the item at the index,
+// in place of those that its fields had, of which the event has some.
+function named(
+  turn: Turn,
+  index: number,
+  fields: object,
+  bodies: unknown,
+  base: string,
+): Turn {
+  const item = index + 1;
+  const had = turn.excerpts ?? [];
+  const kept = had.filter(
+    (ref) => ref.item !== item || !(fieldOf(ref) in fields),
+  );
+  if (!bodies && kept.length === had.length) return turn;
+  const excerpts = excerptsOf(bodies, turn.id, item);
+  const next = addressed({ items: turn.items, excerpts }, base);
+  return {
+    ...turn,
+    items: next.items,
+    excerpts: [...kept, ...next.excerpts],
+  };
 }
 
 export function unanswered(item: Item): item is Approval {
@@ -31,25 +56,32 @@ export function blocked(turn: Turn): boolean {
 }
 
 // The turn after the event: a turn that runs is what its events have told
-// so far. at is when the event came. The events that tell nothing of what
-// a turn has here leave it as it is.
+// so far. at is when the event came, and base where the long values of the
+// turn are. The events that tell nothing of what a turn has here leave it as
+// it is.
 export function after(
   turn: Turn,
-  { type, data, waiting, excerpts }: TurnEvent,
+  { type, data, waiting }: TurnEvent,
   at: string,
+  base = "",
 ): Turn {
   if (type === "turn.snapshot") {
     const { approvals, ...record } = data as unknown as Turn & {
       approvals?: unknown[];
     };
     if (record.id !== turn.id) return turn;
-    const input = turn.excerpts?.find(
-      (ref) => ref.item === 0 && ref.field === "message",
-    );
+    const saved = addressed(record, base);
     return {
-      ...record,
+      ...saved,
       message: turn.message,
-      ...(input && { excerpts: [input, ...(record.excerpts ?? [])] }),
+      ...(cutsInput(turn) && {
+        excerpts: [
+          ...turn.excerpts!.filter(
+            (ref) => ref.item === 0 && fieldOf(ref) === "message",
+          ),
+          ...(saved.excerpts ?? []),
+        ],
+      }),
       waiting:
         !blocked(record) &&
         !!(approvals?.length || record.surface_requests?.length),
@@ -106,43 +138,28 @@ export function after(
             content: [...((continues && last.content) || []), block],
           }
         : { type: kind, text: (continues ? (last.text ?? "") : "") + text };
-      return {
-        ...turn,
-        items: [...(continues ? items.slice(0, -1) : items), item as Item],
-      };
+      const next = [...(continues ? items.slice(0, -1) : items), item as Item];
+      const nth = (item.content?.length ?? 0) - 1;
+      const bodies = (data.bodies as Body[] | undefined)?.map((ref) => ({
+        ...ref,
+        at: ref.at.replace("/content", `/content/${nth}`),
+      }));
+      return named({ ...turn, items: next }, next.length - 1, {}, bodies, base);
     }
     case "tool.call":
     case "tool.update": {
+      const { bodies, ...fields } = data;
       const index = items.findLastIndex(
         (item) => item.type === "tool_call" && item.id === data.id,
       );
       const position = index < 0 ? items.length : index;
       const next = items.slice();
-      const patch: Record<string, unknown> = {
+      next[position] = {
         ...items[position],
-        ...data,
+        ...fields,
         type: "tool_call",
-      };
-      // An omitted field with a new source replaces any old inline value.
-      for (const ref of excerpts ?? []) {
-        if (!Object.hasOwn(data, ref.field)) delete patch[ref.field];
-      }
-      next[position] = patch as unknown as Item;
-      if (!excerpts?.length && !turn.excerpts?.length)
-        return { ...turn, items: next };
-      const kept = turn.excerpts?.filter((ref) => {
-        if (ref.item !== position + 1) return true;
-        const field = ref.field === "content.data" ? "content" : ref.field;
-        return (
-          !Object.hasOwn(data, field) &&
-          !excerpts?.some((e) => e.field === field)
-        );
-      });
-      return {
-        ...turn,
-        items: next,
-        excerpts: [...(kept ?? []), ...(excerpts ?? [])],
-      };
+      } as unknown as Item;
+      return named({ ...turn, items: next }, position, fields, bodies, base);
     }
     case "subagent.started":
       return {
@@ -158,24 +175,29 @@ export function after(
       // A turn has one plan, where it was first told: the last one told.
       const plan = { type: "plan", entries: data.entries } as Item;
       const at = items.findIndex((item) => item.type === "plan");
-      return {
-        ...turn,
-        items: at === -1 ? [...items, plan] : items.with(at, plan),
-      };
+      const next = at === -1 ? [...items, plan] : items.with(at, plan);
+      return named(
+        { ...turn, items: next },
+        next.indexOf(plan),
+        plan,
+        data.bodies,
+        base,
+      );
     }
-    case "approval.requested":
-      return {
+    case "approval.requested": {
+      const { bodies, ...asked } = data;
+      const request = {
+        ...asked,
+        ...(waiting === false && { waiting: false }),
+        type: "approval",
+      } as Item;
+      const next = {
         ...turn,
         waiting: !blocked(turn) && (waiting !== false || !!turn.waiting),
-        items: [
-          ...items,
-          {
-            ...data,
-            ...(waiting === false && { waiting: false }),
-            type: "approval",
-          } as Item,
-        ],
+        items: [...items, request],
       };
+      return named(next, items.length, asked, bodies, base);
+    }
     case "approval.resolved": {
       // The request has its outcome. The turn waits on if another does.
       const resolved = items.map((item) =>

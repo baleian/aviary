@@ -2,7 +2,6 @@ package api
 
 import (
 	"context"
-	"encoding/json"
 	"slices"
 	"time"
 
@@ -18,19 +17,15 @@ import (
 // public event included, which can be ahead of the saved checkpoint.
 type turnView struct {
 	turn    store.Turn
-	items   []json.RawMessage
+	items   []turnrecord.Item
 	record  *turnrecord.Record
 	waiting []turnrecord.Request
 	output  uint64
-	sources []v1.Source
 	card    *store.Card
 }
 
 func savedView(turn store.Turn, items []turnrecord.Item, requests []turnrecord.Request) (*turnView, error) {
-	view := &turnView{turn: turn, output: turn.LastOutputSeq}
-	for _, item := range items {
-		view.items = append(view.items, item.Item)
-	}
+	view := &turnView{turn: turn, items: items, output: turn.LastOutputSeq}
 	if turn.EndedAt == nil {
 		record, err := turnrecord.Restore(items, requests)
 		if err != nil {
@@ -51,11 +46,7 @@ func (page historyPage) view(turn store.Turn) *turnView {
 		return current
 	}
 	c := page.Cards[turn.ID]
-	view := &turnView{turn: turn, card: c, sources: c.Sources, waiting: c.Waiting, output: turn.LastOutputSeq}
-	for _, item := range c.Items {
-		view.items = append(view.items, item.Item)
-	}
-	return view
+	return &turnView{turn: turn, items: c.Items, card: c, waiting: c.Waiting, output: turn.LastOutputSeq}
 }
 
 func (a *api) savedPage(ctx context.Context, session uuid.UUID, query store.HistoryQuery) (historyPage, error) {
@@ -75,7 +66,7 @@ func (a *api) savedPage(ctx context.Context, session uuid.UUID, query store.Hist
 		if err != nil {
 			return historyPage{}, err
 		}
-		view.sources, view.card = c.Sources, c
+		view.card = c
 		page.active[id] = view
 	}
 	return page, nil
@@ -158,10 +149,7 @@ func (a *api) merge(ctx context.Context, view *turnView, tail events.Tail) error
 	if view.output >= tail.Through {
 		return nil
 	}
-	if err := a.liveSuffix(ctx, view.turn.ID, view.output, tail, func(kind, data string) error {
-		_, err := view.record.Add(kind, data)
-		return err
-	}); err != nil {
+	if err := a.liveSuffix(ctx, view.turn.ID, view.output, tail, view.record); err != nil {
 		return err
 	}
 	view.output = tail.Through
@@ -176,14 +164,19 @@ func (a *api) merge(ctx context.Context, view *turnView, tail events.Tail) error
 // Switch back to the stored snapshot when the live delta grows too large.
 const maxLiveBytes = 64 << 10
 
-func (a *api) liveSuffix(ctx context.Context, id uuid.UUID, after uint64, tail events.Tail, apply func(string, string) error) error {
+// A question or an answer needs a fresh read of the requests.
+func (a *api) liveSuffix(ctx context.Context, id uuid.UUID, after uint64, tail events.Tail, record *turnrecord.Record) error {
 	left := maxLiveBytes
 	return a.through(ctx, id, after, tail, 0, func(event events.Event) error {
 		left -= len(event.Data)
-		if left < 0 || event.Type == events.ToolPreview || committedEvent(event) {
+		if left < 0 || committedEvent(event) {
 			return events.ErrGap
 		}
-		return apply(event.Type, event.Data)
+		at, err := events.ParseTail(event.ID)
+		if err == nil {
+			_, err = record.Add(at.Through, event.Type, event.Data)
+		}
+		return err
 	})
 }
 
@@ -245,18 +238,4 @@ func surfaceWaits(waiting []turnrecord.Request) ([]string, []v1.SurfaceRequest) 
 		}
 	}
 	return ids, requests
-}
-
-func (v *turnView) shown() v1.Turn {
-	shown := turnShown(v.turn)
-	shown.Items = v.items
-	shown.Sources = v.sources
-	shown.ForgottenAt = v.turn.ForgottenAt
-	if v.turn.ForgottenAfter != nil {
-		shown.ForgottenAfter = *v.turn.ForgottenAfter
-	}
-	if canAnswer(v.turn) && v.record != nil {
-		shown.Surfaces, shown.SurfaceRequests = surfaceWaits(waitingIn(v.record))
-	}
-	return shown
 }

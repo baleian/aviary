@@ -561,7 +561,7 @@ func (s *Store) FollowTurn(ctx context.Context, turnID uuid.UUID) (FollowedTurn,
 		return FollowedTurn{}, ErrTurnEnded
 	}
 	followed := FollowedTurn{Clock: clockOf(row.Turn),
-		Checkpoint: checkpointOf(row.Turn, int(row.ItemCount), prefix{}),
+		Checkpoint: checkpointOf(row.Turn, int(row.ItemCount)),
 		Turn:       turn, AgentID: row.AgentID, Harness: row.Harness, Instructions: row.Instructions, Model: row.Model,
 		Atespace: row.Atespace, Dispatched: seconds(row.Dispatched),
 	}
@@ -611,31 +611,31 @@ func (s *Store) Name(ctx context.Context, person Person) (string, error) {
 	return name, err
 }
 
-// TurnItems returns the saved items in the order they began.
+// TurnItems returns the saved items in the order they began, with all of
+// their values.
 func (s *Store) TurnItems(ctx context.Context, id uuid.UUID) ([]json.RawMessage, error) {
-	saved, err := s.ItemsOf(ctx, []uuid.UUID{id})
-	var items []json.RawMessage
-	for _, item := range saved[id] {
-		items = append(items, item.Item)
-	}
-	return items, err
-}
-
-// ItemsOf returns the saved items grouped by turn.
-func (s *Store) ItemsOf(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID][]turnrecord.Item, error) {
-	items := make(map[uuid.UUID][]turnrecord.Item, len(ids))
-	err := readItems(ctx, s.pool, ids, 0, func(saved storedItem) error {
-		item, err := saved.item()
-		if err != nil {
-			return err
-		}
-		items[saved.turn] = append(items[saved.turn], item)
-		return nil
-	})
+	saved, err := s.ItemsOf(ctx, id)
 	if err != nil {
 		return nil, err
 	}
+	items := make([]json.RawMessage, len(saved))
+	for i, item := range saved {
+		if item, err = whole(ctx, s.pool, id, item); err != nil {
+			return nil, err
+		}
+		items[i] = item.Item
+	}
 	return items, nil
+}
+
+// ItemsOf returns the saved items of the turn as they are stored.
+func (s *Store) ItemsOf(ctx context.Context, id uuid.UUID) ([]turnrecord.Item, error) {
+	var items []turnrecord.Item
+	err := readItems(ctx, s.pool, []uuid.UUID{id}, func(_ uuid.UUID, item turnrecord.Item) error {
+		items = append(items, item)
+		return nil
+	})
+	return items, err
 }
 
 // Remembered is what the harness of a session remembers, as the runner tells

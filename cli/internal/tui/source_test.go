@@ -26,7 +26,7 @@ func TestSourceScreen(t *testing.T) {
 		fmt.Fprint(w, text[start:end])
 	}))
 	defer server.Close()
-	ref := v1.Excerpt{Source: v1.Source{TurnID: "t", Item: 34, Field: "text", Generation: 1, End: int64(len(text))}, Format: "utf8"}
+	ref := v1.Excerpt{TurnID: "t", Item: 34, Body: v1.Body{At: "/text", ID: "9.said", End: int64(len(text))}}
 	s := &sourceScreen{ctx: t.Context(), api: client.New(server.URL, server.Client()), session: "s", scroll: viewport.New(), choices: []reading{{seq: 2, after: 32}}}
 	s.view(80, 10)
 	s.update(sourceRead{text: "final items", page: v1.ItemPage{Excerpts: []v1.Excerpt{ref}}})

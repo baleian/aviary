@@ -11,6 +11,9 @@
 //!   update <json>      sends a session update as given
 //!   tool <command>     calls a tool, then reports the call completed
 //!   big <bytes>        calls a tool that returns that many bytes
+//!   draw <bytes>       calls a tool that returns a picture of about that many
+//!                      bytes, and shows it too
+//!   flood <bytes>      thinks that many bytes at once
 //!   output <id> <n>    sends n times 3000 bytes of the terminal's output
 //!   plan <entry>       sends a plan with the entry
 //!   context <n> <size> tells that the context holds n tokens of a window of
@@ -750,6 +753,28 @@ impl Harness {
                         }),
                     );
                 }
+                "draw" => {
+                    self.calls += 1;
+                    let picture = "iVBORw0K".repeat(rest.parse::<usize>().unwrap() / 6);
+                    self.update(
+                        session,
+                        json!({
+                            "sessionUpdate": "tool_call", "toolCallId": format!("call-{}", self.calls),
+                            "title": "draw", "kind": "other", "status": "completed",
+                            "rawOutput": {"result": picture},
+                            "content": [{"type": "content", "content": {
+                                "type": "image", "mimeType": "image/png", "data": picture,
+                            }}],
+                        }),
+                    );
+                }
+                "flood" => self.update(
+                    session,
+                    json!({
+                        "sessionUpdate": "agent_thought_chunk",
+                        "content": {"type": "text", "text": "x".repeat(rest.parse().unwrap())},
+                    }),
+                ),
                 "output" => {
                     let (terminal, times) = rest.split_once(' ').unwrap();
                     let data = "eHh4".repeat(1000 * times.parse::<usize>().unwrap());

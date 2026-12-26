@@ -17,7 +17,8 @@ import {
 import { SHOWN } from "../a2ui/shown.ts";
 import type { Fetch } from "../platform/platform.ts";
 import type { Message, Part, SurfaceRequest, Turn, Uploaded } from "./api.ts";
-import { events } from "./api.ts";
+import { events, turnPath } from "./api.ts";
+import { cutsInput, fieldOf, addressed } from "./bodies.ts";
 import { ended, type TurnEvent } from "./turn.ts";
 
 // Talks to the server's agents over the A2A protocol, with the protocol's
@@ -490,27 +491,26 @@ function turnOf(
 ): { turn: Turn; session: string } | undefined {
   const record: unknown = task.metadata?.[ACTIVITY];
   if (typeof record !== "object" || record === null) return undefined;
-  const { approvals, initial_message_id, ...turn } = record as Omit<
+  const { approvals, initial_message_id, ...told } = record as Omit<
     Turn,
     "message"
   > & {
     approvals?: unknown[];
     initial_message_id?: string;
   };
+  const turn = addressed(told, turnPath(task.contextId, told.id));
   const began = task.history.find(
     ({ role, messageId }) =>
       role === Role.ROLE_USER && messageId === initial_message_id,
   );
-  const preview = turn.excerpts?.some(
-    (ref) => ref.item === 0 && ref.field === "message",
-  );
+  const preview = cutsInput(turn);
   return {
     turn: {
       ...turn,
       ...(sent &&
         preview && {
           excerpts: turn.excerpts?.filter(
-            (ref) => ref.item !== 0 || ref.field !== "message",
+            (ref) => ref.item !== 0 || fieldOf(ref) !== "message",
           ),
         }),
       // The record lists the requests that wait for a person.

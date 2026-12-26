@@ -162,20 +162,19 @@ reports the turn's [execution status](./sessions.md#execution).
 
 ### Reading a large reply
 
-An input preview keeps the sender's `messageId`.
-A preview includes a notice and a file part with a `url` and `mediaType`.
-Use the file in place of the preview. When messages between the first
+A large picture, audio or file of a reply is a file part with a `url` and
+`mediaType`. Of a long text there is a preview: its beginning, a notice, and
+a file part with all of the text. Use the file in place of the preview. An
+input preview keeps the sender's `messageId`. When messages between the first
 part of a reply and its last message are omitted, `messages.json` links
-to them in order. Each entry is an array of file parts for one message.
-For mixed media, read the [block descriptions and bytes](./sessions.md#reading-more-of-a-turn)
-together.
+to them in order. Each entry is an array of the parts of one message.
 
 Fetch Aviary files with the same credentials as the task. Never forward
-credentials to other origins. The link fixes the version and length at
-the time of the reply. If the version expires, read the task again.
-Text parts can also carry `metadata.aviarySource`, the
-[saved text range](./sessions.md#turns). The blank line between messages
-is outside that range.
+credentials to other origins. A link has what was said by the time of the
+reply. On `410 body_gone`, read the task again. Text parts can also carry
+`metadata.aviarySource`, which tells
+[how much of the text is saved](./sessions.md#turns). The blank line between
+messages is not part of it.
 
 ## Streams
 

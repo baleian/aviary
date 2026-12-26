@@ -15,6 +15,7 @@ import (
 	v1 "aviary/api/v1"
 	"aviary/supervisor/internal/events"
 	"aviary/supervisor/internal/sandbox"
+	"aviary/supervisor/internal/sandbox/runnertest"
 	"aviary/supervisor/internal/store"
 	"aviary/supervisor/internal/store/storetest"
 	"aviary/supervisor/internal/turnrecord"
@@ -127,7 +128,8 @@ func TestToolBatchStreamOrder(t *testing.T) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		fmt.Fprint(w, "id: 1\nevent: started\ndata: {}\n\n")
 		fmt.Fprint(w, "id: 2\nevent: tool.call\ndata: {\"id\":\"a\"}\n\n")
-		fmt.Fprintf(w, "id: 3\nevent: tool.update\ndata: {\"id\":\"a\",\"status\":\"completed\",\"output\":%q}\n\n", strings.Repeat("x", checkpointBytes))
+		half := strings.Repeat("x", checkpointBytes/2)
+		fmt.Fprintf(w, "id: 3\nevent: tool.update\ndata: {\"id\":\"a\",\"status\":\"completed\",\"input\":%q,\"output\":%q}\n\n", half, half)
 		const prefix = `{"id":"b","title":"`
 		const suffix = `"}`
 		padding := strings.Repeat("y", checkpointBytes-len("tool.call")-len(prefix)-len(suffix))
@@ -362,7 +364,14 @@ func TestToolBatchMixedBoundaries(t *testing.T) {
 	}
 }
 
-func TestToolPreviewCommit(t *testing.T) {
+// tellTool tells of a tool whose output is a body, which comes first.
+func tellTool(given *runnertest.Turn, kind, id, output string) {
+	body := given.Body("/output", output)
+	given.Tell(kind, map[string]any{"id": id, "output": output[:3], "bodies": []v1.Body{body}})
+}
+
+// Whoever reads the event can read the body right away.
+func TestBodiesBeforeTheirEvent(t *testing.T) {
 	for _, test := range []string{"answer", "writer", "save failed"} {
 		t.Run(test, func(t *testing.T) {
 			i, d, r, runner := recordingTurn(t)
@@ -373,8 +382,10 @@ func TestToolPreviewCommit(t *testing.T) {
 			applyNext(t, d, c)
 			applyNext(t, d, c)
 			before := checkpoint(t, i, r, 2, 2).Checkpoint
-			body := strings.Repeat("abc", 30000)
-			given.Tell("tool.update", map[string]string{"id": "read", "status": "in_progress", "output": body})
+			output := strings.Repeat("abc", 20000)
+			tellTool(given, "tool.update", "read", output)
+			applyNext(t, d, c)
+			checkpoint(t, i, r, 2, 2)
 			nextOutput(t, c)
 			switch test {
 			case "answer":
@@ -384,7 +395,7 @@ func TestToolPreviewCommit(t *testing.T) {
 					t.Fatal(err)
 				}
 			case "save failed":
-				storetest.Exec(t, i.database, "alter table turn_items add constraint reject_preview check (seq < 2)")
+				storetest.Exec(t, i.database, "alter table turn_items add constraint reject_tool check (seq < 2)")
 			}
 			_, err := d.apply(ctx, c)
 			batch, readErr := d.events.Read(ctx, r.turn.ID, events.OutputID(2), 0)
@@ -397,76 +408,61 @@ func TestToolPreviewCommit(t *testing.T) {
 				}
 				return
 			}
-			if err != nil || len(batch) != 1 || batch[0].Type != events.ToolPreview || len(batch[0].Data) > 2048 {
-				t.Fatal("missing compact patch", err)
+			if err != nil || len(batch) != 1 || batch[0].Type != "tool.update" || len(batch[0].Data) > 200 {
+				t.Fatal("missing the event as it came", batch, err)
 			}
 			seq, err := batch[0].SequenceAfter(2)
-			var patch struct{ Excerpts []v1.Excerpt }
-			if err != nil || seq != 3 || json.Unmarshal([]byte(batch[0].Data), &patch) != nil || len(patch.Excerpts) != 1 {
-				t.Fatal("invalid patch", err)
+			var told struct{ Bodies []v1.Body }
+			if err != nil || seq != 4 || json.Unmarshal([]byte(batch[0].Data), &told) != nil || len(told.Bodies) != 1 {
+				t.Fatal("invalid event", seq, err)
 			}
-			ref := patch.Excerpts[0]
-			saved := checkpoint(t, i, r, 3, 3)
-			if !saved.Requests[0].Pending() || ref.Item != 2 || ref.Generation != saved.Checkpoint.Revision() {
-				t.Fatal("stale source after rebase", ref)
+			if saved := checkpoint(t, i, r, 4, 4); !saved.Requests[0].Pending() || !strings.Contains(string(saved.Items[1].Item), output) {
+				t.Fatal("lost the answer or the output")
 			}
-			got, err := i.store.ReadSource(ctx, ref.Source, 0, ref.End)
-			if err != nil || string(got) != body {
-				t.Fatal("unreadable committed source", err)
+			ref := told.Bodies[0]
+			if got, err := i.store.TurnBody(ctx, r.turn.ID, ref.ID, ref.End, 0, ref.End); err != nil || string(got) != output {
+				t.Fatal("unreadable committed body", err)
 			}
 		})
 	}
 }
 
-func TestToolPreviewBatch(t *testing.T) {
+// Tools that came together share a checkpoint, also with their bodies.
+func TestToolBatchWithBodies(t *testing.T) {
 	i, d, r, runner := recordingTurn(t)
 	c := openRecording(t, d, r, runner, time.Minute)
 	given := i.service.Turn(t)
 	given.Tell("started", started)
 	applyNext(t, d, c)
 	before := checkpoint(t, i, r, 1, 1).Checkpoint
+	long := func(id string) string { return strings.Repeat(id, 9000) }
 	given.Tell("tool.call", map[string]string{"id": "short"})
-	for _, id := range []string{"a", "b"} {
-		given.Tell("tool.call", map[string]string{"id": id, "output": strings.Repeat(id, 9000)})
-	}
+	tellTool(given, "tool.call", "a", long("a"))
+	tellTool(given, "tool.call", "b", long("b"))
 	given.Tell("tool.update", map[string]string{"id": "short", "status": "completed"})
-	given.Tell("tool.update", map[string]string{"id": "a", "output": "small", "status": "completed"})
-	i.eventually("tools queued", func() bool { return len(c.stream.events) == 5 })
+	tellTool(given, "tool.update", "a", long("c"))
+	i.eventually("tools queued", func() bool { return len(c.stream.events) == 8 })
 	applyNext(t, d, c)
-	saved := checkpoint(t, i, r, 5, 5)
-	if saved.Checkpoint.Revision() != before.Revision()+1 || c.next.Seq != 6 {
-		t.Fatal("lost the shared checkpoint or crossed a replacement")
+	saved := checkpoint(t, i, r, 9, 9)
+	if saved.Checkpoint.Revision() != before.Revision()+1 || !strings.Contains(string(saved.Items[1].Item), long("c")) {
+		t.Fatal("lost the shared checkpoint")
 	}
-	for range 3 {
+	for range 4 {
 		applyNext(t, d, c)
 	}
 	batch, err := d.events.Read(ctx, r.turn.ID, events.OutputID(1), 0)
-	if err != nil || len(batch) != 4 {
-		t.Fatal("missing tools", err)
+	if err != nil || len(batch) != 5 {
+		t.Fatal("missing tools", len(batch), err)
 	}
-	for j, e := range batch {
-		seq, err := e.SequenceAfter(uint64(j + 1))
-		if err != nil || seq != uint64(j+2) {
-			t.Fatal("sequence", seq, err)
+	after := uint64(1)
+	for j, want := range []struct {
+		seq  uint64
+		text string
+	}{{2, "short"}, {4, `"body":"3"`}, {6, `"body":"5"`}, {7, "completed"}, {9, `"body":"8"`}} {
+		seq, err := batch[j].SequenceAfter(after)
+		if err != nil || seq != want.seq || !strings.Contains(batch[j].Data, want.text) {
+			t.Fatalf("event %d is %d, %s: %v", j, seq, batch[j].Data, err)
 		}
-		if j == 0 || j == 3 {
-			if e.Type == events.ToolPreview || !strings.Contains(e.Data, "short") {
-				t.Fatal("lost inline event")
-			}
-			continue
-		}
-		var patch struct{ Excerpts []v1.Excerpt }
-		if e.Type != events.ToolPreview || json.Unmarshal([]byte(e.Data), &patch) != nil || len(patch.Excerpts) != 1 {
-			t.Fatal("missing reference")
-		}
-		ref := patch.Excerpts[0]
-		body, err := i.store.ReadSource(ctx, ref.Source, 0, ref.End)
-		if err != nil || ref.Item != j+1 || string(body) != strings.Repeat([]string{"a", "b"}[j-1], 9000) {
-			t.Fatal("wrong source", ref, err)
-		}
-	}
-	applyNext(t, d, c)
-	if got := checkpoint(t, i, r, 6, 6); got.Checkpoint.Revision() != before.Revision()+2 || !strings.Contains(string(got.Items[1].Item), "small") {
-		t.Fatal("lost replacement")
+		after = seq
 	}
 }

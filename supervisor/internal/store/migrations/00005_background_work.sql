@@ -32,10 +32,21 @@ create table session_events (
     name text not null,
     received_at timestamptz not null default now(),
     body bytea not null,
-    -- What lists show of an event that has more: without long fields and
-    -- the bytes of media.
-    brief bytea,
+    -- Where the rest of its long values is, if it has any.
+    bodies jsonb,
     primary key (session_id, stream_id, seq)
+);
+
+-- As turn_bodies, but any number of events of the stream can name a body, and
+-- none lets go of it.
+create table session_bodies (
+    session_id uuid not null references sessions (id) on delete cascade,
+    owner uuid not null,
+    body text not null check (body <> ''),
+    start_byte bigint not null check (start_byte >= 0),
+    data bytea not null check (octet_length(data) between 1 and 65536),
+    digest bytea not null check (octet_length(digest) = 32),
+    primary key (session_id, owner, body, start_byte)
 );
 
 -- Read the output of one command without the output recorded beside it.
@@ -133,6 +144,14 @@ begin
     update session_questions set outcome = 'unknown'
     where session_id = target and outcome is null;
     delete from session_children where session_id = target;
+    -- The sandbox may have died while it sent a body. A stream that goes on
+    -- can still name what it sent.
+    delete from session_bodies b using (
+        select distinct owner, body from session_bodies s where session_id = target and not exists (
+            select from session_receivers r where r.session_id = target and r.listening and r.stream_id = s.owner)
+        except select e.stream_id, n->>'body' from session_events e, jsonb_array_elements(e.bodies) n
+        where e.session_id = target and e.bodies is not null) unnamed
+    where b.session_id = target and b.owner = unnamed.owner and b.body = unnamed.body;
     perform aviary_release_generation(target, true);
 end
 $$;
@@ -205,5 +224,6 @@ drop function aviary_lose_activity(uuid, text);
 drop table session_questions;
 drop table session_work;
 drop table session_children;
+drop table session_bodies;
 drop table session_events;
 drop table session_receivers;

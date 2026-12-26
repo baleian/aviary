@@ -18,14 +18,14 @@ a context over [A2A](./a2a.md), and its ID is that context's.
 | `GET /v1/sessions/{session}/calls` | Lists the [calls](#calls) of the session's agent to other agents, newest first. |
 | `GET /v1/sessions/{session}/turns` | Lists [turns](#turns) newest first in a `turns` array. |
 | `GET /v1/sessions/{session}/turns/{turn}/items` | [Continues the items](#reading-more-of-a-turn) in a turn. |
-| `GET /v1/sessions/{session}/turns/{turn}/source` | Reads [one field](#reading-more-of-a-turn) in full or by byte range. |
+| `GET /v1/sessions/{session}/turns/{turn}/bodies/{body}` | Reads a [long value](#long-values) of a turn, or the part that a `Range` header names. |
 | `GET /v1/sessions/{session}/turns/{turn}/follow-ups` | Lists the [follow-ups](#follow-ups) of a turn. |
 | `GET /v1/sessions/{session}/work` | Lists the session's [background work](#background-work) and its open approval requests. |
 | `GET /v1/sessions/{session}/work/{work}/events` | Lists the [events](#events-of-background-work) of one piece of background work, such as what a command printed. |
-| `GET /v1/sessions/{session}/work/{work}/events/{seq}` | Returns one of those events in full. |
-| `GET /v1/sessions/{session}/work/{work}/events/{seq}/media/{n}` | Sends an [image, audio or file](#events-of-background-work) of one of those events, or the part that a `Range` header names. |
+| `GET /v1/sessions/{session}/work/{work}/bodies/{body}` | Reads a [long value](#events-of-background-work) of those events, as one of a turn. |
 | `POST /v1/sessions/{session}/work/{work}/cancel` | [Stops one piece of background work](#stopping-background-work), and returns it. |
 | `POST /v1/sessions/{session}/approvals/{approval}` | Answers an [approval request of background work](#approvals-of-background-work) with the body `{"option_id": "allow"}`, and returns the request. |
+| `GET /v1/sessions/{session}/approvals/{approval}/bodies/{body}` | Reads a [long value](#approvals-of-background-work) of such a request, as one of a turn. |
 | `GET /v1/sessions/{session}/events` | Streams the session's [events](#events) as server-sent events: the session and its background work as they change, its turns as they are queued, how full its harness's context is, the title that its harness gives the conversation, how its sandbox is readied for a turn, and how much of the sandbox's CPU and memory is in use. |
 | `PUT /v1/sessions/{session}/mcp-servers/{server}` | Turns an [MCP server](#mcp-servers) of the agent's space on, with the body `{"enabled": true}`, or off, with `{"enabled": false}`, for the session's next turns, and returns the session. |
 | `DELETE /v1/sessions/{session}/mcp-servers` | Gives the session's next turns the agent's [MCP servers](#mcp-servers) again, and returns the session. |
@@ -253,8 +253,8 @@ find a question even when many newer messages are queued.
 
 To page through turns, omit `turn`. Set `limit` to 1 through 100 turns
 (default 20). Pass the last `seq` as `before` until you reach 1 or get an
-empty page. Each turn includes the first items and can have
-[previews](#reading-more-of-a-turn). For live output, subscribe to the task.
+empty page. Each turn includes the first items, and tells where the rest of
+its [long values](#long-values) is. For live output, subscribe to the task.
 
 ```json
 {
@@ -294,13 +294,13 @@ empty page. Each turn includes the first items and can have
 | `parent_turn`, `parent_session` | For a message that an agent sent over A2A, the turn from which it [called](#calls) and that turn's session. `parent_session` is absent once that session's record is deleted. |
 | `sender` | Where callers [sign in](../../operate/sign-in.md#sessions), who sent the turn's message: the `issuer` of its token, its `subject` there, and its `name`, as the claim that `auth.nameClaim` names had it in the sender's latest message, if it had one. |
 | `cancelled_by` | Where callers sign in, who cancelled a `cancelled` turn, as `sender` has it. A turn that stopped because its space was deleted has none. |
-| `message` | The A2A message that began the turn, or a preview when `excerpts` lists `message`. |
+| `message` | The A2A message that began the turn, or only its beginning if `excerpts` lists `/message`. |
 | `items` | What the agent said and did in the turn, in the order in which each began, as the [activity extension](../extensions/activity/v1.md#the-turn-of-a-task) describes them: what it said and thought, its tool calls, its plan and the approval requests of its harness, with who answered each. |
-| `sources` | Saved text ranges for messages and thoughts. Each entry identifies a `turn_id`, an `item` (counting from 1 in the turn) and a `field` (`text`). Within a `generation`, `end` is the number of saved UTF-8 bytes. Live text may extend beyond it. |
+| `sources` | How much of each message and thought is saved, as [long values](#long-values) at `/text`. Live text can go on after the `end`. |
 | `next_item`, `revision` | Continue reading this turn after `next_item` at the same `revision`. |
 | `waiting_item` | The item number of the first request that needs an answer. |
 | `last_message_item` | The last agent message’s item number when a finished turn has more than one page and at least one message. |
-| `excerpts` | Fields shown only in part or omitted. Each entry identifies the [full field](#reading-more-of-a-turn). |
+| `excerpts` | The [long values](#long-values) that the turn has only in part, and where the rest is. |
 | `follow_ups`, `earlier_follow_ups` | The last [follow-ups](#follow-ups) of the turn, in order, and whether there are earlier ones. |
 | `incomplete` | `true` when the saved history has a gap. Any available `items` are kept. This field is independent of `execution`. |
 | `forgotten_at`, `forgotten_after` | When Aviary learned that the agent no longer [remembers](#what-the-agent-forgets) the turn, and, if the agent remembers a part of it, the `id` of the approval request up to which it does. |
@@ -315,38 +315,64 @@ page. To jump to a question or the last agent message, set `after` to one
 less than `waiting_item` or `last_message_item`, respectively.
 Omit `after` for the first item. On `412 changed`, read the turn again.
 
-Check `excerpts` before displaying an approval or sending a message again.
-When a preview names an earlier task in `referenceTaskIds`, the full
-message carries edits to that task's surfaces. Read the message before
-showing those surfaces again. Apply edits in turn order.
+### Long values
 
-An excerpt can include a text `preview`. If it has `media: true` or names
-a `content.data` field, read the corresponding fields to display the files.
-When a tool's `content` excerpt has `no_diff: true`, you can skip that
-field when listing file changes. Otherwise, check the full content.
+Of a long value, such as the output of a tool or the bytes of a picture, a
+turn has the beginning at most. `excerpts` lists these values, and where to
+read them:
 
-To read a field, use `turn_id` as `{turn}` in `GET …/turns/{turn}/source`.
-Pass `item`, `field`, `generation` and `end` from the entry as query
-parameters. Item numbers start at 1 across the turn. Item 0 identifies the
-initial `message`, `failure.message` or `failure.data`.
+```json
+{
+  "items": [
+    {
+      "type": "tool_call",
+      "id": "t1",
+      "title": "Draw a chart",
+      "status": "completed",
+      "content": [{"type": "image", "mimeType": "image/png", "data": ""}]
+    }
+  ],
+  "excerpts": [
+    {
+      "turn_id": "0193a8b0-5d2e-7c41-9f3a-2b6c8e1d4a70",
+      "item": 1,
+      "at": "/content/0/data",
+      "body": "42",
+      "end": 481516,
+      "sha256": "95f2d0534170542be6b698607fb913e9d5287591f6919b2687ff32f128bb588b"
+    }
+  ]
+}
+```
 
-| `format` | Response body |
+| Field | |
 | --- | --- |
-| `utf8` | Text in UTF-8. |
-| `json` | A complete JSON value. |
-| `blocks` | One content block per line as JSON. A numeric `data` in an image or audio block gives its byte count in `content.data`. |
-| `binary` | The bytes of `content.data` in block order. |
+| `turn_id`, `item` | The item that has the value, counting from 1 in the turn. Item 0 is the turn itself, for its `message` and its `failure`. |
+| `at` | The place of the value in the item, as a [JSON Pointer](https://www.rfc-editor.org/rfc/rfc6901). |
+| `body`, `end` | The value is the first `end` bytes of the UTF-8 text at `GET …/turns/{turn}/bodies/{body}?end={end}`. |
+| `sha256` | The SHA-256 of those bytes, in hexadecimal, if Aviary knows it. |
+| `appends` | `true` if the text goes on from the one that the item has, such as the head of a `data:` address. Otherwise it takes its place. |
+| `json` | `true` if the text is the JSON of the value, which is `null` in the item. |
+| `media` | `true` if a long `message` has files, which its beginning does not show. |
 
-A full read returns `200` and exactly `end` bytes, even if more text has
-arrived. Check the hexadecimal `sha256` when present. To resume, keep all
-four parameters and send a single range such as `Range: bytes=65536-`.
-A `206` response includes `Content-Range`. A range can split a UTF-8
-character. Join the bytes before decoding.
+Put the values in their places in the order of the list. One inside another
+comes after it.
 
-On `410 source_expired`, read the turn again for the current version.
-If a transfer ends early, discard the partial result or resume the same
-version. Access to a field requires access to the session throughout the
-transfer. The [attachment rules](./files.md#in-a-message) still apply.
+For a picture, audio or an embedded file, add `decode=base64` to get its
+bytes in place of their base64.
+
+The values that you have read stay as they are while the turn goes on. A
+request can take a single `Range`, such as `bytes=65536-` to resume, which
+can split a character. `410 body_gone` means that the item has another value
+by now: read the turn again. Access to a value requires access to the session
+throughout the transfer. The [attachment rules](./files.md#in-a-message)
+still apply.
+
+Read all of a request before you ask a person to approve it, and all of a
+message before you send it again. When the beginning of a message names an
+earlier task in `referenceTaskIds`, the whole message has edits to that task's
+surfaces. Read it before showing those surfaces again, and apply edits in turn
+order.
 
 ### Execution
 
@@ -499,7 +525,7 @@ work, and absent before the session's first turn starts.
 | `kind` | `terminal` for a command, `subagent`, or `response` for a [follow-up](#follow-ups), which this list leaves out. |
 | `title`, `description` | The command, or the harness's title and description of a subagent, cut to 300 characters each. |
 | `state` | `running`, `waiting` while a subagent waits for an answer, `ended`, or `unknown`. Unknown work with an `ended_at` was lost with its harness or its sandbox. |
-| `stop_reason` | Why a subagent or a follow-up ended, such as `end_turn` or `cancelled`, if the harness says. `out_of_memory` if any work was lost because the sandbox [ran out of memory](../../operate/troubleshooting.md#turns-fail-with-out_of_memory). |
+| `stop_reason` | Why a subagent or a follow-up ended, such as `end_turn` or `cancelled`, if the harness says. Of any work that was lost, `out_of_memory` if the sandbox [ran out of memory](../../operate/troubleshooting.md#turns-fail-with-out_of_memory), and `output_limit` if the harness told [more than fits](../configuration.md#turn-output). |
 | `turn_id`, `turn_seq` | The turn that started the work, if the harness says, or the turn that a follow-up comes after. |
 | `subagent_id` | The harness's ID of a subagent, by which its messages and the [turn that gave it work](../extensions/activity/v1.md#the-events-of-a-stream) name it. |
 | `terminal_id` | The harness's ID of a command, by which the `content` of the tool call that ran it names it. |
@@ -537,12 +563,9 @@ event with a new `id` as its start. A call's times are the `at` of its events
 in place of `started_at` and `ended_at`. Pieces of text with the same
 `message_id` belong to one message.
 
-A list leaves out the fields of a tool call that are over 8 KiB and gives
-their sizes in `omitted`. `GET …/work/{work}/events/{seq}` returns the event
-with these fields.
-
-In a long `content`, a list keeps each image, audio and embedded file, with
-its `size` in bytes in place of its data:
+The `bodies` of an event list the [long values](#long-values) that its `data`
+has only in part, as the `excerpts` of a turn do. `at` is the place in
+`data`. Read them at `GET …/work/{work}/bodies/{body}?end={end}`:
 
 ```json
 {
@@ -554,19 +577,17 @@ its `size` in bytes in place of its data:
     "status": "completed",
     "content": [
       {"type": "text", "text": "Saved to chart.png"},
-      {"type": "image", "mimeType": "image/png", "size": 361137}
+      {"type": "image", "mimeType": "image/png", "data": ""}
     ]
-  }
+  },
+  "bodies": [
+    {"at": "/content/1/data", "body": "50", "end": 481516, "sha256": "95f2d0534170542be6b698607fb913e9d5287591f6919b2687ff32f128bb588b"}
+  ]
 }
 ```
 
-`GET …/work/{work}/events/{seq}/media/{n}` sends the bytes of the nth of
-them, counted from 1.
-
-Once there is no more [room](../configuration.md#turn-output), long fields
-and the data of files are not kept and cannot be read. The event then has
-the sizes of the fields in `dropped`, and each file has `"dropped": true`
-with its `size`.
+Once there is no more [room](../configuration.md#turn-output), long values
+are not kept. They have `"dropped": true` and cannot be read.
 
 Other events have the data of the harness's ACP message:
 
@@ -600,6 +621,7 @@ answers with `POST …/approvals/{approval}`.
 | `work_id` | The work that asks, if the harness says. |
 | `asked_at` | When the request came. |
 | `tool_call`, `options` | What the subagent is about to do and the possible answers, as an [`approval.requested`](../extensions/activity/v1.md#the-events-of-a-stream) event has them. |
+| `bodies` | The [long values](#long-values) of the `tool_call`, with `at` from the request. Read them at `GET …/approvals/{approval}/bodies/{body}?end={end}` before you show the request. |
 | `option_id`, `answered_at` | The owner's answer and when it came. |
 | `confirm_by` | Until when the harness has to take the answer. After that, the same answer can be sent again. |
 | `outcome` | How a closed request ended: `selected` if the harness took the answer, `cancelled` if it withdrew the request or the work was stopped, or `unknown` if the request was lost with the harness or its sandbox. |

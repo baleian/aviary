@@ -911,13 +911,13 @@ with advanced as (
     returning id, record_revision
 )
 select record_revision from advanced where aviary_save_items(id,
-    @seqs::integer[], @items::json[], @message_ids::text[], @manifests::jsonb[], @patches::integer[],
-    @owners::integer[], @names::text[], @generations::bigint[], @offsets::bigint[], @bodies::bytea[], @digests::bytea[]);
+    @seqs::integer[], @items::json[], @message_ids::text[], @fields::jsonb[], @patches::integer[],
+    @names::text[], @offsets::bigint[], @bodies::bytea[], @digests::bytea[]);
 
 -- name: UpsertTurnItems :exec
 select aviary_save_items(@turn_id::uuid,
-    @seqs::integer[], @items::json[], @message_ids::text[], @manifests::jsonb[], @patches::integer[],
-    @owners::integer[], @names::text[], @generations::bigint[], @offsets::bigint[], @bodies::bytea[], @digests::bytea[]);
+    @seqs::integer[], @items::json[], @message_ids::text[], @fields::jsonb[], @patches::integer[],
+    @names::text[], @offsets::bigint[], @bodies::bytea[], @digests::bytea[]);
 
 -- name: ListCheckpointRequests :many
 select * from turn_requests where turn_id = @turn_id order by request_seq;
@@ -945,7 +945,7 @@ where r.turn_id = @turn_id and r.resolved_seq is null
 order by r.request_seq;
 
 -- name: FirstWaitingRequest :one
-select r.request_id, r.request, coalesce(r.surface_id, '')::text as surface, t.status_changed_at
+select r.request_id, r.item_seq, r.request, coalesce(r.surface_id, '')::text as surface, t.status_changed_at
 from turn_requests r join turns t on t.id = r.turn_id
 where r.turn_id = @turn_id and r.resolved_seq is null and r.answered_at is null
   and t.state = 'running' and t.ended_at is null and t.cancel_requested_at is null and t.failure_reason is null
@@ -990,12 +990,12 @@ with accepted as (
       and (r.surface_id is null) = (@option_id::text <> '')
       and not exists (select 1 from turn_requests prior
                       where prior.turn_id = r.turn_id and prior.answer_message_id = @message_id)
-    returning r.turn_id, r.item_seq, r.request
+    returning r.turn_id, r.item_seq, r.request_seq, r.request
 ), revised as (
     update turns set record_revision = record_revision + 1
     from accepted where turns.id = accepted.turn_id
 )
-select item_seq, request from accepted;
+select item_seq, request_seq, request from accepted;
 
 -- name: UpdateRequestWait :one
 -- Overlapping requests share one wait. Replacing the oldest unanswered

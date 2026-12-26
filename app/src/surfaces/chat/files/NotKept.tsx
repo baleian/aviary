@@ -2,7 +2,7 @@ import styles from "../turn/TurnView.module.css";
 import type { Lost, Shown } from "./shown.ts";
 
 // An agent can get a file twice, such as a picture that it then reads.
-const same = ({ name, size }: Lost) => `${size} ${name}`;
+const same = ({ digest, name }: Lost) => digest ?? name;
 
 // What is said of the files that the server had no room to keep, each once,
 // and not of those that are shown.

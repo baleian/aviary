@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use support::{
     Event, Home, confirm, ending, names, on, open_call, prepare, refused, reserve, runner, said,
-    start, status, stop, stop_earlier, stop_within,
+    sent, start, status, stop, stop_earlier, stop_within, whole,
 };
 use uuid::Uuid;
 
@@ -164,8 +164,10 @@ async fn replay_preserves_mixed_payloads_across_handoff() {
     let first = reserve(&runner, request).await;
     status(&runner, json!({"activate":first})).await;
     let events = runner.replay(&first, 0).await.rest().await;
+    let told = whole(&events);
+    assert_eq!(sent(&events), 262144);
     assert_eq!(
-        names(&events),
+        names(&told),
         [
             "started",
             "message.delta",
@@ -178,11 +180,11 @@ async fn replay_preserves_mixed_payloads_across_handoff() {
             "finished",
         ]
     );
-    assert_eq!(events[1].data["text"], r#""first" 한글"#);
-    assert_eq!(events[3].data["output"]["output"], "x".repeat(262144));
-    assert_eq!(events[4].data["text"], r#"a\b"#);
-    assert_eq!(events[6].data["output"]["output"], "x".repeat(1024));
-    assert_eq!(events[7].data["text"], "done");
+    assert_eq!(told[1].data["text"], r#""first" 한글"#);
+    assert_eq!(told[3].data["output"]["output"], "x".repeat(262144));
+    assert_eq!(told[4].data["text"], r#"a\b"#);
+    assert_eq!(told[6].data["output"]["output"], "x".repeat(1024));
+    assert_eq!(told[7].data["text"], "done");
 
     let next = handoff(&first, 2);
     let adopted = status(&runner, json!({"adopt":next})).await;
@@ -311,7 +313,8 @@ async fn a_harness_waits_until_enough_of_what_it_said_is_saved() {
     runner.confirm(&next, seen.last().unwrap().seq).await;
     seen.extend(runner.replay(&next, seen.len() as u64).await.rest().await);
     assert_eq!(ending(&seen).name, "finished");
-    let results = seen.iter().filter(|e| e.data.to_string().len() > 1_000_000);
+    let told = whole(&seen);
+    let results = told.iter().filter(|e| e.data.to_string().len() > 1_000_000);
     assert_eq!(results.count(), 12);
 }
 
@@ -374,13 +377,13 @@ async fn a_late_start_or_wrong_target_never_stops_another_execution() {
     for ended_before in [2, 3] {
         let response = runner.control(stop_earlier(&second, ended_before)).await;
         assert_eq!(response.status(), StatusCode::NO_CONTENT);
-        let state = if ended_before == 2 {
-            "active"
-        } else {
-            "stopping"
+        // The harness can have stopped by the time that this asks.
+        let states: &[&str] = match ended_before {
+            2 => &["active"],
+            _ => &["stopping", "finished"],
         };
         let seen = status(&runner, json!({"inspect":second})).await;
-        assert_eq!(seen["state"], state);
+        assert!(states.contains(&seen["state"].as_str().unwrap()), "{seen}");
     }
     let stopping = status(&runner, stop(&second)).await;
     assert_eq!(stopping["waiting"], json!([]));

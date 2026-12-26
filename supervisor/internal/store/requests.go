@@ -18,7 +18,7 @@ func requestsFrom(rows []db.TurnRequest) ([]turnrecord.Request, error) {
 	requests := make([]turnrecord.Request, len(rows))
 	for i, row := range rows {
 		a := turnrecord.Request{
-			ID: row.RequestID, ItemSeq: int(row.ItemSeq), Question: row.Request,
+			ID: row.RequestID, Seq: uint64(row.RequestSeq), ItemSeq: int(row.ItemSeq), Question: row.Request,
 			Resolved: row.ResolvedSeq != nil, Cancelled: row.Cancelled,
 		}
 		if row.SurfaceID != nil {
@@ -61,7 +61,7 @@ func (s *Store) FirstWaitingRequest(ctx context.Context, id uuid.UUID) (*turnrec
 	if err != nil {
 		return nil, time.Time{}, err
 	}
-	return &turnrecord.Request{ID: r.RequestID, Surface: r.Surface, Question: r.Request}, r.StatusChangedAt, nil
+	return &turnrecord.Request{ID: r.RequestID, ItemSeq: int(r.ItemSeq), Surface: r.Surface, Question: r.Request}, r.StatusChangedAt, nil
 }
 
 type TurnInput struct {
@@ -94,7 +94,7 @@ func (s *Store) ReadTurnInput(ctx context.Context, from TurnCheckpoint, executio
 		return TurnInput{}, ErrChanged
 	}
 	from.revision = row.RecordRevision
-	if checkpointOf(row, from.count, from.prefix) != from {
+	if checkpointOf(row, from.count) != from {
 		return TurnInput{}, ErrChanged
 	}
 	rows, err := q.ListOpenTurnRequests(ctx, from.turnID)
@@ -276,20 +276,25 @@ func (s *Store) AnswerTurnRequest(ctx context.Context, turnID uuid.UUID, request
 		return "", 0, err
 	}
 	if answer.OptionID != "" {
-		var change turnrecord.Change
-		err := readItems(ctx, tx, []uuid.UUID{turnID}, accepted.ItemSeq, func(saved storedItem) error {
-			var err error
-			change, err = answer.ApplyApproval(requestID, accepted.Request, saved.change())
-			return err
-		})
+		var header, fields []byte
+		if err := tx.QueryRow(ctx, "select item, fields from turn_items where turn_id = $1 and seq = $2", turnID, accepted.ItemSeq).Scan(&header, &fields); err != nil {
+			return "", 0, err
+		}
+		saved, err := itemFrom(int(accepted.ItemSeq), "", header, fields)
+		if err != nil {
+			return "", 0, err
+		}
+		change, err := answer.ApplyApproval(turnrecord.Request{ID: requestID, Seq: uint64(accepted.RequestSeq), Question: accepted.Request}, saved)
 		if err != nil {
 			return "", 0, err
 		}
 		params := db.UpsertTurnItemsParams{TurnID: turnID}
-		cp := TurnCheckpoint{revision: locked.RecordRevision}
-		if err := cp.addItem(&params, change); err != nil {
+		if err := addItem(&params, change); err != nil {
 			return "", 0, err
 		}
+		var added segments
+		added.add(change.Bodies...)
+		added.to(&params)
 		if err := q.UpsertTurnItems(ctx, params); err != nil {
 			return "", 0, err
 		}

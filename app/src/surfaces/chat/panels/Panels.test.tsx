@@ -853,15 +853,13 @@ test.each([false, true])(
       content,
     });
     const middle = "intermediate".repeat(550);
-    const body = JSON.stringify(diff("a.ts", "original", middle)) + "\n";
-    const source = {
+    const long = (item: number, at: string, body: string) => ({
       turn_id: "long",
-      item: 1,
-      field: "content",
-      format: "blocks",
-      generation: 7,
-      end: body.length,
-    };
+      item,
+      at,
+      body,
+      end: middle.length,
+    });
     const requests: string[] = [];
     open(ledger, {
       send: async (input, init) => {
@@ -881,10 +879,13 @@ test.each([false, true])(
                 },
                 revision: 9,
                 next_item: 2,
-                items: [call("1"), call("2", diff("b.ts", "before", "after"))],
+                items: [
+                  call("1", diff("a.ts", "original", "")),
+                  call("2", diff("b.ts", "before", "after")),
+                ],
                 excerpts: [
-                  source,
-                  { ...source, field: "input", format: "json" },
+                  long(1, "/content/0/new_text", "7"),
+                  long(1, "/input/content", "8"),
                 ],
               },
             ],
@@ -898,8 +899,9 @@ test.each([false, true])(
           );
           return Response.json({
             revision: 9,
+            excerpts: [long(3, "/content/0/old_text", "9")],
             items: [
-              call("3", diff("a.ts", middle, "final")),
+              call("3", diff("a.ts", "", "final")),
               call("4", diff("later.ts", "", "created")),
               {
                 ...call("5"),
@@ -919,15 +921,12 @@ test.each([false, true])(
             ],
           });
         }
-        if (url.pathname.endsWith("/long/source")) {
-          requests.push(
-            url.searchParams.get("field") +
-              ":" +
-              url.searchParams.get("generation"),
-          );
+        const body = /\/long\/bodies\/(.*)$/.exec(url.pathname)?.[1];
+        if (body) {
+          requests.push("body:" + body);
           return fail
-            ? new Response(null, { status: 409 })
-            : new Response(body);
+            ? new Response(null, { status: 410 })
+            : new Response(middle);
         }
         return exampleFetch(input, init);
       },
@@ -956,7 +955,7 @@ test.each([false, true])(
       expect(panel.getByText(/original/)).toBeTruthy();
       expect(panel.getByText(/final/)).toBeTruthy();
       expect(panel.queryByText(/intermediate/)).toBeNull();
-      expect(requests).toEqual(["items:2:9", "content:7"]);
+      expect(requests).toEqual(["items:2:9", "body:7", "body:9"]);
     }
     expect(panel.queryByText("No changes")).toBeNull();
   },
@@ -966,15 +965,14 @@ test("a turn that is chosen shows neither the changes nor the search of the last
   const user = userEvent.setup();
   const release: Record<string, () => void> = {};
   const body = (name: string) =>
-    [1, 2, 3, 4, 5, 6]
-      .map((at) => ({
+    JSON.stringify(
+      [1, 2, 3, 4, 5, 6].map((at) => ({
         type: "diff",
         path: `${name}${at}.ts`,
         old_text: "old",
         new_text: name,
-      }))
-      .map((block) => JSON.stringify(block) + "\n")
-      .join("");
+      })),
+    );
   const turn = (seq: number, id: string) => ({
     id,
     seq,
@@ -986,9 +984,9 @@ test("a turn that is chosen shows neither the changes nor the search of the last
       {
         turn_id: id,
         item: 1,
-        field: "content",
-        format: "blocks",
-        generation: 1,
+        at: "/content",
+        body: "1",
+        json: true,
         end: body(id).length,
       },
     ],
@@ -998,7 +996,7 @@ test("a turn that is chosen shows neither the changes nor the search of the last
       const url = new URL(String(input));
       if (url.pathname.endsWith("/turns"))
         return Response.json({ turns: [turn(2, "second"), turn(1, "first")] });
-      const id = /(first|second)\/source$/.exec(url.pathname)?.[1];
+      const id = /(first|second)\/bodies\/1$/.exec(url.pathname)?.[1];
       if (!id) return exampleFetch(input, init);
       await new Promise<void>((resolve) => (release[id] = resolve));
       return new Response(body(id));
@@ -1032,9 +1030,7 @@ test("counts what the last turn changed once that is read, and never an earlier 
     old_text: "old",
     new_text: "new",
   });
-  const left = [change("a.ts"), change("b.ts")]
-    .map((block) => JSON.stringify(block) + "\n")
-    .join("");
+  const left = JSON.stringify([change("a.ts"), change("b.ts")]);
   const turn = (seq: number, more: object) => ({
     id: `t${seq}`,
     seq,
@@ -1057,9 +1053,9 @@ test("counts what the last turn changed once that is read, and never an earlier 
                 {
                   turn_id: "t2",
                   item: 1,
-                  field: "content",
-                  format: "blocks",
-                  generation: 1,
+                  at: "/content",
+                  body: "1",
+                  json: true,
                   end: left.length,
                 },
               ],
@@ -1069,7 +1065,7 @@ test("counts what the last turn changed once that is read, and never an earlier 
             }),
           ],
         });
-      if (!url.pathname.endsWith("/t2/source"))
+      if (!url.pathname.endsWith("/t2/bodies/1"))
         return exampleFetch(input, init);
       await new Promise<void>((resolve) => (release = resolve));
       return new Response(left);

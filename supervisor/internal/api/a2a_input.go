@@ -67,9 +67,6 @@ func asking(request json.RawMessage) (*asked, error) {
 	if err := json.Unmarshal(request, a); err != nil {
 		return nil, err
 	}
-	if len(a.ToolCall) > store.InlineBytes {
-		a.ToolCall = nil
-	}
 	option := &jsonschema.Schema{Type: "string"}
 	for _, offered := range a.Options {
 		option.OneOf = append(option.OneOf, &jsonschema.Schema{Const: jsonschema.Ptr[any](offered.ID), Title: offered.Name})

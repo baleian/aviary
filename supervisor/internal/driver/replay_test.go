@@ -87,7 +87,7 @@ func TestRecordReplayHandoff(t *testing.T) {
 		status.Generation.Bytes != s.Checkpoint.GeneratedBytes || status.Generation.Bytes <= before.Checkpoint.GeneratedBytes {
 		t.Fatalf("runner and checkpoint after handoff: %+v, %+v, %v", status, s.Checkpoint, err)
 	}
-	if s.Turn.RecordIncomplete || len(s.Items) != 1 || string(s.Items[0].Item) != `{"type":"message","text":"he`+middle+`llo"}` || i.service.Activations() != 1 {
+	if s.Turn.RecordIncomplete || len(s.Items) != 1 || string(s.Items[0].Item) != `{"text":"he`+middle+`llo","type":"message"}` || i.service.Activations() != 1 {
 		t.Fatal("wrong replay or activation count")
 	}
 	if _, err := other.accept(ctx, packet(7, "resources.update", "{}"), time.Now()); !errors.Is(err, store.ErrTurnEnded) {
@@ -173,7 +173,7 @@ func TestTakeoverAfterConfirmation(t *testing.T) {
 		t.Fatalf("ended turn = %+v", ended)
 	}
 	got := checkpoint(t, i, owner, 20, 19)
-	if want := `{"type":"message","text":"` + strings.Repeat(longPiece, 17) + `end"}`; len(got.Items) != 1 || string(got.Items[0].Item) != want {
+	if want := `{"text":"` + strings.Repeat(longPiece, 17) + `end","type":"message"}`; len(got.Items) != 1 || string(got.Items[0].Item) != want {
 		t.Fatal("the message is not whole")
 	}
 	if got.Checkpoint.GeneratedBytes <= saved.GeneratedBytes {
@@ -806,6 +806,7 @@ func TestRecordReplayTerminalState(t *testing.T) {
 	}
 }
 
+// A text whose saved bytes are gone cannot go on.
 func TestRecordReplayMissingLastPart(t *testing.T) {
 	i, d, r, runner := recordingTurn(t)
 	c := openRecording(t, d, r, runner, time.Minute)
@@ -819,17 +820,20 @@ func TestRecordReplayMissingLastPart(t *testing.T) {
 	checkpoint(t, i, r, 3, 3)
 	c.disconnect()
 
-	// Damage outside the save transaction must fail before accepting a replay.
-	storetest.Exec(t, i.database, "delete from turn_segments where turn_id=$1 and start_byte>0", r.turn.ID)
-	status, err := runner.Inspect(ctx, r.execution())
-	if err != nil {
-		t.Fatal(err)
+	// Damage outside the save transaction.
+	storetest.Exec(t, i.database, "delete from turn_bodies where owner=$1 and start_byte>0", r.turn.ID)
+	c = openRecording(t, d, r, runner, time.Minute)
+	for range 3 {
+		if !readRecording(t, c, r).replayed {
+			t.Fatal("applied an event again")
+		}
 	}
-	c = &connection{}
-	if err := c.openRecord(ctx, d, r, runner, status, time.Minute); !errors.Is(err, turnrecord.ErrConflict) || c.runner != nil {
-		t.Fatalf("opened truncated history: %v", err)
+	given.Tell("message.delta", map[string]string{"text": strings.Repeat("b", 64<<10)})
+	nextOutput(t, c)
+	if _, err := d.apply(ctx, c); !errors.Is(err, turnrecord.ErrConflict) {
+		t.Fatalf("went on after a gap: %v", err)
 	}
 	if turn, err := i.store.Turn(ctx, r.turn.ID); err != nil || turn.EndedAt != nil || turn.LastOutputSeq != 3 {
-		t.Fatal("a replay conflict committed an outcome", err)
+		t.Fatal("a conflict committed an outcome", err)
 	}
 }

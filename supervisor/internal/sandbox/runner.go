@@ -22,7 +22,7 @@ import (
 const (
 	// eventLimit is the most bytes of an event. Clients get each event of a
 	// turn in a line of a stream, and may not read a much longer one.
-	eventLimit = 8 << 20
+	eventLimit = 2 << 20
 	// told is the timeout of requests that the runner answers at once.
 	told = 30 * time.Second
 )
@@ -48,7 +48,7 @@ var ErrInvalidEvent = errors.New("invalid runner event")
 
 // ErrEventTooLarge is returned by Replay for an event that is larger than an
 // event may be. Reading the events again returns it again.
-var ErrEventTooLarge = errors.New("the runner sent an event larger than 8 MiB")
+var ErrEventTooLarge = errors.New("the runner sent an event larger than 2 MiB")
 
 // Runner is a client of the runner in a sandbox. Its responses come from the
 // sandbox, which the agent controls, so they are not trusted.

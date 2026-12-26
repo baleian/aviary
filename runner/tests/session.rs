@@ -4,11 +4,12 @@ mod support;
 
 use std::time::Duration;
 
+use base64::{Engine, engine::general_purpose::STANDARD};
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 use support::{
-    Event, Following, Home, Session, ending, names, owner, prompt, refused, runner, said, start,
-    status, stop_within,
+    Event, Following, Home, Session, ending, names, owner, prompt, refused, runner, said, sent,
+    start, status, stop_within, whole,
 };
 use tokio::time::timeout;
 
@@ -984,35 +985,203 @@ async fn v2_idle_can_precede_insertion_ack_and_foreground_output_stays_on_the_to
     assert_eq!(ending(&log).data["session_stream"]["through"], 0);
 }
 
-// What a command says leaves the runner only once the command has ended, so
-// saving cannot make room for it, and it does not count as unsaved.
+fn with_terminals(home: &Home) -> tokio::process::Command {
+    let mut command = runner(home);
+    command.env("AVIARY_ACP_VERSION", "2");
+    command
+}
+
+const BUILD: &str = concat!(
+    r#"update {"sessionUpdate":"terminal_update","terminalId":"T","command":"build"} ; "#,
+    r#"update {"sessionUpdate":"tool_call_update","toolCallId":"C","title":"Run","content":[{"type":"terminal","terminalId":"T"}]}"#,
+);
+const EXIT: &str =
+    r#"update {"sessionUpdate":"terminal_update","terminalId":"T","exitStatus":{"exitCode":0}}"#;
+
+/// Returns what the tool of the command shows of its output in the end.
+fn printed(events: &[Event]) -> Option<String> {
+    let mut told = whole(events).into_iter().rev();
+    told.find_map(|e| Some(e.data["content"][0]["text"].as_str()?.to_owned()))
+}
+
+// What a command prints leaves the runner as it comes, so that saving it makes
+// room for more, and its end tells all of it.
 #[tokio::test]
 async fn v2_command_can_say_more_than_may_wait_unsaved() {
     let home = Home::new();
-    let mut command = runner(&home);
-    command.env("AVIARY_ACP_VERSION", "2");
-    let runner = start(command).await;
-    let script = [
-        r#"update {"sessionUpdate":"terminal_update","terminalId":"T","command":"build"}"#,
-        r#"update {"sessionUpdate":"tool_call_update","toolCallId":"C","title":"Run","content":[{"type":"terminal","terminalId":"T"}]}"#,
-        &["output T 300"; 10].join(" ; "),
-        r#"update {"sessionUpdate":"terminal_update","terminalId":"T","exitStatus":{"exitCode":0}}"#,
-        "say done",
-    ]
-    .join(" ; ");
-    let turn = submit(&runner, 1, &script).await;
-    let mut events = runner.replay(&turn, 0).await;
-    let output = loop {
-        let event = events.until("tool.update").await;
-        if event.data["content"][0]["type"] == "text" {
-            break event;
-        }
+    let runner = start(with_terminals(&home)).await;
+    let much = ["output T 300"; 12].join(" ; ");
+    let turn = submit(&runner, 1, &format!("{BUILD} ; {much} ; {EXIT} ; say done")).await;
+    let waiting = runner.stuck(&turn, 8 << 20).await;
+    assert_eq!(waiting["state"], "active");
+    let mut stream = runner.replay(&turn, 0).await;
+    let mut events = Vec::new();
+    for _ in 0..waiting["through"].as_u64().unwrap() {
+        events.push(stream.next().await.unwrap());
+    }
+    assert!(printed(&events).is_none() && sent(&events) > 8_000_000);
+    runner.confirm(&turn, events.last().unwrap().seq).await;
+    events.extend(stream.rest().await);
+    assert_eq!(said(&events), "done");
+    assert_eq!(printed(&events).unwrap(), "xxx".repeat(12 * 300_000));
+    assert_eq!(sent(&events), 12 * 900_000);
+}
+
+// Each output that comes as a whole takes the place of the one before.
+#[tokio::test]
+async fn v2_command_that_tells_its_output_again_sends_the_last() {
+    let home = Home::new();
+    let runner = start(with_terminals(&home)).await;
+    let all = |byte: &str| {
+        let data = STANDARD.encode(byte.repeat(1_500_000));
+        let update = json!({
+            "sessionUpdate": "terminal_update", "terminalId": "T", "output": {"data": data},
+        });
+        format!("update {update}")
     };
-    let text = output.data["content"][0]["text"].as_str().unwrap();
-    assert_eq!(text.len(), 9_000_000);
-    // Now it does count, and saving it makes room.
-    runner.confirm(&turn, output.seq).await;
-    assert_eq!(said(&events.rest().await), "done");
+    let script = format!(
+        "{BUILD} ; output T 400 ; {} ; {} ; {EXIT}",
+        all("a"),
+        all("b")
+    );
+    let turn = submit(&runner, 1, &script).await;
+    let events = runner.events(&turn).await;
+    assert_eq!(printed(&events).unwrap(), "b".repeat(1_500_000));
+    assert_eq!(sent(&events), 1_200_000 + 1_500_000);
+}
+
+#[tokio::test]
+async fn v2_command_that_is_cut_short_keeps_what_it_printed() {
+    let home = Home::new();
+    let runner = start(with_terminals(&home)).await;
+    let script = format!("{BUILD} ; output T 400 ; output T 1 ; die");
+    let turn = submit(&runner, 1, &script).await;
+    let events = runner.events(&turn).await;
+    assert_eq!(ending(&events).data["reason"], "harness_error");
+    assert_eq!(printed(&events).unwrap(), "xxx".repeat(401_000));
+}
+
+// The tool keeps what was printed until then, and the work has the rest.
+#[tokio::test]
+async fn v2_command_that_goes_on_in_the_background_loses_nothing() {
+    let home = Home::new();
+    let runner = start(with_terminals(&home)).await;
+    let goes_on = r#"update {"sessionUpdate":"state_update","state":"running","background":[{"type":"terminal","terminalId":"T"}]}"#;
+    let script = format!(
+        "{BUILD} ; output T 400 ; output T 200 ; {goes_on} ; output T 100 ; {EXIT} ; say done"
+    );
+    let turn = submit(&runner, 1, &script).await;
+    let events = runner.events(&turn).await;
+    assert_eq!(said(&events), "done");
+    assert_eq!(printed(&events).unwrap(), "xxx".repeat(400_000));
+    let through = ending(&events).data["session_stream"]["through"].clone();
+    let mut stream = follow(&runner, &writer(&events[0], 1), 0).await;
+    let mut work = Vec::new();
+    for _ in 0..through.as_u64().unwrap() {
+        work.push(stream.next().await.unwrap());
+    }
+    let mut output = Vec::new();
+    let mut start = None;
+    for event in &work {
+        assert!(event.data.to_string().len() < 400 << 10);
+        if event.name == "terminal.update" {
+            start.get_or_insert(event.seq);
+        }
+    }
+    for event in whole(&work) {
+        assert_eq!(event.data["work"]["start"], start.unwrap());
+        for data in [
+            &event.data["data"]["output"]["data"],
+            &event.data["data"]["data"],
+        ] {
+            STANDARD
+                .decode_vec(data.as_str().unwrap_or_default(), &mut output)
+                .unwrap();
+        }
+    }
+    assert_eq!(output, "xxx".repeat(300_000).as_bytes());
+}
+
+/// What is long in the work of a subagent goes ahead of its events, whose
+/// numbers name the work and the requests.
+#[tokio::test]
+async fn long_values_of_background_work_go_ahead_of_their_events() {
+    let home = Home::new();
+    let runner = start(with_subagents(&home)).await;
+    let title = "a long task ".repeat(1000);
+    let run = json!({
+        "sessionUpdate": "subagent_update", "sessionId": "worker", "title": title, "state": {"state": "running"},
+    });
+    let script = format!(
+        "update {run} ; say ready ; after on worker draw 3000000 ; on worker think {title} ; on worker ask-for {title} ; {IDLE}"
+    );
+    let turn = submit(&runner, 1, &script).await;
+    let log = runner.events(&turn).await;
+    let session = writer(&log[0], 1);
+    let mut stream = follow(&runner, &session, 0).await;
+    let mut events = Vec::new();
+    while events
+        .last()
+        .is_none_or(|e: &Event| e.name != "approval.requested")
+    {
+        events.push(stream.next().await.unwrap());
+    }
+    let asked = events.last().unwrap().seq;
+    let told = whole(&events);
+    assert_eq!(
+        names(&told),
+        [
+            "subagent.update",
+            "tool.call",
+            "thought.delta",
+            "approval.requested"
+        ]
+    );
+    let title = title.trim_end();
+    assert_eq!(
+        told[0].data["data"]["title"].as_str().unwrap().trim_end(),
+        title
+    );
+    assert!(told[0].seq > 1);
+    for event in &told {
+        assert_eq!(event.data["work"]["start"], told[0].seq);
+    }
+    let picture = "iVBORw0K".repeat(500_000);
+    assert_eq!(told[1].data["data"]["content"][0]["data"], picture);
+    assert_eq!(told[1].data["data"]["output"]["result"], picture);
+    assert_eq!(told[3].data["data"]["id"], asked.to_string());
+    assert_eq!(told[3].data["data"]["tool_call"]["title"], title);
+    let answer = json!({"answer_session_approval":{"writer":session,"request":asked.to_string(),"option_id":"once"}});
+    assert_eq!(
+        runner.control(answer).await.status(),
+        StatusCode::NO_CONTENT
+    );
+    let answered = stream.until("approval.resolved").await;
+    assert_eq!(answered.data["data"]["option_id"], "once");
+}
+
+/// The work of a harness that told too much at once ends for that reason,
+/// with a turn and without.
+#[tokio::test]
+async fn too_much_at_once_ends_the_work_and_says_why() {
+    let ends = async |script: String| {
+        let home = Home::new();
+        let runner = start(with_subagents(&home)).await;
+        let turn = submit(&runner, 1, &script).await;
+        let log = runner.events(&turn).await;
+        let mut events = follow(&runner, &writer(&log[0], 1), 0).await;
+        let lost = events.until("harness.ended").await;
+        assert_eq!(lost.data["reason"], "output_limit");
+        let next = submit(&runner, 2, "say next").await;
+        assert_eq!(said(&runner.events(&next).await), "next");
+        ending(&log).clone()
+    };
+    let (with, without) = tokio::join!(
+        ends(format!("{RUN} ; flood 67108864")),
+        ends(format!("{RUN} ; after flood 67108864"))
+    );
+    assert_eq!(with.data["reason"], "output_limit");
+    assert_eq!(without.name, "finished");
 }
 
 #[tokio::test]

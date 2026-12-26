@@ -110,16 +110,14 @@ func (a *api) liveCard(ctx context.Context, c *store.Card) bool {
 	if tail.Through <= c.LastOutputSeq {
 		return true
 	}
-	builder := turnrecord.NewRestorer()
-	for _, item := range c.Items {
-		if builder.Append(item) != nil {
-			return false
-		}
-	}
-	if err := a.liveSuffix(ctx, c.ID, c.LastOutputSeq, tail, builder.Overlay); err != nil {
+	record, err := turnrecord.Preview(c.Items)
+	if err != nil {
 		return false
 	}
-	items, err := builder.Snapshot()
+	if err := a.liveSuffix(ctx, c.ID, c.LastOutputSeq, tail, record); err != nil {
+		return false
+	}
+	items, err := record.Items()
 	if err != nil || len(items) > store.CardItemLimit {
 		return false
 	}
@@ -128,9 +126,14 @@ func (a *api) liveCard(ctx context.Context, c *store.Card) bool {
 }
 
 func itemPage(c store.Card) v1.ItemPage {
-	page := v1.ItemPage{Items: make([]json.RawMessage, 0, len(c.Items)), Sources: c.Sources, Excerpts: c.Excerpts, NextItem: c.NextItem, Revision: c.Revision}
+	page := v1.ItemPage{Items: make([]json.RawMessage, 0, len(c.Items)), Excerpts: c.Excerpts, NextItem: c.NextItem, Revision: c.Revision}
 	for _, it := range c.Items {
 		page.Items = append(page.Items, displayItem(it.Item))
+		excerpts, source := it.Excerpts(c.ID.String())
+		page.Excerpts = append(page.Excerpts, excerpts...)
+		if source != nil {
+			page.Sources = append(page.Sources, *source)
+		}
 	}
 	page.Surfaces, page.SurfaceRequests = surfaceWaits(c.Waiting)
 	return page

@@ -475,9 +475,11 @@ type WorkApproval struct {
 	// WorkID is the work that asks, if the harness says.
 	WorkID  string    `json:"work_id,omitempty"`
 	AskedAt time.Time `json:"asked_at"`
-	// ToolCall and Options are those of an approval.requested event.
+	// ToolCall and Options are those of an approval.requested event. Bodies
+	// have what the tool call is given without.
 	ToolCall json.RawMessage `json:"tool_call"`
 	Options  json.RawMessage `json:"options"`
+	Bodies   []Body          `json:"bodies,omitempty"`
 	// OptionID is the owner's answer. The harness has until ConfirmBy to
 	// take it. The same answer can be sent again after that.
 	OptionID   string     `json:"option_id,omitempty"`
@@ -520,15 +522,9 @@ type WorkEvent struct {
 	Seq  int64     `json:"seq"`
 	Type string    `json:"type"`
 	At   time.Time `json:"at"`
-	// Data is what happened. In a list, the images, audio and files of a long
-	// content have their size in bytes in place of their data.
-	Data json.RawMessage `json:"data"`
-	// Omitted has the size in bytes of each field of a tool call that a list
-	// leaves out. The event itself has them.
-	Omitted map[string]int `json:"omitted,omitempty"`
-	// Dropped has the size in bytes of each field of a tool call that was not
-	// kept, for lack of room. A file that was not kept says so itself.
-	Dropped map[string]int `json:"dropped,omitempty"`
+	// Data is what happened. Bodies have what it is given without.
+	Data   json.RawMessage `json:"data"`
+	Bodies []Body          `json:"bodies,omitempty"`
 }
 
 // WorkEvents is the response that lists events of work, in order.
@@ -856,7 +852,7 @@ type Turn struct {
 	// which each began: what the turn's events amount to, as the activity
 	// extension of A2A describes them.
 	Items    []json.RawMessage `json:"items,omitempty"`
-	Sources  []Source          `json:"sources,omitempty"`
+	Sources  []Excerpt         `json:"sources,omitempty"`
 	Excerpts []Excerpt         `json:"excerpts,omitempty"`
 	// Continue after NextItem at the same Revision while NextItem is set.
 	NextItem        int    `json:"next_item,omitempty"`

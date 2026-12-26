@@ -402,39 +402,46 @@ test("review the first edit beyond item 32 with its exact content and locations"
     {
       turn_id: first.id,
       item: 1,
-      generation: 1,
-      field: "content",
-      format: "blocks",
+      at: "/content/0/text",
+      body: "1",
       end: 8192,
-      no_diff: true,
     },
+    // Where a call was means nothing if it changed nothing.
+    { turn_id: first.id, item: 1, at: "/locations", body: "2", end: 8192 },
   ];
+  first.items![0] = {
+    ...(first.items![0] as ToolCall),
+    content: [{ type: "text", text: "A long result" }],
+  };
   expect(changedTurns([{ ...first, next_item: undefined }])).toEqual([]);
-  const content =
-    JSON.stringify({
-      type: "diff",
-      path: "a.go",
-      old_text: "one",
-      new_text: "two",
-    }) + "\n";
-  const locations = JSON.stringify([{ path: "a.go", line: 71 }]);
-  const ref = { turn_id: first.id, item: 33, generation: 2 };
+  const texts = new Map([
+    ["3", "one"],
+    ["4", "two"],
+    ["5", JSON.stringify([{ path: "a.go", line: 71 }])],
+  ]);
+  const long = (at: string, body: string, json?: boolean) => ({
+    turn_id: first.id,
+    item: 33,
+    at,
+    body,
+    json,
+    end: texts.get(body)!.length,
+  });
   const last = {
-    items: [{ type: "tool_call" as const, id: "33", status: "completed" }],
+    items: [
+      {
+        type: "tool_call" as const,
+        id: "33",
+        status: "completed" as const,
+        content: [{ type: "diff", path: "a.go", old_text: "", new_text: "" }],
+        locations: null as unknown as undefined,
+      },
+    ],
     revision: 7,
     excerpts: [
-      {
-        ...ref,
-        field: "content",
-        format: "blocks" as const,
-        end: content.length,
-      },
-      {
-        ...ref,
-        field: "locations",
-        format: "json" as const,
-        end: locations.length,
-      },
+      long("/content/0/old_text", "3"),
+      long("/content/0/new_text", "4"),
+      long("/locations", "5", true),
     ],
   };
   const api = new Api("https://api.example.com", async (input) => {
@@ -443,10 +450,9 @@ test("review the first edit beyond item 32 with its exact content and locations"
       expect(url.searchParams.get("after")).toBe("32");
       return Response.json(last);
     }
-    expect(url.searchParams.get("item")).toBe("33");
-    return new Response(
-      url.searchParams.get("field") === "content" ? content : locations,
-    );
+    const text = texts.get(url.pathname.split("/").at(-1)!)!;
+    expect(url.search).toBe(`?end=${text.length}`);
+    return new Response(text);
   });
   expect(changedTurns([first])).toEqual([first]);
   expect(
@@ -655,17 +661,18 @@ test("loads and merges a large git patch without passing its lines as arguments"
     "add",
     "--- /dev/null\n+++ /a\n@@ -0,0 +1,130000 @@\n" + "+x\n".repeat(130000),
   );
-  const text = JSON.stringify(write.content![0]) + "\n";
+  const text = JSON.stringify(write.content);
   const t = turn();
-  t.items = [{ ...write, content: undefined }];
+  // Of a content with a great many pieces nothing is left in place.
+  t.items = [{ ...write, content: null as unknown as undefined }];
   t.excerpts = [
     {
       turn_id: t.id,
       item: 1,
-      field: "content",
-      format: "blocks",
+      at: "/content",
+      body: "1",
+      json: true,
       end: text.length,
-      generation: 1,
     },
   ];
   const api = new Api(

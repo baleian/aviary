@@ -342,7 +342,7 @@ test("reads what a subagent did before, and what the list left out of a call", a
   }
   const { user, region } = await panel(
     chat(probes()),
-    refusingFirst(/\/events\/\d+$/),
+    refusingFirst(/\/bodies\//),
   );
   await user.click(await region.findByTitle(new RegExp(`^${search}`)));
   const detail = within(await region.findByRole("region", { name: search }));
@@ -517,6 +517,38 @@ test("answers what a subagent asks, in the panel", async () => {
   });
   expect(
     await within(followUp).findByText(/All 15 login tickets/),
+  ).toBeTruthy();
+});
+
+test("shows all of what a subagent asks before it takes an answer", async () => {
+  const session = titled("Sort this morning's tickets");
+  const [approval] = beside.get(session.id)!.approvals;
+  const text = "the first line\n" + "x".repeat(9000) + "\nand the last";
+  approval!.tool_call!.input = { ...approval!.tool_call!.input!, body: "the" };
+  approval!.bodies = [
+    { at: "/tool_call/input/body", body: "12", end: text.length },
+  ];
+  let fails = true;
+  const { region, user } = await panel(
+    chat(session, "support"),
+    async (input, init) => {
+      const { pathname } = new URL(String(input));
+      if (!pathname.endsWith(`/approvals/${approval!.id}/bodies/12`))
+        return exampleFetch(input, init);
+      return fails
+        ? Response.json({ code: "busy", message: "try later" }, { status: 503 })
+        : new Response(text);
+    },
+  );
+  await user.click(await region.findByTitle(/^Find what the login tickets/));
+  expect((await region.findByRole("alert")).textContent).toBe("try later");
+  expect(region.queryByRole("button", { name: "Allow once" })).toBeNull();
+  fails = false;
+  await user.click(region.getByRole("button", { name: "Retry" }));
+  expect(await region.findByText(/and the last/)).toBeTruthy();
+  await user.click(region.getByRole("button", { name: "Allow once" }));
+  expect(
+    await region.findByText(/^The status page has an outage/),
   ).toBeTruthy();
 });
 

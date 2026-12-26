@@ -15,7 +15,7 @@ import (
 // credentials to URLs supplied by an agent.
 type RecordReader interface {
 	Items(context.Context, string, string, int64, int) (v1.ItemPage, error)
-	WriteSource(context.Context, string, v1.Excerpt, int64, int64, io.Writer) error
+	WriteBody(context.Context, string, v1.Excerpt, int64, int64, io.Writer) error
 }
 
 func LinkedQuestion(m *a2a.Message) bool {
@@ -64,7 +64,7 @@ func (t *turn) snapshot(ctx context.Context, record any) error {
 			said = true
 			var source *v1.Excerpt
 			for _, ref := range page.Excerpts {
-				if ref.Item == after+i+1 && ref.Field == "text" {
+				if ref.Item == after+i+1 && ref.Field() == "text" {
 					source = &ref
 					break
 				}
@@ -82,7 +82,7 @@ func (t *turn) snapshot(ctx context.Context, record any) error {
 				return errors.New("missing reply source")
 			}
 			t.flushThought()
-			if err := c.Records.WriteSource(ctx, c.Session, *source, start, source.End, t); err != nil {
+			if err := c.Records.WriteBody(ctx, c.Session, *source, start, source.End, t); err != nil {
 				return err
 			}
 		}

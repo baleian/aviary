@@ -509,11 +509,11 @@ func TestButtonsAfterTheirTurn(t *testing.T) {
 	card := history.Turns[0]
 	var preview a2a.Message
 	if err := json.Unmarshal(card.Message, &preview); err != nil || !slices.Equal(preview.ReferenceTasks, large.ReferenceTasks) ||
-		preview.Metadata["a2uiRendererDataModel"] != nil || len(card.Excerpts) != 1 || card.Excerpts[0].Field != "message" {
+		preview.Metadata["a2uiRendererDataModel"] != nil || len(card.Excerpts) != 1 || card.Excerpts[0].ID != "message" {
 		t.Fatal("missing edit target or unbounded preview", err, preview.ReferenceTasks, len(card.Message))
 	}
 	var full a2a.Message
-	url := path + "/" + card.ID + "/source?item=0&field=message&generation=1&end=" + strconv.FormatInt(card.Excerpts[0].End, 10)
+	url := path + "/" + card.ID + "/bodies/message?end=" + strconv.FormatInt(card.Excerpts[0].End, 10)
 	if s.request("GET", url, "", &full) != 200 || !slices.Equal(full.ReferenceTasks, large.ReferenceTasks) ||
 		!reflect.DeepEqual(full.Metadata["a2uiRendererDataModel"], large.Metadata["a2uiRendererDataModel"]) {
 		t.Fatal("lost surface data")

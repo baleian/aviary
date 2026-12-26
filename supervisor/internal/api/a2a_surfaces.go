@@ -12,6 +12,7 @@ import (
 
 	"aviary/supervisor/internal/driver"
 	"aviary/supervisor/internal/store"
+	"aviary/supervisor/internal/turnrecord"
 )
 
 // The surfaces that an agent draws go over A2A as the A2A extension of A2UI
@@ -25,6 +26,10 @@ var a2uiSupport = a2a.AgentExtension{
 	Description: "Draws surfaces in A2UI 1.0 for a client that shows the agents' catalog.",
 	Params:      map[string]any{"supportedCatalogIds": []any{driver.AgentCatalog}},
 }
+
+// maxReply is the most of an answer on a surface. The runner tells of it in a
+// single event.
+const maxReply = 1 << 20
 
 // The media type and renderer metadata used by the A2UI extension.
 const (
@@ -117,6 +122,9 @@ func (a *asked) heard(task *a2a.Task, message *a2a.Message) (json.RawMessage, *a
 		answer.Text = answer.Action.Name
 	}
 	encoded, err := json.Marshal(answer)
+	if len(encoded) > maxReply {
+		return again("it is larger than 1 MiB")
+	}
 	return encoded, nil, err
 }
 
@@ -156,13 +164,26 @@ func hasDrawing(task *a2a.Task, turn store.Turn, id string) bool {
 	return false
 }
 
-func (v *turnView) surfaceMessage(task *a2a.Task, base string, seq int, id string, messages []json.RawMessage) *a2a.Message {
-	m := drawn(v.turn, task, "surface "+id, messages)
-	if len(messages) == 0 {
-		m.Parts = nil
-		m.Extensions = nil
-		v.addLinks(m, base, seq, "messages")
+// drawnIn returns the parts that draw the surface: its messages, or a link to
+// them.
+func drawnIn(base string, item turnrecord.Item) []*a2a.Part {
+	var surface struct{ Messages []json.RawMessage }
+	// The items are the Supervisor's own records.
+	_ = json.Unmarshal(item.Item, &surface)
+	if len(surface.Messages) > 0 {
+		return []*a2a.Part{drawing(surface.Messages)}
 	}
+	return links(base, item, "messages")
+}
+
+func (v *turnView) surfaceMessage(task *a2a.Task, base string, item turnrecord.Item) *a2a.Message {
+	var surface struct{ ID string }
+	_ = json.Unmarshal(item.Item, &surface)
+	m := a2a.NewMessageForTask(a2a.MessageRoleAgent, task, drawnIn(base, item)...)
+	if m.Parts[0].MediaType == a2uiType {
+		m.Extensions = []string{a2uiExtension}
+	}
+	m.ID = uuid.NewSHA1(v.turn.ID, []byte("surface "+surface.ID)).String()
 	return m
 }
 
@@ -171,12 +192,7 @@ func (v *turnView) surfaceMessage(task *a2a.Task, base string, seq int, id strin
 func (v *turnView) resultSurfaces(task *a2a.Task, base string) *a2a.Message {
 	c := v.card
 	if c.SingleSurface != nil {
-		var item struct {
-			ID       string
-			Messages []json.RawMessage
-		}
-		_ = json.Unmarshal(c.SingleSurface, &item)
-		return v.surfaceMessage(task, base, c.LastSurfaceItem, item.ID, item.Messages)
+		return v.surfaceMessage(task, base, *c.SingleSurface)
 	}
 	link := base + "/messages?after=" + strconv.Itoa(c.NextItem) + "&revision=" + strconv.FormatInt(c.Revision, 10)
 	index := &a2a.Part{Content: a2a.URL(link), MediaType: "application/json", Filename: "surfaces.json"}

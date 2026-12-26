@@ -107,7 +107,9 @@ Answer a session approval by its session event number with
 `answer_session_approval`.
 A 204 response acknowledges the command. Wait for `approval.resolved`.
 A `harness.ended` event closes any outstanding work and requests for that
-harness with an unknown outcome. Never replay the commands that started them.
+harness with an unknown outcome. Its `reason` is `output_limit` if the
+harness sent more at once than the Runner takes, and `disconnected`
+otherwise. Never replay the commands that started them.
 
 Use `stop_work` with `work.start` to cancel one activity. A 204 response
 means the Runner sent the cancellation or already requested it. `attempt`
@@ -125,13 +127,54 @@ background work running. While a prompt is under way it gets
 For a background terminal use the same `work.start` across prompts and
 writer changes. The initial `terminal.update` identifies the terminal by
 `session_id` and `data.terminalId`. It can link the originating tool by
-`data.toolCallId`. Later updates patch the terminal. `data.output` replaces
+`data.toolCallId`, whose content has what the terminal printed until then.
+Later updates patch the terminal. `data.output` replaces
 the output and `terminal.output` appends the bytes in `data.data`. Decode
 each base64 segment separately. Send `stop_work` only when the terminal
 advertises `capabilities.cancel`. Wait for a non-null `exitStatus` even
 after cancellation. An empty status confirms exit without giving a cause.
 If the adapter refuses the request, the next delivery of the same attempt
 sends it again. An outstanding or accepted request suppresses that.
+
+## Long values
+
+The data of an event has at most 2 MiB. The Runner takes what is long out
+of it, and sends that ahead as bodies. A body is UTF-8 text. It comes in
+pieces of up to 256 KiB, each in an event of its own, in the log of the
+event that needs them:
+
+`body` `{"body":"7","start":0,"text":"..."}`
+
+The ID of a body is the number of its first event. A piece begins at the byte
+where the one before it ended. The event that needs a body then names it in
+`bodies`, which is part of the data of a turn's event and beside `data` in
+the session stream.
+
+| Field | Meaning |
+| --- | --- |
+| `at` | The place of the value in `data`, as a JSON Pointer. |
+| `body`, `end` | The value is the first `end` bytes of the body. |
+| `sha256` | The SHA-256 of those bytes, in hexadecimal. |
+| `appends` | The body goes on from the text at the place, such as the head of a data URL. Without it the body is all of the text, and the place has the beginning at most. |
+| `json` | The body is the JSON of the value, and the place has `null`. |
+
+A place inside another long value comes after that one. The `bodies`
+examples are events and what they say with each value in its place.
+
+A tool or a plan can have the same value again, or one that goes on from it.
+The Runner then names the same body again, and sends only the rest. An event
+of a tool has the values that changed, and one of a plan has all of them. A
+body that no value of its item names any more is gone: the Runner sends the
+text again if it needs it.
+
+How much stays in an event is up to the Runner: it takes long texts out of
+any field that has more than 4 KiB. The Supervisor keeps up to 64 KiB of
+a field as it is. What agents say and think, and what terminals print, has no
+bodies. It comes in events of up to 32 KiB, each of which appends.
+
+IDs, states and the options of a request always stay in the event. The
+Runner ends a harness with `output_limit` if one of them has more than 64 KiB,
+or if one message of the harness has more than 64 MiB.
 
 ## Status
 

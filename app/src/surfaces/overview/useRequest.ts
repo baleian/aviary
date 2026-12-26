@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { type Approval, type Session, waitingTurn } from "../../client/api.ts";
+import { type Session, waitingTurn } from "../../client/api.ts";
 import { unanswered } from "../../client/turn.ts";
 import { useApi } from "../../shell/queries.ts";
 import { approvalsQuery } from "../chat/background.ts";
@@ -21,18 +21,13 @@ export function useRequest(session: Session, read = true) {
   });
   const { isPending, isError } = inTurn ? task : beside;
   const turn = task.data;
-  // Leave is given only where all of a request shows.
-  const whole = (item: Approval) =>
-    !turn?.excerpts?.some((ref) => turn.items?.[ref.item - 1] === item);
-  const requests = turn?.items?.filter(unanswered) ?? [];
-  const request = requests.find(whole);
+  const request = turn?.items?.find(unanswered);
   const approval = beside.data?.approvals.find((one) => !one.option_id);
   return {
     isPending,
     isError,
     turn,
     request,
-    tooLong: !request && requests.length > 0,
     approval,
     work: beside.data?.work.find((one) => one.id === approval?.work_id),
     call: (request ?? approval)?.tool_call,

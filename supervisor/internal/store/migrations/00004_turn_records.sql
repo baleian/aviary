@@ -56,14 +56,14 @@ create table files (
 create index files_unnamed on files (created_at) where turn_id is null;
 create index files_turn on files (turn_id) where turn_id is not null;
 
--- Updates retain an item's original position. The manifest pins each
--- field to its generation, length, format and digest.
+-- Updates retain an item's original position. A field has its JSON in base64,
+-- since jsonb has no NUL, and names the bodies that have the rest of it.
 create table turn_items (
     turn_id uuid not null references turns (id),
     seq integer not null,
     message_id text not null default '',
     item json not null,
-    sources jsonb not null default '{}',
+    fields jsonb not null default '{}',
     primary key (turn_id, seq)
 );
 
@@ -74,56 +74,92 @@ create index turn_items_message on turn_items (turn_id, seq)
 create index turn_items_surface on turn_items (turn_id, seq)
     where item::text like '{"id":%,"type":"surface"}';
 
-create table turn_segments (
-    turn_id uuid not null,
-    seq integer not null,
-    field text not null check (field <> ''),
-    generation bigint not null check (generation > 0),
+-- What is too long for an item. Only one item names a body. A body can grow,
+-- so whoever was told of its first bytes finds them as they were.
+create table turn_bodies (
+    owner uuid not null references turns (id) on delete cascade,
+    body text not null check (body <> ''),
     start_byte bigint not null check (start_byte >= 0),
-    body bytea not null check (octet_length(body) between 1 and 65536),
+    data bytea not null check (octet_length(data) between 1 and 65536),
     digest bytea not null check (octet_length(digest) = 32),
-    primary key (turn_id, seq, field, generation, start_byte),
-    foreign key (turn_id, seq) references turn_items (turn_id, seq) on delete cascade
+    primary key (owner, body, start_byte)
 );
 
--- Both checkpoint paths call this after fencing the writer. A patch keeps
--- omitted fields. A replacement retires the old generation in the same
--- snapshot that publishes the new one.
 -- +goose StatementBegin
-create function aviary_save_items(
-    target uuid, positions integer[], headers json[], messages text[], manifests jsonb[], patches integer[],
-    owners integer[], names text[], generations bigint[], offsets bigint[], bodies bytea[], digests bytea[]
-) returns boolean language sql as $$
-    insert into turn_items (turn_id, seq, item, message_id, sources)
-    select target, unnest(positions), unnest(headers), unnest(messages), unnest(manifests)
-    on conflict (turn_id, seq) do update set
-        item = excluded.item,
-        sources = case when excluded.seq = any(patches) then
-            (case when excluded.sources ? 'content' then turn_items.sources - 'content.data'
-                  else turn_items.sources end) || excluded.sources
-            else excluded.sources end;
-
-    insert into turn_segments (turn_id, seq, field, generation, start_byte, body, digest)
-    select target, unnest(owners), unnest(names), unnest(generations), unnest(offsets), unnest(bodies), unnest(digests);
-    select true;
+create function aviary_named(fields jsonb) returns setof text language sql immutable as $$
+    select b->>'body' from jsonb_each(fields) f, jsonb_array_elements(f.value->'bodies') b
 $$;
 -- +goose StatementEnd
 
+-- Both checkpoint paths call this after fencing the writer. A patch keeps
+-- omitted fields. The pieces of a body come in order, and before the item
+-- that names it, in this save or in earlier ones.
 -- +goose StatementBegin
-create function aviary_retire_fields() returns trigger language plpgsql as $$
+create function aviary_save_items(
+    target uuid, positions integer[], headers json[], messages text[], changed jsonb[], patches integer[],
+    names text[], offsets bigint[], pieces bytea[], digests bytea[]
+) returns boolean language plpgsql as $$
 begin
-    delete from turn_segments s
-    using replaced o join saved n using (turn_id, seq), lateral jsonb_each(o.sources) f
-    where s.turn_id = o.turn_id and s.seq = o.seq and s.field = f.key
-      and s.generation = (f.value->>'generation')::bigint
-      and f.value->'generation' is distinct from n.sources->f.key->'generation';
+    insert into turn_bodies (owner, body, start_byte, data, digest)
+    select target, unnest(names), unnest(offsets), unnest(pieces), unnest(digests);
+
+    insert into turn_items (turn_id, seq, item, message_id, fields)
+    select target, unnest(positions), unnest(headers), unnest(messages), unnest(changed)
+    on conflict (turn_id, seq) do update set
+        item = excluded.item,
+        fields = case when excluded.seq = any(patches) then turn_items.fields || excluded.fields else excluded.fields end;
+
+    if exists (
+        select from (
+            select unnest(names) as body, unnest(offsets) as before, true as next
+            union all select b->>'body', (b->>'end')::bigint, false
+            from unnest(changed) c, jsonb_each(c) f, jsonb_array_elements(f.value->'bodies') b
+        ) needed cross join lateral (
+            select coalesce((select t.start_byte + octet_length(t.data) from turn_bodies t
+                where t.owner = target and t.body = needed.body and t.start_byte < before
+                order by t.start_byte desc limit 1), 0) as stored
+        ) of_it where stored < before or next and stored > before
+    ) then
+        raise data_exception using message = 'a body is not whole';
+    end if;
+    return true;
+end
+$$;
+-- +goose StatementEnd
+
+-- An item that changes lets go of the bodies that it no longer names.
+-- +goose StatementBegin
+create function aviary_retire_bodies() returns trigger language plpgsql as $$
+begin
+    delete from turn_bodies b
+    using replaced o join saved n using (turn_id, seq), lateral aviary_named(o.fields) named
+    where b.owner = o.turn_id and b.body = named and named not in (select aviary_named(n.fields));
     return null;
 end
 $$;
 -- +goose StatementEnd
 
-create trigger retire_fields after update on turn_items referencing new table as saved old table as replaced
-    for each statement execute function aviary_retire_fields();
+create trigger retire_bodies after update on turn_items referencing new table as saved old table as replaced
+    for each statement execute function aviary_retire_bodies();
+
+-- No item may have come to name a body: the value was replaced before it was
+-- saved, or the sandbox died while it sent the body. At the end of the turn,
+-- once its last items are saved, nothing can name it any more.
+-- +goose StatementBegin
+create function aviary_sweep_turn() returns trigger language plpgsql as $$
+begin
+    delete from turn_bodies b using (
+        select distinct body from turn_bodies where owner = new.id
+        except select aviary_named(fields) from turn_items where turn_id = new.id) unnamed
+    where b.owner = new.id and b.body = unnamed.body;
+    return null;
+end
+$$;
+-- +goose StatementEnd
+
+create constraint trigger sweep_turn after update of ended_at on turns
+    deferrable initially deferred
+    for each row when (old.ended_at is null and new.ended_at is not null) execute function aviary_sweep_turn();
 
 -- Approval requests and calls waiting on surfaces share the runner's
 -- request IDs. An answer is deliverable until the runner resolves it.
@@ -175,10 +211,13 @@ create unique index turn_requests_answers on turn_requests (turn_id, answer_mess
 
 -- +goose Down
 drop table turn_requests;
-drop function aviary_save_items(uuid, integer[], json[], text[], jsonb[], integer[], integer[], text[], bigint[], bigint[], bytea[], bytea[]);
-drop table turn_segments;
+drop trigger sweep_turn on turns;
+drop function aviary_sweep_turn();
+drop function aviary_save_items(uuid, integer[], json[], text[], jsonb[], integer[], text[], bigint[], bytea[], bytea[]);
+drop table turn_bodies;
 drop table turn_items;
-drop function aviary_retire_fields();
+drop function aviary_retire_bodies();
+drop function aviary_named(jsonb);
 drop table files;
 drop table turn_messages;
 drop function aviary_message_files(json);

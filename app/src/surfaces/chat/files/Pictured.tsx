@@ -10,8 +10,10 @@ import {
   useSyncExternalStore,
 } from "react";
 import { Album, AlbumContext, type Spot, useAlbum } from "./album.ts";
-import { isRead, type Shown } from "./shown.ts";
+import type { Shown } from "./shown.ts";
 import { Viewer } from "./Viewer.tsx";
+
+const isRead = (place: Spot["has"]): place is Shown => !("coming" in place);
 
 // What shows pictures, any of which opens over the window. From there the
 // arrows go through all of them, and through those that come meanwhile.

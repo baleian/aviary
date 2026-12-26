@@ -1,11 +1,10 @@
 import { Link } from "@tanstack/react-router";
 import { type ReactNode, useEffect, useState } from "react";
-import type { Session } from "../../client/api.ts";
+import { type Session, turnPath } from "../../client/api.ts";
 import { useTalk } from "../../shell/queries.ts";
 import { looks } from "../../ui/looks.ts";
 import { useWorkActions } from "../chat/background.ts";
-import { Ask } from "../chat/turn/Ask.tsx";
-import { Asking } from "../chat/turn/Asking.tsx";
+import { Asking, AskWhole } from "../chat/turn/Asking.tsx";
 import styles from "./Request.module.css";
 import { useRequest } from "./useRequest.ts";
 
@@ -19,7 +18,7 @@ export function Request({
 }) {
   const talk = useTalk();
   const { answer } = useWorkActions(session.id);
-  const { isPending, isError, turn, request, tooLong, approval, work } =
+  const { isPending, isError, turn, request, approval, work } =
     useRequest(session);
   if (isPending) return <p className={styles.wait}>Loading request…</p>;
   if (!request && !approval) {
@@ -27,9 +26,7 @@ export function Request({
       <p className={styles.wait}>
         {isError
           ? "Could not load the request."
-          : tooLong
-            ? "The request is too long to show here."
-            : "It asks with a form in the conversation."}
+          : "It asks with a form in the conversation."}
         <Link
           to="/s/$space/chat/$session"
           params={{ space, session: session.id }}
@@ -43,10 +40,12 @@ export function Request({
   return (
     <Settling>
       {turn && request && (
-        <Ask
+        <AskWhole
           key={`${turn.id}:${request.id}`}
           card
-          request={request}
+          turn={turn}
+          base={turnPath(session.id, turn.id)}
+          id={request.id}
           onAnswer={(option) =>
             talk.answer(
               session.agent_id,
@@ -61,6 +60,7 @@ export function Request({
       {approval && (
         <Asking
           key={approval.id}
+          session={session.id}
           approval={approval}
           work={work}
           card

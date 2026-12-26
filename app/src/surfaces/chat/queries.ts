@@ -147,7 +147,6 @@ export async function remainingItems(
   signal: AbortSignal,
 ): Promise<ItemPage> {
   const items = [...(turn.items ?? [])];
-  const sources = [...(turn.sources ?? [])];
   const excerpts = (turn.excerpts ?? []).filter(
     (ref) => ref.item <= items.length,
   );
@@ -156,14 +155,12 @@ export async function remainingItems(
   while (next !== undefined) {
     const page = await api.items(session, turn, next, signal);
     items.push(...(page.items ?? []));
-    sources.push(...(page.sources ?? []));
     excerpts.push(...(page.excerpts ?? []));
     for (const q of page.surface_requests ?? []) requests.set(q.request, q);
     next = page.next_item;
   }
   return {
     items,
-    sources,
     excerpts,
     surface_requests: [...requests.values()],
     next_item: undefined,

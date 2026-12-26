@@ -2,6 +2,7 @@ import { Popover } from "@base-ui/react/popover";
 import { ListOrdered, Search } from "lucide-react";
 import { useRef, useState } from "react";
 import type { Turn } from "../../client/api.ts";
+import { cutsInput } from "../../client/bodies.ts";
 import { Icon } from "../../ui/Icon.tsx";
 import { IconButton } from "../../ui/IconButton.tsx";
 import { useSeen } from "../../ui/seen.ts";
@@ -58,11 +59,7 @@ export function TurnIndex({
   if (turns.length === 0) return null;
   const needle = query.trim().toLowerCase();
   const byNumber = /^#\d+$/.test(needle);
-  const previews =
-    open &&
-    turns.some((turn) =>
-      turn.excerpts?.some((ref) => ref.item === 0 && ref.field === "message"),
-    );
+  const previews = open && turns.some(cutsInput);
   const results = open
     ? turns.toReversed().flatMap((turn) => {
         const text = request(turn);

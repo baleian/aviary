@@ -23,17 +23,19 @@ type stream struct {
 	done   <-chan error
 }
 
-func toolEvent(event sandbox.Event) bool {
-	return event.Name == "tool.call" || event.Name == "tool.update"
+// shared reports whether the event can share a checkpoint with others: a tool,
+// or what is told ahead of one.
+func shared(event sandbox.Event) bool {
+	return event.Name == "tool.call" || event.Name == "tool.update" || event.Name == turnrecord.BodyPiece
 }
 
 func eventSize(event sandbox.Event) int {
 	return len(event.Name) + len(event.Data)
 }
 
-// Only small tools share the window. A larger event reserves it alone.
+// Only small ones share the window too. A larger event reserves it alone.
 func eventWeight(event sandbox.Event) int64 {
-	if toolEvent(event) {
+	if shared(event) {
 		return min(int64(eventSize(event)), checkpointBytes)
 	}
 	return checkpointBytes

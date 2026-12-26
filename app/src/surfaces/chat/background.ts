@@ -18,14 +18,15 @@ import {
   type WorkEvent,
   workOf,
 } from "../../client/api.ts";
+import { bodyPath } from "../../client/bodies.ts";
 import {
-  addressed,
   continued,
   joined,
   recent,
   type Stretch,
   type Told,
   toldBy,
+  withOutput,
 } from "../../client/work.ts";
 import { useApi } from "../../shell/queries.ts";
 import { usePast } from "../../ui/now.ts";
@@ -70,9 +71,13 @@ export function goingOn(turn: Turn, all?: FollowUps): readonly Work[] {
 
 // What is known of work that ended without its harness saying how.
 export function unsure(work: Work): string {
-  return work.stop_reason === "out_of_memory"
-    ? "Out of memory"
-    : "Outcome unknown";
+  switch (work.stop_reason) {
+    case "out_of_memory":
+      return "Out of memory";
+    case "output_limit":
+      return "Told too much at once";
+  }
+  return "Outcome unknown";
 }
 
 // What a work is called: a command as it was run, and a subagent as its
@@ -328,7 +333,13 @@ export interface Read extends Told {
   whole: boolean;
 }
 
-function readBy(told: Told, work: Work, was?: Read, count?: number): Read {
+function readBy(
+  told: Told,
+  work: Work,
+  base: string,
+  was?: Read,
+  count?: number,
+): Read {
   const terminal = work.kind === "terminal";
   const all = was ? joined(was, told) : told;
   return {
@@ -336,7 +347,7 @@ function readBy(told: Told, work: Work, was?: Read, count?: number): Read {
     command: commandIn(told.events, was?.command),
     stretches: terminal
       ? []
-      : continued(was?.stretches ?? [], told.events, work.subagent_id),
+      : continued(was?.stretches ?? [], told.events, base, work.subagent_id),
     heard: count,
     whole: work.ended_at !== undefined,
   };
@@ -362,12 +373,12 @@ function known(command: Command): Command {
 
 // The events of the work, once they are wanted: the last of them, and those
 // that come while it goes on, which are read when the server says that there
-// are more, one request at a time. earlier reads those before them, and whole
-// reads what the list left out of one of them.
+// are more, one request at a time. earlier reads those before them.
 export function useWorkEvents(session: string, work: Work, wanted = true) {
   const api = useApi();
   const client = useQueryClient();
   const queryKey = eventsKey(session, work.id);
+  const base = workOf(session, work.id);
   const over = work.ended_at !== undefined;
   const count = useQuery({
     queryKey: heardKey(session),
@@ -376,32 +387,41 @@ export function useWorkEvents(session: string, work: Work, wanted = true) {
     select: (count) => (over ? undefined : count),
   }).data;
   const given = work.events;
+  const pageOf = async (
+    from: Parameters<Api["workEvents"]>[2],
+    signal?: AbortSignal,
+  ) => {
+    const page = await api.workEvents(session, work.id, from, signal);
+    const events = await withOutput(page.events, async (ref, last) => {
+      const path = bodyPath(base, ref, true);
+      return (await api.read(path, -last, signal)).bytes;
+    });
+    return { ...page, events };
+  };
   const { data, error, isFetching, refetch } = useQuery<Read>({
     queryKey,
     queryFn: async ({ signal }) => {
       for (;;) {
         const was = client.getQueryData<Read>(queryKey);
-        const page = await api.workEvents(
-          session,
-          work.id,
+        const page = await pageOf(
           was?.last === undefined ? {} : { after: was.last },
           signal,
         );
         // Earlier events may have been read meanwhile.
         const now = client.getQueryData<Read>(queryKey);
-        const told = toldBy(page, workOf(session, work.id));
+        const told = toldBy(page);
         if (was?.last === undefined || !now) {
-          return readBy(told, work, undefined, count);
+          return readBy(told, work, base, undefined, count);
         }
-        const read = readBy({ ...told, earlier: false }, work, now, count);
+        const next = { ...told, earlier: false };
+        const read = readBy(next, work, base, now, count);
         if (!page.more) return read;
         client.setQueryData(queryKey, { ...read, whole: false });
       }
     },
     enabled: false,
     structuralSharing: false,
-    initialData:
-      given && (() => readBy(toldBy(given, workOf(session, work.id)), work)),
+    initialData: given && (() => readBy(toldBy(given), work, base)),
   });
   const due =
     wanted && (!data || (!data.whole && (over || data.heard !== count)));
@@ -422,10 +442,10 @@ export function useWorkEvents(session: string, work: Work, wanted = true) {
     earlier: async () => {
       const { first } = client.getQueryData<Read>(queryKey) ?? {};
       if (first === undefined) return;
-      const page = await api.workEvents(session, work.id, { before: first });
+      const page = await pageOf({ before: first });
       client.setQueryData<Read>(queryKey, (now) => {
         if (!now || now.first !== first) return now;
-        const all = joined(toldBy(page, workOf(session, work.id)), now);
+        const all = joined(toldBy(page), now);
         return {
           ...now,
           ...all,
@@ -433,30 +453,7 @@ export function useWorkEvents(session: string, work: Work, wanted = true) {
           stretches:
             work.kind === "terminal"
               ? []
-              : continued([], all.events, work.subagent_id),
-        };
-      });
-    },
-    whole: async (seq: number) => {
-      const event = addressed(
-        await api.workEvent(session, work.id, seq),
-        workOf(session, work.id),
-      );
-      client.setQueryData<Read>(queryKey, (now) => {
-        if (!now) return now;
-        const events = now.events.map((other): WorkEvent => {
-          if (other.seq !== seq) return other;
-          // Nothing is left out of these fields any more.
-          const fields = Object.keys(other.omitted ?? {});
-          return {
-            ...event,
-            omitted: Object.fromEntries(fields.map((field) => [field, 0])),
-          };
-        });
-        return {
-          ...now,
-          events,
-          stretches: continued([], events, work.subagent_id),
+              : continued([], all.events, base, work.subagent_id),
         };
       });
     },

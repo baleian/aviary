@@ -29,7 +29,7 @@ var (
 	errInvalidPath      = invalid("path must be a relative path below the workspace, such as src/main.go")
 	errIsADirectory     = refusal(http.StatusBadRequest, "is_a_directory", "the path names a directory")
 	errNotADirectory    = refusal(http.StatusBadRequest, "not_a_directory", "the path does not name a directory")
-	errNoSuchRange      = refusal(http.StatusRequestedRangeNotSatisfiable, "invalid_range", "the file has nothing in the range")
+	errNoSuchRange      = refusal(http.StatusRequestedRangeNotSatisfiable, "invalid_range", "there is nothing in the range")
 	errFileNotPermitted = refusal(http.StatusForbidden, "not_permitted", "the sandbox may not read or write the file")
 	errWorkspaceFull    = refusal(http.StatusInsufficientStorage, "storage_full", "the sandbox has no room for the file")
 	errPathTaken        = refusal(http.StatusConflict, "exists", "something is at the path already")

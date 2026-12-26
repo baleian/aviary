@@ -35,9 +35,9 @@ func (s *Store) StartTurnRecord(ctx context.Context, writer uuid.UUID, from Turn
 	if err != nil {
 		return TurnCheckpoint{}, 0, err
 	}
-	if len(items.Seqs) != 0 {
+	if len(items.Seqs)+len(items.Names) != 0 {
 		if err := q.UpsertTurnItems(ctx, items); err != nil {
-			return TurnCheckpoint{}, 0, err
+			return TurnCheckpoint{}, 0, saveError(err)
 		}
 	}
 	if progress.SessionStream != nil {
@@ -88,9 +88,9 @@ func (s *Store) FinishTurnRecord(ctx context.Context, writer uuid.UUID, from Tur
 	if err != nil {
 		return Turn{}, err
 	}
-	if len(items.Seqs) != 0 {
+	if len(items.Seqs)+len(items.Names) != 0 {
 		if err := q.UpsertTurnItems(ctx, items); err != nil {
-			return Turn{}, err
+			return Turn{}, saveError(err)
 		}
 	}
 	if row.Stopping && row.Turn.StatusChangedAt.Before(row.ControlDeadline.Truncate(time.Millisecond)) {

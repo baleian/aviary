@@ -52,7 +52,7 @@ and end sessions owned by others. `esc` leaves the conversation while
 the turn continues.
 
 When a turn shows a preview, press `ctrl+r` to open its details. Use `tab`
-to choose a field or the next page of items. Press `enter` to read or
+to choose a value or the next page of items. Press `enter` to read or
 continue, and `esc` to return to the conversation.
 
 Type `@` to mention a file by its path from the folder where `aviary` runs:

@@ -93,7 +93,7 @@ func (b *background) event(ctx context.Context, after int) (string, bool) {
 
 // tell appends an event of the work that begins at the position, or of new
 // work if it is 0, and returns the event's position.
-func (b *background) tell(work int64, turn a2a.TaskID, name, data string) int64 {
+func (b *background) tell(work int64, turn a2a.TaskID, name, data string, bodies ...v1.Body) int64 {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.pos.Through++
@@ -104,11 +104,33 @@ func (b *background) tell(work int64, turn a2a.TaskID, name, data string) int64 
 	if turn != "" {
 		origin = fmt.Sprintf(`,"turn_id":%q`, turn)
 	}
-	b.told = append(b.told, fmt.Sprintf("id: %d\nevent: %s\ndata: "+`{"harness_id":%q,"session_id":"s","work":{"start":%d%s},"data":%s}`+"\n\n",
-		b.pos.Through, name, b.pos.Harness, work, origin, data))
+	named := ""
+	if len(bodies) > 0 {
+		refs, _ := json.Marshal(bodies)
+		named = `,"bodies":` + string(refs)
+	}
+	b.add(name, fmt.Sprintf(`{"harness_id":%q,"session_id":"s","work":{"start":%d%s},"data":%s%s}`, b.pos.Harness, work, origin, data, named))
+	return b.pos.Through
+}
+
+func (b *background) add(name, data string) {
+	b.told = append(b.told, fmt.Sprintf("id: %d\nevent: %s\ndata: %s\n\n", b.pos.Through, name, data))
 	close(b.grown)
 	b.grown = make(chan struct{})
-	return b.pos.Through
+}
+
+// body tells the pieces of a long value ahead of the event that names it, and
+// returns how that event names it at the place.
+func (b *background) body(at, value string) v1.Body {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	body := v1.Body{At: at, ID: strconv.FormatInt(b.pos.Through+1, 10), End: int64(len(value))}
+	for start := 0; start < len(value); start += 256 << 10 {
+		b.pos.Through++
+		piece, _ := json.Marshal(map[string]any{"body": body.ID, "start": start, "text": value[start:min(start+256<<10, len(value))]})
+		b.add("body", string(piece))
+	}
+	return body
 }
 
 // command returns the next command. One without a confirmation is repeated.
@@ -417,11 +439,15 @@ func TestFollowUpMedia(t *testing.T) {
 	b.tell(draw, turn.ID, "terminal.update", `{"terminalId":"draw","exitStatus":{}}`)
 	response := b.tell(0, "", "parent.running", "{}")
 	pictures := []string{strings.Repeat("robin", 60<<10), strings.Repeat("heron", 60<<10)}
-	var drawn []int64
+	var drawn []v1.Body
 	for n, picture := range pictures {
-		data := base64.StdEncoding.EncodeToString([]byte(picture))
-		drawn = append(drawn, b.tell(response, "", "tool.update", fmt.Sprintf(
-			`{"id":"%d","status":"completed","content":[{"type":"text","text":"Drawn"},{"type":"image","mimeType":"image/png","data":%q}],"output":%q}`, n, data, data)))
+		// The result of the call and what it shows are the same picture.
+		body := b.body("/content/1/data", base64.StdEncoding.EncodeToString([]byte(picture)))
+		output := body
+		output.At = "/output"
+		drawn = append(drawn, body)
+		b.tell(response, "", "tool.update", fmt.Sprintf(
+			`{"id":"%d","status":"completed","content":[{"type":"text","text":"Drawn"},{"type":"image","mimeType":"image/png","data":""}],"output":""}`, n), body, output)
 	}
 	b.tell(response, "", "message.delta", `{"text":"Two birds."}`)
 	b.tell(response, "", "parent.idle", "{}")
@@ -443,33 +469,15 @@ func TestFollowUpMedia(t *testing.T) {
 	}
 	read := func(token, path, within string) (*http.Response, string) {
 		t.Helper()
-		request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, s.api+at+"/work/"+work.ID+"/events/"+path, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		request.Header.Set("Authorization", "Bearer "+token)
-		if within != "" {
-			request.Header.Set("Range", within)
-		}
-		response, err := http.DefaultClient.Do(request)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer response.Body.Close()
-		body, err := io.ReadAll(response.Body)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return response, string(body)
+		return s.readAs(token, at+"/work/"+work.ID+"/bodies/"+path, within)
 	}
 	for n, picture := range pictures {
 		event := work.Events.Events[n]
-		want := fmt.Sprintf(`{"id":"%d","status":"completed","content":[{"type":"text","text":"Drawn"},{"type":"image","mimeType":"image/png","size":%d}]}`, n, len(picture))
-		if event.Seq != drawn[n] || string(event.Data) != want || event.Omitted["output"] == 0 {
-			t.Errorf("picture %d is listed as %+v %s, want %s", n, event, event.Data, want)
+		if len(event.Data) > 200 || len(event.Bodies) != 2 || event.Bodies[0] != drawn[n] || event.Bodies[1].ID != drawn[n].ID {
+			t.Errorf("picture %d is listed as %+v %s", n, event, event.Data)
 		}
-		media := fmt.Sprintf("%d/media/1", event.Seq)
-		if response, body := read(alice, media, ""); response.StatusCode != http.StatusOK || body != picture || response.Header.Get("Content-Type") != "image/png" ||
+		media := fmt.Sprintf("%s?end=%d&decode=base64", drawn[n].ID, drawn[n].End)
+		if response, body := read(alice, media, ""); response.StatusCode != http.StatusOK || body != picture ||
 			!strings.HasPrefix(response.Header.Get("Content-Disposition"), "attachment") || response.Header.Get("Content-Security-Policy") != "sandbox" {
 			t.Errorf("picture %d is %d bytes: %s %v", n, len(body), response.Status, response.Header)
 		}
@@ -480,16 +488,34 @@ func TestFollowUpMedia(t *testing.T) {
 			t.Errorf("a stranger reads picture %d: %s", n, response.Status)
 		}
 	}
-	var whole v1.WorkEvent
-	if response, body := read(alice, strconv.FormatInt(drawn[0], 10), ""); response.StatusCode != http.StatusOK || json.Unmarshal([]byte(body), &whole) != nil ||
-		len(whole.Omitted) != 0 || strings.Count(string(whole.Data), base64.StdEncoding.EncodeToString([]byte(pictures[0]))) != 2 {
-		t.Errorf("the whole event is %d bytes: %s", len(body), response.Status)
-	}
-	for _, path := range []string{"9999", "x", fmt.Sprintf("%d/media/0", drawn[0]), fmt.Sprintf("%d/media/2", drawn[0]), fmt.Sprintf("%d/media/x", drawn[0]), "9999/media/1"} {
-		if response, _ := read(alice, path, ""); response.StatusCode != http.StatusNotFound {
-			t.Errorf("read %s: %s", path, response.Status)
+	for path, status := range map[string]int{"9999?end=5": http.StatusGone, drawn[0].ID + "?end=99999999": http.StatusGone, drawn[0].ID: http.StatusBadRequest} {
+		if response, _ := read(alice, path, ""); response.StatusCode != status {
+			t.Errorf("read %s: %s, want %d", path, response.Status, status)
 		}
 	}
+}
+
+// readAs reads what is at the path, or the range of it that within names.
+func (s *supervisor) readAs(token, path, within string) (*http.Response, string) {
+	s.t.Helper()
+	request, err := http.NewRequestWithContext(s.t.Context(), http.MethodGet, s.api+path, nil)
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	request.Header.Set("Authorization", "Bearer "+token)
+	if within != "" {
+		request.Header.Set("Range", within)
+	}
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	defer response.Body.Close()
+	body, err := io.ReadAll(response.Body)
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	return response, string(body)
 }
 
 // A response can get more pictures than there is room for. Those that do not
@@ -506,13 +532,9 @@ func TestFollowUpWithManyPictures(t *testing.T) {
 	runner.Tell("finished", b.finished())
 	response := b.tell(0, "", "parent.running", "{}")
 	const pictures = 60
-	var drawn []int64
 	for n := range pictures {
-		// As a harness gives it: as what the call returned, and as what it shows.
-		data := picture(n, 350<<10)
-		drawn = append(drawn, b.tell(response, "", "tool.update", fmt.Sprintf(
-			`{"id":"%d","status":"completed","output":[{"type":"image","source":{"type":"base64","media_type":"image/png","data":%q}}],"content":[{"type":"image","mimeType":"image/png","data":%q}]}`,
-			n, data, data)))
+		body := b.body("/content/0/data", picture(n, 350<<10))
+		b.tell(response, "", "tool.update", fmt.Sprintf(`{"id":"%d","status":"completed","content":[{"type":"image","mimeType":"image/png","data":""}]}`, n), body)
 	}
 	b.tell(response, "", "message.delta", `{"text":"Here they are."}`)
 	b.tell(response, "", "parent.idle", `{"stopReason":"end_turn"}`)
@@ -540,39 +562,24 @@ func TestFollowUpWithManyPictures(t *testing.T) {
 	}
 	kept := 0
 	for n, event := range events[:pictures] {
-		var shown struct {
-			Content []struct {
-				Size    int
-				Dropped bool
-			}
-		}
-		if err := json.Unmarshal(event.Data, &shown); err != nil || len(shown.Content) != 1 || shown.Content[0].Size != 350<<10 {
-			t.Fatalf("picture %d is listed as %s: %v", n, event.Data, err)
-		}
-		dropped := shown.Content[0].Dropped
-		if !dropped {
-			kept++
-		}
-		if n != kept-1 && !dropped {
-			t.Errorf("picture %d is kept after one that is not", n)
+		if len(event.Bodies) != 1 || len(event.Data) > 200 {
+			t.Fatalf("picture %d is listed as %s with %+v", n, event.Data, event.Bodies)
 		}
 		// A list tells what can still be read apart from what is gone.
-		if (event.Omitted["output"] > 0) == dropped || (event.Dropped["output"] > 0) != dropped {
-			t.Errorf("picture %d, dropped %v, is without %v and %v", n, dropped, event.Omitted, event.Dropped)
+		body := event.Bodies[0]
+		if !body.Dropped {
+			kept++
 		}
-		status := s.request(http.MethodGet, fmt.Sprintf("%s/work/%s/events/%d/media/1", at, work.ID, drawn[n]), "", nil)
-		if want := map[bool]int{false: http.StatusOK, true: http.StatusNotFound}[dropped]; status != want {
-			t.Errorf("reading picture %d, dropped %v: %d", n, dropped, status)
+		if n != kept-1 && !body.Dropped {
+			t.Errorf("picture %d is kept after one that is not", n)
+		}
+		status := s.request(http.MethodGet, fmt.Sprintf("%s/work/%s/bodies/%s?end=%d&decode=base64", at, work.ID, body.ID, body.End), "", nil)
+		if want := map[bool]int{false: http.StatusOK, true: http.StatusGone}[body.Dropped]; status != want {
+			t.Errorf("reading picture %d, dropped %v: %d", n, body.Dropped, status)
 		}
 	}
 	if kept < 45 || kept == pictures {
 		t.Errorf("kept %d of %d pictures", kept, pictures)
-	}
-	// What is stored once is whole when it is read.
-	var whole v1.WorkEvent
-	s.request(http.MethodGet, fmt.Sprintf("%s/work/%s/events/%d", at, work.ID, drawn[0]), "", &whole)
-	if count := strings.Count(string(whole.Data), picture(0, 350<<10)); count != 2 {
-		t.Errorf("the first picture is in its event %d times", count)
 	}
 }
 
@@ -603,7 +610,10 @@ func TestBackgroundApprovals(t *testing.T) {
 	runner.Tell("started", b.started())
 	child := b.tell(0, turn.ID, "subagent.update", `{"sessionId":"child","title":"Check the docs","state":{"state":"running"}}`)
 	runner.Tell("finished", b.finished())
-	request := b.tell(child, turn.ID, "approval.requested", `{"id":"2","tool_call":{"id":"t","title":"rm -r build"},"options":[{"id":"once","name":"Allow"},{"id":"no","name":"Deny"}]}`)
+	// Whoever answers has to read all of a long request.
+	command := strings.Repeat("rm -r build/cache\n", 5000)
+	long := b.body("/tool_call/input/command", command)
+	request := b.tell(child, turn.ID, "approval.requested", `{"id":"3","tool_call":{"id":"t","title":"rm -r build","input":{"command":"rm -r"}},"options":[{"id":"once","name":"Allow"},{"id":"no","name":"Deny"}]}`, long)
 
 	var listed v1.SessionWork
 	eventually(t, "the subagent asks", func() bool {
@@ -611,8 +621,16 @@ func TestBackgroundApprovals(t *testing.T) {
 		return len(listed.Approvals) == 1
 	})
 	asks := listed.Approvals[0]
-	if asks.WorkID != listed.Work[0].ID || string(asks.ToolCall) != `{"id":"t","title":"rm -r build"}` || !strings.Contains(string(asks.Options), `"Allow"`) || asks.Outcome != "" {
+	if asks.WorkID != listed.Work[0].ID || !strings.HasSuffix(string(asks.ToolCall), `"input":{"command":"rm -r"}}`) || !strings.Contains(string(asks.Options), `"Allow"`) || asks.Outcome != "" ||
+		!reflect.DeepEqual(asks.Bodies, []v1.Body{long}) {
 		t.Errorf("asks %+v", asks)
+	}
+	whole := fmt.Sprintf("/bodies/%s?end=%d", long.ID, long.End)
+	if response, body := s.readAs(root, at+"/approvals/"+asks.ID+whole, ""); response.StatusCode != http.StatusOK || body != command {
+		t.Errorf("the request has %d bytes: %s", len(body), response.Status)
+	}
+	if response, _ := s.readAs(root, at+"/approvals/"+uuid.NewString()+whole, ""); response.StatusCode != http.StatusNotFound {
+		t.Errorf("read of another request: %s", response.Status)
 	}
 	waiting := func(token string) []v1.Session {
 		t.Helper()
@@ -652,7 +670,7 @@ func TestBackgroundApprovals(t *testing.T) {
 	if status, code := answer(alice, "no"); status != http.StatusPreconditionFailed || code != "changed" {
 		t.Errorf("change an answer: %d %s", status, code)
 	}
-	b.tell(child, turn.ID, "approval.resolved", `{"id":"2","outcome":"selected","option_id":"once"}`)
+	b.tell(child, turn.ID, "approval.resolved", `{"id":"3","outcome":"selected","option_id":"once"}`)
 	until(t, events, "approval", func(a v1.WorkApproval) bool { return a.ID == asks.ID && a.Outcome == "selected" })
 	eventually(t, "the session waits no more", func() bool { return len(waiting(alice)) == 0 })
 

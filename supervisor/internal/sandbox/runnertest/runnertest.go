@@ -9,12 +9,16 @@ import (
 	"io"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/coder/websocket"
+
+	v1 "aviary/api/v1"
 )
 
 // patience is how long the wait helpers wait before they fail the test.
@@ -380,6 +384,23 @@ func (t *Turn) Tell(name string, data any) {
 	}
 	t.ended = name == "finished" || name == "failed"
 	t.change()
+}
+
+// Body tells the pieces of a long value, as the runner does ahead of the event
+// that names it, and returns how that event names it at the place.
+func (t *Turn) Body(at, value string) v1.Body {
+	t.mu.Lock()
+	id := strconv.Itoa(len(t.events) + 1)
+	t.mu.Unlock()
+	for start := 0; start < len(value); {
+		end := min(start+256<<10, len(value))
+		for end < len(value) && !utf8.RuneStart(value[end]) {
+			end--
+		}
+		t.Tell("body", map[string]any{"body": id, "start": start, "text": value[start:end]})
+		start = end
+	}
+	return v1.Body{At: at, ID: id, End: int64(len(value))}
 }
 
 // kill ends a turn whose harness did not stop in the time that it was given,

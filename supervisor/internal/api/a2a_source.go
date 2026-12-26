@@ -3,10 +3,12 @@ package api
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"net/url"
+	"path"
+	"slices"
 	"strconv"
+	"strings"
 
 	"github.com/a2aproject/a2a-go/v2/a2a"
 
@@ -19,26 +21,110 @@ func turnAddress(ctx context.Context, session, turn string) string {
 	return addressIn(ctx) + "/a2a/agents/" + agentOf(ctx).ID.String() + "/sessions/" + session + "/turns/" + turn
 }
 
-func sourcePart(base string, ref v1.Excerpt) *a2a.Part {
-	link := fmt.Sprintf("%s/source?item=%d&field=%s&generation=%d&end=%d", base, ref.Item, url.QueryEscape(ref.Field), ref.Generation, ref.End)
-	media := sourceMedia(ref.Format)
-	if ref.Field == "messages" {
-		media = a2uiType
+// linked returns the part that links the body of a value: the value itself, or
+// the bytes that it is the base64 of.
+func linked(base string, item int, b v1.Body, mediaType string, decode bool) *a2a.Part {
+	link := base + "/bodies/" + url.PathEscape(b.ID) + "?end=" + strconv.FormatInt(b.End, 10)
+	if decode {
+		link += "&decode=base64"
 	}
-	return &a2a.Part{Content: a2a.URL(link), MediaType: media, Filename: fmt.Sprintf("%d-%s", ref.Item, ref.Field)}
+	name := strings.ReplaceAll(strings.Trim(b.At, "/"), "/", "-")
+	if item > 0 {
+		name = strconv.Itoa(item) + "-" + name
+	}
+	return &a2a.Part{Content: a2a.URL(link), MediaType: mediaType, Filename: name}
 }
 
-func sourceMedia(format string) string {
-	switch format {
-	case turnrecord.UTF8:
-		return "text/plain"
-	case turnrecord.JSON:
+func mediaOf(b v1.Body) string {
+	switch {
+	case b.JSON && b.Field() == "messages":
+		return a2uiType
+	case b.JSON:
 		return "application/json"
-	case turnrecord.Blocks:
-		return "application/x-ndjson"
-	default:
-		return "application/octet-stream"
 	}
+	return "text/plain"
+}
+
+// links returns the parts that have the rest of the fields, after a notice, or
+// none if the item has them whole.
+func links(base string, item turnrecord.Item, fields ...string) []*a2a.Part {
+	excerpts, _ := item.Excerpts("")
+	return linksOf(base, excerpts, fields...)
+}
+
+func linksOf(base string, excerpts []v1.Excerpt, fields ...string) []*a2a.Part {
+	var parts []*a2a.Part
+	for _, e := range excerpts {
+		if slices.Contains(fields, e.Field()) {
+			parts = append(parts, linked(base, e.Item, e.Body, mediaOf(e.Body), false))
+		}
+	}
+	if parts != nil {
+		parts = append([]*a2a.Part{a2a.NewTextPart("\nPreview only. Read the linked files for the complete content.")}, parts...)
+	}
+	return parts
+}
+
+// saidIn returns the parts of a message of the agent.
+func saidIn(base string, item turnrecord.Item) []*a2a.Part {
+	var said struct {
+		Text    string
+		Content []json.RawMessage
+	}
+	// The items are the Supervisor's own records.
+	_ = json.Unmarshal(item.Item, &said)
+	if said.Content == nil {
+		if said.Text == "" {
+			return nil
+		}
+		return append([]*a2a.Part{a2a.NewTextPart(said.Text)}, links(base, item, "text")...)
+	}
+	var parts []*a2a.Part
+	for n, block := range said.Content {
+		parts = append(parts, blockIn(base, item.Seq, block, item.Bodies, "/content/"+strconv.Itoa(n))...)
+	}
+	return parts
+}
+
+// blockIn returns the parts for a block of content at the place, of which the
+// bodies may have a part. The bytes of a file are a link then.
+func blockIn(base string, item int, block json.RawMessage, bodies []v1.Body, at string) []*a2a.Part {
+	var rest []v1.Body
+	for _, b := range bodies {
+		if b.At == at || strings.HasPrefix(b.At, at+"/") {
+			rest = append(rest, b)
+		}
+	}
+	if rest == nil {
+		return []*a2a.Part{partOf(block)}
+	}
+	var sent struct {
+		Type, MimeType string
+		Resource       struct{ MimeType, URI string }
+	}
+	_ = json.Unmarshal(block, &sent)
+	if len(rest) == 1 {
+		media := sent.Type == "image" || sent.Type == "audio"
+		switch b := rest[0]; b.At {
+		case at + "/data":
+			if media {
+				return []*a2a.Part{linked(base, item, b, sent.MimeType, true)}
+			}
+		case at + "/resource/blob", at + "/resource/text":
+			part := linked(base, item, b, sent.Resource.MimeType, strings.HasSuffix(b.At, "blob"))
+			part.Filename = path.Base(sent.Resource.URI)
+			return []*a2a.Part{part}
+		}
+	}
+	var parts []*a2a.Part
+	if string(block) != "null" {
+		parts = append(parts, partOf(block))
+	}
+	excerpts := make([]v1.Excerpt, len(rest))
+	for i, b := range rest {
+		excerpts[i] = v1.Excerpt{Item: item, Body: b}
+	}
+	return append(parts, linksOf(base, excerpts, "content")...)
 }
 
 // Earlier public messages are immutable. A surface can still change,
@@ -80,10 +166,10 @@ func (a *api) readMessages(w http.ResponseWriter, r *http.Request) error {
 	}
 	for {
 		release, err := a.store.Request(ctx, personOf(ctx), false)
-		var page [][]v1.Excerpt
+		var page []turnrecord.Item
 		if err == nil {
 			var session store.Session
-			session, err = a.sourceSession(r)
+			session, err = a.bodySession(r)
 			if err == nil {
 				base = turnAddress(ctx, session.ID.String(), id.String())
 				if surfaces {
@@ -111,10 +197,10 @@ func (a *api) readMessages(w http.ResponseWriter, r *http.Request) error {
 			}
 			send([]byte("["))
 		}
-		for _, refs := range page {
-			var parts []*a2a.Part
-			for _, ref := range refs {
-				parts = append(parts, sourcePart(base, ref))
+		for _, item := range page {
+			parts := saidIn(base, item)
+			if surfaces {
+				parts = drawnIn(base, item)
 			}
 			data, err := json.Marshal(parts)
 			if err != nil {
@@ -125,7 +211,7 @@ func (a *api) readMessages(w http.ResponseWriter, r *http.Request) error {
 			}
 			send(data)
 			first = false
-			after = int64(refs[0].Item)
+			after = int64(item.Seq)
 		}
 		if len(page) < store.CardItemLimit {
 			break

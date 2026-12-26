@@ -33,6 +33,8 @@ use crate::show::Reply;
 use crate::surfaces::{self, Acted, Show};
 
 mod activity;
+pub use activity::OUTPUT_LIMIT;
+mod cut;
 mod execution;
 mod generation;
 mod log;
@@ -66,6 +68,11 @@ pub const SURFACE_ANSWERED: &str = "surface.answered";
 /// A call that waited on a surface ended without an answer: the turn was
 /// stopped or ended, or the harness cancelled the call.
 pub const SURFACE_CANCELLED: &str = "surface.cancelled";
+
+/// What the agent's plan says, all of it again with each change.
+pub const PLAN: &str = "plan.update";
+/// A subagent of the turn got work, of which its own events tell.
+const SUBAGENT: &str = "subagent.started";
 
 /// The input reserved by prepare. Unknown fields still count for retries.
 #[derive(Deserialize)]
@@ -207,6 +214,7 @@ struct Turn {
     log: Log,
     /// The digest of the events that the log has dropped.
     digest: [u8; 32],
+    items: cut::Items,
     generated: generation::Meter,
     limit: generation::Limit,
     exhausted: bool,
@@ -350,6 +358,16 @@ struct Gathered {
     nth: u64,
 }
 
+impl cut::Ahead for Turn {
+    fn next(&self) -> usize {
+        self.log.through() + 1
+    }
+
+    fn append(&mut self, name: &'static str, data: &Value) -> bool {
+        self.push(name, data)
+    }
+}
+
 impl Turn {
     // Keep one cancellation per open request and a final failure in
     // reserve. Closing a request releases its reservation before writing.
@@ -368,7 +386,8 @@ impl Turn {
             0
         };
         let bytes = (name.len() + self.scratch.len()) as u64;
-        if self.log.through() + 1 + pending + usize::from(running) > self.limit.events
+        if self.scratch.len() > cut::EVENT
+            || self.log.through() + 1 + pending + usize::from(running) > self.limit.events
             || self.generated.bytes + bytes + reserved + tail > self.limit.bytes
         {
             self.exhaust();
@@ -378,6 +397,9 @@ impl Turn {
     }
 
     fn exhaust(&mut self) {
+        if self.exhausted {
+            return;
+        }
         self.exhausted = true;
         self.scratch = String::new();
         if self.phase != Phase::Ended {
@@ -392,6 +414,39 @@ impl Turn {
         }
         self.publish(name);
         true
+    }
+
+    /// Appends an event of what the agent says and does, after what is long
+    /// in it.
+    fn record(&mut self, name: &'static str, data: Value) -> bool {
+        self.record_with(name, data, Vec::new())
+    }
+
+    /// Appends an event like record. It also names what was sent before.
+    fn record_with(&mut self, name: &'static str, mut data: Value, sent: Vec<cut::Ref>) -> bool {
+        if let Some((text, message)) = piece(name, &data) {
+            return self.say(name, text, message);
+        }
+        let mut items = std::mem::take(&mut self.items);
+        let bodies = cut::cut(name, &mut data, &mut items, self);
+        self.items = items;
+        let Some(mut bodies) = bodies else {
+            self.exhaust();
+            return false;
+        };
+        bodies.extend(sent);
+        if !bodies.is_empty() {
+            data["bodies"] = json!(bodies);
+        }
+        self.push(name, &data)
+    }
+
+    /// Appends what the agent says or thinks, in as many events as it takes.
+    fn say(&mut self, name: &'static str, text: &str, message: Option<&Value>) -> bool {
+        if message.is_some_and(cut::too_long) {
+            self.exhaust();
+        }
+        cut::said(text, message).all(|data| self.push(name, &data))
     }
 
     fn settle(&mut self, name: &'static str, data: &Value) {
@@ -459,12 +514,7 @@ impl Turn {
         let Some(gathered) = self.gathered.take() else {
             return false;
         };
-        let mut data = Value::Object(Map::new());
-        data["text"] = Value::String(gathered.text);
-        if let Some(message) = gathered.message {
-            data["message_id"] = message;
-        }
-        self.push(gathered.name, &data);
+        self.say(gathered.name, &gathered.text, gathered.message.as_ref());
         true
     }
 
@@ -558,6 +608,7 @@ impl Runner {
             fingerprint,
             log: Log::default(),
             digest: [0; 32],
+            items: cut::Items::new(),
             generated: generation::Meter::new(),
             limit: start.output_limit,
             exhausted: false,
@@ -603,7 +654,7 @@ impl Runner {
         };
         if let Some((name, data)) = turn.shown.report(titles, name, call) {
             turn.report();
-            turn.push(name, &data);
+            turn.record(name, data);
             self.changed.send_replace(());
         } else if !turn.shown.fits(turn.limit.events, turn.limit.bytes) {
             // Unfinished show calls are held outside the replay log.
@@ -637,7 +688,7 @@ impl Runner {
                 if let Some(gathered) = turn.gathered.as_mut().filter(|gathered| {
                     gathered.name == name
                         && gathered.message.as_ref() == message
-                        && gathered.text.len() + text.len() <= 1 << 20
+                        && gathered.text.len() + text.len() <= cut::SAID
                 }) {
                     gathered.text.push_str(text);
                     return;
@@ -674,7 +725,9 @@ impl Runner {
                 }
                 _ => {}
             }
-            if !turn.push(name, &data) && turn.phase == Phase::Ended {
+            if matches!(name, SAID | THOUGHT | PLAN) {
+                turn.record(name, data);
+            } else if !turn.push(name, &data) && turn.phase == Phase::Ended {
                 let mut failure = crate::harness::Failure::limit().to_json();
                 if let Some(position) = data.get_mut("session_stream") {
                     failure["session_stream"] = position.take();
@@ -748,7 +801,7 @@ impl Runner {
         data["id"] = json!(id.to_string());
         turn.report();
         turn.approvals.insert(id, approval);
-        if !turn.push(REQUESTED, &data) {
+        if !turn.record(REQUESTED, data) {
             let approval = turn.approvals.remove(&id).unwrap();
             return approval.cancel().map(|_| true);
         }

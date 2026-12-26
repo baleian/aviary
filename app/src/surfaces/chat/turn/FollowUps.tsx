@@ -6,6 +6,7 @@ import {
   type Turn,
   type Usage,
   type Work,
+  workOf,
 } from "../../../client/api.ts";
 import { useApi, useMe } from "../../../shell/queries.ts";
 import { isMe } from "../../../shell/roles.ts";
@@ -138,11 +139,7 @@ const FollowUp = memo(function FollowUp({
   // What the turns had no room for is read as the person comes to it: a few
   // screens before, so that it does not come between what they read.
   const [seen, near, come] = useNear(3000);
-  const { read, error, retry, earlier, whole } = useWorkEvents(
-    session,
-    work,
-    near,
-  );
+  const { read, error, retry, earlier } = useWorkEvents(session, work, near);
   const items = read?.stretches.at(-1)?.turn.items;
   useKeptPurposes(session, items);
   const answer = useMemo(
@@ -182,7 +179,11 @@ const FollowUp = memo(function FollowUp({
         />
       )}
       {read && (
-        <Transcript work={work} stretches={read.stretches} onWhole={whole} />
+        <Transcript
+          work={work}
+          base={workOf(session, work.id)}
+          stretches={read.stretches}
+        />
       )}
       <div className={turnStyles.answer}>
         {error && (

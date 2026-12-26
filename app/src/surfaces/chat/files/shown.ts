@@ -12,20 +12,13 @@ export interface Shown {
   key: string;
   name: string;
   kind: Kind;
-  // A replaceable tool image already held by the stream. Reuse it on
-  // mount without keeping a second cache after the view closes.
-  liveImage?: Blob;
+  // What the same file has wherever it is, if that is known.
+  digest?: string;
   // How large it is, in bytes, if that is known before it is read.
   size?: number;
   // Reads the file, or with first as many bytes from its beginning.
   read: (first?: number) => Promise<Read>;
 }
-
-// A picture among others, or the place of one that is still to come.
-export type Place = Shown | { key: string; coming: true };
-
-export const isRead = (place: Shown | { coming: true }): place is Shown =>
-  !("coming" in place);
 
 // A file of a message: one that the message names by its address, which is
 // read from the API as whoever reads the session may, or one whose bytes
@@ -37,57 +30,83 @@ export function carried(api: Api, part: Part, key: string): Shown {
     const { url } = part;
     return { key: url, name, kind, read: (first) => api.read(url, first) };
   }
-  return { key, name, kind, ...held(decoded(part.raw ?? "", part.mediaType)) };
+  const bytes = decoded(part.raw ?? "", part.mediaType) ?? new Blob([]);
+  return { key, name, kind, ...held(bytes) };
 }
 
-// The bytes that the text has in base64, of the media type.
-function decoded(text: string, type?: string): Blob {
-  return new Blob([Uint8Array.from(atob(text), (byte) => byte.charCodeAt(0))], {
-    type,
-  });
+// The bytes that the text has in base64, of the media type, if it is that.
+function decoded(text: string, type?: string): Blob | undefined {
+  try {
+    const bytes = Uint8Array.from(atob(text), (byte) => byte.charCodeAt(0));
+    return new Blob([bytes], { type });
+  } catch {
+    return undefined;
+  }
 }
 
-// The file that a piece of content is, if the piece has it whole or as the
-// API sends it: a picture or a sound with its bytes, or a file with its text
-// or its bytes. A piece that only says where something is is no file here.
-// key tells the file from the others that are shown, and named is what one
-// without a name of its own is called.
+// The file that a piece of content is: a picture or a sound with its bytes, or
+// a file with its text or its bytes, which the piece has or tells where to
+// read. A piece that only says where something is is no file here. named is
+// what one without a name of its own is called.
 export function given(
   api: Api,
   block: Block,
-  key: string,
-  { live = false, named }: { live?: boolean; named?: string } = {},
+  named?: string,
 ): Shown | undefined {
   const { resource, url } = block;
-  const bytes =
-    block.bytes instanceof Blob
-      ? block.bytes
-      : block.data !== undefined
-        ? decoded(block.data, block.mimeType)
-        : resource?.blob !== undefined
-          ? decoded(resource.blob, resource.mimeType)
-          : resource?.text !== undefined
-            ? new Blob([resource.text], {
-                type: resource.mimeType ?? "text/plain",
-              })
-            : undefined;
+  const encoded = block.data ?? resource?.blob;
+  const type =
+    block.mimeType ??
+    resource?.mimeType ??
+    (resource?.text !== undefined ? "text/plain" : "");
+  const bytes = url
+    ? undefined
+    : encoded !== undefined
+      ? decoded(encoded, type)
+      : resource?.text !== undefined
+        ? new Blob([resource.text], { type })
+        : undefined;
   if (!bytes && !url) return undefined;
-  const type = bytes?.type || (block.mimeType ?? resource?.mimeType ?? "");
   const name = nameOf(block, type, named);
-  const kind = kindOf(name, type);
+  // Without an address it is short, and so is what tells it from others.
+  const digest = url ? block.digest : `${type} ${encoded ?? resource!.text}`;
   return {
-    key: url ?? key,
+    key: url ?? digest!,
     name,
-    kind,
+    kind: kindOf(name, type),
+    digest,
     ...(bytes
       ? held(bytes)
       : { size: block.size, read: (first) => api.read(url!, first) }),
-    ...(live && bytes && kind.view === "image" && { liveImage: bytes }),
   };
 }
 
+// The files among the pieces, each with a key of its own.
+export function filesIn(api: Api, pieces: Block[], named?: string): Shown[] {
+  const had = new Map<string, number>();
+  return pieces.flatMap((piece) => {
+    const file = given(api, piece, named);
+    if (!file) return [];
+    const nth = had.get(file.key) ?? 0;
+    had.set(file.key, nth + 1);
+    return nth > 0 ? { ...file, key: `${file.key} ${nth}` } : file;
+  });
+}
+
+// The files without those that are the same as one before: an agent can get a
+// picture, and then read it from where it was saved.
+export function distinctOf(files: Shown[]): Shown[] {
+  const had = new Set<string>();
+  return files.filter(({ digest }) => {
+    if (digest === undefined) return true;
+    if (had.has(digest)) return false;
+    had.add(digest);
+    return true;
+  });
+}
+
 // A file that the server had no room to keep.
-export type Lost = Pick<Shown, "name" | "size">;
+export type Lost = Pick<Shown, "name" | "digest">;
 
 // Those among the pieces. named is as for the ones that can be read.
 export function lostIn(pieces: Block[], named?: string): Lost[] {
@@ -95,7 +114,7 @@ export function lostIn(pieces: Block[], named?: string): Lost[] {
     .filter(({ dropped }) => dropped)
     .map((piece) => {
       const type = piece.mimeType ?? piece.resource?.mimeType ?? "";
-      return { name: nameOf(piece, type, named), size: piece.size };
+      return { name: nameOf(piece, type, named), digest: piece.digest };
     });
 }
 
@@ -157,7 +176,6 @@ const largest = 16 * 1024 * 1024;
 export function useThumbnail(file: Shown, near: boolean): string | undefined {
   const { data } = useQuery({
     queryKey: ["thumbnail", file.key],
-    ...(file.liveImage && { gcTime: 0 }),
     queryFn: async () => {
       const { bytes, size } = await file.read(largest + 1);
       if ((size ?? bytes.size) > largest) return null;
@@ -180,7 +198,6 @@ export function useThumbnail(file: Shown, near: boolean): string | undefined {
 export function useSize(file: Shown, near: boolean): number | undefined {
   const { data } = useQuery({
     queryKey: ["size", file.key],
-    ...(file.liveImage && { gcTime: 0 }),
     queryFn: async () => (await file.read(1)).size ?? null,
     enabled: near && file.size === undefined,
     staleTime: Infinity,

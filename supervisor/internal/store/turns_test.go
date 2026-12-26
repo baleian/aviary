@@ -508,7 +508,7 @@ func TestTurnItemsPreserveNUL(t *testing.T) {
 	}
 }
 
-// The messages and the items of many turns are read at once, by turn.
+// The messages of many turns are read at once, and the items of each.
 func TestMessagesAndItemsOfTurns(t *testing.T) {
 	t.Parallel()
 	st := open(t)
@@ -536,9 +536,16 @@ func TestMessagesAndItemsOfTurns(t *testing.T) {
 			t.Errorf("history with details %t = %v, %v, want no messages", details, page.Cards, err)
 		}
 	}
-	read, err := st.ItemsOf(ctx, ids)
-	if err != nil || len(read) != 1 || len(read[first.ID]) != 2 || !sameJSON(read[first.ID][0].Item, items[0]) || !sameJSON(read[first.ID][1].Item, items[1]) {
-		t.Errorf("ItemsOf = %v, %v, want the first turn's items in order", read, err)
+	for n, want := range [][]json.RawMessage{items, nil} {
+		read, err := st.ItemsOf(ctx, ids[n])
+		if err != nil || len(read) != len(want) {
+			t.Fatalf("ItemsOf = %v, %v, want %s", read, err, want)
+		}
+		for i := range want {
+			if !sameJSON(read[i].Item, want[i]) {
+				t.Errorf("item %d is %s, want %s", i+1, read[i].Item, want[i])
+			}
+		}
 	}
 }
 

@@ -77,7 +77,9 @@ use crate::event;
 use crate::mcp::Titles;
 use crate::show;
 use crate::surfaces;
-use crate::turn::{Cut, FAILED, FINISHED, Order, Origin, Runner, STARTED, Start, Told};
+use crate::turn::{
+    Cut, FAILED, FINISHED, OUTPUT_LIMIT, Order, Origin, Runner, STARTED, Start, Told,
+};
 
 const HARNESS_COMMAND: &str = "AVIARY_HARNESS_COMMAND";
 const INSTRUCTIONS_FILE: &str = "AVIARY_INSTRUCTIONS_FILE";
@@ -143,8 +145,19 @@ impl Failure {
 
     pub(crate) fn limit() -> Self {
         Self::new(
-            "output_limit",
+            OUTPUT_LIMIT,
             "Output limit exceeded. Ask for less output or split the work.",
+        )
+    }
+
+    /// The harness told more at once than the runner takes.
+    fn overlong() -> Self {
+        Self::new(
+            OUTPUT_LIMIT,
+            format!(
+                "The harness sent more than {} MiB at once. Have large results written to files.",
+                pace::MAX_LINE >> 20
+            ),
         )
     }
 
@@ -159,10 +172,18 @@ impl Failure {
         }
     }
 
+    /// Returns the data of a failed event. A harness can say any amount, of
+    /// which the beginning tells enough.
     pub(crate) fn to_json(&self) -> Value {
-        let mut failed = json!({"reason": self.reason, "message": self.message});
+        const MOST: usize = 256 << 10;
+        let beginning = |text: &str| text[..text.floor_char_boundary(MOST)].to_owned();
+        let mut failed = json!({"reason": self.reason, "message": beginning(&self.message)});
         if let Some(data) = &self.data {
-            failed["data"] = data.clone();
+            let encoded = data.to_string();
+            failed["data"] = match encoded.len() > MOST {
+                true => json!(beginning(&encoded)),
+                false => data.clone(),
+            };
         }
         failed
     }
@@ -193,7 +214,10 @@ pub async fn run_turns(runner: &Arc<Runner>, mut orders: mpsc::UnboundedReceiver
         };
         let mut assigned = true;
         let result = run_harness(runner, order, &mut orders, &mut session, &mut assigned).await;
-        runner.detach();
+        runner.detach(match &result {
+            Err(failure) if failure.reason == OUTPUT_LIMIT => OUTPUT_LIMIT,
+            _ => "disconnected",
+        });
         match result {
             Ok(next) => left = next,
             Err(failure) => {
@@ -232,12 +256,17 @@ async fn run_harness(
     // Spawned here rather than by AcpAgent, to notice a harness that exits
     // between turns.
     let mut process = spawn(&first.start)?;
+    let overlong = Arc::<AtomicBool>::default();
     let harness = ByteStreams::new(
         process.stdin.take().expect("no stdin").compat_write(),
-        pace::Output::new(process.stdout.take().expect("no stdout").compat(), {
-            let runner = Arc::clone(runner);
-            move |cx: &Context<'_>| runner.poll_room(cx)
-        }),
+        pace::Output::new(
+            process.stdout.take().expect("no stdout").compat(),
+            {
+                let runner = Arc::clone(runner);
+                move |cx: &Context<'_>| runner.poll_room(cx)
+            },
+            Arc::clone(&overlong),
+        ),
     );
     let ended = process.wait().fuse();
     futures::pin_mut!(ended);
@@ -449,6 +478,7 @@ async fn run_harness(
     };
     match ended {
         Ok(result) => result.map_err(|error| match unready.take() {
+            _ if overlong.load(Ordering::Relaxed) => Failure::overlong(),
             Some(failure) => failure,
             None => Failure::answered(error),
         })?,
@@ -646,7 +676,7 @@ impl Report {
                 .map(|description| format!(": {description}"))
                 .unwrap_or_default();
             eprintln!(
-                "harness {}: {}{description}",
+                "harness {}: {:.1000}{description:.1000}",
                 event::name(&notice.severity),
                 notice.title
             );

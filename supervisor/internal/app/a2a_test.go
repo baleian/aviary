@@ -967,19 +967,19 @@ func TestTaskSources(t *testing.T) {
 		t.Fatal(sources)
 	}
 	for j, body := range []string{"thought", prefix + suffix, "다음"} {
-		want := v1.Source{TurnID: string(first.ID), Item: j + 1, Field: "text", Generation: 1, End: int64(len(body))}
+		want := v1.Excerpt{TurnID: string(first.ID), Item: j + 1, Body: v1.Body{At: "/text", ID: []string{"2.said", "3.said", "5.said"}[j], End: int64(len(body))}}
 		var item struct{ Text string }
 		if sources[j] != want || json.Unmarshal(record.Items[j].Item, &item) != nil || item.Text != body || json.Unmarshal(page.Turns[0].Items[j], &item) != nil || item.Text != body {
 			t.Fatal(j, sources[j], item)
 		}
 	}
-	sourceOf := func(value any) v1.Source {
+	sourceOf := func(value any) v1.Excerpt {
 		t.Helper()
 		data, err := json.Marshal(value)
 		if err != nil {
 			t.Fatal(err)
 		}
-		var ref v1.Source
+		var ref v1.Excerpt
 		if err := json.Unmarshal(data, &ref); err != nil {
 			t.Fatal(err)
 		}

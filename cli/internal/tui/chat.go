@@ -549,7 +549,7 @@ func (s *chatScreen) key(msg tea.KeyPressMsg) tea.Cmd {
 func (s *chatScreen) recall(by int) bool {
 	var sent []string
 	for _, b := range s.blocks {
-		if b.said != "" && !slices.ContainsFunc(b.excerpts, func(r v1.Excerpt) bool { return r.Item == 0 && r.Field == "message" }) && s.own(b) {
+		if b.said != "" && !slices.ContainsFunc(b.excerpts, func(r v1.Excerpt) bool { return r.Item == 0 && r.Field() == "message" }) && s.own(b) {
 			sent = append(sent, b.said)
 		}
 	}

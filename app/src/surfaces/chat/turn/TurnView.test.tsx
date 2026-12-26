@@ -178,6 +178,20 @@ test("tells that a subagent began before its work is read", () => {
   expect(agents()).toEqual([["Read the docs48s"]]);
 });
 
+test("tells a button that a person pressed from words, however much it sent", () => {
+  const answer = { type: "answer", surface: "mail" } as const;
+  open([
+    { ...answer, text: "Send", action: null },
+    { ...answer, text: "Discard", action: { name: "Discard" } },
+    { ...answer, text: "Mention the new SSO" },
+  ]);
+  const pressed = (text: string) =>
+    screen.getByText(text).hasAttribute("data-pressed");
+  expect(pressed("Send")).toBe(true);
+  expect(pressed("Discard")).toBe(true);
+  expect(pressed("Mention the new SSO")).toBe(false);
+});
+
 test("lists subagents that have no place in a turn at its end, once all of it is known", () => {
   // The session tells of the work before the turn tells where it began.
   const subagents = [work("x", "Read the docs", 48), work("z", "Ask z", 7)];

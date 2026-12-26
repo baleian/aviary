@@ -2,13 +2,14 @@ package tui
 
 import (
 	"encoding/json"
+	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/charmbracelet/x/ansi"
 
 	v1 "aviary/api/v1"
-	"aviary/cli/internal/chat"
 )
 
 func TestDiffSummaryAndPreview(t *testing.T) {
@@ -59,18 +60,35 @@ func TestWhoCancelledAndAnswered(t *testing.T) {
 	}
 }
 
-func TestLiveToolSources(t *testing.T) {
-	var b turnBlock
-	b.tool([]byte(`{"id":"draw","content":[{"type":"text","text":"old"}]}`), nil)
-	refs := []v1.Excerpt{{Source: v1.Source{Item: 1, Field: "content", Generation: 5}}, {Source: v1.Source{Item: 1, Field: "content.data", Generation: 5}}}
-	b.tool([]byte(`{"id":"draw"}`), map[string]any{chat.Activity: map[string]any{"excerpts": refs}})
-	b.tool([]byte(`{"id":"draw","status":"completed"}`), nil)
-	if len(b.items) != 1 || len(b.items[0].Content) != 0 || len(b.excerpts) != 2 || b.excerpts[0].Generation != 5 {
-		t.Fatal("did not replace old content with both sources")
+func TestLiveBodies(t *testing.T) {
+	b := turnBlock{id: "t"}
+	at := func(want ...string) {
+		t.Helper()
+		var got []string
+		for _, ref := range b.excerpts {
+			got = append(got, fmt.Sprintf("%d%s=%s", ref.Item, ref.At, ref.ID))
+		}
+		if !slices.Equal(got, want) {
+			t.Fatalf("the turn has %v, want %v", got, want)
+		}
 	}
-	b.tool([]byte(`{"id":"draw","content":[{"type":"text","text":"new"}]}`), nil)
-	if len(b.excerpts) != 0 || len(b.items[0].Content) != 1 || b.items[0].Content[0].Text != "new" {
-		t.Fatal("inline replacement kept stale sources")
+	b.tool([]byte(`{"id":"draw","content":[{"type":"text","text":"old"}]}`))
+	b.tool([]byte(`{"id":"draw","output":"begin","content":[{"type":"image","data":""}],"bodies":[{"at":"/content/0/data","body":"3","end":80000},{"at":"/output","body":"4","end":9000}]}`))
+	b.tool([]byte(`{"id":"draw","status":"completed"}`))
+	at("1/content/0/data=3", "1/output=4")
+	if len(b.items) != 1 || b.items[0].Content[0].Type != "image" {
+		t.Fatalf("the tool has %+v", b.items)
+	}
+	b.apply("message.delta", []byte(`{"begins":true,"content":{"type":"image","data":"iVBO"}}`))
+	b.apply("message.delta", []byte(`{"content":{"type":"image","data":""},"bodies":[{"at":"/content/data","body":"9","end":60000}]}`))
+	b.apply("plan.update", []byte(`{"entries":null,"bodies":[{"at":"/entries","body":"11","end":5000,"json":true}]}`))
+	b.apply("approval.requested", []byte(`{"id":"1","tool_call":{"title":"begin"},"bodies":[{"at":"/tool_call/title","body":"13","end":5000}]}`))
+	at("1/content/0/data=3", "1/output=4", "2/content/1/data=9", "3/entries=11", "4/tool_call/title=13")
+	b.apply("plan.update", []byte(`{"entries":[]}`))
+	b.tool([]byte(`{"id":"draw","content":[{"type":"text","text":"new"}]}`))
+	at("1/output=4", "2/content/1/data=9", "4/tool_call/title=13")
+	if len(b.items) != 4 || b.items[0].Content[0].Text != "new" {
+		t.Fatalf("the turn has %+v", b.items)
 	}
 }
 
@@ -83,11 +101,9 @@ func TestSurfaceItemPositions(t *testing.T) {
 		for range 2 {
 			b.apply("surface.update", []byte(`{"id":"chart","message":{"updateComponents":{"surfaceId":"chart"}}}`))
 		}
-		ref := v1.Excerpt{Source: v1.Source{TurnID: "t", Item: 2, Field: "output", Generation: 1, End: 8000}}
-		b.tool([]byte(`{"id":"draw"}`), map[string]any{chat.Activity: map[string]any{"excerpts": []v1.Excerpt{ref}}})
-		b.tool([]byte(`{"id":"draw","output":"small"}`), nil)
-		if len(b.excerpts) != 0 {
-			t.Errorf("saved=%t: inline result kept old sources: %+v", saved, b.excerpts)
+		b.tool([]byte(`{"id":"draw","output":"begin","bodies":[{"at":"/output","body":"3","end":8000}]}`))
+		if len(b.excerpts) != 1 || b.excerpts[0].Item != 2 {
+			t.Errorf("saved=%t: the output of the second item is %+v", saved, b.excerpts)
 		}
 		b.apply("surface.waiting", []byte(`{"id":"chart","request":"1"}`))
 		b.apply("surface.cancelled", []byte(`{"id":"chart","request":"1"}`))

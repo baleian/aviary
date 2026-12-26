@@ -130,7 +130,7 @@ func routine(t *testing.T, st supervisor, session uuid.UUID) {
 	must("UnnamedFiles", err)
 	_, err = st.TurnItems(ctx, turn.ID)
 	must("TurnItems", err)
-	_, err = st.ItemsOf(ctx, []uuid.UUID{turn.ID, behind.ID})
+	_, err = st.ItemsOf(ctx, turn.ID)
 	must("ItemsOf", err)
 	_, err = st.Name(ctx, ada)
 	must("Name", err)

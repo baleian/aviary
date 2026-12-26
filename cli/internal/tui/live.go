@@ -3,6 +3,7 @@ package tui
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"iter"
 	"slices"
 	"strings"
@@ -99,7 +100,7 @@ func blockOfTask(task *a2a.Task) *turnBlock {
 	for _, m := range task.History {
 		if initial != "" && m.ID == initial && m.Role == a2a.MessageRoleUser {
 			b.said, b.others = textOf(m)
-			if slices.ContainsFunc(b.excerpts, func(r v1.Excerpt) bool { return r.Item == 0 && r.Field == "message" }) && len(m.Parts) > 0 {
+			if slices.ContainsFunc(b.excerpts, func(r v1.Excerpt) bool { return r.Item == 0 && r.Field() == "message" }) && len(m.Parts) > 0 {
 				b.said, b.others = m.Parts[0].Text(), nil
 			}
 			break
@@ -161,9 +162,10 @@ func (b *turnBlock) apply(eventType string, data json.RawMessage) {
 	switch eventType {
 	case "message.delta", "thought.delta":
 		var piece struct {
-			Text    string   `json:"text"`
-			Content *content `json:"content"`
-			Begins  bool     `json:"begins"`
+			Text    string    `json:"text"`
+			Content *content  `json:"content"`
+			Begins  bool      `json:"begins"`
+			Bodies  []v1.Body `json:"bodies"`
 		}
 		_ = json.Unmarshal(data, &piece)
 		kind := "message"
@@ -182,25 +184,33 @@ func (b *turnBlock) apply(eventType string, data json.RawMessage) {
 		default:
 			b.items = append(b.items, item{Type: kind, Text: piece.Text})
 		}
-	case "plan.update":
-		if i := b.find("plan", nil); i >= 0 {
-			_ = json.Unmarshal(data, &b.items[i])
-		} else {
-			b.add("plan", data)
+		last = len(b.items) - 1
+		for _, body := range piece.Bodies {
+			body.At = fmt.Sprintf("/content/%d%s", len(b.items[last].Content)-1, strings.TrimPrefix(body.At, "/content"))
+			b.excerpts = append(b.excerpts, v1.Excerpt{TurnID: b.id, Item: last + 1, Body: body})
 		}
+	case "plan.update":
+		i := b.find("plan", nil)
+		if i < 0 {
+			i = len(b.items)
+			b.items = append(b.items, item{Type: "plan"})
+		}
+		_ = json.Unmarshal(data, &b.items[i])
+		b.name(i, data)
 	case "mcp.unsupported":
 		b.add("mcp_unsupported", data)
 	case "subagent.started":
-		// Source positions count it, though the TUI doesn't draw it.
+		// The numbers of the items count it, though the TUI doesn't draw it.
 		b.add("subagent", data)
 	case "approval.requested":
 		b.add("approval", data)
+		b.name(len(b.items)-1, data)
 	case "approval.resolved":
 		if i := b.find("approval", data); i >= 0 {
 			_ = json.Unmarshal(data, &b.items[i])
 		}
 	case "surface.update":
-		// Source positions also count surfaces and answers the TUI doesn't draw.
+		// They also count surfaces and answers that the TUI doesn't draw.
 		if b.find("surface", data) < 0 {
 			b.add("surface", data)
 		}
@@ -242,47 +252,33 @@ func (b *turnBlock) apply(eventType string, data json.RawMessage) {
 	}
 }
 
-func (b *turnBlock) tool(data json.RawMessage, metadata map[string]any) {
+func (b *turnBlock) tool(data json.RawMessage) {
 	b.changed = true
 	i := b.find("tool_call", data)
 	if i < 0 {
 		i = len(b.items)
 		b.items = append(b.items, item{Type: "tool_call"})
 	}
-	it := &b.items[i]
-	told, _ := metadata[chat.Activity].(map[string]any)
-	var added []v1.Excerpt
-	if refs := told["excerpts"]; refs != nil {
-		raw, _ := json.Marshal(refs)
-		_ = json.Unmarshal(raw, &added)
+	_ = json.Unmarshal(data, &b.items[i])
+	b.name(i, data)
+}
+
+// name takes over what the event's data tells of the item's long values, of
+// which the item has only the beginnings.
+func (b *turnBlock) name(i int, data json.RawMessage) {
+	fields := make(map[string]json.RawMessage)
+	if json.Unmarshal(data, &fields) != nil {
+		return
 	}
-	if len(b.excerpts) > 0 || len(added) > 0 {
-		fields := make(map[string]json.RawMessage)
-		if json.Unmarshal(data, &fields) != nil || fields == nil {
-			return
-		}
-		for _, ref := range added {
-			fields[ref.Field] = nil
-			switch ref.Field {
-			case "input":
-				it.Input = nil
-			case "output":
-				it.Output = nil
-			case "content":
-				it.Content = nil
-			}
-		}
-		b.excerpts = slices.DeleteFunc(b.excerpts, func(ref v1.Excerpt) bool {
-			name := ref.Field
-			if name == "content.data" {
-				name = "content"
-			}
-			_, changed := fields[name]
-			return ref.Item == i+1 && changed
-		})
-		b.excerpts = append(b.excerpts, added...)
+	b.excerpts = slices.DeleteFunc(b.excerpts, func(ref v1.Excerpt) bool {
+		_, changed := fields[ref.Field()]
+		return ref.Item == i+1 && changed
+	})
+	var bodies []v1.Body
+	_ = json.Unmarshal(fields["bodies"], &bodies)
+	for _, body := range bodies {
+		b.excerpts = append(b.excerpts, v1.Excerpt{TurnID: b.id, Item: i + 1, Body: body})
 	}
-	_ = json.Unmarshal(data, it)
 }
 
 func (b *turnBlock) add(kind string, data json.RawMessage) {
@@ -552,13 +548,13 @@ func (s *chatScreen) apply(st *stream, event a2a.Event) tea.Cmd {
 			next := blockOf(saved)
 			next.by, next.seen, next.said, next.others = st, b.seen, b.said, b.others
 			for _, ref := range b.excerpts {
-				if ref.Item == 0 && ref.Field == "message" {
+				if ref.Item == 0 && ref.Field() == "message" {
 					next.excerpts = append(next.excerpts, ref)
 				}
 			}
 			*b = *next
 		} else if eventType == "tool.call" || eventType == "tool.update" {
-			b.tool(data, event.Metadata)
+			b.tool(data)
 		} else {
 			b.apply(eventType, data)
 		}

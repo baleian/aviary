@@ -144,11 +144,12 @@ for programs and a `message` for people:
 | 409 | `session_not_ended` | The session has not ended: only the record of one that has is deleted. |
 | 409 | `agent_deleted` | The agent is deleted. |
 | 409 | `provider_in_use` | An agent uses the provider. |
-| 410 | `source_expired` | The requested [turn field](./sessions.md#reading-more-of-a-turn) version is unavailable. Read the turn again. |
+| 410 | `body_gone` | The [long value](./sessions.md#long-values) has changed. Read the turn again. |
 | 412 | `changed` | The resource changed since the caller read it: see [Changes by others](./registry.md#changes-by-others). |
 | 413 | `too_large` | The request's body is too large. |
 | 415 | `unsupported_media_type` | The request's body is not JSON, or does not say so. |
-| 416 | `invalid_range` | Request one byte range within the file or turn field. |
+| 416 | `invalid_range` | Request one byte range within the file or the long value. |
+| 422 | `not_base64` | The [long value](./sessions.md#long-values) is no file in base64. Read it without `decode`. |
 | 429 | `request_busy` | The request did not start. Reduce concurrency and retry later. |
 | 429 | `storage_rate` | The upload exceeds the sender's [creation rate](../configuration.md#storage-per-sender). Retry later. |
 | 429 | `storage_full` | The upload exceeds the sender's [storage allowance](../configuration.md#storage-per-sender). Free space before retrying. |

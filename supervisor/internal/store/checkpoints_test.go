@@ -13,26 +13,38 @@ import (
 
 	"github.com/google/uuid"
 
+	v1 "aviary/api/v1"
 	"aviary/supervisor/internal/store"
 	"aviary/supervisor/internal/store/storetest"
 	"aviary/supervisor/internal/turnrecord"
 )
 
-func changesOf(items ...turnrecord.Item) []turnrecord.Change {
+// changesOf returns what a save writes of a turn's first items.
+func changesOf(items ...string) []turnrecord.Change {
 	var changes []turnrecord.Change
-	for _, item := range items {
-		change, err := item.Change()
-		if err != nil {
-			panic(err)
-		}
-		changes = append(changes, change)
+	for i, item := range items {
+		changes = append(changes, storetest.Change(i+1, item))
 	}
 	return changes
 }
 
-func textChange(offset int64, id, text string) turnrecord.Change {
-	return turnrecord.Change{Seq: 1, Header: json.RawMessage(`{"type":"message"}`), Offset: offset, MessageID: id,
-		Fields: map[string]turnrecord.Field{"text": {Format: turnrecord.UTF8, Data: []byte(text)}}}
+// textChange returns what a save writes of the first item, a message with the
+// JSON ID that goes on with the text.
+func textChange(before, id, text string) turnrecord.Change { return textItem(1, before, id, text) }
+
+func textItem(seq int, before, id, text string) turnrecord.Change {
+	event := func(text string) string {
+		data := map[string]any{"type": "message", "text": text}
+		if id != "" {
+			data["message_id"] = json.RawMessage(id)
+		}
+		said, _ := json.Marshal(data)
+		return string(said)
+	}
+	if before == "" {
+		return storetest.Change(seq, event(text))
+	}
+	return storetest.Change(seq, event(before), event(text))
 }
 
 func progress(through, output uint64, items []turnrecord.Change) store.TurnProgress {
@@ -65,7 +77,7 @@ func (s supervisor) finishRecord(id, writer uuid.UUID, outcome store.Outcome, it
 	if len(items) > 0 {
 		final = &store.TurnProgress{Through: uint64(len(items) + 1), LastOutput: uint64(len(items)), GeneratedBytes: int64(len(items) + 1)}
 		for i, item := range items {
-			final.Items = append(final.Items, changesOf(turnrecord.Item{Seq: i + 1, Item: item})...)
+			final.Items = append(final.Items, storetest.Change(i+1, string(item)))
 		}
 	}
 	ended, err := s.FinishTurnRecord(ctx, writer, cp, final, outcome)
@@ -82,9 +94,11 @@ func TestTurnCheckpoint(t *testing.T) {
 	writer := uuid.New()
 	first := st.claim(turn.ID, writer)
 	record := turnrecord.New()
+	var seq uint64
 	add := func(kind, data string) {
 		t.Helper()
-		if _, err := record.Add(kind, data); err != nil {
+		seq++
+		if _, err := record.Add(seq, kind, data); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -95,7 +109,12 @@ func TestTurnCheckpoint(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	said, err := record.Items()
+	if err != nil {
+		t.Fatal(err)
+	}
 	// The last event only updated the session's resource usage.
+	seq++
 	saved, err := st.SaveTurnCheckpoint(ctx, writer, first, progress(4, 3, changes))
 	if err != nil {
 		t.Fatal(err)
@@ -112,11 +131,10 @@ func TestTurnCheckpoint(t *testing.T) {
 	}
 	other := st.another()
 	from, items := other.checkpoint(turn.ID)
-	if from != saved || from.RecordedSeq != 4 || from.LastOutputSeq != 3 || !reflect.DeepEqual(changesOf(items...), changes) {
-		t.Fatalf("checkpoint = %+v, items = %+v, want %+v, %+v", from, items, saved, changes)
+	if from != saved || from.RecordedSeq != 4 || from.LastOutputSeq != 3 || !reflect.DeepEqual(items, said) {
+		t.Fatalf("checkpoint = %+v, items = %+v, want %+v, %+v", from, items, saved, said)
 	}
-	record, err = turnrecord.Restore(items, nil)
-	if err != nil {
+	if _, record, err = other.RestoreTurn(ctx, turn.ID); err != nil {
 		t.Fatal(err)
 	}
 	add("tool.update", `{"id":"a\u0000b","status":"completed"}`)
@@ -126,8 +144,12 @@ func TestTurnCheckpoint(t *testing.T) {
 	if err != nil || len(changes) != 3 || changes[0].Seq != 1 || changes[1].Seq != 3 || changes[2].Seq != 4 {
 		t.Fatalf("changes = %+v, %v", changes, err)
 	}
-	// The large prefix and the second tool must not be rewritten.
-	storetest.Exec(t, st.database, `alter table turn_segments add constraint untouched check (seq <> 2 and (seq <> 3 or start_byte > 0) and (seq <> 1 or field <> 'input')) not valid`)
+	// What is said already and the second tool must not be written again.
+	storetest.Exec(t, st.database, `alter table turn_bodies add constraint untouched check (start_byte > 0 or body <> '3.said') not valid`)
+	storetest.Exec(t, st.database, `alter table turn_items add constraint untouched check (seq <> 2) not valid`)
+	if changes[0].Fields["input"].JSON != nil {
+		t.Fatalf("the input is written again: %+v", changes[0])
+	}
 	next, err := other.SaveTurnCheckpoint(ctx, writer, from, progress(7, 7, changes))
 	if err != nil {
 		t.Fatal(err)
@@ -140,9 +162,11 @@ func TestTurnCheckpoint(t *testing.T) {
 	if got != last || got.RecordedSeq != 8 || got.LastOutputSeq != 7 || len(items) != 4 || items[2].MessageID != `"m"` {
 		t.Fatalf("checkpoint = %+v, items = %+v", got, items)
 	}
-	want, err := record.Items()
-	if err != nil {
-		t.Fatal(err)
+	want := []json.RawMessage{
+		json.RawMessage(`{"id":"a\u0000b","input":{"n":9007199254740993},"status":"completed","type":"tool_call"}`),
+		json.RawMessage(`{"id":"ab","title":"unchanged","type":"tool_call"}`),
+		json.RawMessage(`{"text":"` + strings.Repeat("x", 1024) + `Hello","type":"message"}`),
+		json.RawMessage(`{"text":"done","type":"thought"}`),
 	}
 	if got, err := st.TurnItems(ctx, turn.ID); err != nil || !reflect.DeepEqual(got, want) {
 		t.Fatalf("items = %s, %v, want %s", got, err, want)
@@ -155,10 +179,7 @@ func TestTurnCheckpointRollbackAndRetry(t *testing.T) {
 	id := st.running(st.session()).ID
 	writer := uuid.New()
 	from := st.claim(id, writer)
-	changes := []turnrecord.Item{
-		{Seq: 1, Item: json.RawMessage(`{"type":"message","text":"hello"}`)},
-		{Seq: 2, Item: json.RawMessage(`{"entries":[],"type":"plan"}`)},
-	}
+	changes := []string{`{"text":"hello","type":"message"}`, `{"entries":[],"type":"plan"}`}
 	storetest.Exec(t, st.database, `alter table turn_items add constraint fail_second check (seq <> 2)`)
 	if _, err := st.SaveTurnCheckpoint(ctx, writer, from, progress(2, 2, changesOf(changes...))); err == nil || errors.Is(err, store.ErrChanged) {
 		t.Fatalf("save with rejected item: %v", err)
@@ -176,7 +197,7 @@ func TestTurnCheckpointRollbackAndRetry(t *testing.T) {
 		t.Fatalf("repeated save: %v", err)
 	}
 	got, items := other.checkpoint(id)
-	if got.RecordedSeq != 2 || !reflect.DeepEqual(items, changes) {
+	if got.RecordedSeq != 2 || len(items) != 2 || string(items[0].Item) != changes[0] || string(items[1].Item) != changes[1] {
 		t.Fatalf("recovered checkpoint = %+v, %+v", got, items)
 	}
 }
@@ -223,7 +244,7 @@ func TestTurnCheckpointWriterHandoff(t *testing.T) {
 	}
 	current, _ := other.checkpoint(id)
 	edit := func(text string) []turnrecord.Change {
-		return []turnrecord.Change{textChange(0, "", text)}
+		return []turnrecord.Change{textChange("", "", text)}
 	}
 	// Ownership changed, but the runner position is still the same.
 	if _, err := st.SaveTurnCheckpoint(ctx, first, saved, progress(2, 2, edit("late"))); !errors.Is(err, store.ErrChanged) {
@@ -266,17 +287,17 @@ func TestTurnCheckpointPositions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	item := turnrecord.Item{Seq: 1, Item: json.RawMessage(`{"type":"plan"}`)}
+	item := storetest.Change(1, `{"type":"plan"}`)
 	gap := item
 	gap.Seq = 2
 	for _, test := range []struct {
 		through, output uint64
-		changes         []turnrecord.Item
+		changes         []turnrecord.Change
 	}{
 		{3, 2, nil}, {4, 2, nil}, {5, 1, nil}, {5, 3, nil}, {5, 6, nil},
-		{math.MaxUint64, 2, nil}, {5, 5, []turnrecord.Item{gap}}, {5, 5, []turnrecord.Item{item, item}},
+		{math.MaxUint64, 2, nil}, {5, 5, []turnrecord.Change{gap}}, {5, 5, []turnrecord.Change{item, item}},
 	} {
-		if _, err := st.SaveTurnCheckpoint(ctx, writer, saved, progress(test.through, test.output, changesOf(test.changes...))); err == nil {
+		if _, err := st.SaveTurnCheckpoint(ctx, writer, saved, progress(test.through, test.output, test.changes)); err == nil {
 			t.Fatalf("accepted %+v", test)
 		}
 	}
@@ -296,7 +317,7 @@ func TestTurnCheckpointSnapshot(t *testing.T) {
 	atOnce(2, func(i int) {
 		if i == 0 {
 			for seq := uint64(1); seq <= 40; seq++ {
-				change := textChange(int64(seq-1)*int64(len(piece)), "", piece)
+				change := textChange(strings.Repeat(piece, int(seq-1)), "", piece)
 				saved, err := st.SaveTurnCheckpoint(ctx, writer, from, progress(seq, seq, []turnrecord.Change{change}))
 				if err != nil {
 					t.Error(err)
@@ -312,12 +333,12 @@ func TestTurnCheckpointSnapshot(t *testing.T) {
 				t.Error(err)
 				return
 			}
-			if _, err := record.Add("message.delta", `{"text":"next"}`); err != nil {
+			if _, err := record.Add(saved.Checkpoint.RecordedSeq+1, "message.delta", `{"text":"next"}`); err != nil {
 				t.Error(err)
 				return
 			}
 			changes, err := record.ChangedItems()
-			if err != nil || len(changes) != 1 || changes[0].Offset != int64(saved.Checkpoint.RecordedSeq)*int64(len(piece)) {
+			if err != nil || len(changes) != 1 || len(changes[0].Bodies) != 1 || changes[0].Bodies[0].Start != int64(saved.Checkpoint.RecordedSeq)*int64(len(piece)) {
 				t.Errorf("mixed snapshot: %+v, %+v, %v", saved.Checkpoint, changes, err)
 				return
 			}
@@ -621,20 +642,20 @@ func TestTurnCheckpointContinuation(t *testing.T) {
 	st.authorize(turn.ID)
 	cp, _ := st.checkpoint(turn.ID)
 	prefix := strings.Repeat("가", 200)
-	initial := []turnrecord.Item{{Seq: 1, Item: json.RawMessage(`{"type":"message","text":"` + prefix + `"}`), MessageID: `"m"`}}
-	from, err := st.SaveTurnCheckpoint(ctx, st.writer, cp, progress(1, 1, changesOf(initial...)))
+	from, err := st.SaveTurnCheckpoint(ctx, st.writer, cp, progress(1, 1, []turnrecord.Change{textChange("", `"m"`, prefix)}))
 	if err != nil {
 		t.Fatal(err)
 	}
-	more := progress(2, 2, []turnrecord.Change{textChange(int64(len(prefix)), `"m"`, "b")})
-	storetest.Exec(t, st.database, `alter table turn_segments add constraint reject_part check (false) not valid`)
-	if _, err := st.SaveTurnCheckpoint(ctx, st.writer, from, more); err == nil || errors.Is(err, store.ErrChanged) {
+	_, initial := st.checkpoint(turn.ID)
+	more := progress(2, 2, []turnrecord.Change{textChange(prefix, `"m"`, "b")})
+	storetest.Exec(t, st.database, `alter table turn_bodies add constraint reject_part check (false) not valid`)
+	if _, err := st.SaveTurnCheckpoint(ctx, st.writer, from, more); err == nil || errors.Is(err, store.ErrChanged) || errors.Is(err, turnrecord.ErrConflict) {
 		t.Fatalf("rejected continuation: %v", err)
 	}
 	if got, items := st.checkpoint(turn.ID); got != from || !reflect.DeepEqual(items, initial) {
 		t.Fatalf("partial write: %+v, %+v", got, items)
 	}
-	storetest.Exec(t, st.database, `alter table turn_segments drop constraint reject_part`)
+	storetest.Exec(t, st.database, `alter table turn_bodies drop constraint reject_part`)
 	next, err := st.SaveTurnCheckpoint(ctx, st.writer, from, more)
 	if err != nil {
 		t.Fatal(err)
@@ -642,7 +663,7 @@ func TestTurnCheckpointContinuation(t *testing.T) {
 	if _, err := st.SaveTurnCheckpoint(ctx, st.writer, from, more); !errors.Is(err, store.ErrChanged) {
 		t.Fatalf("repeated continuation: %v", err)
 	}
-	final := progress(4, 3, []turnrecord.Change{textChange(int64(len(prefix)+1), `"m"`, "c")})
+	final := progress(4, 3, []turnrecord.Change{textChange(prefix+"b", `"m"`, "c")})
 	if _, err := st.FinishTurnRecord(ctx, st.writer, next, &final, store.Outcome{StopReason: "end_turn"}); err != nil {
 		t.Fatal(err)
 	}
@@ -653,13 +674,14 @@ func TestTurnCheckpointContinuation(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	want := []json.RawMessage{json.RawMessage(`{"type":"message","text":"` + prefix + `bc"}`)}
-	original := st.source(turn.ID, 1, "text", "utf8", []byte(prefix+"bc"))
+	want := []json.RawMessage{json.RawMessage(`{"text":"` + prefix + `bc","type":"message"}`)}
+	end := int64(len(prefix) + 2)
 	cards, err := st.Cards(ctx, session, math.MaxInt32, 10, nil)
-	if err != nil || len(cards) != 1 || len(cards[0].Items) != 1 || !reflect.DeepEqual(cards[0].Items[0].Item, want[0]) || len(cards[0].Sources) != 1 || cards[0].Sources[0] != original {
-		t.Fatal("preview", err)
+	if err != nil || len(cards) != 1 || len(cards[0].Items) != 1 || !reflect.DeepEqual(cards[0].Items[0].Item, want[0]) ||
+		!reflect.DeepEqual(cards[0].Items[0].Bodies, []v1.Body{{At: "/text", ID: "1.said", End: end}}) {
+		t.Fatalf("the page has %+v: %v", cards, err)
 	}
-	st.readBytes(original, 3, original.End, []byte(prefix[3:]+"bc"))
+	st.readBody(turn.ID, "1.said", 3, end, prefix[3:]+"bc")
 	items, err := st.TurnItems(ctx, turn.ID)
 	if err != nil || !reflect.DeepEqual(items, want) {
 		t.Fatalf("saved items: %v, %v", items, err)
@@ -670,96 +692,11 @@ func TestTurnCheckpointContinuation(t *testing.T) {
 	if err := st.DeleteSession(ctx, session); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.ReadSource(ctx, original, 0, original.End); !errors.Is(err, store.ErrSourceExpired) {
+	if _, err := st.TurnBody(ctx, turn.ID, "1.said", end, 0, end); !errors.Is(err, store.ErrBodyGone) {
 		t.Fatal("deleted session", err)
 	}
-	if left := rows(t, st.database, "select count(*) from turn_segments"); !reflect.DeepEqual(left, []string{"0"}) {
-		t.Fatalf("parts after deleting source: %v", left)
-	}
-}
-
-func TestTurnCheckpointChecksContinuationBeforeCommit(t *testing.T) {
-	t.Parallel()
-	st := open(t)
-	id := st.running(st.session()).ID
-	cp := st.claim(id, st.writer)
-	first := turnrecord.Item{Seq: 1, Item: json.RawMessage(`{"type":"message","text":"Hello"}`), MessageID: `"id"`}
-	from, err := st.SaveTurnCheckpoint(ctx, st.writer, cp, progress(1, 1, changesOf(first)))
-	if err != nil {
-		t.Fatal(err)
-	}
-	continuation := func(offset int64, data string) store.TurnProgress {
-		change := textChange(offset, first.MessageID, data)
-		if data == "blocks" {
-			change.Fields = map[string]turnrecord.Field{"content": {Format: turnrecord.Blocks, Data: []byte("{}\n")}}
-		}
-		p := progress(2, 2, []turnrecord.Change{change})
-		p.Digest[0] = 42
-		return p
-	}
-	for _, bad := range []store.TurnProgress{
-		continuation(8, " World"), continuation(3, " World"), continuation(-1, " World"),
-		continuation(5, "blocks"), continuation(5, ""), continuation(5, "\xff"),
-	} {
-		if _, err := st.SaveTurnCheckpoint(ctx, st.writer, from, bad); !errors.Is(err, turnrecord.ErrConflict) {
-			t.Fatalf("accepted continuation %+v: %v", bad, err)
-		}
-		if _, err := st.FinishTurnRecord(ctx, st.writer, from, &bad, store.Outcome{StopReason: "end_turn"}); !errors.Is(err, turnrecord.ErrConflict) {
-			t.Fatalf("finished with invalid continuation: %v", err)
-		}
-	}
-	if got, items := st.checkpoint(id); got != from || !reflect.DeepEqual(items, []turnrecord.Item{first}) {
-		t.Fatalf("rejected write advanced checkpoint: %+v, %+v", got, items)
-	}
-	next, err := st.SaveTurnCheckpoint(ctx, st.writer, from, continuation(5, " World"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	got, items := st.checkpoint(id)
-	if got != next || got.Digest[0] != 42 || len(items) != 1 || items[0].MessageID != first.MessageID || string(items[0].Item) != `{"type":"message","text":"Hello World"}` {
-		t.Fatalf("valid retry: %+v, %+v", got, items)
-	}
-	if len(rows(t, st.database, "select start_byte from turn_segments")) != 2 {
-		t.Fatal("short messages must use the same immutable segments")
-	}
-}
-
-func TestTurnCheckpointBlockOffsets(t *testing.T) {
-	t.Parallel()
-	st := open(t)
-	id := st.running(st.session()).ID
-	from := st.claim(id, st.writer)
-	save := func(seq uint64, at int64, content string) (store.TurnCheckpoint, error) {
-		return st.SaveTurnCheckpoint(ctx, st.writer, from, progress(seq, seq, []turnrecord.Change{{Seq: 1, Offset: at, Header: json.RawMessage(`{"type":"thought"}`), Fields: map[string]turnrecord.Field{"content": {Format: turnrecord.Blocks, Data: []byte(content)}}}}))
-	}
-	var err error
-	from, err = save(1, 0, "{\"id\":1}\n")
-	if err != nil {
-		t.Fatal(err)
-	}
-	from, err = save(2, 9, "{\"id\":2}\n{\"id\":3}\n")
-	if err != nil {
-		t.Fatal(err)
-	}
-	st = st.another()
-	from = st.claim(id, st.writer)
-	for _, at := range []int64{3, 26, 28} {
-		if _, err := save(3, at, "{}\n"); !errors.Is(err, turnrecord.ErrConflict) {
-			t.Fatalf("accepted offset %d: %v", at, err)
-		}
-	}
-	for _, data := range []string{`"text"`, `[]`, `[broken`} {
-		if _, err := save(3, 27, data); !errors.Is(err, turnrecord.ErrConflict) {
-			t.Fatalf("accepted content %s: %v", data, err)
-		}
-	}
-	next, err := save(3, 27, "{\"id\":4}\n")
-	if err != nil {
-		t.Fatal(err)
-	}
-	got, items := st.checkpoint(id)
-	if got != next || len(items) != 1 || string(items[0].Item) != `{"type":"thought","content":[{"id":1},{"id":2},{"id":3},{"id":4}]}` {
-		t.Fatalf("continued blocks: %+v, %+v", got, items)
+	if left := rows(t, st.database, "select count(*) from turn_bodies"); !reflect.DeepEqual(left, []string{"0"}) {
+		t.Fatalf("parts after deleting the session: %v", left)
 	}
 }
 
@@ -769,11 +706,11 @@ func TestHistoryCardPage(t *testing.T) {
 	session := st.session()
 	for seq := 2; seq <= 4; seq++ {
 		turn := st.running(session)
-		cp, err := st.SaveTurnCheckpoint(ctx, st.writer, turn.Checkpoint, progress(1, 1, []turnrecord.Change{textChange(0, "", "가")}))
+		cp, err := st.SaveTurnCheckpoint(ctx, st.writer, turn.Checkpoint, progress(1, 1, []turnrecord.Change{textChange("", "", "가")}))
 		if err != nil {
 			t.Fatal(err)
 		}
-		final := progress(3, 2, []turnrecord.Change{textChange(3, "", fmt.Sprint(seq))})
+		final := progress(3, 2, []turnrecord.Change{textChange("가", "", fmt.Sprint(seq))})
 		if _, err := st.FinishTurnRecord(ctx, st.writer, cp, &final, store.Outcome{StopReason: "end_turn"}); err != nil {
 			t.Fatal(err)
 		}
@@ -797,7 +734,7 @@ func TestHistoryCardPage(t *testing.T) {
 		for _, turn := range page.Turns {
 			got = append(got, turn.Seq)
 			if turn.Seq > 1 {
-				want := fmt.Sprintf(`{"type":"message","text":"가%d"}`, turn.Seq)
+				want := fmt.Sprintf(`{"text":"가%d","type":"message"}`, turn.Seq)
 				items := page.Cards[turn.ID].Items
 				if len(page.Cards[turn.ID].Message) == 0 || len(items) != 1 || string(items[0].Item) != want {
 					t.Fatalf("turn %d: %s, %v", turn.Seq, page.Cards[turn.ID].Message, items)
@@ -852,16 +789,14 @@ func TestHistoryRejectsPartialRead(t *testing.T) {
 	id := st.running(session).ID
 	var batch []turnrecord.Change
 	for seq := 1; seq <= 3; seq++ {
-		change := textChange(0, "", "a")
-		change.Seq = seq
-		batch = append(batch, change)
+		batch = append(batch, textItem(seq, "", "", "a"))
 	}
 	if _, err := st.SaveTurnCheckpoint(ctx, st.writer, st.claim(id, st.writer), progress(3, 3, batch)); err != nil {
 		t.Fatal(err)
 	}
-	storetest.Exec(t, st.database, `delete from turn_segments where turn_id=$1 and seq=2`, id)
+	storetest.Exec(t, st.database, `delete from turn_items where turn_id=$1 and seq=2`, id)
 
-	// The queued turn fits. The next card has its own verified prefix.
+	// The queued turn is whole, and the next card is not.
 	queued := st.queue(session)
 	query := store.HistoryQuery{Limit: 1, Items: true, Tasks: &store.TaskList{AgentID: agent.ID}}
 	page, err := st.History(ctx, session, query)
@@ -875,10 +810,6 @@ func TestHistoryRejectsPartialRead(t *testing.T) {
 		t.Fatalf("unexpected admission result: %v", err)
 	}
 	query.Admit = nil
-	if page, err := st.History(ctx, session, query); err != nil || len(page.Cards[id].Items) != len(batch) {
-		t.Fatal("display prefix read a segment", err)
-	}
-	storetest.Exec(t, st.database, `update turn_items set sources=jsonb_set(sources,'{text,head}','"eA=="') where turn_id=$1 and seq=2`, id)
 	if _, err := st.History(ctx, session, query); !errors.Is(err, turnrecord.ErrConflict) {
 		t.Fatalf("selected gap: %v", err)
 	}
@@ -891,14 +822,6 @@ func TestHistoryRejectsPartialRead(t *testing.T) {
 	if items, err := st.TurnItems(ctx, id); !errors.Is(err, turnrecord.ErrConflict) || items != nil {
 		t.Fatalf("items = %s, %v", items, err)
 	}
-	if saved, err := storetest.ReadRecord(ctx, st.Store, id); !errors.Is(err, turnrecord.ErrConflict) || saved.Items != nil {
-		t.Fatalf("checkpoint = %+v, %v", saved, err)
-	}
-	// A writer goes on with the last text, and does not read the others.
-	if _, _, err := st.RestoreTurn(ctx, id); err != nil {
-		t.Fatal(err)
-	}
-	storetest.Exec(t, st.database, `delete from turn_segments where turn_id=$1 and seq=3`, id)
 	if _, record, err := st.RestoreTurn(ctx, id); !errors.Is(err, turnrecord.ErrConflict) || record != nil {
 		t.Fatalf("restored = %+v, %v", record, err)
 	}

@@ -19,6 +19,7 @@ import (
 	"aviary/supervisor/internal/events/memory"
 	"aviary/supervisor/internal/events/resp"
 	"aviary/supervisor/internal/store"
+	"aviary/supervisor/internal/store/storetest"
 	"aviary/supervisor/internal/turnrecord"
 )
 
@@ -93,11 +94,27 @@ func TestTurnReadCheckpointInFlight(t *testing.T) {
 	})
 }
 
-func messageProgress(last uint64, startAt int64, text string) store.TurnProgress {
-	return store.TurnProgress{Through: last + 1, LastOutput: last, GeneratedBytes: int64(last + 1), Digest: [32]byte{byte(last)}, Items: []turnrecord.Change{{
-		Seq: 1, Offset: startAt, Header: json.RawMessage(`{"type":"message"}`),
-		Fields: map[string]turnrecord.Field{"text": {Format: turnrecord.UTF8, Data: []byte(text)}},
-	}}}
+// messageProgress has the message go on with the text after what is saved.
+func messageProgress(last uint64, before, text string) store.TurnProgress {
+	event := func(text string) string {
+		data, _ := json.Marshal(map[string]string{"type": "message", "text": text})
+		return string(data)
+	}
+	return store.TurnProgress{Through: last + 1, LastOutput: last, GeneratedBytes: int64(last + 1), Digest: [32]byte{byte(last)},
+		Items: []turnrecord.Change{storetest.Change(1, event(before), event(text))}}
+}
+
+// shown returns the turn as a page of turns has it.
+func shown(v *turnView) v1.Turn {
+	t := turnShown(v.turn)
+	page := itemPage(store.Card{Turn: v.turn, Items: v.items, Waiting: waitingIn(v.record)})
+	t.Items, t.Sources, t.Excerpts = page.Items, page.Sources, page.Excerpts
+	t.Surfaces, t.SurfaceRequests = page.Surfaces, page.SurfaceRequests
+	return t
+}
+
+func sourceOf(turn store.Turn, end int) v1.Excerpt {
+	return v1.Excerpt{TurnID: turn.ID.String(), Item: 1, Body: v1.Body{At: "/text", ID: "1.said", End: int64(end)}}
 }
 
 func TestTurnReadBounded(t *testing.T) {
@@ -123,7 +140,7 @@ func checkTurnRead(t *testing.T, backend events.Log) {
 		t.Fatal(ok, err)
 	}
 	prefix := strings.Repeat("A", 1024)
-	cp, err := st.SaveTurnCheckpoint(ctx, writer, cp, messageProgress(2, 0, prefix))
+	cp, err := st.SaveTurnCheckpoint(ctx, writer, cp, messageProgress(2, "", prefix))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -137,7 +154,7 @@ func checkTurnRead(t *testing.T, backend events.Log) {
 	add(5, 7, "C")
 	add(7, 11, "D")
 	cards, err := st.Cards(ctx, turn.SessionID, 10, 1, nil)
-	if err != nil || len(cards) != 1 || !h.liveCard(ctx, &cards[0]) || len(cards[0].Items) != 1 || !strings.Contains(string(cards[0].Items[0].Item), prefix+"BCD") || cards[0].Sources[0].End != int64(len(prefix)) {
+	if err != nil || len(cards) != 1 || !h.liveCard(ctx, &cards[0]) || len(cards[0].Items) != 1 || !strings.Contains(string(cards[0].Items[0].Item), prefix+"BCD") || itemPage(cards[0]).Sources[0] != sourceOf(turn, len(prefix)) {
 		t.Fatal("session preview lost live output or moved the saved end", err)
 	}
 	log.reads = 0
@@ -148,11 +165,11 @@ func checkTurnRead(t *testing.T, backend events.Log) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		shown := view.shown()
+		shown := shown(view)
 		if view.output != position || shown.Incomplete || len(shown.Items) != 1 || len(task.Artifacts) != 1 || task.Artifacts[0].Parts[0].Text() != want {
 			t.Fatalf("got %#v, %#v at %d, want %q", shown, task, view.output, want)
 		}
-		source := v1.Source{TurnID: turn.ID.String(), Item: 1, Field: "text", Generation: 1, End: int64(confirmed)}
+		source := sourceOf(turn, confirmed)
 		if len(shown.Sources) != 1 || shown.Sources[0] != source || task.Artifacts[0].Parts[0].Metadata["aviarySource"] != source {
 			t.Fatalf("confirmed %d bytes, sources %v and %v", confirmed, shown.Sources, task.Artifacts[0].Parts[0].Metadata)
 		}
@@ -174,20 +191,22 @@ func checkTurnRead(t *testing.T, backend events.Log) {
 		t.Fatal(err)
 	}
 	check(prefix, 2, len(prefix))
-	cp, err = st.SaveTurnCheckpoint(ctx, writer, cp, messageProgress(11, int64(len(prefix)), "BCD"))
+	cp, err = st.SaveTurnCheckpoint(ctx, writer, cp, messageProgress(11, prefix, "BCD"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	check(prefix+"BCDE", 13, len(prefix)+3)
 	log.tail = func() { t.Fatal("ended turn touched the stream") }
-	final := messageProgress(13, int64(len(prefix)+3), "E")
+	final := messageProgress(13, prefix+"BCD", "E")
 	if _, err := st.FinishTurnRecord(ctx, writer, cp, &final, store.Outcome{StopReason: "end_turn"}); err != nil {
 		t.Fatal(err)
 	}
 	check(prefix+"BCDE", 13, len(prefix)+4)
 }
 
-func TestToolPreviewDuringHistoryRead(t *testing.T) {
+// A tool that comes with a long value while a page is read is on the page, and
+// so is where the value is.
+func TestBodiesDuringHistoryRead(t *testing.T) {
 	ctx, st, turn, cp := newRecordedTurn(t)
 	log := &observedLog{Log: memory.New()}
 	h := api{store: st, events: events.New(log, time.Minute)}
@@ -202,16 +221,13 @@ func TestToolPreviewDuringHistoryRead(t *testing.T) {
 	// The page has been read, but its live suffix has not.
 	log.beforeTail = func() {
 		log.beforeTail = nil
-		progress := store.TurnProgress{Through: 2, LastOutput: 2, GeneratedBytes: 10000, Items: []turnrecord.Change{{
-			Seq: 1, Header: json.RawMessage(`{"id":"draw","type":"tool_call"}`),
-			Fields: map[string]turnrecord.Field{"output": {Format: turnrecord.UTF8, Data: []byte(strings.Repeat("x", 9000))}},
-		}}}
-		_, patches, err := st.SaveToolCheckpoint(ctx, cp.WriterID, cp, progress, []int{1})
-		if err != nil {
+		tool := `{"id":"draw","type":"tool_call","output":"xxx","bodies":[{"at":"/output","body":"2","end":9000}]}`
+		progress := store.TurnProgress{Through: 3, LastOutput: 3, GeneratedBytes: 10000, Items: []turnrecord.Change{storetest.Change(1, tool)},
+			Bodies: []turnrecord.Body{{ID: "2", Data: []byte(strings.Repeat("x", 9000))}}}
+		if _, err := st.SaveTurnCheckpoint(ctx, cp.WriterID, cp, progress); err != nil {
 			t.Fatal(err)
 		}
-		data, _ := json.Marshal(map[string]any{"type": "tool.call", "data": patches[0].Data, "excerpts": patches[0].Excerpts})
-		if err := h.events.Publish(ctx, turn.ID, cp.WriterID, events.Output{Seq: 2, Type: events.ToolPreview, Data: string(data)}); err != nil {
+		if err := h.events.Publish(ctx, turn.ID, cp.WriterID, events.Output{Seq: 3, Type: "tool.call", Data: strings.Replace(tool, `"type":"tool_call",`, "", 1)}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -219,12 +235,17 @@ func TestToolPreviewDuringHistoryRead(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c := page.Cards[turn.ID]
-	if c == nil || c.LastOutputSeq != 2 || len(c.Items) != 1 || len(c.Excerpts) != 1 || c.Excerpts[0].End != 9000 {
-		t.Fatal("task did not refresh the committed preview")
+	if !h.liveCard(ctx, &cards[0]) {
+		t.Fatal("the page did not go on")
 	}
-	if h.liveCard(ctx, &cards[0]) {
-		t.Fatal("applied a tool preview as an original runner event")
+	want := v1.Excerpt{TurnID: turn.ID.String(), Item: 1, Body: v1.Body{At: "/output", ID: "2", End: 9000}}
+	for name, items := range map[string][]turnrecord.Item{"task": page.active[turn.ID].items, "card": cards[0].Items} {
+		if len(items) != 1 || string(items[0].Item) != `{"id":"draw","output":"xxx","type":"tool_call"}` {
+			t.Fatalf("the %s has %+v", name, items)
+		}
+		if excerpts, _ := items[0].Excerpts(turn.ID.String()); len(excerpts) != 1 || excerpts[0] != want {
+			t.Fatalf("the %s has the excerpts %+v", name, excerpts)
+		}
 	}
 }
 
@@ -254,7 +275,7 @@ func TestTurnReadSubscription(t *testing.T) {
 				switch e := event.(type) {
 				case *a2a.Task:
 					got = e.Artifacts[0].Parts[0].Text()
-					final := messageProgress(5, 0, "ABC")
+					final := messageProgress(5, "", "ABC")
 					if _, err := st.FinishTurnRecord(ctx, writer, cp, &final, store.Outcome{StopReason: "end_turn"}); err != nil {
 						t.Fatal(err)
 					}
@@ -323,7 +344,7 @@ func TestTurnReadStop(t *testing.T) {
 	ctx, st, turn, cp := newRecordedTurn(t)
 	h := a2aHandler{&api{store: st, events: events.New(memory.New(), time.Minute), watching: newWatching()}}
 	r := turnrecord.New()
-	delta, err := r.Add("approval.requested", `{"id":"1","options":[{"id":"once"}]}`)
+	delta, err := r.Add(1, "approval.requested", `{"id":"1","options":[{"id":"once"}]}`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -341,7 +362,7 @@ func TestTurnReadStop(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		shown := view.shown()
+		shown := shown(view)
 		waiting := state == a2a.TaskStateInputRequired
 		if shown.Execution != execution || shown.Waiting != waiting || task.Status.State != state {
 			t.Fatal(shown, task.Status)
@@ -435,7 +456,7 @@ func TestListTasksLivePage(t *testing.T) {
 		if ok, err := h.events.Follow(ctx, id, cp.WriterID, time.Minute); err != nil || !ok {
 			t.Fatal(ok, err)
 		}
-		*cp, err = st.SaveTurnCheckpoint(ctx, cp.WriterID, *cp, messageProgress(2, 0, "start"))
+		*cp, err = st.SaveTurnCheckpoint(ctx, cp.WriterID, *cp, messageProgress(2, "", "start"))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -477,7 +498,7 @@ func TestListTasksLivePage(t *testing.T) {
 	// new checkpoint, stopping at the original bound on both streams.
 	publish(b.ID, 5, 7, "Y")
 	log.tail = func() {
-		bc, err = st.SaveTurnCheckpoint(ctx, bc.WriterID, bc, messageProgress(5, 5, "X"))
+		bc, err = st.SaveTurnCheckpoint(ctx, bc.WriterID, bc, messageProgress(5, "start", "X"))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -507,7 +528,7 @@ func TestTurnPageAnswerDuringRead(t *testing.T) {
 func testAnswerDuringRead(t *testing.T, session bool) {
 	ctx, st, turn, cp := newRecordedTurn(t)
 	r := turnrecord.New()
-	delta, err := r.Add("approval.requested", `{"id":"1","options":[{"id":"once"}]}`)
+	delta, err := r.Add(1, "approval.requested", `{"id":"1","options":[{"id":"once"}]}`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -573,7 +594,7 @@ func TestListTasksFinishDuringRead(t *testing.T) {
 	}
 	log.beforeTail = func() {
 		log.beforeTail = nil
-		progress := messageProgress(1, 0, "done")
+		progress := messageProgress(1, "", "done")
 		ended, err := st.FinishTurnRecord(ctx, cp.WriterID, cp, &progress, store.Outcome{StopReason: "end_turn"})
 		if err != nil {
 			t.Fatal(err)
@@ -608,7 +629,7 @@ func TestTurnReadAnswerWhileStreaming(t *testing.T) {
 	r := turnrecord.New()
 	push := func(seq uint64, kind, body string) {
 		t.Helper()
-		delta, err := r.Add(kind, body)
+		delta, err := r.Add(seq, kind, body)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -713,26 +734,5 @@ func TestSessionSnapshotBound(t *testing.T) {
 	next, err := streams.ReadSession(ctx, id, after, 0)
 	if err != nil || len(next) != 1 || next[0].Data != `{"used":10}` {
 		t.Fatal(next, err)
-	}
-}
-
-func TestSourceVersions(t *testing.T) {
-	text := []byte("가\x00\n😀")
-	prefix := v1.Source{TurnID: "turn", Item: 1, Field: "text", Generation: 1, End: 3}
-	full := prefix
-	full.End = int64(len(text))
-	if !prefix.CanRead(full, 0, prefix.End) || !full.CanRead(full, prefix.End, full.End) || !prefix.CanRead(full, 1, 2) ||
-		prefix.CanRead(full, 0, full.End) || full.CanRead(prefix, 0, 1) || full.CanRead(full, -1, 0) || full.CanRead(full, 2, 1) {
-		t.Fatal("invalid prefix or range")
-	}
-	args := v1.Source{TurnID: "turn", Item: 2, Field: "arguments", Generation: 1, End: 4}
-	result := args
-	result.Field = "result"
-	replaced := result
-	replaced.Generation++
-	other := prefix
-	other.TurnID = "other"
-	if result.CanRead(replaced, 0, 4) || result.CanRead(args, 0, 4) || !args.CanRead(args, 0, 4) || prefix.CanRead(other, 0, 3) {
-		t.Fatal("source identity lost")
 	}
 }

@@ -8,6 +8,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"image"
+	"image/png"
 	"io"
 	"net/http"
 	"net/url"
@@ -89,6 +91,7 @@ func TestAviary(t *testing.T) {
 			"a client follows a space and a session":       follows,
 			"a message gives the agent a file":             files,
 			"a session's workspace is read and changed":    workspace,
+			"a picture and a request are whole":            longValues,
 		} {
 			t.Run(name, func(t *testing.T) {
 				t.Parallel()
@@ -299,6 +302,92 @@ func files(t *testing.T) {
 	defer downloaded.Body.Close()
 	if body, err := io.ReadAll(downloaded.Body); downloaded.StatusCode != http.StatusOK || err != nil || string(body) != content {
 		t.Errorf("download: status %d, %q, %v; want the file", downloaded.StatusCode, body, err)
+	}
+}
+
+// What is too long for the record of a turn is at an address of its own: a
+// picture that the agent looks at, and a command that it asks a person to
+// allow, which runs as it was shown.
+func longValues(t *testing.T) {
+	// This harness gives a picture as its file has it, and asks before it runs
+	// a command if a file of the workspace says so.
+	const harness = "opencode"
+	if !slices.Contains(harnesses, harness) {
+		t.Skipf("the installation has no %s", harness)
+	}
+	agent := agentOf(t, harness)
+	c := talk(t, agent)
+	c.run("say ready")
+	write := func(name string, content []byte) {
+		t.Helper()
+		if status, _, answer := asked(t, "PUT", c.session, "/content?path="+name, bytes.NewReader(content)); status != http.StatusCreated {
+			t.Fatalf("write %s: %d %s", name, status, answer)
+		}
+	}
+	record := func(id string) v1.Turn {
+		t.Helper()
+		var listed v1.Turns
+		if status := request(t, "GET", "/v1/sessions/"+c.session+"/turns?turn="+id, "", &listed); status != http.StatusOK || len(listed.Turns) != 1 {
+			t.Fatalf("read turn %s: status %d, %d turns", id, status, len(listed.Turns))
+		}
+		return listed.Turns[0]
+	}
+	// The value at the place in one of the turn's items.
+	value := func(of v1.Turn, place, query string) []byte {
+		t.Helper()
+		for _, each := range of.Excerpts {
+			if strings.HasSuffix(each.At, place) {
+				status, body := exchange(t, "", "GET", fmt.Sprintf("/v1/sessions/%s/turns/%s/bodies/%s?end=%d%s", c.session, of.ID, each.ID, each.End, query), "")
+				if status != http.StatusOK {
+					t.Fatalf("read %+v: %d %.200s", each, status, body)
+				}
+				return body
+			}
+		}
+		t.Fatalf("the turn ended as %s with no long value at %s: %+v", of.State, place, of.Excerpts)
+		return nil
+	}
+
+	noise := image.NewNRGBA(image.Rect(0, 0, 800, 800))
+	if _, err := rand.Read(noise.Pix); err != nil {
+		t.Fatal(err)
+	}
+	var picture bytes.Buffer
+	if err := png.Encode(&picture, noise); err != nil {
+		t.Fatal(err)
+	}
+	write("noise.png", picture.Bytes())
+	looked := c.run("read /home/workspace/noise.png")
+	if shown := value(record(looked.ID), "/data", "&decode=base64"); !bytes.Equal(shown, picture.Bytes()) {
+		t.Errorf("the turn shows a picture of %d bytes, want the file of %d", len(shown), picture.Len())
+	}
+
+	// A harness reads its settings as it starts, and other instructions of its
+	// agent start another one.
+	write("opencode.json", []byte(`{"permission": {"bash": "ask"}}`))
+	var asks v1.Agent
+	request(t, "GET", "/v1/agents/"+agent, "", &asks)
+	asks.Instructions = "Ask first."
+	changed, err := json.Marshal(asks)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status := request(t, "PUT", "/v1/agents/"+agent, string(changed), nil); status != http.StatusOK {
+		t.Fatalf("change the agent's instructions: status %d", status)
+	}
+	command := "echo '" + strings.Repeat("a long line of a command\n", 4000) + "the end' | wc -c"
+	task := c.send("run " + command)
+	var asking v1.Turn
+	eventually(t, patience, "the agent did not ask before it ran the command", func() bool {
+		asking = record(string(task.ID))
+		return asking.Waiting || asking.EndedAt != nil
+	})
+	if shown := value(asking, "/tool_call/input/command", ""); string(shown) != command {
+		t.Errorf("the request shows %d bytes of the command, want %d", len(shown), len(command))
+	}
+	c.tell(a2a.NewMessageForTask(a2a.MessageRoleUser, task, a2a.NewTextPart("allow once")))
+	if allowed := c.end(task.ID); allowed.State != "completed" || !strings.Contains(allowed.said(), "100008") {
+		t.Errorf("the turn whose command was allowed ended as %s %v, and said %q", allowed.State, allowed.Failure, allowed.said())
 	}
 }
 

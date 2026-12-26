@@ -1,23 +1,29 @@
 import { useQuery } from "@tanstack/react-query";
 import { memo, useCallback, useState } from "react";
 import { useAlbum } from "./album.ts";
+import { Carried } from "./Carried.tsx";
 import { FileCard } from "./FileCard.tsx";
-import { InAlbum, Unread } from "./Pictured.tsx";
+import { InAlbum } from "./Pictured.tsx";
 import styles from "./Pictures.module.css";
-import { isRead, type Place, type Shown } from "./shown.ts";
-import { pictureQuery } from "./useDistinct.ts";
+import { type Shown, useNear } from "./shown.ts";
+
+// The largest picture that is read without the person asking, in bytes.
+const largest = 32 * 1024 * 1024;
+
+// How far below or above the window a picture is read, in pixels.
+const ahead = 1500;
 
 // Pictures: one as large as it is, up to a height that leaves room beside it,
 // and several side by side, each as wide as its place. A picture is pressed
-// to open it. One that cannot be drawn is a card. distinct has those that are
-// not the same as one before, if some are.
+// to open it. One that cannot be drawn, or is very large, is a card. distinct
+// has those that are not the same as one before, if some are.
 export const Pictures = memo(function Pictures({
   files,
   distinct = files,
   className,
 }: {
-  files: Place[];
-  distinct?: Place[];
+  files: Shown[];
+  distinct?: Shown[];
   className?: string;
 }) {
   if (files.length === 0) return null;
@@ -30,7 +36,11 @@ export const Pictures = memo(function Pictures({
       aria-label="Pictures"
     >
       {files.map((file) =>
-        isRead(file) ? (
+        (file.size ?? 0) > largest ? (
+          <li key={file.key}>
+            <Carried files={[file]} side="start" />
+          </li>
+        ) : (
           <InAlbum
             key={file.key}
             picture={file}
@@ -38,11 +48,6 @@ export const Pictures = memo(function Pictures({
           >
             <Drawing file={file} />
           </InAlbum>
-        ) : (
-          <li key={file.key}>
-            <span className={styles.coming} />
-            <Unread />
-          </li>
         ),
       )}
     </ul>
@@ -64,7 +69,16 @@ const sizes = new WeakMap<
 const Drawing = memo(function Drawing({ file }: { file: Shown }) {
   const album = useAlbum();
   const open = () => album.open(file);
-  const read = useQuery(pictureQuery(file));
+  const [place, near] = useNear(ahead);
+  const read = useQuery({
+    queryKey: ["picture", file.key],
+    queryFn: async () => (await file.read()).bytes,
+    // A file does not change.
+    staleTime: Infinity,
+    gcTime: 60_000,
+    retry: false,
+    enabled: near,
+  });
   const [broken, setBroken] = useState(false);
   const [size, setSize] = useState(() => sizes.get(file));
   const bytes = read.data;
@@ -84,7 +98,7 @@ const Drawing = memo(function Drawing({ file }: { file: Shown }) {
   if (broken || read.error) {
     return <FileCard file={file} onOpen={open} />;
   }
-  if (!bytes) return <span className={styles.coming} />;
+  if (!bytes) return <span ref={place} className={styles.coming} />;
   return (
     <button
       type="button"

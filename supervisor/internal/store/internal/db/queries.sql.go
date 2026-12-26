@@ -23,12 +23,12 @@ with accepted as (
       and (r.surface_id is null) = ($5::text <> '')
       and not exists (select 1 from turn_requests prior
                       where prior.turn_id = r.turn_id and prior.answer_message_id = $1)
-    returning r.turn_id, r.item_seq, r.request
+    returning r.turn_id, r.item_seq, r.request_seq, r.request
 ), revised as (
     update turns set record_revision = record_revision + 1
     from accepted where turns.id = accepted.turn_id
 )
-select item_seq, request from accepted
+select item_seq, request_seq, request from accepted
 `
 
 type AcceptTurnAnswerParams struct {
@@ -43,8 +43,9 @@ type AcceptTurnAnswerParams struct {
 }
 
 type AcceptTurnAnswerRow struct {
-	ItemSeq int32
-	Request []byte
+	ItemSeq    int32
+	RequestSeq int64
+	Request    []byte
 }
 
 func (q *Queries) AcceptTurnAnswer(ctx context.Context, arg AcceptTurnAnswerParams) (AcceptTurnAnswerRow, error) {
@@ -59,7 +60,7 @@ func (q *Queries) AcceptTurnAnswer(ctx context.Context, arg AcceptTurnAnswerPara
 		arg.RequestID,
 	)
 	var i AcceptTurnAnswerRow
-	err := row.Scan(&i.ItemSeq, &i.Request)
+	err := row.Scan(&i.ItemSeq, &i.RequestSeq, &i.Request)
 	return i, err
 }
 
@@ -1939,7 +1940,7 @@ func (q *Queries) FirstUnfinished(ctx context.Context, sessionID uuid.UUID) (int
 }
 
 const firstWaitingRequest = `-- name: FirstWaitingRequest :one
-select r.request_id, r.request, coalesce(r.surface_id, '')::text as surface, t.status_changed_at
+select r.request_id, r.item_seq, r.request, coalesce(r.surface_id, '')::text as surface, t.status_changed_at
 from turn_requests r join turns t on t.id = r.turn_id
 where r.turn_id = $1 and r.resolved_seq is null and r.answered_at is null
   and t.state = 'running' and t.ended_at is null and t.cancel_requested_at is null and t.failure_reason is null
@@ -1948,6 +1949,7 @@ order by r.request_seq limit 1
 
 type FirstWaitingRequestRow struct {
 	RequestID       string
+	ItemSeq         int32
 	Request         []byte
 	Surface         string
 	StatusChangedAt time.Time
@@ -1958,6 +1960,7 @@ func (q *Queries) FirstWaitingRequest(ctx context.Context, turnID uuid.UUID) (Fi
 	var i FirstWaitingRequestRow
 	err := row.Scan(
 		&i.RequestID,
+		&i.ItemSeq,
 		&i.Request,
 		&i.Surface,
 		&i.StatusChangedAt,
@@ -5901,51 +5904,49 @@ func (q *Queries) SandboxOrigin(ctx context.Context, sessionID uuid.UUID) (Sandb
 
 const saveTurnCheckpoint = `-- name: SaveTurnCheckpoint :one
 with advanced as (
-    update turns set recorded_seq = $12::bigint, generated_bytes = $13::bigint,
-           last_output_seq = $14::bigint,
-           record_digest = $15::bytea,
-           replay_through = case when $12::bigint >= replay_through then 0 else replay_through end,
+    update turns set recorded_seq = $10::bigint, generated_bytes = $11::bigint,
+           last_output_seq = $12::bigint,
+           record_digest = $13::bytea,
+           replay_through = case when $10::bigint >= replay_through then 0 else replay_through end,
            control_deadline = case
                -- A question can pause MaxTurn while the Runner still owes a confirmation.
-               when $16::timestamptz is not null and cancel_requested_at is null
-                    and failure_reason is null and ($17::bool or replay_through > $12::bigint or exists (
+               when $14::timestamptz is not null and cancel_requested_at is null
+                    and failure_reason is null and ($15::bool or replay_through > $10::bigint or exists (
                         select 1 from turn_requests r where r.turn_id = turns.id
                           and r.answered_at is not null and r.resolved_seq is null
-                    )) then coalesce(control_deadline, $16::timestamptz)
+                    )) then coalesce(control_deadline, $14::timestamptz)
                -- The request transition follows this update in the same transaction.
-               when not $17::bool
-                    and (replay_through = $12::bigint or (replay_through = 0 and $18::text <> ''))
+               when not $15::bool
+                    and (replay_through = $10::bigint or (replay_through = 0 and $16::text <> ''))
                     and failure_reason is null and control_deadline > clock_timestamp() and not exists (
                    select 1 from turn_requests r where r.turn_id = turns.id
                      and r.answered_at is not null and r.resolved_seq is null
-                     and r.request_id <> $18::text
+                     and r.request_id <> $16::text
                ) then null
                else control_deadline
            end,
            record_revision = record_revision + 1
-    where id = $19 and state = 'running' and ended_at is null
-      and writer_id = $20::uuid and record_revision = $21
-      and recorded_seq = $22::bigint and recorded_seq < $12::bigint
-      and (not replay_finished or $12::bigint < replay_through)
+    where id = $17 and state = 'running' and ended_at is null
+      and writer_id = $18::uuid and record_revision = $19
+      and recorded_seq = $20::bigint and recorded_seq < $10::bigint
+      and (not replay_finished or $10::bigint < replay_through)
       and (replay_through = 0 or (failure_reason is null and
            (control_deadline is null or control_deadline > clock_timestamp())))
-      and (last_output_seq = $14::bigint or recorded_seq < $14::bigint)
+      and (last_output_seq = $12::bigint or recorded_seq < $12::bigint)
     returning id, record_revision
 )
 select record_revision from advanced where aviary_save_items(id,
     $1::integer[], $2::json[], $3::text[], $4::jsonb[], $5::integer[],
-    $6::integer[], $7::text[], $8::bigint[], $9::bigint[], $10::bytea[], $11::bytea[])
+    $6::text[], $7::bigint[], $8::bytea[], $9::bytea[])
 `
 
 type SaveTurnCheckpointParams struct {
 	Seqs             []int32
 	Items            [][]byte
 	MessageIds       []string
-	Manifests        [][]byte
+	Fields           [][]byte
 	Patches          []int32
-	Owners           []int32
 	Names            []string
-	Generations      []int64
 	Offsets          []int64
 	Bodies           [][]byte
 	Digests          [][]byte
@@ -5968,11 +5969,9 @@ func (q *Queries) SaveTurnCheckpoint(ctx context.Context, arg SaveTurnCheckpoint
 		arg.Seqs,
 		arg.Items,
 		arg.MessageIds,
-		arg.Manifests,
+		arg.Fields,
 		arg.Patches,
-		arg.Owners,
 		arg.Names,
-		arg.Generations,
 		arg.Offsets,
 		arg.Bodies,
 		arg.Digests,
@@ -6660,22 +6659,20 @@ func (q *Queries) UpdateRequestWait(ctx context.Context, arg UpdateRequestWaitPa
 const upsertTurnItems = `-- name: UpsertTurnItems :exec
 select aviary_save_items($1::uuid,
     $2::integer[], $3::json[], $4::text[], $5::jsonb[], $6::integer[],
-    $7::integer[], $8::text[], $9::bigint[], $10::bigint[], $11::bytea[], $12::bytea[])
+    $7::text[], $8::bigint[], $9::bytea[], $10::bytea[])
 `
 
 type UpsertTurnItemsParams struct {
-	TurnID      uuid.UUID
-	Seqs        []int32
-	Items       [][]byte
-	MessageIds  []string
-	Manifests   [][]byte
-	Patches     []int32
-	Owners      []int32
-	Names       []string
-	Generations []int64
-	Offsets     []int64
-	Bodies      [][]byte
-	Digests     [][]byte
+	TurnID     uuid.UUID
+	Seqs       []int32
+	Items      [][]byte
+	MessageIds []string
+	Fields     [][]byte
+	Patches    []int32
+	Names      []string
+	Offsets    []int64
+	Bodies     [][]byte
+	Digests    [][]byte
 }
 
 func (q *Queries) UpsertTurnItems(ctx context.Context, arg UpsertTurnItemsParams) error {
@@ -6684,11 +6681,9 @@ func (q *Queries) UpsertTurnItems(ctx context.Context, arg UpsertTurnItemsParams
 		arg.Seqs,
 		arg.Items,
 		arg.MessageIds,
-		arg.Manifests,
+		arg.Fields,
 		arg.Patches,
-		arg.Owners,
 		arg.Names,
-		arg.Generations,
 		arg.Offsets,
 		arg.Bodies,
 		arg.Digests,

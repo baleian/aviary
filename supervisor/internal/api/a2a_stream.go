@@ -9,6 +9,7 @@ import (
 
 	"github.com/a2aproject/a2a-go/v2/a2a"
 
+	v1 "aviary/api/v1"
 	"aviary/supervisor/internal/events"
 	"aviary/supervisor/internal/store"
 	"aviary/supervisor/internal/turnrecord"
@@ -48,9 +49,9 @@ type taskStream struct {
 	a2aHandler
 	*turnView
 	task                     *a2a.Task
+	base                     string
 	said, surfaces, activity bool
 	surfacesChanged          bool
-	linkedTool               bool
 	bytes                    int
 	yield                    func(a2a.Event, error) bool
 }
@@ -91,7 +92,7 @@ func (s *taskStream) begin(ctx context.Context, turn store.Turn, history *int, a
 	}
 	retryStatus(task, again)
 	for _, item := range view.items {
-		s.bytes += len(item)
+		s.bytes += len(item.Item)
 	}
 	view.items = nil
 	view.card = nil
@@ -100,6 +101,7 @@ func (s *taskStream) begin(ctx context.Context, turn store.Turn, history *int, a
 	}
 	s.turnView = view
 	s.task = &a2a.Task{ID: task.ID, ContextID: task.ContextID}
+	s.base = turnAddress(ctx, task.ContextID, string(task.ID))
 	s.surfaces = hasSurfaceArtifact(task)
 	s.said = len(task.Artifacts) > 0 && task.Artifacts[0].ID == responseArtifact
 	return true
@@ -315,7 +317,7 @@ func (s *taskStream) reconcile(ctx context.Context) (bool, error) {
 		}
 		if requesting(event) {
 			pendingBytes += len(event.Data)
-			if len(event.Data) > store.InlineBytes || pendingBytes > maxLiveBytes {
+			if len(event.Data) > turnrecord.Inline || pendingBytes > maxLiveBytes {
 				return errSnapshot
 			}
 			if s.surfaces && event.Type == turnrecord.SurfaceWaiting {
@@ -360,7 +362,7 @@ func (s *taskStream) reconcile(ctx context.Context) (bool, error) {
 	}
 	if current.EndedAt != nil {
 		// Many small deltas can cross the inline boundary too.
-		if s.linkedTool || s.bytes > store.InlineBytes {
+		if s.bytes > turnrecord.Inline {
 			return false, errSnapshot
 		}
 		last := statusEvent(current, s.task, nil)
@@ -423,6 +425,7 @@ func (s *taskStream) questions(ctx context.Context, current store.Turn, question
 		return false, err
 	}
 	update := statusEvent(current, s.task, asking)
+	update.Status.Message.Parts = append(update.Status.Message.Parts, links(s.base, askedIn(*waiting), "tool_call")...)
 	if s.activity {
 		telling(update, prompt.Type, prompt.Data, false)
 	}
@@ -446,37 +449,18 @@ func (s *taskStream) history(event events.Event) error {
 
 func (s *taskStream) tell(event events.Event) error {
 	s.bytes += len(event.Data)
-	if event.Type == events.ToolPreview {
-		s.linkedTool = true
-		if !s.activity {
-			return nil
-		}
-		var patch map[string]any
-		if len(event.Data) > maxLiveBytes || json.Unmarshal(toolNumbers(json.RawMessage(event.Data)), &patch) != nil {
-			return errSnapshot
-		}
-		fields, ok := patch["data"].(map[string]any)
-		if !ok || (patch["type"] != "tool.call" && patch["type"] != "tool.update") {
-			return errSnapshot
-		}
-		delete(fields, "type")
-		update := statusEvent(s.turn, s.task, nil)
-		update.Metadata = map[string]any{activityExtension: patch}
-		if !s.yield(update, nil) {
-			return errClientGone
-		}
-		return nil
-	}
 	// Subscribers only need the current piece. The writer already knows
 	// whether it continues the last message, even across tool updates.
-	if len(event.Data) > maxLiveBytes || (!s.activity && len(event.Data) > store.InlineBytes) {
+	if len(event.Data) > maxLiveBytes || (!s.activity && len(event.Data) > turnrecord.Inline) {
 		return errSnapshot
 	}
 	var delta turnrecord.Delta
+	var bodies []v1.Body
 	if event.Type == "message.delta" || event.Type == "thought.delta" {
 		var piece struct {
 			Text    string          `json:"text"`
 			Content json.RawMessage `json:"content"`
+			Bodies  []v1.Body       `json:"bodies"`
 		}
 		if err := json.Unmarshal([]byte(event.Data), &piece); err != nil {
 			return err
@@ -488,8 +472,9 @@ func (s *taskStream) tell(event events.Event) error {
 		if delta.Text == "" && delta.Block == nil {
 			return nil
 		}
+		bodies = piece.Bodies
 	}
-	told := responseChunk(s.task, delta, &s.said)
+	told := responseChunk(s.task, s.base, delta, bodies, &s.said)
 	switch event.Type {
 	case events.TurnStarted:
 		s.turn.State = store.TurnRunning

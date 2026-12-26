@@ -392,16 +392,4 @@ summary.step {
   letter-spacing: 0;
   white-space: pre;
   tab-size: 4;
-
-  &[data-preview] {
-    max-height: 240px;
-    padding-bottom: 52px;
-    overflow: hidden;
-    overflow-wrap: anywhere;
-    mask-image: linear-gradient(
-      black calc(100% - 90px),
-      transparent calc(100% - 12px)
-    );
-    white-space: pre-wrap;
-  }
 }

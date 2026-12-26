@@ -7,27 +7,51 @@ import (
 	"fmt"
 )
 
+// ErrPartial means that a value that can still change is not whole, so that
+// no event can be added to the items.
+var ErrPartial = errors.New("only a part of the turn")
+
 // Restore resumes a turn from its saved items in sequence order and
 // its requests in the order they began. Both must come from the same save.
 func Restore(items []Item, requests []Request) (*Record, error) {
-	r := NewRestorer()
-	r.record.items = make([]*item, 0, len(items))
-	for i := range items {
-		if err := r.Append(items[i]); err != nil {
+	if !Continues(items) {
+		return nil, ErrPartial
+	}
+	r := &Restorer{record: New()}
+	for _, item := range items {
+		if err := r.Append(item); err != nil {
 			return nil, err
 		}
 	}
 	return r.Finish(requests)
 }
 
-// A Restorer rebuilds indexes and message bodies as the database yields
-// each item. The caller can release its rows after Append.
-type Restorer struct {
-	record *Record
+// Preview goes on from the items of a page without the turn's requests, so no
+// event that opens or closes one can be added.
+func Preview(items []Item) (*Record, error) {
+	r := New()
+	for _, item := range items {
+		if err := r.restoreItem(item); err != nil {
+			return nil, err
+		}
+	}
+	if !Continues(items) {
+		return nil, ErrPartial
+	}
+	r.MarkSaved()
+	return r, nil
 }
 
-func NewRestorer() *Restorer { return &Restorer{record: New()} }
+// A Restorer rebuilds the record of a writer as the database yields each
+// item. It keeps no more of them than Release does.
+type Restorer struct {
+	record *Record
+	writes bool
+}
 
+func NewRestorer() *Restorer { return &Restorer{record: New(), writes: true} }
+
+// Append adds the next item. That of a surface has to be whole.
 func (builder *Restorer) Append(saved Item) error {
 	r := builder.record
 	if saved.Seq != len(r.items)+1 {
@@ -36,63 +60,10 @@ func (builder *Restorer) Append(saved Item) error {
 	if err := r.restoreItem(saved); err != nil {
 		return fmt.Errorf("restore turn item %d: %w", saved.Seq, err)
 	}
-	return nil
-}
-
-// AppendStored restores an item for a writer. stored tells what the database
-// has in its fields. Of their bodies the writer needs only the messages of a
-// surface.
-func (builder *Restorer) AppendStored(seq int, messageID string, header []byte, stored map[string]Stored, messages []byte) error {
-	r := builder.record
-	var values map[string]json.RawMessage
-	var kind string
-	if seq != len(r.items)+1 || json.Unmarshal(header, &values) != nil || json.Unmarshal(values["type"], &kind) != nil {
-		return ErrConflict
-	}
-	delete(values, "type")
-	it := &item{seq: seq, kind: kind}
-	if err := it.identify(messageID); err != nil {
-		return err
-	}
-	r.items = append(r.items, it)
-	if kind == itemMessage || kind == itemThought {
-		text, isText := stored["text"]
-		content, isContent := stored["content"]
-		if len(values) != 0 || isText == isContent {
-			return ErrConflict
-		}
-		it.discarded = text.End + content.End
-		if isContent {
-			it.blocks, it.blockEnd = []json.RawMessage{}, content.End
-		}
-		return nil
-	}
-	it.fields, it.stored = values, stored
-	if kind == itemSurface {
-		delete(stored, "messages")
-		values["messages"] = messages
-		if err := it.restoreSurface(); err != nil {
-			return err
-		}
-	}
-	return r.index(it)
-}
-
-// Overlay and Snapshot are for readers of a complete display prefix.
-// Question transitions require a fresh database snapshot.
-func (builder *Restorer) Overlay(kind, data string) error {
-	delta, err := builder.record.Add(kind, data)
-	if err != nil {
-		return err
-	}
-	if delta.Request != nil {
-		return ErrConflict
+	if builder.writes {
+		r.items[saved.Seq-1].release()
 	}
 	return nil
-}
-
-func (builder *Restorer) Snapshot() ([]Item, error) {
-	return builder.record.Snapshot()
 }
 
 // Finish validates the requests against their items before allowing edits.
@@ -127,7 +98,7 @@ func (builder *Restorer) Finish(requests []Request) (*Record, error) {
 			}
 		case itemAnswer:
 			var request, surface string
-			if json.Unmarshal(it.fields["request"], &request) != nil || json.Unmarshal(it.fields["surface"], &surface) != nil {
+			if json.Unmarshal(it.fields["request"].JSON, &request) != nil || json.Unmarshal(it.fields["surface"].JSON, &surface) != nil {
 				return nil, fmt.Errorf("invalid surface answer at %d", it.seq)
 			}
 			q := r.requests[request]
@@ -139,6 +110,9 @@ func (builder *Restorer) Finish(requests []Request) (*Record, error) {
 	}
 	if len(answers) != 0 {
 		return nil, errors.New("missing confirmed surface answer")
+	}
+	if builder.writes {
+		r.Release()
 	}
 	r.MarkSaved()
 	return r, nil
@@ -193,46 +167,54 @@ func (q Request) matchesMessage(message json.RawMessage) bool {
 }
 
 // isAnsweredBy reports whether the item shows the answer that the resolved
-// request got. A writer reads only whether it shows one.
+// request got, as far as the item has it.
 func (q Request) isAnsweredBy(it *item) bool {
-	if _, ok := it.stored["answer"]; ok {
+	answer, held := it.fields["answer"]
+	if _, stored := it.stored["answer"]; stored || answer.Bodies != nil {
 		return q.AnswerMessageID != ""
 	}
-	return q.matchesMessage(it.fields["answer"])
+	if !held {
+		return q.AnswerMessageID == ""
+	}
+	return q.matchesMessage(answer.JSON)
 }
 
 func (q Request) matchesApproval(it *item) bool {
-	fields := it.fields
+	outcome, option := string(it.fields["outcome"].JSON), it.fields["option_id"].JSON
 	if !q.Resolved {
-		if fields["outcome"] != nil || fields["option_id"] != nil {
+		if outcome != "" || option != nil {
 			return false
 		}
-		var expected map[string]json.RawMessage
-		if json.Unmarshal(q.Question, &expected) != nil || expected == nil || expected["answer"] != nil || expected["answered_by"] != nil {
+		data, bodies, err := EventBodies(q.Question)
+		if err != nil {
 			return false
 		}
-		q.show(expected)
-		return it.holds(expected)
+		asked := &item{}
+		if asked.fields, err = valuesOf(data, bodies); err != nil || asked.fields["answer"].JSON != nil || asked.fields["answered_by"].JSON != nil {
+			return false
+		}
+		q.show(asked, q.Seq)
+		return it.holds(asked.fields)
 	}
 	if !q.isAnsweredBy(it) {
 		return false
 	}
 	if q.Cancelled {
-		return sameValue(fields["outcome"], json.RawMessage(`"cancelled"`)) && fields["option_id"] == nil
+		return outcome == `"cancelled"` && option == nil
 	}
-	var option string
-	return sameValue(fields["outcome"], json.RawMessage(`"selected"`)) && json.Unmarshal(fields["option_id"], &option) == nil && option != ""
+	var chosen string
+	return outcome == `"selected"` && json.Unmarshal(option, &chosen) == nil && chosen != ""
 }
 
 // The saved fields already include the effects of updates and answers.
 // Rebuild the indexes without applying any of those events again.
 func (r *Record) restoreItem(saved Item) error {
-	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(saved.Item, &fields); err != nil {
+	fields, err := valuesOf(saved.Item, saved.Bodies)
+	if err != nil {
 		return err
 	}
 	var kind string
-	if err := json.Unmarshal(fields["type"], &kind); err != nil {
+	if err := json.Unmarshal(fields["type"].JSON, &kind); err != nil {
 		return err
 	}
 	delete(fields, "type")
@@ -241,7 +223,7 @@ func (r *Record) restoreItem(saved Item) error {
 		return err
 	}
 	if kind == itemMessage || kind == itemThought {
-		return it.restoreContent(fields["text"], fields["content"])
+		return it.restoreContent(fields)
 	}
 	it.fields = fields
 	if kind == itemSurface {
@@ -270,8 +252,6 @@ func (it *item) identify(id string) error {
 
 func (r *Record) index(it *item) error {
 	switch it.kind {
-	case itemMessage, itemThought:
-		return nil
 	case itemToolCall:
 		return it.indexByID(r.tools)
 	case itemSurface:
@@ -300,40 +280,55 @@ func (it *item) indexByID(index map[string]*item) error {
 	return nil
 }
 
-func (it *item) restoreContent(text, content json.RawMessage) error {
-	if (text == nil) == (content == nil) {
+func (it *item) restoreContent(fields map[string]Value) error {
+	text, isText := fields["text"]
+	content, isContent := fields["content"]
+	if len(fields) != 1 || isText == isContent {
 		return errors.New("expected either text or content")
 	}
-	if content != nil {
-		if err := json.Unmarshal(content, &it.blocks); err != nil {
+	if isContent {
+		var blocks []json.RawMessage
+		if err := json.Unmarshal(content.JSON, &blocks); err != nil {
 			return err
 		}
-		if len(it.blocks) == 0 {
+		if len(blocks) == 0 {
 			return errors.New("empty content")
 		}
+		it.content = &content
 		return nil
 	}
-	s, err := jsontext.AppendUnquote(nil, text)
+	head, err := jsontext.AppendUnquote(nil, text.JSON)
 	if err != nil {
 		return err
 	}
-	it.text = s
+	if len(text.Bodies) != 1 || text.Bodies[0].End < int64(len(head)) {
+		return errors.New("a text without its body")
+	}
+	it.said = &speech{body: text.Bodies[0].ID, head: head, saved: text.Bodies[0].End}
+	if int64(len(head)) == it.said.saved {
+		it.said.text = head
+	} else {
+		it.said.gone = it.said.saved
+	}
 	return nil
 }
 
 func (it *item) restoreSurface() error {
-	if err := json.Unmarshal(it.fields["messages"], &it.messages); err != nil {
+	messages := it.fields["messages"]
+	if messages.Bodies != nil {
+		return ErrPartial
+	}
+	if err := json.Unmarshal(messages.JSON, &it.messages); err != nil {
 		return err
 	}
 	if len(it.messages) == 0 {
 		return errors.New("surface without messages")
 	}
-	if asked := it.fields["asked"]; asked != nil {
+	if asked := it.fields["asked"].JSON; asked != nil {
 		if err := json.Unmarshal(asked, &it.asked); err != nil {
 			return err
 		}
 	}
-	delete(it.fields, "messages")
 	delete(it.fields, "asked")
 	return nil
 }

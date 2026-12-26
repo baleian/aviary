@@ -1,4 +1,4 @@
-import type { Block, Excerpt, Turn, WorkEvent, WorkEvents } from "./api.ts";
+import type { Body, Turn, WorkEvent, WorkEvents } from "./api.ts";
 import { after } from "./turn.ts";
 
 // What was read of the events of a work: those from the position first to
@@ -10,48 +10,9 @@ export interface Told {
   earlier: boolean;
 }
 
-// The last events of the work at the path, or those before a position, as they
-// were read.
-export function toldBy(
-  { events, first, last, more }: WorkEvents,
-  work: string,
-): Told {
-  return {
-    events: events.map((event) => addressed(event, work)),
-    first,
-    last,
-    earlier: more === true,
-  };
-}
-
-// The event of the work at the path, with the address of each file in its
-// content.
-export function addressed(event: WorkEvent, work: string): WorkEvent {
-  const { content } = event.data;
-  const blocks = [content].flat() as (Block | null | undefined)[];
-  if (!blocks.some(isFile)) return event;
-  let nth = 0;
-  const all = blocks.map((block) =>
-    isFile(block)
-      ? { ...block, url: `${work}/events/${event.seq}/media/${++nth}` }
-      : block,
-  );
-  return {
-    ...event,
-    data: { ...event.data, content: Array.isArray(content) ? all : all[0] },
-  };
-}
-
-// Whether the block has a file that can be read, or in a list the size of one.
-function isFile(block?: Block | null): block is Block {
-  if (block?.dropped) return false;
-  if (block?.type === "image" || block?.type === "audio") {
-    return !!block.data || block.size !== undefined;
-  }
-  return (
-    block?.type === "resource" &&
-    (block.resource?.text ?? block.resource?.blob ?? block.size) !== undefined
-  );
+// The last events of a work, or those before a position, as they were read.
+export function toldBy({ events, first, last, more }: WorkEvents): Told {
+  return { events, first, last, earlier: more === true };
 }
 
 // Both, of which the second goes on where the first ends.
@@ -66,10 +27,28 @@ export function joined(before: Told, next: Told): Told {
   };
 }
 
+// A message between two agents, in the pieces in which it was told: a block or
+// some, and the long texts that those have not.
+export interface Between {
+  id: string;
+  sent: boolean;
+  pieces: readonly { content: unknown; bodies?: readonly Body[] }[];
+}
+
+// The text of some blocks, or of one.
+export function wordsIn(content: unknown): string {
+  const blocks = [content].flat() as (
+    { text?: string } | string | null | undefined
+  )[];
+  return blocks
+    .map((block) => (typeof block === "object" ? (block?.text ?? "") : ""))
+    .join("");
+}
+
 // A stretch of what an agent said and did, after a message between it and
 // another agent if one came first: it has the items of a turn.
 export interface Stretch {
-  message?: { id: string; text: string; sent: boolean };
+  message?: Between;
   turn: Turn;
   // The event that each of the turn's items began with.
   began: readonly number[];
@@ -85,17 +64,18 @@ const blank: Turn = {
   message: { messageId: "", role: "ROLE_USER", parts: [] },
 };
 
-// The stretches after the events. self is the agent's ID, by which the
-// messages that it sent are told from those that it got.
+// The stretches after the events of the work at the base. self is the agent's
+// ID, by which the messages that it sent are told from those that it got.
 export function continued(
   stretches: readonly Stretch[],
   events: readonly WorkEvent[],
+  base = "",
   self?: string,
 ): readonly Stretch[] {
   const all =
     stretches.length > 0 ? [...stretches] : [{ turn: blank, began: [] }];
   for (const event of events) {
-    const { type, data } = event;
+    const { type, data, bodies } = event;
     if (type === "session.message" || type === "session.message_chunk") {
       converse(all, event, self);
       continue;
@@ -115,13 +95,14 @@ export function continued(
         type,
         data: {
           ...data,
+          bodies,
           // A piece of another message begins an item.
           ...(text && id !== piece && { begins: true }),
           ...(tool && timed(event, place < 0)),
         },
-        excerpts: tool ? left(turn, event) : undefined,
       },
       event.at,
+      base,
     );
     all[at] = {
       ...stretch,
@@ -151,52 +132,45 @@ function callAt(turn: Turn, id: unknown): number {
   );
 }
 
-// What a call is told without, as a turn has it: the event with the whole
-// field, if that was kept, is the generation.
-function left(
-  turn: Turn,
-  { seq, data, omitted, dropped }: WorkEvent,
-): Excerpt[] {
-  const at = callAt(turn, data.id);
-  const item = (at < 0 ? (turn.items?.length ?? 0) : at) + 1;
-  return Object.entries({ ...omitted, ...dropped }).map(([field, size]) => ({
-    turn_id: turn.id,
-    item,
-    field,
-    generation: seq,
-    end: size,
-    format: "json",
-    dropped: dropped !== undefined && field in dropped,
-  }));
-}
-
 // A message between two agents begins a stretch. The same message told
 // again has another text, or more of it.
-function converse(all: Stretch[], { type, data }: WorkEvent, self?: string) {
+function converse(
+  all: Stretch[],
+  { type, data, bodies }: WorkEvent,
+  self?: string,
+) {
   const id = String(data.messageId);
-  const blocks = [data.content].flat() as (
-    { type?: string; text?: string } | null | undefined
-  )[];
-  const text = blocks.map((block) => block?.text ?? "").join("");
+  // The bodies are of the content alone.
+  const piece = {
+    content: data.content,
+    bodies: bodies?.filter(({ at }) => at.startsWith("/content")),
+  };
   const at = all.findLastIndex((one) => one.message?.id === id);
   if (at < 0) {
     const sent = self !== undefined && data.senderSessionId === self;
-    all.push({ message: { id, text, sent }, turn: blank, began: [] });
+    all.push({
+      message: { id, sent, pieces: [piece] },
+      turn: blank,
+      began: [],
+    });
     return;
   }
+  if (data.content === undefined) return;
   const { message, ...stretch } = all[at]!;
+  const more = type === "session.message_chunk";
   all[at] = {
     ...stretch,
     message: {
       ...message!,
-      text:
-        type === "session.message_chunk"
-          ? message!.text + text
-          : data.content === undefined
-            ? message!.text
-            : text,
+      pieces: more ? [...message!.pieces, piece] : [piece],
     },
   };
+}
+
+// What a command printed, in base64, or its bytes where they were read apart.
+interface Printed {
+  data?: string;
+  bytes?: Uint8Array;
 }
 
 // What an event has a command's screen print, and whether that takes the
@@ -209,8 +183,24 @@ export function printed({
     return { bytes: bytesOf(data.data), anew: false };
   }
   if (type !== "terminal.update" || data.output === undefined) return undefined;
-  const output = data.output as { data?: string } | null;
-  return { bytes: bytesOf(output?.data), anew: true };
+  const output = data.output as Printed | null;
+  return { bytes: output?.bytes ?? bytesOf(output?.data), anew: true };
+}
+
+// The events with what the command had printed by the last of them that tells
+// it anew, if that is long: nothing before that shows. read has as many bytes
+// from the end of a long value.
+export async function withOutput(
+  events: WorkEvent[],
+  read: (ref: Body, last: number) => Promise<Blob>,
+): Promise<WorkEvent[]> {
+  const at = events.findLastIndex((event) => printed(event)?.anew);
+  const ref = events[at]?.bodies?.find(({ at }) => at === "/output/data");
+  if (!ref || ref.dropped) return events;
+  const bytes = await (await read(ref, (kept / 4) * 3)).arrayBuffer();
+  const { data, ...event } = events[at]!;
+  const output: Printed = { bytes: new Uint8Array(bytes) };
+  return events.with(at, { ...event, data: { ...data, output } });
 }
 
 function bytesOf(base64: unknown): Uint8Array {
@@ -231,9 +221,9 @@ export function recent(told: Told, limit = kept): Told {
     const { type, data } = told.events[from - 1]!;
     const output =
       type === "terminal.output"
-        ? data.data
-        : (data.output as { data?: string } | null | undefined)?.data;
-    size += typeof output === "string" ? output.length : 0;
+        ? { data: data.data as string | undefined }
+        : (data.output as Printed | null | undefined);
+    size += output?.data?.length ?? ((output?.bytes?.length ?? 0) * 4) / 3;
     if (size > limit && from < told.events.length) break;
     from--;
     if (type === "terminal.update" && data.output !== undefined) {

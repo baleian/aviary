@@ -7,7 +7,7 @@ use agent_client_protocol::v1::schema::{
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use crate::turn::{SAID, THOUGHT};
+use crate::turn::{PLAN, SAID, THOUGHT};
 
 /// Converts a session update of the harness into the name and data of a turn
 /// event. Returns `None` for updates that are not reported.
@@ -48,7 +48,7 @@ pub fn of(update: SessionUpdate) -> Option<(&'static str, Value)> {
             json!({"used": usage.used, "size": usage.size}),
         )),
         SessionUpdate::Plan(plan) => Some((
-            "plan.update",
+            PLAN,
             object([
                 (
                     "entries",

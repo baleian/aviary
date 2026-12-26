@@ -77,7 +77,7 @@ func (r *Record) MergeAnswers(open []Request) (int64, error) {
 	for _, stored := range open {
 		q := r.requests[stored.ID]
 		if q == nil || q.Resolved || stored.Resolved || q.Surface != stored.Surface ||
-			q.ItemSeq != stored.ItemSeq || !sameValue(q.Question, stored.Question) {
+			q.ItemSeq != stored.ItemSeq || !sameJSON(q.Question, stored.Question) {
 			return 0, conflict(stored.ID)
 		}
 		if stored.Pending() {
@@ -118,8 +118,12 @@ func (r *Record) accept(id string, answer Answer, saved bool) error {
 	}
 	if q.Surface == "" {
 		shown := r.items[q.ItemSeq-1]
-		if answer.show(shown.fields) && !saved {
-			r.edited(shown, "answer", "answered_by")
+		if answer.show(shown, q.Seq) {
+			if saved {
+				shown.bodies = nil
+			} else {
+				r.edited(shown, "answer", "answered_by")
+			}
 		}
 	}
 	q.Answer, q.AnswerMessageID = answer, mid
@@ -127,36 +131,40 @@ func (r *Record) accept(id string, answer Answer, saved bool) error {
 }
 
 func (a Answer) same(b Answer) bool {
-	return a.OptionID == b.OptionID && sameValue(a.Reply, b.Reply) && sameValue(a.Message, b.Message) &&
+	return a.OptionID == b.OptionID && sameJSON(a.Reply, b.Reply) && sameJSON(a.Message, b.Message) &&
 		(a.By == b.By || a.By != nil && b.By != nil && a.By.Issuer == b.By.Issuer && a.By.Subject == b.By.Subject)
 }
 
-func (a Answer) show(fields map[string]json.RawMessage) bool {
+// show puts the answer on the item. No event tells of an answer, but each
+// request has only one, so its body goes by the event that opened it.
+func (a Answer) show(it *item, asked uint64) bool {
 	if a.Message != nil {
-		fields["answer"] = a.Message
+		it.keep(asked, "answer", a.Message)
 	}
 	if a.By != nil {
-		fields["answered_by"], _ = json.Marshal(a.By)
+		by, _ := json.Marshal(a.By)
+		it.keep(asked, "answered_by", by)
 	}
 	return a.Message != nil || a.By != nil
 }
 
 // ApplyApproval verifies the original question and emits only the answer
 // fields. Runner confirmation later changes the header independently.
-func (a Answer) ApplyApproval(id string, question json.RawMessage, saved Change) (Change, error) {
-	it, err := decodeItem(saved.Seq, saved.MessageID, saved.Header, saved.Fields)
-	if err != nil {
+func (a Answer) ApplyApproval(q Request, saved Item) (Change, error) {
+	r := New()
+	r.items = make([]*item, saved.Seq-1, saved.Seq)
+	if err := r.restoreItem(saved); err != nil {
 		return Change{}, err
 	}
+	it := r.items[saved.Seq-1]
 	if it.kind != itemApproval || a.OptionID == "" || a.Reply != nil {
 		return Change{}, ErrConflict
 	}
 	got, err := itemID(it.fields)
-	q := Request{ID: id, Question: question}
-	if err != nil || got != id || !q.matchesApproval(it) {
+	if err != nil || got != q.ID || !q.matchesApproval(it) {
 		return Change{}, fmt.Errorf("%w: approval item", ErrConflict)
 	}
-	a.show(it.fields)
-	it.changedFields = map[string]bool{"answer": true, "answered_by": true}
-	return it.change(0, 0, true)
+	a.show(it, q.Seq)
+	it.changed = map[string]bool{"answer": true, "answered_by": true}
+	return it.change(true)
 }

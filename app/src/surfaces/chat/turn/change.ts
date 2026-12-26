@@ -1,13 +1,15 @@
 import { diffArrays, parsePatch, type StructuredPatchHunk } from "diff";
-import type {
-  Api,
-  Excerpt,
-  Item,
-  ItemPage,
-  ToolCall,
-  ToolContent,
-  Turn,
+import {
+  type Api,
+  type Excerpt,
+  type Item,
+  type ItemPage,
+  type ToolCall,
+  type ToolContent,
+  type Turn,
+  turnPath,
 } from "../../../client/api.ts";
+import { fieldOf, spliced, stepsOf } from "../../../client/bodies.ts";
 
 // A line of a change: taken out, put in, or beside what changed. It has
 // its number in the file that has it where the place of the change in the
@@ -288,37 +290,31 @@ function version(value?: object) {
   return versions.get(value);
 }
 
+// Whether changes of the call may go on in the long value: one that is all of
+// its content or is in a change, or that has the lines at which they begin.
+function goesOn(tool: Item | undefined, ref: Excerpt): boolean {
+  if (tool?.type !== "tool_call" || tool.status !== "completed" || ref.dropped)
+    return false;
+  const [field, nth] = stepsOf(ref);
+  if (field === "content")
+    return nth === undefined || tool.content?.[Number(nth)]?.type === "diff";
+  return field === "locations" && (tool.content === null || changesFile(tool));
+}
+
+const unread = ({ items, excerpts }: Turn) =>
+  excerpts?.filter((ref) => goesOn(items?.[ref.item - 1], ref)) ?? [];
+
 // A preview may hide a change or the line numbers of a visible diff.
 export function needsReview(turn: Turn) {
-  return (
-    turn.next_item !== undefined ||
-    !!turn.excerpts?.some((ref) => {
-      const tool = turn.items?.[ref.item - 1];
-      return (
-        tool?.type === "tool_call" &&
-        tool.status === "completed" &&
-        ((ref.field === "content" && !ref.no_diff) ||
-          (ref.field === "locations" && changesFile(tool)))
-      );
-    })
-  );
+  return turn.next_item !== undefined || unread(turn).length > 0;
 }
 
 export function reviewKey(turn: Turn) {
-  const sources = turn.excerpts?.flatMap((ref) => {
-    const tool = turn.items?.[ref.item - 1];
-    if (tool?.type !== "tool_call" || tool.status !== "completed") return [];
-    if (ref.field === "locations" || (ref.field === "content" && !ref.no_diff))
-      return [
-        [ref.item, ref.field, ref.generation, ref.end, version(tool.locations)],
-      ];
-    return [];
-  });
   return [
     turn.id,
     turn.revision,
     turn.next_item,
-    sources,
+    unread(turn).map(({ item, at, body, end }) => [item, at, body, end]),
     turn.items
       ?.filter(changesFile)
       .map((call) => [version(call.content), version(call.locations)]),
@@ -331,52 +327,40 @@ export function changedTurns(turns: readonly Turn[]): Turn[] {
     .reverse();
 }
 
-type Field = Pick<ToolCall, "locations" | "content">;
-
-async function readField(
-  api: Api,
-  session: string,
-  ref: Excerpt,
-  signal: AbortSignal,
-): Promise<Field> {
-  const source = await api.source(session, ref, 0, ref.end, signal);
-  const text = await source.text();
-  signal.throwIfAborted();
-  if (ref.field === "locations") return { locations: JSON.parse(text) };
-  const content = text
-    .trimEnd()
-    .split("\n")
-    .map((line) => JSON.parse(line) as ToolContent)
-    .filter((block) => block.type === "diff");
-  return { content };
-}
-
-// An edit arriving during a read can reuse the pending request. Keep only
-// parsed edits for the turn the panel is following, until it closes.
+// The changes of the files of a call, read whole. An edit arriving during a
+// read can reuse the pending request. Keep only what the panel is following,
+// until it closes.
 export class ReviewSources {
-  private readonly fields = new Map<
+  private readonly texts = new Map<
     string,
-    { ref: Excerpt; abort: AbortController; value: Promise<Field> }
+    { abort: AbortController; value: Promise<string> }
   >();
 
-  read(api: Api, session: string, ref: Excerpt) {
-    const key = [ref.turn_id, ref.item, ref.field].join(":");
-    const saved = this.fields.get(key);
-    if (saved?.ref.generation === ref.generation && saved.ref.end === ref.end)
-      return saved.value;
-    saved?.abort.abort();
+  read(api: Api, base: string, ref: Excerpt): Promise<string> {
+    const key = [base, ref.body, ref.end].join(" ");
+    const saved = this.texts.get(key);
+    if (saved) return saved.value;
     const abort = new AbortController();
-    const value = readField(api, session, ref, abort.signal).catch((error) => {
-      if (this.fields.get(key)?.abort === abort) this.fields.delete(key);
+    const value = api.body(base, ref, 0, abort.signal).catch((error) => {
+      if (this.texts.get(key)?.abort === abort) this.texts.delete(key);
       throw error;
     });
-    this.fields.set(key, { ref, abort, value });
+    this.texts.set(key, { abort, value });
     return value;
   }
 
+  // Lets go of what the changes do not have any more.
+  keep(base: string, refs: readonly Excerpt[]) {
+    const had = new Set(refs.map(({ body, end }) => `${base} ${body} ${end}`));
+    for (const [key, { abort }] of this.texts) {
+      if (had.has(key)) continue;
+      abort.abort();
+      this.texts.delete(key);
+    }
+  }
+
   clear() {
-    for (const field of this.fields.values()) field.abort.abort();
-    this.fields.clear();
+    this.keep("", []);
   }
 }
 
@@ -387,44 +371,46 @@ export async function reviewChanges(
   session: string,
   turn: Turn,
   signal: AbortSignal,
-  sources?: ReviewSources,
+  sources = new ReviewSources(),
 ) {
-  const read = async (ref: Excerpt) => {
-    signal.throwIfAborted();
-    const value = await (sources
-      ? sources.read(api, session, ref)
-      : readField(api, session, ref, signal));
-    signal.throwIfAborted();
-    return value;
-  };
+  const base = turnPath(session, turn.id);
   const edits: ToolCall[] = [];
+  const used: Excerpt[] = [];
   let page: ItemPage = turn;
   let after = 0;
   for (;;) {
+    const long = new Map<number, Excerpt[]>();
+    for (const ref of page.excerpts ?? [])
+      long.set(ref.item, [...(long.get(ref.item) ?? []), ref]);
     for (const [index, item] of (page.items ?? []).entries()) {
       if (item.type !== "tool_call" || item.status !== "completed") continue;
-      const field = (name: string) =>
-        page.excerpts?.find(
-          (ref) => ref.item === after + index + 1 && ref.field === name,
+      const refs = (long.get(after + index + 1) ?? []).filter((ref) =>
+        goesOn(item, ref),
+      );
+      if (!refs.length && !changesFile(item)) continue;
+      const whole = async (field: "content" | "locations") => {
+        const of = refs.filter((ref) => fieldOf(ref) === field);
+        const texts = await Promise.all(
+          of.map((ref) => sources.read(api, base, ref)),
         );
-      const ref = field("content");
-      let content = item.content;
-      if (ref?.no_diff) continue;
-      if (ref) {
-        content = (await read(ref)).content;
-      }
-      const call = { ...item, content };
+        signal.throwIfAborted();
+        return spliced(item[field], of, texts);
+      };
+      used.push(...refs);
+      const call = {
+        ...item,
+        content: (await whole("content")) as ToolContent[],
+      };
       if (!changesFile(call)) continue;
-      const locations = field("locations");
-      if (locations) {
-        call.locations = (await read(locations)).locations;
-      }
+      call.locations = (await whole("locations")) as ToolCall["locations"];
+      call.content = call.content.filter(({ type }) => type === "diff");
       edits.push(call);
     }
     if (page.next_item === undefined) break;
     after = page.next_item;
     page = await api.items(session, turn, after, signal);
   }
+  sources.keep(base, used);
   return changedIn({ ...turn, items: edits });
 }
 

@@ -1,19 +1,21 @@
 package store_test
 
 import (
-	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 
+	v1 "aviary/api/v1"
 	"aviary/supervisor/internal/store"
 	"aviary/supervisor/internal/store/storetest"
+	"aviary/supervisor/internal/turnrecord"
 )
 
 func (s supervisor) prepareActivity(session uuid.UUID) (uuid.UUID, store.TurnCheckpoint, store.Grant) {
@@ -278,7 +280,7 @@ func TestLostActivity(t *testing.T) {
 }
 
 func TestSessionActivityTermination(t *testing.T) {
-	for _, how := range []string{"session", "harness", "budget"} {
+	for _, how := range []string{"session", "disconnected", "output_limit", "budget"} {
 		t.Run(how, func(t *testing.T) {
 			t.Parallel()
 			s := open(t)
@@ -305,8 +307,8 @@ func TestSessionActivityTermination(t *testing.T) {
 				if _, err := s.EndSession(ctx, session, ""); err != nil {
 					t.Fatal(err)
 				}
-			case "harness":
-				lost := store.ActivityEvent{Seq: 3, Name: "harness.ended", Body: json.RawMessage(fmt.Sprintf(`{"harness_id":%q,"reason":"disconnected"}`, pos.Harness))}
+			case "disconnected", "output_limit":
+				lost := store.ActivityEvent{Seq: 3, Name: "harness.ended", Body: json.RawMessage(fmt.Sprintf(`{"harness_id":%q,"reason":%q}`, pos.Harness, how))}
 				r = s.saveActivity(r, lost)
 				if r.Busy {
 					t.Fatal(r)
@@ -332,6 +334,14 @@ func TestSessionActivityTermination(t *testing.T) {
 			if got := rows(t, s.database, `select (select state from session_work),(select outcome from session_questions),
    (select count(*) from delegation_budgets)`); got[0] != "unknownunknown0" {
 				t.Fatal(got)
+			}
+			// Only what the person can do something about is told.
+			want := ""
+			if how == "output_limit" {
+				want = how
+			}
+			if got := rows(t, s.database, "select coalesce(stop_reason, '') from session_work"); got[0] != want {
+				t.Fatalf("the work was lost for %q, want %q", got[0], want)
 			}
 		})
 	}
@@ -1163,6 +1173,84 @@ func TestParentFollowUpWithdrawal(t *testing.T) {
 	}
 }
 
+// body is a piece of a body of the session's stream.
+func bodyPiece(seq int64, id string, start int, text string) store.ActivityEvent {
+	data, _ := json.Marshal(map[string]any{"body": id, "start": start, "text": text})
+	return store.ActivityEvent{Seq: seq, Name: turnrecord.BodyPiece, Body: data}
+}
+
+// naming adds the bodies to the event, as the runner does beside its data.
+func naming(e store.ActivityEvent, bodies ...v1.Body) store.ActivityEvent {
+	named, _ := json.Marshal(bodies)
+	e.Body = json.RawMessage(strings.TrimSuffix(string(e.Body), "}") + `,"bodies":` + string(named) + `}`)
+	return e
+}
+
+// What is long comes ahead of the event that names it, also where another
+// Supervisor goes on with the stream, and only a reader takes it.
+func TestSessionBodies(t *testing.T) {
+	t.Parallel()
+	s := open(t)
+	session := s.session()
+	pos := store.SessionPosition{ID: uuid.New(), Harness: uuid.New()}
+	turn := s.startActivity(session, pos)
+	if err := s.finishActivity(turn, pos); err != nil {
+		t.Fatal(err)
+	}
+	picture := strings.Repeat("iVBOR", 40_000)
+	half := len(picture)/2 + 1
+	ref := v1.Body{At: "/content/0/data", ID: "2", End: int64(len(picture)), SHA256: "ab"}
+	same := ref
+	same.At = "/output/data"
+	again := v1.Body{At: "/content/data", ID: "2", End: 5}
+	s.saveActivity(s.claimActivity(session), activity(pos, 1, 1, uuid.Nil, "parent.running", "{}"),
+		bodyPiece(2, "2", 0, picture[:half]))
+	other := s.another()
+	other.saveActivity(other.claimActivity(session), bodyPiece(3, "2", half, picture[half:]),
+		naming(activity(pos, 4, 1, uuid.Nil, "tool.update", `{"id":"t","output":{"data":""},"content":[{"type":"image","data":""}]}`), ref, same),
+		naming(activity(pos, 5, 1, uuid.Nil, "message.delta", `{"content":{"type":"image","data":""}}`), again),
+		bodyPiece(6, "6", 0, "not named yet"))
+	response := store.ActivityID{Session: session, Stream: pos.ID, Seq: 1}
+	var read int
+	listed, more, err := s.WorkEvents(ctx, response, 0, false, 10, func(bytes int) error { read = bytes; return nil })
+	if err != nil || more || len(listed) != 3 || read > 2000 || !slices.Equal(listed[1].Bodies, []v1.Body{ref, same}) || !slices.Equal(listed[2].Bodies, []v1.Body{again}) {
+		t.Fatalf("listed %+v in %d bytes: %v", listed, read, err)
+	}
+	works, err := s.Responses(ctx, session, []uuid.UUID{turn.ID}, uuid.Max, 1)
+	if err != nil || len(works) != 1 {
+		t.Fatal(works, err)
+	}
+	last, err := s.LastEvents(ctx, session, works, func(bytes int) error { read = bytes; return nil })
+	if err != nil || len(last[works[0].ID]) != 3 || read > 2000 || !slices.Equal(last[works[0].ID][1].Bodies, []v1.Body{ref, same}) || last[works[0].ID][0].Bodies != nil {
+		t.Fatalf("the last events are %+v in %d bytes: %v", last, read, err)
+	}
+	for _, span := range [][2]int64{{0, 5}, {int64(half) - 1, int64(half) + 1}, {0, ref.End}} {
+		if got, err := s.WorkBody(ctx, session, pos.ID, "2", span[0], span[1]); err != nil || string(got) != picture[span[0]:span[1]] {
+			t.Errorf("read %v: %d bytes, %v", span, len(got), err)
+		}
+	}
+	for _, stream := range []uuid.UUID{uuid.New(), pos.ID} {
+		if _, err := s.WorkBody(ctx, session, stream, "2", 0, ref.End+1); !errors.Is(err, store.ErrBodyGone) {
+			t.Errorf("read more than there is: %v", err)
+		}
+	}
+	// The sandbox is gone. Nothing will name the last body.
+	storetest.Exec(t, s.database, "update session_receivers set listening = false")
+	storetest.Exec(t, s.database, "select aviary_lose_activity($1, null)", session)
+	if got := rows(t, s.database, "select distinct body from session_bodies"); fmt.Sprint(got) != "[2]" {
+		t.Fatalf("bodies = %v", got)
+	}
+	if _, err := s.EndSession(ctx, session, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DeleteSession(ctx, session); err != nil {
+		t.Fatal(err)
+	}
+	if got := rows(t, s.database, "select count(*) from session_bodies"); got[0] != "0" {
+		t.Fatalf("%s segments are left", got[0])
+	}
+}
+
 // Long results that have no room are gone, but not that there were some. What
 // else the work tells is stored, and so is a result that is short.
 func TestResultsLeaveRoomForTheRest(t *testing.T) {
@@ -1178,55 +1266,43 @@ func TestResultsLeaveRoomForTheRest(t *testing.T) {
 	const used = store.MaxTurnBytes*3/4 - 100_000
 	storetest.Exec(t, s.database, "update session_generation set bytes = $1", used)
 	storetest.Exec(t, s.database, "delete from session_events")
-	image := func(letter string, size int) string {
-		return `{"type":"image","mimeType":"image/png","data":"` + strings.Repeat(letter+"AAA", size/3) + `"}`
+	tool := func(seq int64, id, body string, end int) store.ActivityEvent {
+		return naming(activity(pos, seq, 1, turn.ID, "tool.update", `{"id":"`+id+`","content":[{"type":"text","text":"`+id+`"}]}`),
+			v1.Body{At: "/content/0/text", ID: body, End: int64(end)})
 	}
-	gone := func(size int) string {
-		return fmt.Sprintf(`{"type":"image","mimeType":"image/png","size":%d,"dropped":true}`, size)
-	}
-	log := strings.Repeat("a line\\n", 20_000)
-	tests := []struct {
-		name, data, want string
-		dropped          []string
-	}{
-		// It is in the event twice, and takes the room of one.
-		{"tool.update", `{"id":"fits","output":` + image("B", 45_000) + `,"content":[` + image("B", 45_000) + `]}`, "", nil},
-		{"tool.update", `{"id":"image","output":` + image("C", 60_000) + `,"content":[{"type":"text","text":"Saved"},` + image("C", 60_000) + `]}`,
-			`{"id":"image","content":[{"type":"text","text":"Saved"},` + gone(60_000) + `]}`, []string{"output"}},
-		{"tool.update", `{"id":"log","status":"completed","content":[{"type":"text","text":"` + log + `"}]}`, `{"id":"log","status":"completed"}`, []string{"content"}},
-		{"message.delta", `{"content":` + image("D", 60_000) + `}`, `{"content":` + gone(60_000) + `}`, nil},
-		{"tool.update", `{"id":"short","content":[` + image("E", 30) + `]}`, "", nil},
-		{"message.delta", `{"text":"` + strings.Repeat("a", 20_000) + `"}`, "", nil},
-		{"approval.requested", `{"id":"8","options":[{"id":"once"}]}`, "", nil},
-		{"subagent.update", `{"sessionId":"child","state":{"state":"idle"}}`, "", nil},
-	}
-	var events []store.ActivityEvent
-	for n, test := range tests {
-		events = append(events, activity(pos, int64(n+2), 1, turn.ID, test.name, test.data))
-	}
-	if r = s.saveActivity(r, events...); r.Through != int64(len(tests)+1) {
+	long := strings.Repeat("a", 60_000)
+	r = s.saveActivity(r,
+		bodyPiece(2, "2", 0, long), tool(3, "fits", "2", len(long)),
+		bodyPiece(4, "4", 0, long), bodyPiece(5, "4", len(long), "the rest is short"), tool(6, "not", "4", len(long)+17),
+		tool(7, "the start of it", "2", 5),
+		bodyPiece(8, "8", 0, "short"), tool(9, "short", "8", 5),
+		activity(pos, 10, 1, turn.ID, "approval.requested", `{"id":"10","options":[{"id":"once"}]}`))
+	r = s.saveActivity(r, bodyPiece(11, "4", len(long)+17, "and more"), tool(12, "later", "4", len(long)+25),
+		activity(pos, 13, 1, turn.ID, "subagent.update", `{"sessionId":"child","state":{"state":"idle"}}`))
+	if r.Through != 13 {
 		t.Fatal(r)
 	}
-	for n, test := range tests {
-		var fields map[string]json.RawMessage
-		if err := json.Unmarshal([]byte(test.data), &fields); err != nil {
-			t.Fatal(err)
-		}
-		dropped := map[string]int{}
-		for _, field := range test.dropped {
-			dropped[field] = len(fields[field])
-		}
-		e, err := s.WorkEvent(ctx, store.ActivityID{Session: session, Stream: pos.ID, Seq: 1}, int64(n+2), anySize)
-		if err != nil || !sameJSON(e.Data, json.RawMessage(cmp.Or(test.want, test.data))) || !maps.Equal(e.Dropped, dropped) {
-			t.Errorf("event %d is %.200s without %v, want %.200s without %v: %v", n+2, e.Data, e.Dropped, cmp.Or(test.want, test.data), dropped, err)
-		}
-		listed, _, err := s.WorkEvents(ctx, store.ActivityID{Session: session, Stream: pos.ID, Seq: 1}, int64(n+1), false, 1, anySize)
-		if err != nil || len(listed) != 1 || !maps.Equal(listed[0].Dropped, dropped) || test.want != "" && len(listed[0].Omitted) != 0 {
-			t.Errorf("event %d is listed as %+v: %v", n+2, listed, err)
+	events, _, err := s.WorkEvents(ctx, store.ActivityID{Session: session, Stream: pos.ID, Seq: 1}, 1, false, 100, anySize)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dropped := map[int64]bool{}
+	for _, e := range events {
+		for _, b := range e.Bodies {
+			dropped[e.Seq] = b.Dropped
+			if _, err := s.WorkBody(ctx, session, pos.ID, b.ID, 0, b.End); b.Dropped != errors.Is(err, store.ErrBodyGone) || !b.Dropped && err != nil {
+				t.Errorf("event %d has %+v: %v", e.Seq, b, err)
+			}
 		}
 	}
+	if want := map[int64]bool{3: false, 6: true, 7: false, 9: false, 12: true}; len(events) != 7 || !maps.Equal(dropped, want) {
+		t.Errorf("%d events without %v, want %v", len(events), dropped, want)
+	}
+	if got := rows(t, s.database, "select string_agg(body || '/' || start_byte, ' ' order by body, start_byte) from session_bodies"); got[0] != "2/0 8/0" {
+		t.Errorf("stored %s", got[0])
+	}
 	// The work is charged for what is stored of it.
-	if got := rows(t, s.database, `select (select bytes from session_generation) - sum(octet_length(name) + octet_length(body) + coalesce(octet_length(brief), 0)) from session_events`); got[0] != fmt.Sprint(used) {
-		t.Errorf("before these events %s bytes were used, want %d", got[0], used)
+	if got := rows(t, s.database, `select (select bytes from session_generation) >= `+fmt.Sprint(used)+` + (select sum(octet_length(name) + octet_length(body)) from session_events) + (select sum(octet_length(data)) from session_bodies)`); got[0] != "true" {
+		t.Error("the bodies are not charged")
 	}
 }

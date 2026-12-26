@@ -29,7 +29,7 @@ func TestStartTurnRecord(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	prefix := store.TurnProgress{Through: 3, LastOutput: 3, GeneratedBytes: 3, Items: []turnrecord.Change{textChange(0, `"m"`, "before")}}
+	prefix := store.TurnProgress{Through: 3, LastOutput: 3, GeneratedBytes: 3, Items: []turnrecord.Change{textChange("", `"m"`, "before")}}
 	other := st.another()
 	storetest.Exec(t, st.database, "alter table turns add constraint refuse_forget check (forgotten_at is null)")
 	if _, _, err := st.StartTurnRecord(ctx, st.writer, from, prefix, nil); err == nil || errors.Is(err, store.ErrChanged) {
@@ -44,7 +44,7 @@ func TestStartTurnRecord(t *testing.T) {
 		t.Fatalf("start: %+v, %v, %v", next, startup, err)
 	}
 	saved := other.record(turn.ID)
-	if saved.Checkpoint != next || saved.Turn.StartedAt == nil || !reflect.DeepEqual(changesOf(saved.Items...), prefix.Items) || other.turn(before.ID).ForgottenAt == nil {
+	if saved.Checkpoint != next || saved.Turn.StartedAt == nil || len(saved.Items) != 1 || string(saved.Items[0].Item) != `{"text":"before","type":"message"}` || saved.Items[0].MessageID != `"m"` || other.turn(before.ID).ForgottenAt == nil {
 		t.Fatalf("read back start: %+v", saved)
 	}
 	for _, cp := range []store.TurnCheckpoint{from, next} {
@@ -81,16 +81,17 @@ func TestFinishTurnRecord(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	from, err := st.SaveTurnCheckpoint(ctx, st.writer, start, progress(2, 2, []turnrecord.Change{textChange(0, `"m"`, "a")}))
+	from, err := st.SaveTurnCheckpoint(ctx, st.writer, start, progress(2, 2, []turnrecord.Change{textChange("", `"m"`, "a")}))
 	if err != nil {
 		t.Fatal(err)
 	}
 	wantItems := []turnrecord.Item{
-		{Seq: 1, Item: json.RawMessage(`{"type":"message","text":"ab\u0000"}`), MessageID: `"m"`},
+		{Seq: 1, Item: json.RawMessage(`{"text":"ab\u0000","type":"message"}`), MessageID: `"m"`},
 		{Seq: 2, Item: json.RawMessage(`{"entries":[],"type":"plan"}`)},
 	}
-	final := store.TurnProgress{Through: 6, LastOutput: 4, GeneratedBytes: 6, Items: changesOf(wantItems...)}
-	final.Items[0] = textChange(1, `"m"`, "b\x00")
+	final := store.TurnProgress{Through: 6, LastOutput: 4, GeneratedBytes: 6, Items: []turnrecord.Change{
+		textChange("a", `"m"`, "b\x00"), storetest.Change(2, string(wantItems[1].Item)),
+	}}
 	usage := store.Usage{TotalTokens: 10, InputTokens: 6, OutputTokens: 4, ThoughtTokens: new(int64(0))}
 	outcome := store.Outcome{StopReason: "end_turn", Usage: &usage}
 	checkUsage := func(want store.Usage) {
@@ -174,11 +175,11 @@ func TestFinishTurnRecordAfterResolutions(t *testing.T) {
 	if len(before.Requests) != 2 || !before.Requests[0].Resolved || !before.Requests[1].Waiting() || before.Turn.WaitingSince == nil {
 		t.Fatal("the first confirmation did not leave the other question waiting")
 	}
-	record, err := turnrecord.Restore(before.Items, before.Requests)
+	_, record, err := st.RestoreTurn(ctx, id)
 	if err != nil {
 		t.Fatal(err)
 	}
-	delta, err := record.Add(turnrecord.ApprovalResolved, `{"id":"b","outcome":"cancelled"}`)
+	delta, err := record.Add(4, turnrecord.ApprovalResolved, `{"id":"b","outcome":"cancelled"}`)
 	if err != nil || delta.Request == nil {
 		t.Fatalf("resolution: %v, %v", delta, err)
 	}
@@ -209,7 +210,7 @@ func TestFinishTurnRecordAfterResolutions(t *testing.T) {
 	if !reflect.DeepEqual(got.Requests, record.Requests()) || !reflect.DeepEqual(got.Items, settled.Items) {
 		t.Fatalf("final requests: %+v", got)
 	}
-	if _, err := turnrecord.Restore(got.Items, got.Requests); err != nil {
+	if _, _, err := st.RestoreTurn(ctx, id); err != nil {
 		t.Fatal(err)
 	}
 	if total, err := st.Waited(ctx, id); err != nil || total != waited {

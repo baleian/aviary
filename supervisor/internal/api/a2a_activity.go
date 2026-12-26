@@ -46,7 +46,7 @@ type turnRecord struct {
 	LastMessageItem  int          `json:"last_message_item,omitempty"`
 	WaitingItem      int          `json:"waiting_item,omitempty"`
 	InitialMessageID string       `json:"initial_message_id,omitempty"`
-	Sources          []v1.Source  `json:"sources,omitempty"`
+	Sources          []v1.Excerpt `json:"sources,omitempty"`
 	ID               string       `json:"id"`
 	SessionID        string       `json:"session_id"`
 	Seq              int          `json:"seq"`
@@ -81,7 +81,7 @@ type sender struct {
 // recorded returns the metadata of a turn's task for a caller of the
 // activity extension: the turn's record, with its items if withItems, and
 // with the names of the people whom it names.
-func recorded(turn store.Turn, names named, items []json.RawMessage, waiting []turnrecord.Request, withItems bool, contents taskContent) (map[string]any, error) {
+func recorded(turn store.Turn, names named, items []turnrecord.Item, waiting []turnrecord.Request, withItems bool, contents taskContent) (map[string]any, error) {
 	shown := turnRecord{
 		InitialMessageID: contents.initial, Sources: contents.sources,
 		ID: turn.ID.String(), SessionID: turn.SessionID.String(), Seq: turn.Seq, State: turnShown(turn).State, Execution: executionOf(turn),
@@ -105,10 +105,12 @@ func recorded(turn store.Turn, names named, items []json.RawMessage, waiting []t
 				shown.Revision = &c.Revision
 			}
 		}
-		for _, ref := range c.Excerpts {
-			if ref.Item == 0 || withItems && ref.Item <= len(items) || len(waiting) > 0 && ref.Item == waiting[0].ItemSeq {
-				shown.Excerpts = append(shown.Excerpts, ref)
-			}
+		shown.Excerpts = append(shown.Excerpts, c.Excerpts...)
+	}
+	if withItems {
+		for _, item := range items {
+			excerpts, _ := item.Excerpts(shown.ID)
+			shown.Excerpts = append(shown.Excerpts, excerpts...)
 		}
 	}
 	if canAnswer(turn) {
@@ -136,7 +138,7 @@ func recorded(turn store.Turn, names named, items []json.RawMessage, waiting []t
 	if withItems && len(items) != 0 {
 		output := make([]any, len(items))
 		for i, item := range items {
-			if err := json.Unmarshal(displayItem(item), &output[i]); err != nil {
+			if err := json.Unmarshal(displayItem(item.Item), &output[i]); err != nil {
 				return nil, err
 			}
 		}

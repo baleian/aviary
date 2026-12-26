@@ -38,6 +38,7 @@ import {
   type Turn,
   waitingTurn,
 } from "../../client/api.ts";
+import { cutsInput } from "../../client/bodies.ts";
 import { Notice } from "../../shell/Notice.tsx";
 import { Failure } from "../../shell/notices.tsx";
 import {
@@ -751,6 +752,7 @@ export function Conversation() {
                 {approvals.map((approval) => (
                   <Asking
                     key={approval.id}
+                    session={id}
                     approval={approval}
                     work={work.find((one) => one.id === approval.work_id)}
                     onAnswer={mine ? answerWork : undefined}
@@ -947,10 +949,7 @@ function leftOn(turns: readonly Turn[], opened: ReadonlyMap<string, unknown>) {
   for (const turn of turns) {
     const on = turn.message.referenceTaskIds?.[0];
     if (!on || turn.seq === 0) continue;
-    if (
-      !opened.has(turn.id) &&
-      turn.excerpts?.some((ref) => ref.item === 0 && ref.field === "message")
-    ) {
+    if (!opened.has(turn.id) && cutsInput(turn)) {
       if (!missingEdits.has(on)) missingEdits.set(on, turn);
       continue;
     }

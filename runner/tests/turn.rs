@@ -13,8 +13,26 @@ use tokio::time;
 
 use support::{
     Event, Home, PATIENCE, Session, at, ending, names, on_path, owner, prepare, prompt, refused,
-    runner, said, start, status, stop, stop_within,
+    runner, said, sent, start, status, stop, stop_within, whole,
 };
+
+/// The tests of the Supervisor read the same examples.
+#[test]
+fn the_values_of_the_contract_are_whole_with_their_bodies() {
+    let examples: Value =
+        serde_json::from_str(include_str!("../../test/turn-control/examples.json")).unwrap();
+    let told = examples["bodies"]["events"].as_array().unwrap().iter();
+    let events: Vec<Event> = (1..)
+        .zip(told)
+        .map(|(seq, event)| Event {
+            seq,
+            name: event["name"].as_str().unwrap().to_owned(),
+            data: event["data"].clone(),
+        })
+        .collect();
+    let whole: Vec<Value> = whole(&events).into_iter().map(|event| event.data).collect();
+    assert_eq!(json!(whole), examples["bodies"]["whole"]);
+}
 
 #[tokio::test(flavor = "multi_thread")]
 async fn idle_reports_cannot_exhaust_a_turn_waiting_for_approval() {
@@ -995,8 +1013,152 @@ async fn tool_output_is_whole() {
     let home = Home::new();
     let runner = start(runner(&home)).await;
     let events = runner.run(1, "big 1000000").await;
-    let output = events[2].data["output"]["output"].as_str().unwrap();
-    assert_eq!(output, "x".repeat(1_000_000));
+    let output = &whole(&events)[2].data["output"]["output"];
+    assert_eq!(*output, "x".repeat(1_000_000));
+}
+
+/// A tool returns a picture and shows it too. It goes once, in pieces.
+#[tokio::test(flavor = "multi_thread")]
+async fn large_picture_goes_ahead_of_its_event() {
+    let home = Home::new();
+    let runner = start(runner(&home)).await;
+    let events = runner.run(1, "draw 6000000 ; say done").await;
+    let picture = "iVBORw0K".repeat(1_000_000);
+    assert_eq!(sent(&events), picture.len());
+    let told = whole(&events);
+    assert_eq!(
+        names(&told),
+        ["started", "tool.call", "message.delta", "finished"]
+    );
+    assert_eq!(told[1].data["output"]["result"], picture);
+    assert_eq!(told[1].data["content"][0]["data"], picture);
+    let call = events.iter().find(|e| e.name == "tool.call").unwrap();
+    assert!(call.data.to_string().len() < 1000, "{}", call.data);
+}
+
+/// A tool tells all of its output again as it grows. Only what is new goes.
+#[tokio::test(flavor = "multi_thread")]
+async fn growing_output_goes_once() {
+    let home = Home::new();
+    let runner = start(runner(&home)).await;
+    let output = |lines: usize| "a line of a log\n".repeat(lines);
+    let update = |lines: usize| {
+        let update = json!({
+            "sessionUpdate": "tool_call_update", "toolCallId": "t", "rawOutput": output(lines),
+        });
+        format!("update {update}")
+    };
+    let script = [1000, 1000, 5000, 100, 5000].map(update).join(" ; ");
+    let events = runner.run(1, &script).await;
+    let told = whole(&events);
+    for (event, lines) in told[1..].iter().zip([1000, 1000, 5000, 100, 5000]) {
+        assert_eq!(event.data["output"], output(lines));
+    }
+    // The short one took the place of the others, which are gone since.
+    assert_eq!(sent(&events), output(5000).len() + output(5000).len());
+}
+
+/// A plan is told whole each time. What it leaves out is gone, and goes again
+/// once the harness says it again.
+#[tokio::test(flavor = "multi_thread")]
+async fn value_that_a_plan_leaves_out_is_gone() {
+    let home = Home::new();
+    let runner = start(runner(&home)).await;
+    let note = "why ".repeat(2000);
+    let plan = |meta: Value| {
+        let update = json!({"sessionUpdate": "plan", "entries": [], "_meta": meta});
+        format!("update {update}")
+    };
+    let long = json!({"note": note});
+    let script = [long.clone(), long.clone(), Value::Null, long.clone()].map(plan);
+    let events = runner.run(1, &script.join(" ; ")).await;
+    let told: Vec<Value> = whole(&events).into_iter().map(|event| event.data).collect();
+    let with_note = json!({"entries": [], "meta": long});
+    let plans = [
+        with_note.clone(),
+        with_note.clone(),
+        json!({"entries": []}),
+        with_note,
+    ];
+    assert_eq!(told[1..5], plans);
+    assert_eq!(sent(&events), 2 * note.len());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn long_text_is_many_events() {
+    let home = Home::new();
+    let runner = start(runner(&home)).await;
+    let text = "가나다 ".repeat(20_000);
+    for (seq, batch) in [(1, 0), (2, 50)] {
+        let script = format!("think {text} ; say {text}");
+        let input = json!({"prompt": prompt(&script), "batch_milliseconds": batch});
+        let execution = runner.turn_with(seq, input).await;
+        let events = runner.events(&execution).await;
+        let all = |name: &str| -> String {
+            let events = events.iter().filter(|event| event.name == name);
+            let texts = events.map(|event| event.data["text"].as_str().unwrap());
+            texts
+                .inspect(|text| assert!(text.len() <= 32 << 10))
+                .collect()
+        };
+        assert_eq!(all("thought.delta").trim_end(), text.trim_end());
+        assert_eq!(all("message.delta").trim_end(), text.trim_end());
+    }
+}
+
+/// What a person is asked can be long too. The answer goes by the request.
+#[tokio::test(flavor = "multi_thread")]
+async fn long_approval_request_goes_ahead_of_its_event() {
+    let home = Home::new();
+    let runner = start(runner(&home)).await;
+    let title = format!("write {}", "all of a file ".repeat(20_000));
+    let execution = runner.turn(1, &format!("ask-for {title}")).await;
+    let mut events = runner.replay(&execution, 0).await;
+    let mut seen = Vec::new();
+    while seen
+        .last()
+        .is_none_or(|e: &Event| e.name != "approval.requested")
+    {
+        seen.push(events.next().await.unwrap());
+    }
+    let asked = seen.last().unwrap();
+    assert!(asked.data.to_string().len() < 4096);
+    let told = whole(&seen);
+    let title = title.trim_end();
+    assert_eq!(told.last().unwrap().data["tool_call"]["title"], title);
+    runner.answer(&execution, "1", "once").await;
+    assert_eq!(said(&events.rest().await), "once");
+}
+
+/// One line of the harness has a limit. The turn says so, and the next one
+/// goes on with the same session.
+#[tokio::test(flavor = "multi_thread")]
+async fn too_much_at_once_ends_the_harness_and_says_why() {
+    let home = Home::new();
+    let runner = start(runner(&home)).await;
+    let events = runner
+        .run(1, "say before ; flood 67108864 ; say after")
+        .await;
+    assert_eq!(said(&events), "before");
+    let end = ending(&events);
+    assert_eq!(end.name, "failed");
+    assert_eq!(end.data["reason"], "output_limit");
+    let message = end.data["message"].as_str().unwrap();
+    assert!(message.contains("64 MiB"), "{message}");
+    let next = runner.run(2, "recall").await;
+    assert_eq!(said(&next), "say before ; flood 67108864 ; say after");
+}
+
+/// A harness can say any amount of what the turn has no use for.
+#[tokio::test(flavor = "multi_thread")]
+async fn long_errors_and_notices_take_no_room() {
+    let home = Home::new();
+    let runner = start(runner(&home)).await;
+    let long = "why ".repeat(500_000);
+    let events = runner.run(1, &format!("notice {long} ; fail {long}")).await;
+    assert_eq!(names(&events), ["started", "failed"]);
+    let message = ending(&events).data["message"].as_str().unwrap();
+    assert!(message.len() == 256 << 10 && message.starts_with("why why"));
 }
 
 #[tokio::test(flavor = "multi_thread")]

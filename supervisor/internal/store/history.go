@@ -2,7 +2,6 @@ package store
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"slices"
 	"time"
@@ -10,7 +9,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	v1 "aviary/api/v1"
 	"aviary/supervisor/internal/store/internal/db"
 	"aviary/supervisor/internal/turnrecord"
 )
@@ -183,7 +181,7 @@ func (s *Store) history(ctx context.Context, session uuid.UUID, query HistoryQue
 			if r.ItemSeq > len(c.Items) {
 				extra = append(extra, extraItem{c, r.ItemSeq})
 			} else if r.Surface == "" {
-				r.Question = c.Items[r.ItemSeq-1].Item
+				r.Question = c.Items[r.ItemSeq-1].Told()
 			}
 		}
 	}
@@ -212,7 +210,7 @@ func readExtra(ctx context.Context, tx pgx.Tx, extra []extraItem) error {
 	for i, e := range extra {
 		ids[i], seqs[i] = e.card.ID, int32(e.seq)
 	}
-	rows, err := tx.Query(ctx, `select k.n, i.item, i.sources::text,
+	rows, err := tx.Query(ctx, `select k.n, i.item, i.fields,
 		coalesce((select p.seq from turn_items p where p.turn_id=i.turn_id and p.seq<i.seq
 		and p.item::text='{"type":"message"}' order by p.seq desc limit 1),0)
 		from unnest($1::uuid[],$2::int[]) with ordinality k(id,seq,n)
@@ -223,24 +221,22 @@ func readExtra(ctx context.Context, tx pgx.Tx, extra []extraItem) error {
 	defer rows.Close()
 	for rows.Next() {
 		var n, previous int
-		var header, manifest []byte
-		if err := rows.Scan(&n, &header, &manifest, &previous); err != nil {
+		var header, fields []byte
+		if err := rows.Scan(&n, &header, &fields, &previous); err != nil {
 			return err
 		}
 		c, seq := extra[n-1].card, extra[n-1].seq
-		if err := c.append(seq, "", header, manifest); err != nil {
+		item, err := itemFrom(seq, "", header, fields)
+		if err != nil {
 			return err
 		}
-		last := len(c.Items) - 1
-		item := c.Items[last]
-		c.Items = c.Items[:last]
 		if seq == c.LastMessageItem {
-			c.Final = item.Item
+			c.Final = &item
 			c.Earlier = previous > len(c.Items)
 		} else if seq == c.LastSurfaceItem {
-			c.SingleSurface = item.Item
+			c.SingleSurface = &item
 		} else {
-			c.Waiting[0].Question = item.Item
+			c.Waiting[0].Question = item.Told()
 		}
 	}
 	if rows.Err() != nil {
@@ -292,24 +288,22 @@ func (s *Store) WaitingRequestIDs(ctx context.Context, ids []uuid.UUID) (map[uui
 	return waiting, nil
 }
 
-// PublicMessages reads a page of field references, never tool calls,
-// private thoughts or the bytes that the references identify.
-func (s *Store) PublicMessages(ctx context.Context, session, id uuid.UUID, after, before int) ([][]v1.Excerpt, error) {
-	const query = `select i.seq,i.sources::text from turn_items i
+// PublicMessages reads a page of the messages between two items, never tool
+// calls or private thoughts.
+func (s *Store) PublicMessages(ctx context.Context, session, id uuid.UUID, after, before int) ([]turnrecord.Item, error) {
+	return s.publicItems(ctx, `select i.seq, i.item, i.fields from turn_items i
 		where i.turn_id=$1 and i.seq>$2 and i.seq<$3 and i.item::text='{"type":"message"}'
 		and exists (select from turns t join turn_items last on last.turn_id=t.id
 			where t.id=$1 and t.session_id=$4 and last.seq=$3 and last.item::text='{"type":"message"}')
-		order by i.seq limit $5`
-	return s.publicFiles(ctx, id, query, []string{"text", "content", "content.data"}, id, after, before, session, CardItemLimit)
+		order by i.seq limit $5`, id, after, before, session, CardItemLimit)
 }
 
 // A previously drawn surface can change. Check the revision after each
-// batch, including the last empty one, before publishing its links.
-func (s *Store) PublicSurfaces(ctx context.Context, session, id uuid.UUID, after int, revision int64) ([][]v1.Excerpt, error) {
-	const query = `select i.seq,i.sources::text from turn_items i join turns t on t.id=i.turn_id
+// batch, including the last empty one, before publishing it.
+func (s *Store) PublicSurfaces(ctx context.Context, session, id uuid.UUID, after int, revision int64) ([]turnrecord.Item, error) {
+	page, err := s.publicItems(ctx, `select i.seq, i.item, i.fields from turn_items i join turns t on t.id=i.turn_id
 		where i.turn_id=$1 and i.seq>$2 and t.session_id=$3 and i.item::text like '{"id":%,"type":"surface"}'
-		order by i.seq limit $4`
-	page, err := s.publicFiles(ctx, id, query, []string{"messages"}, id, after, session, CardItemLimit)
+		order by i.seq limit $4`, id, after, session, CardItemLimit)
 	if err != nil {
 		return nil, err
 	}
@@ -326,33 +320,17 @@ func (s *Store) PublicSurfaces(ctx context.Context, session, id uuid.UUID, after
 	return page, nil
 }
 
-func (s *Store) publicFiles(ctx context.Context, id uuid.UUID, query string, fields []string, args ...any) ([][]v1.Excerpt, error) {
+func (s *Store) publicItems(ctx context.Context, query string, args ...any) ([]turnrecord.Item, error) {
 	rows, err := s.pool.Query(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	var page [][]v1.Excerpt
-	for rows.Next() {
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (turnrecord.Item, error) {
 		var seq int
-		var data []byte
-		if err := rows.Scan(&seq, &data); err != nil {
-			return nil, err
+		var header, fields []byte
+		if err := row.Scan(&seq, &header, &fields); err != nil {
+			return turnrecord.Item{}, err
 		}
-		var versions map[string]fieldVersion
-		if json.Unmarshal(data, &versions) != nil {
-			return nil, turnrecord.ErrConflict
-		}
-		var refs []v1.Excerpt
-		for _, name := range fields {
-			if v, ok := versions[name]; ok && v.End > 0 {
-				refs = append(refs, v1.Excerpt{Source: v1.Source{TurnID: id.String(), Item: seq, Field: name, Generation: v.Generation, End: v.End}, Format: v.Format})
-			}
-		}
-		if len(refs) == 0 {
-			return nil, turnrecord.ErrConflict
-		}
-		page = append(page, refs)
-	}
-	return page, rows.Err()
+		return itemFrom(seq, "", header, fields)
+	})
 }

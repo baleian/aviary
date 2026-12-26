@@ -146,6 +146,45 @@
     {"name":"x.internal", "data":"{}",
      "digest":"3191c9c0176034aac52dae7ae3f72269257e939d6aadde68b27af8cc32784166"}
   ],
+  "bodies": {
+    "events": [
+      {"name":"body", "data":{"body":"1","start":0,"text":"처음 and t"}},
+      {"name":"body", "data":{"body":"1","start":12,"text":"he end"}},
+      {"name":"body", "data":{"body":"3","start":0,"text":"aGVsbG8="}},
+      {"name":"body", "data":{"body":"4","start":0,"text":"It is \"long\"."}},
+      {"name":"body", "data":{"body":"5","start":0,"text":"{\"lines\":[1,2],\"note\":\"\"}"}},
+      {"name":"tool.update", "data":{"id":"t","content":[{"type":"text","text":"처음"},{"type":"resource_link","name":"p.png","uri":"data:image/png;base64,"}],"input":null,
+       "bodies":[
+        {"at":"/content/0/text","body":"1","end":18,"sha256":"95f2d0534170542be6b698607fb913e9d5287591f6919b2687ff32f128bb588b"},
+        {"at":"/content/1/uri","body":"3","end":8,"sha256":"333d6b3a3c1f5db6c9bdda5939b136986d170f4649172a68368d54ecb44c2ff2","appends":true},
+        {"at":"/input","body":"5","end":25,"sha256":"d1e247ef3f1d073ed967b9917d277acb66c8ab388859c67ba43a8e0a97d2cfb0","json":true},
+        {"at":"/input/note","body":"4","end":13,"sha256":"b1c7dc27f6733e920d943c4d7432bcaf3fc277487061c9ea37aadbab21d1a92f"}
+       ]}},
+      {"name":"body", "data":{"body":"1","start":18,"text":", again"}},
+      {"name":"tool.update", "data":{"id":"t","content":[{"type":"text","text":"처음"}],
+       "bodies":[
+        {"at":"/content/0/text","body":"1","end":25,"sha256":"73453468cb8f594d1e7a3e3856eff1af712485bf6b8c9e36f8cc6c32f40301b9"}
+       ]}},
+      {"name":"body", "data":{"body":"9","start":0,"text":"so that \"it\" 끝"}},
+      {"name":"plan.update", "data":{"entries":[{"content":"a"}],"meta":{"why":"so"},
+       "bodies":[
+        {"at":"/meta/why","body":"9","end":16,"sha256":"5a85b88d503ca05338e52157e9532c449068ffb569ab129eb30f42dec7123e88"}
+       ]}},
+      {"name":"plan.update", "data":{"entries":[{"content":"b"}]}},
+      {"name":"body", "data":{"body":"12","start":0,"text":"so that \"it\" 끝"}},
+      {"name":"plan.update", "data":{"entries":[],"meta":{"why":"so"},
+       "bodies":[
+        {"at":"/meta/why","body":"12","end":16,"sha256":"5a85b88d503ca05338e52157e9532c449068ffb569ab129eb30f42dec7123e88"}
+       ]}}
+    ],
+    "whole": [
+      {"id":"t","content":[{"type":"text","text":"처음 and the end"},{"type":"resource_link","name":"p.png","uri":"data:image/png;base64,aGVsbG8="}],"input":{"lines":[1,2],"note":"It is \"long\"."}},
+      {"id":"t","content":[{"type":"text","text":"처음 and the end, again"}]},
+      {"entries":[{"content":"a"}],"meta":{"why":"so that \"it\" 끝"}},
+      {"entries":[{"content":"b"}]},
+      {"entries":[],"meta":{"why":"so that \"it\" 끝"}}
+    ]
+  },
   "replay": [
     {"after":-1, "reason":"invalid_request"},
     {"after":3, "reason":"replay_gap"},

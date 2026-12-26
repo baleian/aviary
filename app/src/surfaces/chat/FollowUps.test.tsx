@@ -413,47 +413,65 @@ test("tells what of a follow-up there was no room to keep", async () => {
   const { session, respond } = lunch();
   const response = respond(new Date().toISOString());
   const image = { type: "image", mimeType: "image/png" };
+  const last = () => response.events.at(-1)!;
   // The agent gets each picture, and then reads it from where it was saved.
-  const got = (name: string, size: number, dropped: [boolean, boolean]) => {
+  const got = (name: string, dropped: [boolean, boolean]) => {
     const how = [
-      { input: { filename: name } },
-      { kind: "read", locations: [{ path: `/home/workspace/${name}` }] },
+      { input: { filename: `${name}.png` } },
+      { kind: "read", locations: [{ path: `/home/workspace/${name}.png` }] },
     ];
     for (const [at, call] of how.entries()) {
-      const file = dropped[at]
-        ? { size, dropped: true }
-        : { data: btoa("a".repeat(size)) };
+      const body = `${name}-${at}`;
       add(response, "tool.update", {
         ...call,
-        id: `${name} ${at}`,
+        id: body,
         title: "get_image",
         status: "completed",
-        content: [{ ...image, ...file }],
+        content: [{ ...image, data: "" }],
       });
-      if (dropped[at]) response.events.at(-1)!.dropped = { output: size };
+      last().bodies = [
+        {
+          at: "/content/0/data",
+          body,
+          end: 90_000,
+          sha256: name,
+          ...(dropped[at] && { dropped: true }),
+        },
+        // What the tool gave it as has it too.
+        { at: "/output", body: `${body}-raw`, end: 90_000, dropped: true },
+      ];
     }
   };
-  got("dawn.png", 100, [false, false]);
-  got("tide.png", 200, [false, true]);
-  got("forest.png", 300, [true, true]);
-  // It is as large as another.
-  got("night.png", 100, [true, true]);
-  const long = (title: string, dropped: Record<string, number>) => {
-    add(response, "tool.update", { id: title, title });
-    response.events.at(-1)!.dropped = dropped;
+  got("dawn", [false, false]);
+  got("tide", [false, true]);
+  got("forest", [true, true]);
+  got("night", [true, true]);
+  const long = (title: string, call: object, ...at: string[]) => {
+    add(response, "tool.update", { id: title, title, ...call });
+    last().bodies = at.map((at) => ({
+      at,
+      body: title,
+      end: 90_000,
+      dropped: true,
+    }));
   };
-  long("build log", { content: 90_000, output: 90_000 });
-  long("raw log", { output: 90_000 });
+  const content = [{ type: "text", text: "make: Entering directory" }];
+  long("build log", { content }, "/content/0/text", "/output");
+  long("raw log", {}, "/output");
   add(response, "message.delta", {
-    content: { type: "audio", mimeType: "audio/wav", size: 9, dropped: true },
+    content: { type: "audio", mimeType: "audio/wav", data: "" },
   });
+  last().bodies = [
+    { at: "/content/data", body: "audio", end: 90_000, dropped: true },
+  ];
   listed(session.id, turns.get(session.id)!);
   const read: string[] = [];
   open(`/s/default/chat/${session.id}`, {
     send: (input, init) => {
-      const { pathname } = new URL(String(input));
-      if (pathname.includes("/work/")) read.push(pathname);
-      return exampleFetch(input, init);
+      const body = /\/bodies\/(.*)$/.exec(new URL(String(input)).pathname)?.[1];
+      if (!body) return exampleFetch(input, init);
+      read.push(body);
+      return Promise.resolve(new Response(body));
     },
   });
   const followUp = within(
@@ -488,8 +506,12 @@ test("tells what of a follow-up there was no room to keep", async () => {
   await user.click(followUp.getByText("build log"));
   await user.click(followUp.getByText("raw log"));
   expect(told()).toEqual([...lost, "the result", "the output", audio]);
+  // The beginning of it was kept.
+  expect(followUp.getByText("make: Entering directory")).toBeTruthy();
   expect(followUp.queryByRole("button", { name: /^Show full/ })).toBeNull();
-  expect(read).toEqual([]);
+  await waitFor(() =>
+    expect([...new Set(read)].sort()).toEqual(["dawn-0", "dawn-1", "tide-0"]),
+  );
 });
 
 test("reads all of a follow-up without being asked, but for a very long one", async () => {

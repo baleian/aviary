@@ -574,9 +574,9 @@ func TestATurnWithAnEventTooLargeIsGivenUp(t *testing.T) {
 	turn := i.send(driver, session, "hello")
 	given := i.service.Turn(t)
 	given.Tell("started", started)
-	given.Tell("tool.update", map[string]string{"id": "t1", "output": strings.Repeat("a", 8<<20)})
+	given.Tell("tool.update", map[string]string{"id": "t1", "output": strings.Repeat("a", 2<<20)})
 	ended := i.ended(turn.ID)
-	if !failed(ended, store.FailureRunner) || !strings.Contains(ended.Failure.Message, "larger than 8 MiB") {
+	if !failed(ended, store.FailureRunner) || !strings.Contains(ended.Failure.Message, "larger than 2 MiB") {
 		t.Errorf("ended turn = %+v, failure = %+v", ended, ended.Failure)
 	}
 	if told := i.toldAll(turn.ID); !slices.Equal(told, []string{events.TurnStarted, events.TurnFailed}) {

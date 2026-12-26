@@ -205,31 +205,41 @@ test("reads the request that is open and the one after it, and of the others onl
   ).toHaveLength(1);
 });
 
-test("leaves a request that is too long for the list to its conversation, and does not call it a form", async () => {
+test("reads all of a long request in the list before it takes an answer", async () => {
   const waiting = sessions.find(
     (session) => session.title === "Rotate the staging DB credentials",
   )!;
   const turn = turns.get(waiting.id)!.at(-1)!;
   const item = turn.items!.findIndex(({ type }) => type === "approval") + 1;
+  const text = JSON.stringify({ reason: "a".repeat(9000) + " and the last" });
   turn.excerpts = [
     {
       turn_id: turn.id,
       item,
-      field: "request",
-      format: "json",
-      generation: 1,
-      end: 90_000,
+      at: "/tool_call/input",
+      body: "7",
+      json: true,
+      end: text.length,
     },
   ];
-  open("/s/platform/sessions?view=needs");
+  const { pending, release } = hold();
+  open("/s/platform/sessions?view=needs", {
+    send: async (input, init) => {
+      if (!String(input).includes(`/turns/${turn.id}/bodies/7`))
+        return exampleFetch(input, init);
+      await pending;
+      return new Response(text);
+    },
+  });
   const list = await page();
   // It has waited longest, and is open.
   await within(list).findByRole("link", { name: waiting.title });
-  expect(
-    await within(list).findByText(/^The request is too long to show here/),
-  ).toBeTruthy();
-  expect(within(list).getByRole("link", { name: "Answer there" })).toBeTruthy();
-  expect(within(list).queryByRole("button", { name: "Allow once" })).toBeNull();
+  expect(await within(list).findByText("Loading…")).toBeTruthy();
+  const allow = { name: "Allow once" };
+  expect(within(list).queryByRole("button", allow)).toBeNull();
+  release();
+  expect(await within(list).findByText(/ and the last/)).toBeTruthy();
+  expect(within(list).getByRole("button", allow)).toBeTruthy();
 });
 
 test("begins with what has waited longest where it is answered, and in the chat with what is newest", async () => {

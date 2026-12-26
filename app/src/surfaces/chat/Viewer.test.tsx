@@ -6,7 +6,7 @@ import { add, begin, beside, listed } from "../../example/background.ts";
 import { changed } from "../../example/events.ts";
 import { exampleFetch } from "../../example/fetch.ts";
 import { sessions, turns } from "../../example/sessions.ts";
-import { open } from "../../testing.tsx";
+import { nearPictures, open } from "../../testing.tsx";
 
 // Nothing is laid out here: all counts as in view.
 beforeEach(() => vi.stubGlobal("IntersectionObserver", undefined));
@@ -139,54 +139,55 @@ test("reads the turns before those that the window has, as far as there is a pic
 });
 
 test.each(["tool_call", "message"] as const)(
-  "waits for the picture of a %s that is next, whichever is read first",
+  "goes to the picture of a %s that is next, though it is still read",
   async (type) => {
     const names = ["one", "two"];
-    const bytes = (name: string) => atob(picture(name).data);
-    const line = (name: string) =>
-      JSON.stringify({ ...picture(name), data: bytes(name).length }) + "\n";
     const big = turn(1, [
-      ...names.map((id): Item => ({ type, id, status: "completed" })),
+      ...names.map(
+        (id) =>
+          ({
+            type,
+            id,
+            status: "completed",
+            content: [{ ...picture(id), data: "" }],
+          }) as Item,
+      ),
       said("Both."),
     ]);
-    big.excerpts = names.flatMap((name, at) => {
-      const ref = { turn_id: big.id, item: at + 1, generation: 1 };
-      return [
-        { ...ref, field: "content", format: "blocks", end: line(name).length },
-        {
-          ...ref,
-          field: "content.data",
-          format: "binary",
-          end: bytes(name).length,
-        },
-      ];
-    });
+    big.excerpts = names.map((name, at) => ({
+      turn_id: big.id,
+      item: at + 1,
+      at: "/content/0/data",
+      body: name,
+      end: picture(name).data.length,
+      sha256: name,
+    }));
     const waiting = new Map<string, () => void>();
     const { user } = await view(
       "c",
       [big, turn(2, drew("c"))],
       async (input, init) => {
-        const { pathname, searchParams: asked } = new URL(String(input));
-        if (!pathname.endsWith("/source")) return exampleFetch(input, init);
-        const name = names[Number(asked.get("item")) - 1]!;
-        if (asked.get("field") === "content.data") {
-          await new Promise<void>((come) => waiting.set(name, come));
-          return new Response(bytes(name));
-        }
-        return new Response(line(name));
+        const name = /\/bodies\/(.*)$/.exec(
+          new URL(String(input)).pathname,
+        )?.[1];
+        if (!name) return exampleFetch(input, init);
+        await new Promise<void>((come) => waiting.set(name, come));
+        return new Response(atob(picture(name).data));
       },
     );
     await waitFor(() => expect(waiting.size).toBe(2));
     await user.keyboard("{ArrowLeft}");
+    expect(shown()).toBe("two");
+    const drawn = () => viewer().querySelector("img");
+    expect(drawn()).toBeNull();
     waiting.get("one")!();
     await within(document.body).findByRole("button", {
       name: "Open one.svg",
       hidden: true,
     });
-    expect(shown()).toBe("c");
-    expect(arrow("Previous").getAttribute("aria-busy")).toBe("true");
+    expect(drawn()).toBeNull();
     waiting.get("two")!();
-    await waitFor(() => expect(shown()).toBe("two"));
+    await waitFor(() => expect(drawn()).toBeTruthy());
     await user.keyboard("{ArrowLeft}");
     expect(shown()).toBe("one");
   },
@@ -212,14 +213,7 @@ test("goes on to a picture that comes while another is open", async () => {
 });
 
 test("reads what the agent said by itself between two turns as it comes to it", async () => {
-  // Nothing comes near of itself.
-  vi.stubGlobal(
-    "IntersectionObserver",
-    class {
-      observe() {}
-      disconnect() {}
-    },
-  );
+  nearPictures();
   const session = lunch();
   const history = [turn(1, drew("first")), turn(2, drew("last"))];
   beside.set(session.id, { kept: [], approvals: [], tracked: true });

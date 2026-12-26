@@ -40,16 +40,23 @@ func TestTurnRequestRestore(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got, err := st.TurnItems(ctx, id); err != nil || !reflect.DeepEqual(got, want) {
-			t.Fatalf("at %d: items %s, %v, want %s", seq, got, err, want)
+		got, err := st.TurnItems(ctx, id)
+		if err != nil || len(got) != len(want) {
+			t.Fatalf("at %d: items %s, %v, want %+v", seq, got, err, want)
+		}
+		for i := range want {
+			if string(got[i]) != string(want[i].Item) {
+				t.Fatalf("at %d: item %d is %s, want %s", seq, i+1, got[i], want[i].Item)
+			}
 		}
 	}
 	event := func(kind, data string) {
 		t.Helper()
-		if _, err := live.Add(kind, data); err != nil {
+		seq := cp.RecordedSeq + 1
+		if _, err := live.Add(seq, kind, data); err != nil {
 			t.Fatal(err)
 		}
-		delta, err := resumed.Add(kind, data)
+		delta, err := resumed.Add(seq, kind, data)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -57,7 +64,6 @@ func TestTurnRequestRestore(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		seq := cp.RecordedSeq + 1
 		output := seq
 		if kind == "resources.update" {
 			output = cp.LastOutputSeq
@@ -162,7 +168,7 @@ func TestTurnRequestDivergentApproval(t *testing.T) {
 	id, writer := st.running(st.session()).ID, uuid.New()
 	st.claim(id, writer)
 	st.request(id, writer, turnrecord.ApprovalRequested, `{"id":"1","options":[{"id":"once"}]}`)
-	storetest.Exec(t, st.database, `update turn_items set item='{"type":"approval","id":"1","options":[]}' where turn_id=$1`, id)
+	storetest.Exec(t, st.database, `update turn_items set fields='{"options":{"value":"W10="}}' where turn_id=$1`, id)
 	before := st.turn(id)
 	if _, _, err := st.RestoreTurn(ctx, id); !errors.Is(err, turnrecord.ErrConflict) {
 		t.Fatalf("restored a different question: %v", err)
