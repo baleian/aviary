@@ -315,9 +315,9 @@ reason.
 | `agent_deleted` | `UnsupportedOperationError` | The agent is deleted. |
 | `request_busy` | Server error | The operation could not start. Retry later. |
 | `queue_full` | Server error | The shared queue is full. |
-| `sender_queue_full` | Server error | The sender reached the [per-sender limit](../configuration.md#per-sender-limit). |
-| `delegation_limit` | Server error | The calling turn has stopped, cannot reserve another task within the [turn output limits](../configuration.md#turn-output), or cannot be told from the session's background work. Aviary has not created a task. |
-| `sender_worker_full` | Server error | An agent cannot wait for another task within the sender's [worker limit](../configuration.md#workers). Aviary has not created a task. |
+| `sender_queue_full` | Server error | The sender reached the [per-sender limit](../configuration.md#per-sender-limits). |
+| `delegation_limit` | Server error | An agent cannot begin this task. The request has reached a [limit on tasks](../configuration.md#calls-between-agents), or the calling turn has stopped or cannot be told from the session's background work. The message says which. Aviary has not created a task. |
+| `delegation_deadlock` | Server error | An agent cannot wait for this task, which might [never start](../configuration.md#calls-between-agents) while it waits. The next task of the agent's own context never does. Aviary has not created a task. |
 | `storage_rate` | Server error | The sender reached a [creation rate limit](../configuration.md#storage-per-sender). Retry the message later. |
 | `storage_full` | Server error | The message exceeds the sender's [storage allowance](../configuration.md#storage-per-sender). Free space before retrying. |
 | `task_response_busy` | Server error | The Supervisor could not return the task data. Retry reads later. |
@@ -334,9 +334,9 @@ A new message ID can start a second task.
 If you receive either queue error, Aviary has not created a task.
 You can retry the send later.
 
-For `sender_worker_full`, send with `configuration.returnImmediately`
-and let the calling turn finish. Waiting for the new task in that turn
-can keep the worker it needs occupied.
+For `delegation_deadlock`, let the calling agent do the work itself, or
+send with `configuration.returnImmediately` and let the calling turn
+finish.
 
 A task that does not exist or is not the agent's is not found. Neither is
 such a context: a message to it is refused with `InvalidParamsError`.

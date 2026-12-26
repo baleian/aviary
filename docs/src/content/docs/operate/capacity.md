@@ -19,12 +19,18 @@ Each session runs one turn at a time. A turn waits for earlier turns in
 its session and for a worker with room. Aviary takes turns among senders
 and can put idle sandboxes to sleep to make room.
 
-Allow for the [per-sender worker limit](../reference/configuration.md#workers)
-when several clients share a sign-in. They can have turns waiting even
-when a worker has room.
+One sender can use only a [part](../reference/configuration.md#per-sender-limits)
+of the workers and the queue, so others can still start turns. A sender's
+turns can thus wait even when a worker has room. The app shows what a turn
+waits for.
 
-Set [limits](../reference/configuration.md#limits) on queue length,
-queue time, startup time and run time.
+Turns that wait too long [expire](../reference/configuration.md#limits). To
+see how many can start in time, multiply the places on the workers by the
+wait and divide by how long a turn takes. With 8 places and an hour, that is
+48 turns of 10 minutes.
+
+More sessions at work also write more to the database. Size it along with
+the workers.
 
 ## Idle sessions
 
@@ -40,8 +46,9 @@ The session then ends with its work.
 ## Storage
 
 Size the database and object store for the number of active senders and
-the history you keep. Monitor free space in each, even with
-[per-sender limits](../reference/configuration.md#storage-per-sender).
+the history you keep. Monitor free space in each. By default, no limit
+applies to what [one sender](../reference/configuration.md#storage-per-sender)
+keeps.
 Allow for running tasks, database indexes, backups and sandbox snapshots.
 
 ## The Supervisors

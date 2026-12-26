@@ -682,11 +682,11 @@ from sessions where sessions.id = @session_id;
 -- name: CreateTurn :one
 -- Returns no row if the session does not exist or has ended.
 with queued as (
-    insert into turns (id, session_id, seq, state, sender_issuer, sender_subject, parent_turn_id, root_turn_id)
+    insert into turns (id, session_id, seq, state, sender_issuer, sender_subject, parent_turn_id, root_turn_id, depth)
     select @id::uuid, sessions.id,
            (select coalesce(max(seq), 0) + 1 from turns where session_id = sessions.id),
            'queued', sessions.owner_issuer, sessions.owner_subject,
-           sqlc.narg(parent_turn_id)::uuid, sqlc.narg(root_turn_id)::uuid
+           sqlc.narg(parent_turn_id)::uuid, sqlc.narg(root_turn_id)::uuid, @depth
     from sessions where sessions.id = @session_id and sessions.ended_at is null
     returning *
 ), sent as (
@@ -696,12 +696,14 @@ with queued as (
 )
 select * from queued;
 
--- name: ReserveDelegation :execrows
--- Serialize with the end of the authenticated parent, not a later turn
--- in its session. For a call back into the same session SetSessionActive
--- already excludes EndTurn, so avoid locking a turn after its status.
+-- name: DelegationDepth :one
+-- Returns how deep a turn that the authenticated parent begins would be,
+-- or no row if the parent cannot begin one now. Serialize with the end of
+-- that parent, not a later turn in its session. For a call back into the
+-- same session SetSessionActive already excludes EndTurn, so avoid locking
+-- a turn after its status.
 with caller as (
-    select t.id, t.session_id from turns t
+    select t.id, t.session_id, t.depth from turns t
     join sessions source on source.id = t.session_id
     join sessions target on target.id = @target_id::uuid
     where t.id = @parent_id::uuid and coalesce(t.root_turn_id, t.id) = @root_id::uuid
@@ -720,15 +722,12 @@ with caller as (
                   and w.ended_at is null and w.turn_id = c.id)
     for share of r
 )
-insert into delegation_budgets as b (root_id)
-select @root_id::uuid
-where exists (select from active) or exists (select from background)
-   or exists (select from caller where session_id = @target_id::uuid)
-on conflict (root_id) do update
-set calls = b.calls + 1, outstanding = b.outstanding + 1
-where b.calls < @calls::integer
-  and b.events + (b.outstanding + b.unconfirmed + 1) * @events::bigint <= @total_events::bigint
-  and b.bytes + (b.outstanding + b.unconfirmed + 1) * @bytes::bigint <= @total_bytes::bigint;
+select (caller.depth + 1)::integer as depth from caller
+where caller.session_id = @target_id::uuid or exists (select from active) or exists (select from background);
+
+-- name: CountDelegatedTurns :one
+-- Counts what has not ended of all that a request led to.
+select count(*) from turns where root_turn_id = @root_id::uuid and ended_at is null;
 
 -- name: RootGeneration :one
 select count(*) as executions,
@@ -1201,9 +1200,6 @@ join agents on agents.id = sessions.agent_id
 where turns.id = @id;
 
 -- name: CountQueuedTurns :one
-select count(*) from turns where state = 'queued';
-
--- name: CountQueuedTurnsBySender :one
 select count(*) as total,
        count(*) filter (where sender_issuer = @issuer::text and sender_subject = @subject::text) as by_sender
 from turns where state = 'queued';
@@ -1213,19 +1209,43 @@ select pg_advisory_xact_lock(hashtextextended('aviary:worker:' || current_schema
     @issuer::text || ':' || @subject::text, 0));
 
 -- name: HasWorkerRoom :one
--- Count each sandbox once. Dispatched work owns its place across follower
--- changes. An answer alone cannot take a sleeping sandbox's place back.
-with occupied as (
-    select p.session_id from held_worker_places p
-    where p.issuer = @issuer::text and p.subject = @subject::text
-    union
-    select t.session_id from turns t join sessions s on s.id = t.session_id
-    where t.sender_issuer = @issuer::text and t.sender_subject = @subject::text
-      and t.ended_at is null and t.state <> 'queued'
-      and (t.state = 'dispatching' or s.sandbox_state is distinct from 'asleep' or t.failure_reason is not null)
+-- Several uses of one sandbox take one place.
+select (count(distinct session_id) < @places::int or count(*) filter (where session_id = @session_id::uuid) > 0)::boolean
+from used_worker_places where issuer = @issuer::text and subject = @subject::text;
+
+-- name: StuckWorkerPlaces :one
+-- Counts the places, a person's and all, that nothing frees by itself:
+-- those of background work and of a person in a workspace, beside which
+-- the session's next turn can run, and those of turns that hold up what
+-- comes after them: the waiter's, one whose stop is unconfirmed, and one
+-- that can be waiting for a turn it began. Also tells whether the target
+-- has a place in which nothing holds up its next turn.
+with uses as (
+    select p.session_id, p.issuer, p.subject, p.held_by, p.session_id = @waiter::uuid or exists (
+        select from turns t where t.id = p.turn_id and (t.failure_reason is not null and t.control_deadline <= now()
+            or exists (select from turns begun where begun.root_turn_id = coalesce(t.root_turn_id, t.id)
+                       and begun.ended_at is null and begun.parent_turn_id = t.id))) as holds_up
+    from used_worker_places p
 )
-select (count(*) < @places::int or count(*) filter (where session_id = @session_id::uuid) > 0)::boolean
-from occupied;
+select count(distinct session_id) filter (where (held_by <> 'turn' or holds_up)
+           and issuer = @issuer::text and subject = @subject::text) as by_sender,
+       count(distinct session_id) filter (where held_by <> 'turn' or holds_up) as total,
+       coalesce(bool_and(not holds_up) filter (where session_id = @target::uuid), false)::boolean as target_goes_on
+from uses;
+
+-- name: PlaceHolders :many
+-- Lists the sessions whose work holds the person's places, and by what.
+select sessions.id, sessions.agent_id, spaces.name as space, sessions.title, array_agg(distinct p.held_by)::text[] as held_by
+from used_worker_places p
+join sessions on sessions.id = p.session_id
+join agents on agents.id = sessions.agent_id
+join spaces on spaces.id = agents.space_id
+where p.issuer = @issuer::text and p.subject = @subject::text
+group by sessions.id, spaces.name
+order by sessions.id;
+
+-- name: HasTurnAhead :one
+select exists (select from turns where session_id = @session_id and ended_at is null and seq < @seq);
 
 -- name: ReserveWorkerPlace :execrows
 -- Check the head again after locking the session. The remote operation
@@ -1295,8 +1315,17 @@ from ends where sessions.id = ends.session_id and sessions.sandbox_uid = ends.wo
 -- name: NextTurns :many
 -- Take one head per sender before second heads, separately in each group.
 -- A successful dispatch moves even an old backlog behind waiting peers
--- on the next read, including a read by another Supervisor.
-with eligible as (
+-- on the next read, including a read by another Supervisor. Leave out the
+-- senders whose sessions hold all places that one may have, or trying each
+-- of them delays everyone else. A turn that waits for a person in one of
+-- these places can give it up to another, so try its sender.
+with used as materialized (
+    select session_id, issuer, subject from used_worker_places where @places::int > 0 and subject <> ''
+), full_senders as (
+    select issuer, subject from used
+    group by issuer, subject having count(distinct session_id) >= @places::int and not bool_or(
+        session_id in (select session_id from turns where ended_at is null and waiting_since is not null))
+), eligible as (
     select turns.id as turn_id, turns.session_id, agents.harness, coalesce(sessions.sandbox, '') as sandbox,
            coalesce(sessions.sandbox_uid, '') as sandbox_uid, coalesce(sessions.sandbox_state, '') as sandbox_state,
            coalesce(spaces.atespace, '')::text as atespace, next.since::timestamptz as queued_since,
@@ -1320,6 +1349,8 @@ with eligible as (
       and not exists (select 1 from worker_places p where p.turn_id = turns.id and p.expires_at > now())
       and not exists (select 1 from turns ahead
                       where ahead.session_id = turns.session_id and ahead.ended_at is null and ahead.seq < turns.seq)
+      and (not exists (select from full_senders f where f.issuer = turns.sender_issuer and f.subject = turns.sender_subject)
+           or turns.session_id in (select session_id from used))
 ), ranked as (
     select eligible.*, row_number() over (partition by awake order by round,
         greatest(queued_since, recent.dispatched_at), queued_since, turn_id) as position

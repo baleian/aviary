@@ -152,7 +152,7 @@ begin
         except select e.stream_id, n->>'body' from session_events e, jsonb_array_elements(e.bodies) n
         where e.session_id = target and e.bodies is not null) unnamed
     where b.session_id = target and b.owner = unnamed.owner and b.body = unnamed.body;
-    perform aviary_release_generation(target, true);
+    perform aviary_settle_generation(target, true);
 end
 $$;
 -- +goose StatementEnd

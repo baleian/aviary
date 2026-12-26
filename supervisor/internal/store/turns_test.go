@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"reflect"
 	"slices"
@@ -41,7 +42,7 @@ func TestSessionOwnerAtAdmission(t *testing.T) {
 		if in.Delegation.Parent != uuid.Nil && in.ParentSession == nil {
 			want = store.ErrDelegation
 		}
-		if _, _, _, err := st.Submit(ctx, uuid.New(), in, 10); !errors.Is(err, want) {
+		if _, _, _, err := st.Submit(ctx, uuid.New(), in, store.Limits{Queued: 10}); !errors.Is(err, want) {
 			t.Errorf("submission %+v: %v, want %v", in, err, want)
 		}
 	}
@@ -51,8 +52,8 @@ func TestSessionOwnerAtAdmission(t *testing.T) {
 	if name, err := st.Name(ctx, other); err != nil || name != "" {
 		t.Errorf("saved refused name %q: %v", name, err)
 	}
-	if got := rows(t, st.database, "select (select count(*) from sessions), (select count(*) from turns), (select count(*) from delegation_budgets), (select count(*) from storage_accounts)"); !slices.Equal(got, []string{"1 1 0 1"}) {
-		t.Errorf("sessions, turns, budgets and charges: %v", got)
+	if got := rows(t, st.database, "select (select count(*) from sessions), (select count(*) from turns), (select count(*) from storage_accounts)"); !slices.Equal(got, []string{"1 1 1"}) {
+		t.Errorf("sessions, turns and charges: %v", got)
 	}
 }
 
@@ -84,107 +85,346 @@ func TestCreateTurn(t *testing.T) {
 	}
 }
 
-func TestDelegationBudget(t *testing.T) {
+// A request can hand out any number of turns, 64 at a time. Those that have
+// not ended count even once the root and its session are gone.
+func TestDelegatedAtOnce(t *testing.T) {
 	t.Parallel()
 	st := open(t)
 	agent := st.agentOf("opencode")
 	root := st.running(st.sessionOf(agent.ID))
-	in := store.Submission{AgentID: agent.ID, Delegation: root.Delegate()}
-	const parallel = 12
-	writers := st.supervisors(parallel)
-	children := make(chan store.Turn, parallel)
-	atOnce(parallel, func(i int) {
-		_, child, _, err := writers[i].Submit(ctx, uuid.New(), in, 0)
-		if err == nil {
-			children <- child
-		} else if !errors.Is(err, store.ErrDelegation) {
-			t.Error(err)
-		}
-	})
-	if len(children) != 7 {
-		t.Fatalf("reserved %d children beside their parent", len(children))
+	by := root.Delegate()
+	begin := func(st supervisor) (store.Turn, error) {
+		_, turn, _, err := st.Submit(ctx, uuid.New(), store.Submission{AgentID: agent.ID, Delegation: by}, store.Limits{})
+		return turn, err
 	}
-	cancel := func(child store.Turn) {
+	begun := func() store.Turn {
 		t.Helper()
-		if _, changed, err := st.CancelTurn(ctx, child.ID, store.Person{}, ""); err != nil || !changed {
+		turn, err := begin(st)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return turn
+	}
+	cancel := func(turn store.Turn) {
+		t.Helper()
+		if _, changed, err := st.CancelTurn(ctx, turn.ID, store.Person{}, ""); err != nil || !changed {
 			t.Fatal(changed, err)
 		}
 	}
-	cancel(<-children)
-	// Return the execution grant, but never the admission itself.
-	for calls := 7; calls < 64; calls++ {
-		_, child, _, err := st.Submit(ctx, uuid.New(), in, 0)
-		if err != nil {
-			t.Fatal(calls, err)
+	for range 8 {
+		cancel(begun())
+	}
+	child := begun()
+	st.dispatch()
+	st.authorize(child.ID)
+	for range 58 {
+		begun()
+	}
+	// Neither Supervisor limits the queue, and each opens another session.
+	writers := st.supervisors(12)
+	won := make(chan store.Turn, len(writers))
+	atOnce(len(writers), func(i int) {
+		turn, err := begin(writers[i])
+		if err == nil {
+			won <- turn
+		} else if !errors.Is(err, store.ErrDelegated) {
+			t.Error(err)
 		}
-		cancel(child)
+	})
+	if len(won) != 5 {
+		t.Fatalf("began %d more, want 5", len(won))
 	}
-	if _, _, _, err := st.Submit(ctx, uuid.New(), in, 0); !errors.Is(err, store.ErrDelegation) {
-		t.Fatal("unbounded chain", err)
-	}
-	close(children)
-	for child := range children {
-		cancel(child)
-	}
+	cancel(<-won)
+	begun()
+
 	st.finishRecord(root.ID, st.writer, store.Outcome{StopReason: "end_turn"})
-	if _, _, _, err := st.Submit(ctx, uuid.New(), in, 0); !errors.Is(err, store.ErrDelegation) {
+	if _, err := begin(st); !errors.Is(err, store.ErrDelegation) {
 		t.Fatal("stale caller", err)
 	}
-	tx := st.hold("select 1")
-	var rows int
-	if err := tx.QueryRow(ctx, "select count(*) from delegation_budgets").Scan(&rows); err != nil || rows != 0 {
-		t.Fatal("budget outlived last turn", rows, err)
+	if _, err := st.EndSession(ctx, root.SessionID, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.DeleteSession(ctx, root.SessionID); err != nil {
+		t.Fatal(err)
+	}
+	by = child.Delegate()
+	if _, err := begin(st); !errors.Is(err, store.ErrDelegated) {
+		t.Fatal("the root took the count with it", err)
+	}
+	cancel(<-won)
+	begun()
+}
+
+// Two agents that hand the same request back and forth, each ending its turn
+// first, are stopped after 64 calls in a row.
+func TestDelegationDepth(t *testing.T) {
+	t.Parallel()
+	st := open(t)
+	agent := st.agentOf("opencode")
+	caller, called := st.sessionOf(agent.ID), st.sessionOf(agent.ID)
+	turn := st.running(caller).Turn
+	root := turn.ID
+	call := func() (store.Turn, error) {
+		_, next, _, err := st.Submit(ctx, uuid.New(), store.Submission{SessionID: called, Delegation: turn.Delegate()}, store.Limits{})
+		return next, err
+	}
+	pass := func(depth string) {
+		t.Helper()
+		// Several calls by one turn are all as deep.
+		for range 2 {
+			next, err := call()
+			if err != nil {
+				t.Fatal(depth, err)
+			}
+			if got := rows(t, st.database, "select depth from turns where id = '"+next.ID.String()+"'"); got[0] != depth || next.Delegation.Root != root {
+				t.Fatalf("depth %s of root %s, want %s of %s", got, next.Delegation.Root, depth, root)
+			}
+			if _, _, err := st.CancelTurn(ctx, next.ID, store.Person{}, ""); err != nil {
+				t.Fatal(err)
+			}
+		}
+		next, err := call()
+		if err != nil {
+			t.Fatal(err)
+		}
+		st.finishRecord(turn.ID, st.writer, store.Outcome{StopReason: "end_turn"})
+		st.dispatch()
+		st.authorize(next.ID)
+		turn, caller, called = next, called, caller
+	}
+	pass("1")
+	pass("2")
+	storetest.Exec(t, st.database, "update turns set depth = 63 where id = $1", turn.ID)
+	pass("64")
+	if _, err := call(); !errors.Is(err, store.ErrDelegationDepth) {
+		t.Fatal("no end to the calls", err)
 	}
 }
 
-func TestDelegationSettlement(t *testing.T) {
+// A call that waits is refused only if nothing would be left to free a place.
+func TestDelegationThatWaits(t *testing.T) {
 	t.Parallel()
-	for _, unknown := range []bool{false, true} {
-		st := open(t)
-		agent := st.agentOf("opencode")
-		root := st.running(st.sessionOf(agent.ID))
-		in := store.Submission{AgentID: agent.ID, Delegation: root.Delegate()}
-		_, child, _, err := st.Submit(ctx, uuid.New(), in, 0)
+	alice, bob := store.Person{Issuer: "issuer", Subject: "alice"}, store.Person{Issuer: "issuer", Subject: "bob"}
+	delegate := func(st supervisor, turn store.FollowedTurn, waits bool, limits store.Limits) (store.Turn, error) {
+		in := store.Submission{AgentID: turn.AgentID, Sender: turn.Sender, Delegation: turn.Delegate()}
+		if waits {
+			in.Waiter = turn.SessionID
+		}
+		_, begun, _, err := st.Submit(ctx, uuid.New(), in, limits)
+		return begun, err
+	}
+	// beside has two turns run, and the first begin a task in the queue.
+	beside := func(st supervisor, other, caller uuid.UUID, limits store.Limits) (store.FollowedTurn, store.FollowedTurn, store.Turn) {
+		first, second := st.running(other), st.running(caller)
+		task, err := delegate(st, first, limits.Places > 0, limits)
 		if err != nil {
-			t.Fatal(err)
+			st.t.Fatal(err)
 		}
-		st.dispatch()
-		st.authorize(child.ID)
-		// A failed end must not return any part of the grant.
-		cp := st.record(root.ID).Checkpoint
-		final := &store.TurnProgress{Through: 1, GeneratedBytes: 100}
-		outcome := store.Outcome{StopReason: "end_turn"}
-		if unknown {
-			final = nil
-			outcome = store.Outcome{Unknown: true, Incomplete: true, Failure: store.Failure{Reason: store.FailureRunner}}
-		}
-		storetest.Exec(t, st.database, "alter table delegation_budgets add constraint reject_return check (outstanding >= 2) not valid")
-		if _, err := st.FinishTurnRecord(ctx, st.writer, cp, final, outcome); err == nil || st.turn(root.ID).EndedAt != nil {
-			t.Fatal("non-atomic return", err)
-		}
-		storetest.Exec(t, st.database, "alter table delegation_budgets drop constraint reject_return")
-		if _, err := st.FinishTurnRecord(ctx, st.writer, cp, final, outcome); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := st.EndSession(ctx, root.SessionID, ""); err != nil {
-			t.Fatal(err)
-		}
-		if err := st.DeleteSession(ctx, root.SessionID); err != nil {
-			t.Fatal(err)
-		}
-		tx := st.hold("select 1")
-		var outstanding, uncertain, events, bytes int
-		err = tx.QueryRow(ctx, "select outstanding,unconfirmed,events,bytes from delegation_budgets where root_id=$1", root.ID).Scan(&outstanding, &uncertain, &events, &bytes)
-		if err != nil || outstanding != 1 || unknown && (uncertain != 1 || events != 0 || bytes != 0) || !unknown && (uncertain != 0 || events != 1 || bytes != 100) {
-			t.Fatal("settlement", unknown, outstanding, uncertain, events, bytes, err)
-		}
-		in.Delegation = child.Delegate()
-		for n := 0; n < 7; n++ {
-			_, _, _, err := st.Submit(ctx, uuid.New(), in, 0)
-			if n < 6 && err != nil || n == 6 && !errors.Is(err, store.ErrDelegation) {
-				t.Fatal("deleted root restored spent budget", unknown, n, err)
+		return second, first, task
+	}
+	for _, c := range []struct {
+		name   string
+		limits store.Limits
+		// arrange returns who asks whether it may wait.
+		arrange func(supervisor) store.FollowedTurn
+		refused bool
+	}{
+		{"alone", store.Limits{Places: 2, PlacesPerSender: 2}, func(st supervisor) store.FollowedTurn {
+			return st.running(st.sessionAs(alice))
+		}, false},
+		{"one place of its own", store.Limits{Places: 2, PlacesPerSender: 1}, func(st supervisor) store.FollowedTurn {
+			return st.running(st.sessionAs(alice))
+		}, true},
+		{"one place in all", store.Limits{Places: 1}, func(st supervisor) store.FollowedTurn {
+			return st.running(st.sessionAs(alice))
+		}, true},
+		{"beside a turn that ends", store.Limits{Places: 2, PlacesPerSender: 2}, func(st supervisor) store.FollowedTurn {
+			st.running(st.sessionAs(alice))
+			return st.running(st.sessionAs(alice))
+		}, false},
+		{"beside a turn that waits", store.Limits{Places: 3, PlacesPerSender: 2}, func(st supervisor) store.FollowedTurn {
+			caller, _, _ := beside(st, st.sessionAs(alice), st.sessionAs(alice), store.Limits{Places: 3, PlacesPerSender: 2})
+			return caller
+		}, true},
+		{"beside a turn that can be waiting", store.Limits{Places: 3, PlacesPerSender: 2}, func(st supervisor) store.FollowedTurn {
+			caller, _, _ := beside(st, st.sessionAs(alice), st.sessionAs(alice), store.Limits{})
+			return caller
+		}, true},
+		{"beside a turn whose task has ended", store.Limits{Places: 3, PlacesPerSender: 2}, func(st supervisor) store.FollowedTurn {
+			caller, _, task := beside(st, st.sessionAs(alice), st.sessionAs(alice), store.Limits{})
+			if _, _, err := st.CancelTurn(ctx, task.ID, alice, ""); err != nil {
+				st.t.Fatal(err)
 			}
-		}
+			return caller
+		}, false},
+		{"beside another sender who waits", store.Limits{Places: 3, PlacesPerSender: 2}, func(st supervisor) store.FollowedTurn {
+			caller, _, _ := beside(st, st.sessionAs(bob), st.sessionAs(alice), store.Limits{})
+			return caller
+		}, false},
+		{"with all others waiting", store.Limits{Places: 2, PlacesPerSender: 2}, func(st supervisor) store.FollowedTurn {
+			caller, _, _ := beside(st, st.sessionAs(bob), st.sessionAs(alice), store.Limits{})
+			return caller
+		}, true},
+		{"without sign-in", store.Limits{Places: 2}, func(st supervisor) store.FollowedTurn {
+			caller, _, _ := beside(st, st.session(), st.session(), store.Limits{Places: 2})
+			return caller
+		}, true},
+		{"beside background work", store.Limits{Places: 3, PlacesPerSender: 2}, func(st supervisor) store.FollowedTurn {
+			st.worksOn(st.sessionAs(alice))
+			return st.running(st.sessionAs(alice))
+		}, true},
+		{"beside someone's background work", store.Limits{Places: 2, PlacesPerSender: 2}, func(st supervisor) store.FollowedTurn {
+			st.worksOn(st.sessionAs(bob))
+			return st.running(st.sessionAs(alice))
+		}, true},
+		{"beside a terminal", store.Limits{Places: 2}, func(st supervisor) store.FollowedTurn {
+			open := st.sessionAs(bob)
+			st.sandbox(open, "terminal", store.SandboxAwake)
+			session, err := st.Session(ctx, open)
+			if err != nil {
+				st.t.Fatal(err)
+			}
+			if token, err := st.ReserveWorkspace(ctx, bob, open, session.SandboxUID, 0, time.Minute); err != nil || token == uuid.Nil {
+				st.t.Fatal(token, err)
+			}
+			return st.running(st.sessionAs(alice))
+		}, true},
+		{"beside a turn whose stop is unconfirmed", store.Limits{Places: 2}, func(st supervisor) store.FollowedTurn {
+			stuck := st.running(st.sessionAs(bob))
+			storetest.Exec(st.t, st.database, "update turns set failure_reason = 'timed_out', control_deadline = now() - interval '1 second', stop_control_seq = 1 where id = $1", stuck.ID)
+			return st.running(st.sessionAs(alice))
+		}, true},
+		{"beside a turn that waits asleep", store.Limits{Places: 2, PlacesPerSender: 2}, func(st supervisor) store.FollowedTurn {
+			caller, waits, _ := beside(st, st.sessionAs(alice), st.sessionAs(alice), store.Limits{})
+			storetest.Exec(st.t, st.database, "update sessions set sandbox_state = 'asleep' where id = $1", waits.SessionID)
+			return caller
+		}, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			st := open(t)
+			caller := c.arrange(st)
+			_, err := delegate(st, caller, true, c.limits)
+			if c.refused != errors.Is(err, store.ErrDeadlock) || !c.refused && err != nil {
+				t.Fatalf("a call that waits: %v, want it refused: %t", err, c.refused)
+			}
+			if got := rows(t, st.database, "select count(*) from turns where parent_turn_id = '"+caller.ID.String()+"'"); (got[0] == "0") != c.refused {
+				t.Fatal("begun", got)
+			}
+			// The same call is taken if its turn does not wait.
+			if _, err := delegate(st, caller, false, c.limits); err != nil {
+				t.Fatal("a call that does not wait", err)
+			}
+		})
+	}
+}
+
+// A session that has a place runs its next turn there. A call to it may wait
+// although nothing else is left, unless what runs there is held up itself.
+func TestDelegationToSessionWithPlace(t *testing.T) {
+	t.Parallel()
+	alice := store.Person{Issuer: "issuer", Subject: "alice"}
+	limits := store.Limits{Places: 10, PlacesPerSender: 2}
+	for _, c := range []struct {
+		name string
+		// arrange takes a place for the target.
+		arrange func(st supervisor, target uuid.UUID)
+		// starts tells whether a turn of the target can run, and now whether
+		// nothing is before it.
+		starts, now bool
+	}{
+		{"background work", supervisor.worksOn, true, true},
+		{"a terminal", func(st supervisor, target uuid.UUID) {
+			st.sandbox(target, "terminal", store.SandboxAwake)
+			session, err := st.Session(ctx, target)
+			if err != nil {
+				st.t.Fatal(err)
+			}
+			if token, err := st.ReserveWorkspace(ctx, alice, target, session.SandboxUID, 0, time.Minute); err != nil || token == uuid.Nil {
+				st.t.Fatal(token, err)
+			}
+		}, true, true},
+		{"a turn beside background work", func(st supervisor, target uuid.UUID) {
+			st.worksOn(target)
+			st.running(target)
+		}, true, false},
+		{"a turn that waits beside background work", func(st supervisor, target uuid.UUID) {
+			st.worksOn(target)
+			waits := st.running(target)
+			storetest.Exec(st.t, st.database, `insert into turns(id, session_id, seq, state, sender_issuer, sender_subject, parent_turn_id, root_turn_id, depth)
+				select gen_random_uuid(), session_id, seq + 1, 'queued', sender_issuer, sender_subject, id, id, 1 from turns where id = $1`, waits.ID)
+		}, false, false},
+		{"a turn whose stop is unconfirmed", func(st supervisor, target uuid.UUID) {
+			stuck := st.running(target)
+			storetest.Exec(st.t, st.database, "update turns set failure_reason = 'timed_out', control_deadline = now() - interval '1 second', stop_control_seq = 1 where id = $1", stuck.ID)
+		}, false, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			st := open(t)
+			target := st.sessionAs(alice)
+			caller := st.running(st.sessionAs(alice))
+			c.arrange(st, target)
+			_, task, _, err := st.Submit(ctx, uuid.New(), store.Submission{
+				SessionID: target, Sender: alice, Delegation: caller.Delegate(), Waiter: caller.SessionID,
+			}, limits)
+			if c.starts != (err == nil) || !c.starts && !errors.Is(err, store.ErrDeadlock) {
+				t.Fatalf("a call that waits: %v, want it taken: %t", err, c.starts)
+			}
+			next, err := st.NextTurns(ctx, 10, limits.PlacesPerSender)
+			if err != nil || c.now != (len(next) == 1 && next[0].TurnID == task.ID) {
+				t.Fatalf("%+v can be dispatched, %v, want the task: %t", next, err, c.now)
+			}
+			// Another session needs a place of its own.
+			if _, _, _, err := st.Submit(ctx, uuid.New(), store.Submission{
+				AgentID: caller.AgentID, Sender: alice, Delegation: caller.Delegate(), Waiter: caller.SessionID,
+			}, limits); !errors.Is(err, store.ErrDeadlock) {
+				t.Fatal("a call that waits for another session", err)
+			}
+		})
+	}
+}
+
+// Whoever asks last leaves a place, whichever Supervisor each one asks, and
+// whether the turns are one person's or everyone's.
+func TestConcurrentDelegationsThatWait(t *testing.T) {
+	t.Parallel()
+	const places = 6
+	for name, c := range map[string]struct {
+		limits store.Limits
+		people int
+	}{
+		"one person":   {store.Limits{Places: 20, PlacesPerSender: places}, 1},
+		"six of them":  {store.Limits{Places: places, PlacesPerSender: 10}, places},
+		"no one known": {store.Limits{Places: places}, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			st := open(t)
+			others := st.supervisors(places)
+			callers := make([]store.FollowedTurn, places)
+			for i := range callers {
+				var who store.Person
+				if c.people > 0 {
+					who = store.Person{Issuer: "issuer", Subject: fmt.Sprint("person ", i%c.people)}
+				}
+				callers[i] = st.running(st.sessionAs(who))
+			}
+			var waiting atomic.Int32
+			atOnce(places, func(i int) {
+				_, _, _, err := others[i].Submit(ctx, uuid.New(), store.Submission{
+					AgentID: callers[i].AgentID, Sender: callers[i].Sender, Delegation: callers[i].Delegate(), Waiter: callers[i].SessionID,
+				}, c.limits)
+				if err == nil {
+					waiting.Add(1)
+				} else if !errors.Is(err, store.ErrDeadlock) {
+					t.Error(err)
+				}
+			})
+			if got := int(waiting.Load()); got != places-1 {
+				t.Fatalf("%d turns wait in %d places", got, places)
+			}
+		})
 	}
 }
 
@@ -201,7 +441,7 @@ func TestDelegatedGeneration(t *testing.T) {
 	childSession, child, _, err := st.Submit(ctx, uuid.New(), store.Submission{
 		AgentID: agent.ID, ParentSession: &parent, Delegation: root.Delegate(),
 		Message: []byte(`{"parts":[{"text":"child"}]}`),
-	}, 0)
+	}, store.Limits{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -218,7 +458,7 @@ func TestDelegatedGeneration(t *testing.T) {
 	}
 	_, grandchild, _, err := other.Submit(ctx, uuid.New(), store.Submission{
 		AgentID: agent.ID, ParentSession: &childSession, Delegation: current.Turn.Delegate(),
-	}, 0)
+	}, store.Limits{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -283,7 +523,7 @@ func TestTurnsOfASessionTakeTurns(t *testing.T) {
 	second, third := st.queue(session), st.queue(session)
 	next := func() []uuid.UUID {
 		t.Helper()
-		queued, err := st.NextTurns(ctx, 10)
+		queued, err := st.NextTurns(ctx, 10, 0)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -311,7 +551,7 @@ func TestTurnsOfASessionTakeTurns(t *testing.T) {
 		t.Errorf("NextTurns while the first turn runs = %v, want none", ids)
 	}
 	ended := st.end(first.ID, store.Outcome{StopReason: "end_turn"})
-	if queued, err := st.NextTurns(ctx, 1); err != nil || len(queued) != 1 || !queued[0].QueuedSince.Equal(*ended.EndedAt) {
+	if queued, err := st.NextTurns(ctx, 1, 0); err != nil || len(queued) != 1 || !queued[0].QueuedSince.Equal(*ended.EndedAt) {
 		t.Errorf("next turn must wait from the end of the first: %+v, %v", queued, err)
 	}
 	if ids := next(); !slices.Equal(ids, []uuid.UUID{third.ID}) {
@@ -364,7 +604,7 @@ func TestNextTurns(t *testing.T) {
 	first, _ := st.begin("codex")
 	st.sandbox(first, "one", store.SandboxAwake)
 	second, _ := st.begin("opencode")
-	next, err := st.NextTurns(ctx, 10)
+	next, err := st.NextTurns(ctx, 10, 0)
 	if err != nil || len(next) != 2 {
 		t.Fatalf("NextTurns = %+v, %v, want the two queued turns", next, err)
 	}
@@ -378,7 +618,7 @@ func TestNextTurns(t *testing.T) {
 	third, _ := st.begin("codex")
 	st.sandbox(third, "three", store.SandboxAwake)
 	st.begin("opencode")
-	limited, err := st.NextTurns(ctx, 1)
+	limited, err := st.NextTurns(ctx, 1, 0)
 	if err != nil || len(limited) != 2 || limited[0].SessionID != first || limited[1].SessionID != second {
 		t.Errorf("NextTurns = %+v, %v, want the oldest of each group", limited, err)
 	}

@@ -18,8 +18,7 @@ create table turn_storage (
     turn_id uuid primary key references turns (id) on delete cascade,
     issuer text not null,
     subject text not null,
-    bytes bigint not null check (bytes >= 0),
-    written bigint not null default 0 check (written >= 0)
+    bytes bigint not null check (bytes >= 0)
 );
 
 -- File charges outlive the session until object deletion succeeds.
@@ -139,17 +138,11 @@ $$;
 -- +goose StatementEnd
 
 -- Checkpoints, answers and terminal writes settle unconditionally in
--- their original transaction. A replay rejected by the writer fence has
--- no changed rows. Replacement charges the new value but keeps only it.
+-- their original transaction, and never count toward the write rate. A
+-- replay rejected by the writer fence has no changed rows.
 -- +goose StatementBegin
-create function aviary_output(target uuid, added bigint, removed bigint)
-returns void language plpgsql as $$
-declare
-    delta bigint := added - removed;
-begin
-    update turn_storage set bytes = bytes + delta, written = written + added
-    where turn_id = target;
-end
+create function aviary_output(target uuid, delta bigint) returns void language sql as $$
+    update turn_storage set bytes = bytes + delta where turn_id = target and delta <> 0
 $$;
 -- +goose StatementEnd
 
@@ -158,16 +151,8 @@ $$;
 -- same lock order as a new message. Each event carries its own delta.
 -- +goose StatementBegin
 create function aviary_settle_output() returns trigger language plpgsql as $$
-declare
-    delta bigint := new.bytes - old.bytes;
-    added bigint := new.written - old.written;
-    at_time timestamptz := clock_timestamp();
 begin
-    update storage_accounts set records = records + delta,
-        written = case when write_rate > 0 then added +
-            greatest(0, written - write_rate * greatest(0, extract(epoch from at_time - written_at)) / 60)
-            else 0 end,
-        written_at = greatest(at_time, written_at)
+    update storage_accounts set records = records + new.bytes - old.bytes
     where issuer = new.issuer and subject = new.subject;
     return null;
 end
@@ -182,13 +167,13 @@ create constraint trigger settle_output after update on turn_storage
 create function aviary_items_size() returns trigger language plpgsql as $$
 begin
     if tg_op = 'UPDATE' then
-        perform aviary_output(n.turn_id, sum(octet_length(n.item::text) + octet_length(n.fields::text))::bigint,
-            sum(octet_length(o.item::text) + octet_length(o.fields::text))::bigint)
+        perform aviary_output(n.turn_id, sum(octet_length(n.item::text) + octet_length(n.fields::text)
+            - octet_length(o.item::text) - octet_length(o.fields::text))::bigint)
         from saved n join replaced o using (turn_id, seq)
         where n.item::text <> o.item::text or n.fields <> o.fields group by n.turn_id;
     else
         -- A message keeps its original ID through every append.
-        perform aviary_output(turn_id, sum(octet_length(item::text) + octet_length(message_id) + octet_length(fields::text))::bigint, 0)
+        perform aviary_output(turn_id, sum(octet_length(item::text) + octet_length(message_id) + octet_length(fields::text))::bigint)
         from saved group by turn_id;
     end if;
     return null;
@@ -205,9 +190,9 @@ create trigger replaced_items after update on turn_items referencing new table a
 create function aviary_bodies_size() returns trigger language plpgsql as $$
 begin
     if tg_op = 'INSERT' then
-        perform aviary_output(owner, sum(octet_length(data))::bigint, 0) from saved group by owner;
+        perform aviary_output(owner, sum(octet_length(data))::bigint) from saved group by owner;
     else
-        perform aviary_output(owner, 0, sum(octet_length(data))::bigint) from removed group by owner;
+        perform aviary_output(owner, -sum(octet_length(data))::bigint) from removed group by owner;
     end if;
     return null;
 end
@@ -232,11 +217,11 @@ $$;
 create function aviary_detail_size() returns trigger language plpgsql as $$
 begin
     if tg_table_name = 'turn_requests' then
-        perform aviary_output(new.turn_id, aviary_receipt_size(new), aviary_receipt_size(old));
+        perform aviary_output(new.turn_id, aviary_receipt_size(new) - aviary_receipt_size(old));
     else
         perform aviary_output(new.id,
-            coalesce(octet_length(new.failure_message),0)::bigint + coalesce(octet_length(new.failure_data::text),0),
-            coalesce(octet_length(old.failure_message),0)::bigint + coalesce(octet_length(old.failure_data::text),0));
+            coalesce(octet_length(new.failure_message),0)::bigint + coalesce(octet_length(new.failure_data::text),0)
+            - coalesce(octet_length(old.failure_message),0) - coalesce(octet_length(old.failure_data::text),0));
     end if;
     return null;
 end
@@ -294,7 +279,7 @@ drop function aviary_detail_size();
 drop function aviary_receipt_size(turn_requests);
 drop function aviary_bodies_size();
 drop function aviary_items_size();
-drop function aviary_output(uuid, bigint, bigint);
+drop function aviary_output(uuid, bigint);
 drop function aviary_allocate(text, text, bigint, bigint, bigint, bigint, bigint, bigint, boolean, boolean);
 drop function aviary_lock_queue(text, text);
 drop function aviary_lock_account(text, text, boolean);

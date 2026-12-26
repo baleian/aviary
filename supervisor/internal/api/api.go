@@ -184,6 +184,7 @@ func New(ctx, serving context.Context, st *store.Store, ev *events.Streams, dr *
 	mux.Handle("GET /v1/sessions/{session}/turns/{turn}/items", handler(a.moreItems))
 	mux.Handle("GET /v1/sessions/{session}/turns/{turn}/bodies/{body}", handler(a.readTurnBody))
 	mux.Handle("GET /v1/sessions/{session}/turns/{turn}/follow-ups", handler(a.listFollowUps))
+	mux.Handle("GET /v1/sessions/{session}/turns/{turn}/queue", handler(a.queuedTurn))
 	mux.Handle("GET /v1/sessions/{session}/work", handler(a.listWork))
 	mux.Handle("GET /v1/sessions/{session}/work/{work}/events", handler(a.workEvents))
 	mux.Handle("GET /v1/sessions/{session}/work/{work}/bodies/{body}", handler(a.readWorkBody))

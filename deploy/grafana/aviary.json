@@ -898,7 +898,7 @@
     {
       "type": "timeseries",
       "title": "Refused messages by reason",
-      "description": "Messages refused per minute. queue_full means the shared queue was full. sender_queue_full means a sender reached its queue limit. sender_worker_full means an agent could not wait for another task within the sender's worker limit. delegation_limit means the calling turn stopped or could not reserve another task. storage_rate means the sender reached a creation rate limit. storage_full means the sender ran out of storage.",
+      "description": "Messages refused per minute. queue_full means the shared queue was full. sender_queue_full means a sender reached its queue limit. delegation_limit means an agent began too many tasks at once or in a row, or that its turn had stopped. delegation_deadlock means an agent could not wait for a task that might never start then. storage_rate means the sender reached a creation rate limit. storage_full means the sender ran out of storage.",
       "id": 27,
       "gridPos": {"h": 8, "w": 6, "x": 0, "y": 43},
       "interval": "1m",
@@ -921,7 +921,7 @@
         "overrides": [
           {"matcher": {"id": "byName", "options": "queue_full"}, "properties": [{"id": "color", "value": {"mode": "fixed", "fixedColor": "red"}}]},
           {"matcher": {"id": "byName", "options": "sender_queue_full"}, "properties": [{"id": "color", "value": {"mode": "fixed", "fixedColor": "orange"}}]},
-          {"matcher": {"id": "byName", "options": "sender_worker_full"}, "properties": [{"id": "color", "value": {"mode": "fixed", "fixedColor": "purple"}}]}
+          {"matcher": {"id": "byName", "options": "delegation_deadlock"}, "properties": [{"id": "color", "value": {"mode": "fixed", "fixedColor": "purple"}}]}
         ]
       },
       "options": {

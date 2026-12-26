@@ -67,6 +67,17 @@ func (s supervisor) claimActivity(session uuid.UUID) store.Receiver {
 	return r
 }
 
+// worksOn leaves background work in the session, whose turn has ended.
+func (s supervisor) worksOn(session uuid.UUID) {
+	s.t.Helper()
+	pos := store.SessionPosition{ID: uuid.New(), Harness: uuid.New()}
+	turn := s.startActivity(session, pos)
+	r := s.saveActivity(s.claimActivity(session), activity(pos, 1, 1, turn.ID, "subagent.update", `{"sessionId":"child","state":{"state":"running"}}`))
+	if err := s.finishActivity(turn, r.SessionPosition); err != nil {
+		s.t.Fatal(err)
+	}
+}
+
 func activity(pos store.SessionPosition, seq int64, work int, turn uuid.UUID, name, data string) store.ActivityEvent {
 	key := ""
 	if work > 0 {
@@ -175,7 +186,7 @@ func TestSessionActivity(t *testing.T) {
 	if origin, _, err := s.SandboxOrigin(ctx, session); err != nil || origin.Owner != alice || origin.TurnID != uuid.Nil {
 		t.Fatal(origin, err)
 	}
-	if _, _, _, err := s.Submit(ctx, uuid.New(), store.Submission{AgentID: first.AgentID, Sender: alice, Delegation: first.Delegate()}, 0); !errors.Is(err, store.ErrDelegation) {
+	if _, _, _, err := s.Submit(ctx, uuid.New(), store.Submission{AgentID: first.AgentID, Sender: alice, Delegation: first.Delegate()}, store.Limits{}); !errors.Is(err, store.ErrDelegation) {
 		t.Fatalf("accepted ambiguous parent: %v", err)
 	}
 
@@ -224,7 +235,7 @@ func TestSessionActivity(t *testing.T) {
 	if _, _, err := s.RunningProvider(ctx, session); !errors.Is(err, store.ErrNotFound) {
 		t.Fatal(err)
 	}
-	if got := rows(t, s.database, "select count(*) from delegation_budgets"); got[0] != "0" {
+	if got := rows(t, s.database, "select count(*) from session_generation where not settled"); got[0] != "0" {
 		t.Fatal(got)
 	}
 	if got := rows(t, s.database, "select stop_reason=\x27cancelled\x27 and cancel_subject=\x27bob\x27 from session_work"); got[0] != "true" {
@@ -297,7 +308,7 @@ func TestSessionActivityTermination(t *testing.T) {
 				t.Fatal(room, err)
 			}
 			child := store.Submission{AgentID: turn.AgentID, Delegation: turn.Delegate()}
-			if _, queued, _, err := s.Submit(ctx, uuid.New(), child, 0); err != nil {
+			if _, queued, _, err := s.Submit(ctx, uuid.New(), child, store.Limits{}); err != nil {
 				t.Fatal(err)
 			} else if _, _, err = s.CancelTurn(ctx, queued.ID, store.Person{}, ""); err != nil {
 				t.Fatal(err)
@@ -328,11 +339,11 @@ func TestSessionActivityTermination(t *testing.T) {
 			if _, _, err := s.RunningProvider(ctx, session); !errors.Is(err, store.ErrNotFound) {
 				t.Fatal(err)
 			}
-			if _, _, _, err := s.Submit(ctx, uuid.New(), child, 0); !errors.Is(err, store.ErrDelegation) {
+			if _, _, _, err := s.Submit(ctx, uuid.New(), child, store.Limits{}); !errors.Is(err, store.ErrDelegation) {
 				t.Fatal(err)
 			}
 			if got := rows(t, s.database, `select (select state from session_work),(select outcome from session_questions),
-   (select count(*) from delegation_budgets)`); got[0] != "unknownunknown0" {
+   (select count(*) from session_generation where not settled)`); got[0] != "unknownunknown0" {
 				t.Fatal(got)
 			}
 			// Only what the person can do something about is told.
@@ -865,8 +876,8 @@ func TestRetireSleepingReceiver(t *testing.T) {
 	if retired, err := other.RetireReceiver(ctx, current); err != nil || !retired {
 		t.Fatal(retired, err)
 	}
-	if got := rows(t, s.database, "select count(*) from delegation_budgets"); got[0] != "0" {
-		t.Error("outstanding generation budget", got)
+	if got := rows(t, s.database, "select count(*) from session_generation where not settled"); got[0] != "0" {
+		t.Error("unsettled generation", got)
 	}
 	if ended, err := s.ExpireSession(ctx, session, time.Now()); err != nil || ended.EndedAt == nil {
 		t.Error("expiry", err)

@@ -873,6 +873,50 @@ type Turn struct {
 	ForgottenAfter string     `json:"forgotten_after,omitempty"`
 }
 
+// What a queued turn waits for.
+const (
+	// WaitsForTurn is an earlier turn of its session, which has not ended.
+	WaitsForTurn = "turn"
+	// WaitsForSender is a place of its sender's: their sessions that are at
+	// work use as many as one sender may.
+	WaitsForSender = "sender"
+	// WaitsForWorker is a worker with room for the session's sandbox.
+	WaitsForWorker = "worker"
+)
+
+// Queued is why a turn is still in the queue.
+type Queued struct {
+	// WaitsFor is empty for a turn that is no longer queued.
+	WaitsFor string `json:"waits_for,omitempty"`
+	// Limit is how many sessions of one sender can be at work at once, and
+	// Sessions are the sender's that are, while the turn waits for one of
+	// them. Only the sender is told which.
+	Limit    int             `json:"limit,omitempty"`
+	Sessions []ActiveSession `json:"sessions,omitempty"`
+}
+
+// What keeps a session at work.
+const (
+	// AtTurn is a turn that runs.
+	AtTurn = "turn"
+	// AtBackground is work that goes on beside the turns.
+	AtBackground = "background"
+	// AtWorkspace is a terminal, a command or a transfer of files that a
+	// person has open.
+	AtWorkspace = "workspace"
+)
+
+// ActiveSession is a session that is at work.
+type ActiveSession struct {
+	ID      string `json:"id"`
+	AgentID string `json:"agent_id"`
+	// Space is the space of the session's agent.
+	Space string `json:"space"`
+	Title string `json:"title"`
+	// At is what keeps it at work.
+	At []string `json:"at"`
+}
+
 // Turns is the response that lists the turns of a session, newest first.
 type Turns struct {
 	Turns []Turn `json:"turns"`

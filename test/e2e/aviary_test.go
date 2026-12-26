@@ -719,7 +719,8 @@ func agentCalls(t *testing.T, harness string) {
 }
 
 // The rest of the API refuses agents, a sandbox's request without the token
-// is refused, and a turn calls agents only so many times.
+// is refused, and a turn can leave its own session messages, but not wait for
+// their answers.
 func onlyCalls(t *testing.T) {
 	agent := agentOf(t, harnesses[0])
 	c := talk(t, agent)
@@ -730,19 +731,17 @@ func onlyCalls(t *testing.T) {
 		t.Errorf("a sandbox's request without the token: said %q, want status 401", said)
 	}
 
-	// Queue calls back into this session. None can release its reservation
-	// before the calling turn ends, whichever Supervisor handles each POST.
-	const delegate = `run node -e "(async () => {for (let id = 1; id <= 8; id++) {` +
+	const delegate = `run node -e "(async () => {for (let id = 0; id < 4; id++) {` +
 		`const message = {messageId: 'child-' + id, contextId: process.argv[2], role: 'ROLE_USER', parts: [{text: 'say child'}]};` +
 		`const reply = await fetch(process.env.AVIARY_A2A_URL + '/' + process.argv[1], {method: 'POST', ` +
 		`headers: {'content-type': 'application/json', 'a2a-version': '1.0', authorization: 'Bearer ' + process.env.AVIARY_A2A_TOKEN}, ` +
-		`body: JSON.stringify({jsonrpc: '2.0', id, method: 'SendMessage', params: {message, configuration: {returnImmediately: true}}})});` +
-		`const body = await reply.json(); if (body.error) {console.log('refused', id, JSON.stringify(body.error)); break}}})()" `
+		`body: JSON.stringify({jsonrpc: '2.0', id, method: 'SendMessage', params: {message, configuration: {returnImmediately: id > 0}}})});` +
+		`const body = await reply.json(); if (body.error) console.log('refused', id, JSON.stringify(body.error))}})()" `
 	parent := c.run(delegate + agent + " " + c.session)
-	if said := parent.said(); !strings.Contains(said, "refused 8") || !strings.Contains(said, "delegation_limit") {
+	if said := parent.said(); strings.Count(said, "refused") != 1 || !strings.Contains(said, "refused 0") || !strings.Contains(said, "delegation_deadlock") {
 		t.Fatalf("unexpected delegation result %q", said)
 	}
-	if next := c.run("say next"); next.Seq != parent.Seq+8 || strings.TrimSpace(next.said()) != "next" {
+	if next := c.run("say next"); next.Seq != parent.Seq+4 || strings.TrimSpace(next.said()) != "next" {
 		t.Fatalf("unexpected turn after delegated work: %+v", next)
 	}
 }

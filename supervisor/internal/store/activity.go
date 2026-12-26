@@ -255,7 +255,7 @@ func (s *Store) RetireReceiver(ctx context.Context, r Receiver) (bool, error) {
 	if err != nil || tag.RowsAffected() == 0 {
 		return false, err
 	}
-	if _, err = tx.Exec(ctx, `select aviary_release_generation($1, false)`, r.Session); err != nil {
+	if _, err = tx.Exec(ctx, `select aviary_settle_generation($1, false)`, r.Session); err != nil {
 		return false, err
 	}
 	return true, tx.Commit(ctx)

@@ -223,6 +223,7 @@ func (s *supervisor) fillWork(token, agent string) (free func()) {
 func TestReadDuringSubscriptions(t *testing.T) {
 	t.Parallel()
 	i, issuer := signingIn(t)
+	i.config.MaxActiveSessionsPerSender = 0
 	s := i.supervisor()
 	alice := issuer.TokenWith(t, map[string]any{"sub": "alice", "groups": []string{"aviary-admins"}})
 	agent := s.agentAs(alice)

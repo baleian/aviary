@@ -1,10 +1,12 @@
 // The sessions of the example installation, and what was said in them.
 // Their times are counted back from now, so that some are of today.
 import {
+  type ActiveSession,
   type Agent,
   type Bucket,
   type Item,
   type Person,
+  type Queued,
   type Session,
   type SessionCounts,
   type SessionPeriod,
@@ -750,6 +752,12 @@ export const attend: Handler = (url, init) => {
     const of = pathname.startsWith("/v1/sessions/") && pathname.split("/")[3];
     const session = sessions.find((other) => other.id === of);
     const told = session && (turns.get(session.id) ?? []);
+    if (told && method === "GET" && pathname.endsWith("/queue")) {
+      const turn = told.find((other) => other.id === pathname.split("/")[5]);
+      return turn
+        ? Response.json(queuedOf(told, turn))
+        : notFound("no such turn");
+    }
     return told ? attendBeside(session, told, url, init) : null;
   }
   const [, named, part, server] = asked;
@@ -831,6 +839,33 @@ export const attend: Handler = (url, init) => {
   }
   return null;
 };
+
+// What a turn waits for: an earlier one, or else its sender's sessions, as if
+// those that are at work were as many as may be.
+function queuedOf(told: Turn[], turn: Turn): Queued {
+  if (turn.state !== "queued") return {};
+  if (told.some((other) => other.seq < turn.seq && !ended(other)))
+    return { waits_for: "turn" };
+  const at = (session: Session): ActiveSession["at"] => [
+    ...(session.background ? (["background"] as const) : []),
+    ...(session.last_turn?.state === "running" ? (["turn"] as const) : []),
+  ];
+  const holding = sessions.filter(
+    (other) =>
+      other.owner?.subject === turn.sender?.subject && at(other).length > 0,
+  );
+  return {
+    waits_for: "sender",
+    limit: holding.length,
+    sessions: holding.map((other) => ({
+      id: other.id,
+      agent_id: other.agent_id,
+      space: agents.find((agent) => agent.id === other.agent_id)!.space,
+      title: other.title,
+      at: at(other),
+    })),
+  };
+}
 
 // Turns an MCP server of the agent's space on or off for the session's
 // next turns, or gives it its agent's again.

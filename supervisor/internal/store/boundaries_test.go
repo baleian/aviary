@@ -115,7 +115,7 @@ func TestFinishTurnRecord(t *testing.T) {
 	if got := other.record(turn.ID); !reflect.DeepEqual(got, before) {
 		t.Fatalf("partial end: %+v", got)
 	}
-	if next, err := other.NextTurns(ctx, 1); err != nil || len(next) != 0 {
+	if next, err := other.NextTurns(ctx, 1, 0); err != nil || len(next) != 0 {
 		t.Fatalf("early dispatch: %v %v", next, err)
 	}
 	checkUsage(store.Usage{})

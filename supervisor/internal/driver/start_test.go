@@ -387,7 +387,7 @@ func TestReplacementCannotReceiveGrantedCommands(t *testing.T) {
 	if err != nil || !probed.Quarantined || probed.Checkpoint != blocked.Checkpoint || i.service.UID(g.Sandbox) != replacement || replacement == "" {
 		t.Fatalf("probe after conditional delete: %+v %v", probed, err)
 	}
-	next, err := i.store.NextTurns(ctx, 1)
+	next, err := i.store.NextTurns(ctx, 1, 0)
 	if err != nil || len(next) != 0 || len(i.service.Given()) != 0 {
 		t.Fatalf("next: %v, %v", next, err)
 	}

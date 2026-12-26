@@ -159,7 +159,9 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
+        "maxActiveSessionsPerSender": {"type": "integer", "minimum": 0},
         "maxQueuedTurns": {"type": "integer", "minimum": 0},
+        "maxQueuedTurnsPerSender": {"type": "integer", "minimum": 0},
         "storageActionsPerMinute": {"type": "integer", "minimum": 0},
         "storageBytesPerMinute": {"type": "integer", "minimum": 0},
         "maxRecordBytesPerSender": {"type": "integer", "minimum": 0},

@@ -13,6 +13,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"aviary/supervisor/internal/events"
 	"aviary/supervisor/internal/sandbox"
 	"aviary/supervisor/internal/store"
 )
@@ -255,9 +256,25 @@ func TestDispatchWithNoRoom(t *testing.T) {
 	if i.sandbox(first) == "" || i.sandbox(later) != "" {
 		t.Fatal("placement did not stop at the first turn without room")
 	}
+	// Its clients would show a sandbox that starts, not a turn that waits.
+	starting := func() bool {
+		t.Helper()
+		_, told, err := i.events.SessionSnapshot(ctx, waiting.SessionID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, found := told[events.SessionSandbox]
+		return found
+	}
+	if starting() {
+		t.Fatal("told of a sandbox that has no worker")
+	}
 
 	i.service.Room(2)
 	d.dispatch(t.Context())
+	if !starting() {
+		t.Fatal("did not tell that the sandbox starts")
+	}
 	if i.service.Woken(i.sandbox(first)) != 1 || i.service.Woken(i.sandbox(later)) != 0 {
 		t.Fatal("the next worker did not go to the first waiting turn")
 	}

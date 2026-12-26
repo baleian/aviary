@@ -131,8 +131,8 @@ func checkQuarantine(t *testing.T, overLimit bool) {
 		blocked.EndedAt != nil || i.turn(queued.ID).State != store.TurnQueued {
 		t.Fatalf("unconfirmed stop: %+v %v", blocked, err)
 	}
-	if room, err := i.store.HasWorkerRoom(ctx, sender, other.SessionID, 1); err != nil || room {
-		t.Fatalf("quarantine released the worker place: %v %v", room, err)
+	if holders, err := i.store.PlaceHolders(ctx, sender); err != nil || len(holders) != 1 || holders[0].ID != session.ID {
+		t.Fatalf("quarantine released the worker place: %+v %v", holders, err)
 	}
 	if _, err := first.Workspace(ctx, session.ID, sender); !errors.Is(err, store.ErrSessionBusy) {
 		t.Fatalf("workspace during quarantine: %v", err)
@@ -170,7 +170,7 @@ func checkQuarantine(t *testing.T, overLimit bool) {
 	if open := i.turn(turn.ID); open.EndedAt != nil || !open.Quarantined {
 		t.Fatalf("failed end released turn: %+v", open)
 	}
-	if next, err := i.store.NextTurns(ctx, 10); err != nil || len(next) != 0 {
+	if next, err := i.store.NextTurns(ctx, 10, 0); err != nil || len(next) != 0 {
 		t.Fatalf("ready before commit: %+v %v", next, err)
 	}
 	storetest.Exec(t, i.database, "alter table turns drop constraint refuse_end")
@@ -184,7 +184,7 @@ func checkQuarantine(t *testing.T, overLimit bool) {
 		t.Fatalf("confirmation: %+v", ended)
 	}
 	i.left(recovered, turn.ID)
-	if next, err := i.store.NextTurns(ctx, 10); err != nil || len(next) != 1 || next[0].TurnID != queued.ID {
+	if next, err := i.store.NextTurns(ctx, 10, 0); err != nil || len(next) != 1 || next[0].TurnID != queued.ID {
 		t.Fatalf("ready after commit: %+v %v", next, err)
 	}
 	i.start(recovered)

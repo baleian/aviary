@@ -1,5 +1,12 @@
-import { queryOptions } from "@tanstack/react-query";
-import type { Api, SessionCounts, SessionStats } from "../../client/api.ts";
+import { queryOptions, useQuery } from "@tanstack/react-query";
+import { useParams } from "@tanstack/react-router";
+import type {
+  Agent,
+  Api,
+  SessionCounts,
+  SessionStats,
+} from "../../client/api.ts";
+import { useApi } from "../../shell/queries.ts";
 
 export const agentsQuery = (api: Api, space: string) =>
   queryOptions({
@@ -33,6 +40,19 @@ export const agentQuery = (api: Api, id: string) =>
     staleTime: Infinity,
     gcTime: 0,
   });
+
+// The agent with the ID, which can be in another space than the window's.
+export function useAgent(id: string): Agent | undefined {
+  const { space } = useParams({ from: "/window/s/$space" });
+  const api = useApi();
+  const agents = useQuery(agentsQuery(api, space)).data;
+  const here = agents?.find((agent) => agent.id === id);
+  const elsewhere = useQuery({
+    ...agentQuery(api, id),
+    enabled: !!agents && !here,
+  }).data?.value;
+  return here ?? elsewhere;
+}
 
 // The harnesses that the installation's agents can use.
 export const harnessesQuery = (api: Api) =>

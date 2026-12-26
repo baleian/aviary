@@ -32,14 +32,14 @@ func TestSubmissionBusy(t *testing.T) {
 	w := httptest.NewRecorder()
 	rest.ServeHTTP(w, httptest.NewRequestWithContext(ctx, "POST", "/message:stream", strings.NewReader(params)))
 	t.Logf("rest %d %.500s", w.Code, w.Body.String())
-	first, err := st.NextTurns(ctx, 10)
+	first, err := st.NextTurns(ctx, 10, 0)
 	if err != nil || len(first) != 1 || !strings.Contains(w.Body.String(), "task_response_busy") || !strings.Contains(w.Body.String(), first[0].TurnID.String()) {
 		t.Fatal(err, first)
 	}
 	w = httptest.NewRecorder()
 	rpc.ServeHTTP(w, httptest.NewRequestWithContext(ctx, "POST", "/", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"SendStreamingMessage","params":`+params+`}`)))
 	t.Logf("rpc %d %.500s", w.Code, w.Body.String())
-	turns, err := st.NextTurns(ctx, 10)
+	turns, err := st.NextTurns(ctx, 10, 0)
 	if err != nil || len(turns) != 1 || !strings.Contains(w.Body.String(), "task_response_busy") || !strings.Contains(w.Body.String(), first[0].TurnID.String()) {
 		t.Fatal(err, turns)
 	}

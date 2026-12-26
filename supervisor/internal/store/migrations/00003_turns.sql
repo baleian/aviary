@@ -9,6 +9,8 @@ create table turns (
     -- turns may be deleted before the child finishes.
     parent_turn_id uuid,
     root_turn_id uuid,
+    -- How many calls led from the root to this turn.
+    depth integer not null default 0,
     sender_issuer text,
     sender_subject text,
 
@@ -68,8 +70,8 @@ create table turns (
 
     unique (session_id, seq),
     constraint turns_delegation check (
-        (parent_turn_id is null and root_turn_id is null)
-        or (parent_turn_id is not null and root_turn_id is not null
+        (parent_turn_id is null and root_turn_id is null and depth = 0)
+        or (parent_turn_id is not null and root_turn_id is not null and depth > 0
             and parent_turn_id <> id and root_turn_id <> id)
     ),
     constraint turns_state check (
@@ -113,7 +115,8 @@ create index turns_queued on turns (created_at, id) where state = 'queued';
 -- planner expects them all over the table, and reads all of it for a week.
 create index turns_created_at on turns (created_at);
 create index turns_task_status on turns (session_id, status_changed_at, seq);
-create index turns_delegated on turns (root_turn_id) where root_turn_id is not null;
+-- Lists what a turn began, and counts what has not ended of a request.
+create index turns_delegated on turns (root_turn_id, ended_at) where root_turn_id is not null;
 create index turns_last_dispatch on turns (sender_issuer, sender_subject, dispatched_awake, dispatched_at desc)
     where dispatched_awake is not null;
 

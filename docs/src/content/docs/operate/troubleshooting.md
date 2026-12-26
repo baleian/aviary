@@ -62,13 +62,21 @@ sleep sooner](./capacity.md).
 ## Messages are refused with `sender_queue_full`
 
 Wait for queued turns to start or cancel unneeded tasks. If users share
-a service credential, they share the [per-sender limit](../reference/configuration.md#per-sender-limit).
+a service credential, they share the [per-sender limit](../reference/configuration.md#per-sender-limits).
 Limit submissions per user in the application or have users sign in individually.
+
+## Turns stay queued
+
+The app shows below the message what it waits for. If it lists your other
+sessions, open one and wait for its turn, stop its [background
+work](../use/conversations.md#background-work), such as a development
+server, or close its terminal. If no worker has room, see
+[Capacity](./capacity.md).
 
 ## Turns end as `expired`
 
-The turn waited in the queue for longer than the installation allows,
-because no worker had room. See [Capacity](./capacity.md).
+The turn [stayed queued](#turns-stay-queued) for longer than the
+installation allows.
 
 ## Turns fail with `startup_timed_out`
 

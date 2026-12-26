@@ -3,42 +3,79 @@ package driver
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
 
+	v1 "aviary/api/v1"
 	"aviary/supervisor/internal/sandbox"
 	"aviary/supervisor/internal/store"
 )
 
-// A non-preemptible operation cannot borrow the last place. With only
-// one place, senders can take turns but cannot run alongside each other.
-func senderPlaces(total int) int {
-	return max(1, total-1)
+// senderPlaces returns how many of the workers' places one signed-in sender
+// may have, or zero for any number. A non-preemptible operation cannot
+// borrow the last place, so a limited sender leaves it to others. With only
+// one place, senders take turns.
+func (d *Driver) senderPlaces(total int) int {
+	limit := d.config.MaxActiveSessionsPerSender
+	if limit == 0 {
+		return 0
+	}
+	return max(1, min(limit, total-1))
 }
 
-// CheckDelegation prevents a synchronous call from waiting on the
-// caller's own place. This check does not reserve a place ahead of the
-// queue. Dispatch still competes with other work in the usual order.
-func (d *Driver) CheckDelegation(ctx context.Context, sender store.Person, caller, target uuid.UUID) error {
-	if sender.IsZero() {
-		return nil
+// places returns how many sandboxes the workers hold at once, and how many
+// of them may be the sender's, or zero for any number.
+func (d *Driver) places(ctx context.Context, sender store.Person, harness string) (total, own int, err error) {
+	total, err = d.sandboxes.WorkerPlaces(ctx, harness)
+	if !sender.IsZero() {
+		own = d.senderPlaces(total)
 	}
-	if caller != target {
-		total, err := d.sandboxes.WorkerPlaces(ctx, "")
-		if err != nil {
-			return err
-		}
-		room, err := d.store.HasWorkerRoom(ctx, sender, target, senderPlaces(total))
-		if err != nil {
-			return err
-		}
-		if room {
-			return nil
-		}
+	return total, own, err
+}
+
+// CanStart reports whether a queued turn of the target gets a place at some
+// time although the waiter's turn waits for it.
+func (d *Driver) CanStart(ctx context.Context, sender store.Person, waiter, target uuid.UUID) (bool, error) {
+	total, own, err := d.places(ctx, sender, "")
+	if err != nil {
+		return false, err
 	}
-	return store.ErrWorkerLimit
+	return d.store.CanStart(ctx, sender, waiter, target, store.Limits{Places: total, PlacesPerSender: own})
+}
+
+// Waiting is why a turn is still in the queue.
+type Waiting struct {
+	// For is one of the values of v1.Queued.WaitsFor.
+	For string
+	// Limit is how many places the sender's sessions may hold, and Holders
+	// are those that do, while the turn waits for one of them.
+	Limit   int
+	Holders []store.PlaceHolder
+}
+
+// Waits tells what a queued turn waits for, as this moment has it.
+func (d *Driver) Waits(ctx context.Context, turn store.Turn) (Waiting, error) {
+	if ahead, err := d.store.HasTurnAhead(ctx, turn); err != nil || ahead {
+		return Waiting{For: v1.WaitsForTurn}, err
+	}
+	_, own, err := d.places(ctx, turn.Sender, "")
+	if err != nil || own == 0 {
+		return Waiting{For: v1.WaitsForWorker}, err
+	}
+	holders, err := d.store.PlaceHolders(ctx, turn.Sender)
+	if err != nil {
+		return Waiting{}, err
+	}
+	// The turn takes the place that its own session holds, if it holds one.
+	reuses := slices.ContainsFunc(holders, func(h store.PlaceHolder) bool { return h.ID == turn.SessionID })
+	if len(holders) < own || reuses {
+		return Waiting{For: v1.WaitsForWorker}, nil
+	}
+	return Waiting{For: v1.WaitsForSender, Limit: own, Holders: holders}, nil
 }
 
 // A temporary reservation protects a worker place or an upload.
@@ -57,14 +94,14 @@ func (d *Driver) reserve(ctx context.Context, sender store.Person, session uuid.
 		if turn != nil && turn.Sandbox == "" {
 			harness = turn.Harness
 		}
-		total, err := d.sandboxes.WorkerPlaces(ctx, harness)
+		total, own, err := d.places(ctx, sender, harness)
 		if err != nil {
 			return nil, err
 		}
 		if total <= 0 {
 			return nil, sandbox.ErrNoWorker
 		}
-		limit = senderPlaces(total)
+		limit = own
 	} else if workspaceUID == "" {
 		return nil, nil
 	}
@@ -160,7 +197,7 @@ func (d *Driver) usePlace(ctx context.Context, sender store.Person, session uuid
 		p, err = d.reserve(ctx, sender, session, nil, workspaceUID)
 	}
 	if errors.Is(err, store.ErrWorkerLimit) {
-		return nil, nil, sandbox.ErrNoWorker
+		return nil, nil, fmt.Errorf("%w: %w", sandbox.ErrNoWorker, err)
 	}
 	if err != nil {
 		return nil, nil, err

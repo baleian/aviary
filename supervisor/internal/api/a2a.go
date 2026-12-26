@@ -157,10 +157,10 @@ func refused(err error) error {
 		return coded(a2a.ErrServerError, "too many tasks are queued; retry later", "queue_full")
 	case errors.Is(err, store.ErrSenderQueueFull):
 		return coded(a2a.ErrServerError, "you have too many tasks queued; retry later", "sender_queue_full")
-	case errors.Is(err, store.ErrDelegation):
-		return coded(a2a.ErrServerError, store.ErrDelegation.Error(), "delegation_limit")
-	case errors.Is(err, store.ErrWorkerLimit):
-		return coded(a2a.ErrServerError, "the calling agent cannot wait for this task within the sender's worker limit", "sender_worker_full")
+	case errors.Is(err, store.ErrDelegation), errors.Is(err, store.ErrDelegated), errors.Is(err, store.ErrDelegationDepth):
+		return coded(a2a.ErrServerError, err.Error(), "delegation_limit")
+	case errors.Is(err, store.ErrDeadlock):
+		return coded(a2a.ErrServerError, err.Error(), "delegation_deadlock")
 	case errors.Is(err, store.ErrFileTaken):
 		return errNoFile
 	}
@@ -211,7 +211,7 @@ func retryStatus(task *a2a.Task, again *a2a.TaskStatus) {
 // the answer to an approval request.
 func (h a2aHandler) SendStreamingMessage(ctx context.Context, request *a2a.SendMessageRequest) iter.Seq2[a2a.Event, error] {
 	return func(yield func(a2a.Event, error) bool) {
-		turn, again, err := h.accept(ctx, request, false)
+		turn, again, err := h.accept(ctx, request, true)
 		if err != nil {
 			yield(nil, err)
 			return
@@ -228,7 +228,8 @@ func (h a2aHandler) SendStreamingMessage(ctx context.Context, request *a2a.SendM
 // task answers an approval request for whose answer the task's turn waits:
 // if the answer is not taken, accept also returns the status that asks
 // again. Any other message is queued as the next turn of its context's
-// session, or as the first of a new session if it names no context.
+// session, or as the first of a new session if it names no context. wait
+// tells whether the caller waits for what becomes of the turn.
 func (h a2aHandler) accept(ctx context.Context, request *a2a.SendMessageRequest, wait bool) (store.Turn, *a2a.TaskStatus, error) {
 	message := request.Message
 	switch {
@@ -304,11 +305,15 @@ func (h a2aHandler) accept(ctx context.Context, request *a2a.SendMessageRequest,
 		AgentID: agent, SessionID: session, ParentSession: parentSession, Title: titleOf(message),
 		Delegation: callerOf(ctx).delegation, Sender: sender, Name: h.nameOf(ctx), Key: key[:],
 	}
-	turn, err := h.submit(ctx, &in, message, wait && fromSandbox, calling.ID)
+	if wait && fromSandbox {
+		in.Waiter = calling.ID
+	}
+	turn, err := h.submit(ctx, &in, message, calling.ID)
 	// A retry can reach a limit or find an upload already claimed
 	// before the transaction gets to the unique key.
 	switch err {
-	case store.ErrSubmitted, store.ErrDelegation, errNoFile, store.ErrSessionEnded, store.ErrStorageRate, store.ErrStorageFull, store.ErrWorkerLimit:
+	case store.ErrSubmitted, store.ErrDelegation, store.ErrDelegationDepth, errNoFile, store.ErrSessionEnded,
+		store.ErrStorageRate, store.ErrStorageFull:
 		turn, err = h.previousSubmission(ctx, in, message, err)
 	}
 	if err != nil {
@@ -317,14 +322,7 @@ func (h a2aHandler) accept(ctx context.Context, request *a2a.SendMessageRequest,
 	return turn, nil, refused(err)
 }
 
-func (h a2aHandler) submit(ctx context.Context, in *store.Submission, message *a2a.Message, blocking bool, caller uuid.UUID) (store.Turn, error) {
-	// Even without a unique parent, a retry can find an existing task
-	// and wait for it. Check the caller's place before taking that path.
-	if blocking {
-		if err := h.driver.CheckDelegation(ctx, in.Sender, caller, in.SessionID); err != nil {
-			return store.Turn{}, err
-		}
-	}
+func (h a2aHandler) submit(ctx context.Context, in *store.Submission, message *a2a.Message, caller uuid.UUID) (store.Turn, error) {
 	if caller != uuid.Nil && in.Delegation.Parent == uuid.Nil {
 		return store.Turn{}, store.ErrDelegation
 	}
@@ -372,9 +370,13 @@ func (h a2aHandler) previousSubmission(ctx context.Context, in store.Submission,
 	if !same {
 		return store.Turn{}, coded(a2a.ErrInvalidParams, "messageId already identifies a different message", "message_id_conflict")
 	}
-	// Even a retry must not block a worker needed by the task it found.
-	if refusal == store.ErrWorkerLimit && turn.EndedAt == nil {
-		return store.Turn{}, busyTask(id)
+	// Even a retry must not wait for a task that might never start then.
+	if in.Waiter != uuid.Nil && turn.State == store.TurnQueued {
+		if starts, err := h.driver.CanStart(ctx, in.Sender, in.Waiter, turn.SessionID); err != nil {
+			return store.Turn{}, err
+		} else if !starts {
+			return store.Turn{}, busyTask(id)
+		}
 	}
 	return turn, nil
 }

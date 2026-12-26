@@ -10,6 +10,7 @@ import (
 
 	"github.com/google/uuid"
 
+	v1 "aviary/api/v1"
 	"aviary/supervisor/internal/metrics"
 	"aviary/supervisor/internal/sandbox"
 	"aviary/supervisor/internal/store"
@@ -278,6 +279,37 @@ func TestSleepingTurnReacquiresWorkerOnHandoff(t *testing.T) {
 	if len(saved.Items) != 1 || json.Unmarshal(saved.Items[0].Item, &approval) != nil ||
 		approval.Option != "once" || approval.Answer.MessageID != saved.Requests[0].AnswerMessageID {
 		t.Fatalf("saved approval: %+v", saved.Items)
+	}
+}
+
+// What a turn waits for follows from the places that its sender has left,
+// also between the attempts to place it.
+func TestWaitsForSenderOrWorker(t *testing.T) {
+	i := install(t, func(c *Config) { c.MaxActiveSessionsPerSender = 2 })
+	i.service.Room(4)
+	// Nothing dispatches by itself.
+	d := New(i.config, i.service, i.store, i.events, metrics.New(nil))
+	alice := store.Person{Issuer: "test", Subject: "alice"}
+	agent := i.session(store.Agent{}).AgentID
+	for n, want := range []string{v1.WaitsForWorker, v1.WaitsForWorker, v1.WaitsForSender} {
+		turn, err := d.Accept(ctx, store.Submission{AgentID: agent, Message: sent("work"), Sender: alice})
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := d.Waits(ctx, turn)
+		if err != nil || got.For != want || (want == v1.WaitsForSender) != (len(got.Holders) == 2 && got.Limit == 2) {
+			t.Fatalf("with %d places taken: %+v, %v", n, got, err)
+		}
+		if want == v1.WaitsForWorker {
+			storetest.Dispatch(t, i.store)
+			continue
+		}
+		// The limit is no reason once it is off.
+		i.config.MaxActiveSessionsPerSender = 0
+		unlimited := New(i.config, i.service, i.store, i.events, metrics.New(nil))
+		if got, err := unlimited.Waits(ctx, turn); err != nil || got.For != v1.WaitsForWorker || got.Holders != nil {
+			t.Fatalf("without a limit: %+v, %v", got, err)
+		}
 	}
 }
 

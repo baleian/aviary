@@ -1,0 +1,7 @@
+/* Under a message, at the end of the line as it is, and as tall as a few
+   lines at most: the rest is reached by scrolling. */
+.sessions {
+  width: 100%;
+  max-height: 210px;
+  overflow-y: auto;
+}

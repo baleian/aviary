@@ -12,7 +12,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
 
 	"aviary/supervisor/internal/capacity"
 )
@@ -260,11 +259,15 @@ func TestPlaceOfConnection(t *testing.T) {
 	}
 	who := Person{"one", "guest"}
 	ctx := ByPerson(t.Context(), who, time.Now)
-	connections, err := pgxpool.New(ctx, address)
+	connections, err := connect(ctx, address)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer connections.Close()
+	var compiles string
+	if err := connections.QueryRow(ctx, "show jit").Scan(&compiles); err != nil || compiles != "off" {
+		t.Fatal("statements are compiled", compiles, err)
+	}
 	p := &pool{connections: connections, access: newAccess(4)}
 	used := func() bool {
 		leave, err := p.ordinary.Acquire(ctx, source{person: who}, 1, 0)

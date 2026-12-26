@@ -63,6 +63,8 @@ func testConfig() Config {
 		MaxStartup: time.Minute,
 		MaxTurn:    time.Hour,
 		Sweep:      50 * time.Millisecond,
+
+		MaxActiveSessionsPerSender: 10,
 	}
 }
 

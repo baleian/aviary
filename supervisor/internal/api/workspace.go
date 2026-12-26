@@ -109,6 +109,8 @@ func workspaceRefusal(err error) error {
 	switch {
 	case errors.Is(err, driver.ErrNoSandbox):
 		return errNoSandbox
+	case errors.Is(err, store.ErrWorkerLimit):
+		return errSenderFull
 	case errors.Is(err, sandbox.ErrNoWorker):
 		return errNoRoom
 	case errors.Is(err, sandbox.ErrCrashed), errors.Is(err, sandbox.ErrOperating):

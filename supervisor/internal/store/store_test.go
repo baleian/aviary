@@ -2,6 +2,7 @@ package store_test
 
 import (
 	"context"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -188,6 +189,13 @@ func (s supervisor) sandbox(session uuid.UUID, name, state string) {
 	if err := s.SetSandboxState(ctx, session, uid, 1, state); err != nil {
 		s.t.Fatal(err)
 	}
+}
+
+// HasWorkerRoom reports whether the sender's work leaves one of the places
+// to the session, which can also hold one of them already.
+func (s supervisor) HasWorkerRoom(ctx context.Context, sender store.Person, session uuid.UUID, places int) (bool, error) {
+	holders, err := s.PlaceHolders(ctx, sender)
+	return len(holders) < places || slices.ContainsFunc(holders, func(h store.PlaceHolder) bool { return h.ID == session }), err
 }
 
 // atOnce makes the calls at the same time and waits for them.

@@ -37,8 +37,9 @@ so each turn continues where the last one ended. Sessions share no
 sandboxes, files or conversations.
 
 A session runs one turn at a time: a message that comes while a turn runs
-waits for it. Turns also wait for room on a worker: see
-[Capacity](../operate/capacity.md).
+waits for it. A turn also waits while you have as many sessions at work as
+the installation allows, or while no worker has [room](../operate/capacity.md).
+The app shows below the message what it waits for.
 
 ## Background work
 

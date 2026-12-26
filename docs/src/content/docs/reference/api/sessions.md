@@ -20,6 +20,7 @@ a context over [A2A](./a2a.md), and its ID is that context's.
 | `GET /v1/sessions/{session}/turns/{turn}/items` | [Continues the items](#reading-more-of-a-turn) in a turn. |
 | `GET /v1/sessions/{session}/turns/{turn}/bodies/{body}` | Reads a [long value](#long-values) of a turn, or the part that a `Range` header names. |
 | `GET /v1/sessions/{session}/turns/{turn}/follow-ups` | Lists the [follow-ups](#follow-ups) of a turn. |
+| `GET /v1/sessions/{session}/turns/{turn}/queue` | Tells what a [queued turn](#queued-turns) waits for. |
 | `GET /v1/sessions/{session}/work` | Lists the session's [background work](#background-work) and its open approval requests. |
 | `GET /v1/sessions/{session}/work/{work}/events` | Lists the [events](#events-of-background-work) of one piece of background work, such as what a command printed. |
 | `GET /v1/sessions/{session}/work/{work}/bodies/{body}` | Reads a [long value](#events-of-background-work) of those events, as one of a turn. |
@@ -304,6 +305,34 @@ its [long values](#long-values) is. For live output, subscribe to the task.
 | `follow_ups`, `earlier_follow_ups` | The last [follow-ups](#follow-ups) of the turn, in order, and whether there are earlier ones. |
 | `incomplete` | `true` when the saved history has a gap. Any available `items` are kept. This field is independent of `execution`. |
 | `forgotten_at`, `forgotten_after` | When Aviary learned that the agent no longer [remembers](#what-the-agent-forgets) the turn, and, if the agent remembers a part of it, the `id` of the approval request up to which it does. |
+
+### Queued turns
+
+`GET …/turns/{turn}/queue` tells what a queued turn waits for. Ask again
+while you show it: no event reports a change. The response is empty once
+the turn has left the queue.
+
+```json
+{
+  "waits_for": "sender",
+  "limit": 10,
+  "sessions": [
+    {
+      "id": "0193a8b0-4f1c-7b22-8e6d-91a3c5f7e2b4",
+      "agent_id": "0193a8b0-3e4f-7051-8c6d-7e8f9a0b1c2d",
+      "space": "default",
+      "title": "Clean the build.",
+      "at": ["background", "workspace"]
+    }
+  ]
+}
+```
+
+| `waits_for` | |
+| --- | --- |
+| `turn` | An earlier turn of the session. |
+| `sender` | One of the sender's sessions at work, which are as many as the [limit](../configuration.md#per-sender-limits) allows. The sender also gets the `sessions`, each with what keeps it at work: a `turn`, `background` work, or `workspace` for a terminal, a command or a file transfer. |
+| `worker` | A worker with room for the session's sandbox. |
 
 ### Reading more of a turn
 
@@ -822,6 +851,7 @@ upload may take longer.
 | 413 | `file_too_large` | The file is larger than `limits.maxFileBytes`. |
 | 416 | `invalid_range` | The file has nothing in the range. |
 | 503 | `no_room` | No worker has room for the sandbox. |
+| 503 | `sender_worker_full` | Your other sessions at work use all the places that [one sender](../configuration.md#per-sender-limits) may have. |
 | 503 | `sandbox_busy` | The sandbox cannot be woken now. |
 | 507 | `storage_full` | The sandbox has no room for the file. |
 
@@ -868,4 +898,5 @@ command's status says why in its close frame: with `1000` after that time,
 and with `1001` when the connection to the sandbox is lost or the Supervisor
 stops. When the client closes the WebSocket, the
 command and every process that it started end. The request is refused with `409 no_sandbox` if the
-session has no sandbox, and with `503 no_room` if no worker has room for it.
+session has no sandbox, and with `503 no_room` or `503 sender_worker_full`
+if there is [no place](#workspace) for it.

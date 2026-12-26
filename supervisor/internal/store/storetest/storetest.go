@@ -106,14 +106,14 @@ func Stall(t testing.TB, database, table string) (waiting func() int, release fu
 func Dispatch(t testing.TB, st *store.Store) store.QueuedTurn {
 	t.Helper()
 	ctx := t.Context()
-	next, err := st.NextTurns(ctx, 1)
+	next, err := st.NextTurns(ctx, 1, 0)
 	if err != nil || len(next) == 0 {
 		t.Fatalf("NextTurns = %+v: %v", next, err)
 	}
 	turn := next[0]
 	var token *uuid.UUID
 	if !turn.Sender.IsZero() {
-		place, err := st.ReserveWorkerPlace(ctx, turn.Sender, turn.SessionID, &turn, 1, time.Minute)
+		place, err := st.ReserveWorkerPlace(ctx, turn.Sender, turn.SessionID, &turn, 0, time.Minute)
 		if err != nil {
 			t.Fatal(err)
 		}

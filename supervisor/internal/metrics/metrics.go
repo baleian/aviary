@@ -37,16 +37,16 @@ type Metrics struct {
 
 // Reasons for Refused.
 const (
-	StorageFull      = "storage_full"
-	StorageRate      = "storage_rate"
-	QueueFull        = "queue_full"
-	SenderQueueFull  = "sender_queue_full"
-	DelegationLimit  = "delegation_limit"
-	SenderWorkerFull = "sender_worker_full"
+	StorageFull        = "storage_full"
+	StorageRate        = "storage_rate"
+	QueueFull          = "queue_full"
+	SenderQueueFull    = "sender_queue_full"
+	DelegationLimit    = "delegation_limit"
+	DelegationDeadlock = "delegation_deadlock"
 )
 
 var (
-	refusals = []string{QueueFull, SenderQueueFull, SenderWorkerFull, DelegationLimit, StorageFull, StorageRate}
+	refusals = []string{QueueFull, SenderQueueFull, DelegationLimit, DelegationDeadlock, StorageFull, StorageRate}
 	// The states in which a turn that ran can end.
 	ranStates  = []string{store.TurnCompleted, store.TurnFailed, store.TurnCancelled}
 	tokenKinds = []string{"input", "output", "thought", "cached_read", "cached_write"}
@@ -77,7 +77,7 @@ func New(harnesses []string) *Metrics {
 		waited: prometheus.NewHistogramVec(prometheus.HistogramOpts{
 			Name:    "aviary_turn_queue_duration_seconds",
 			Help:    "Time that a turn waited in the queue, from its message or from the end of the turns before it in its session until dispatch, in seconds.",
-			Buckets: []float64{0.1, 0.5, 1, 2, 5, 10, 30, 60, 120, 300, 600},
+			Buckets: []float64{0.1, 0.5, 1, 2, 5, 10, 30, 60, 120, 300, 600, 1200, 1800, 3600},
 		}, []string{"harness"}),
 		startup: prometheus.NewHistogramVec(prometheus.HistogramOpts{
 			Name:    "aviary_turn_startup_duration_seconds",

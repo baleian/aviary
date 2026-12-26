@@ -3,16 +3,21 @@ package app
 import (
 	"errors"
 	"io"
+	"net/http"
+	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/a2aproject/a2a-go/v2/a2a"
 	"github.com/a2aproject/a2a-go/v2/a2aclient"
+	"github.com/coder/websocket"
 	"github.com/google/uuid"
 
 	v1 "aviary/api/v1"
 	"aviary/supervisor/internal/auth"
 	"aviary/supervisor/internal/auth/authtest"
+	"aviary/supervisor/internal/sandbox/runnertest"
 	"aviary/supervisor/internal/store/storetest"
 )
 
@@ -22,7 +27,7 @@ func TestQueueSharedAcrossSupervisors(t *testing.T) {
 	t.Parallel()
 	const capacity = 500
 	i, issuer := signingIn(t)
-	i.config.MaxQueuedTurns = capacity
+	i.config.MaxQueuedTurns, i.config.MaxQueuedTurnsPerSender = capacity, capacity
 	actors := authtest.New(t)
 	i.config.SandboxAPI, i.config.MaxAgentDepth = sandboxURL, 2
 	i.tokens = auth.NewSandboxes(actors.URL, actors.Keys, sandboxURL, actors.Client())
@@ -133,6 +138,91 @@ func TestQueueSharedAcrossSupervisors(t *testing.T) {
 			t.Errorf("first Supervisor metrics lack %s", line)
 		}
 	}
+}
+
+// A turn that waits is told why, and its sender which of their sessions are
+// at work, and with what.
+func TestWhatAQueuedTurnWaitsFor(t *testing.T) {
+	t.Parallel()
+	i, issuer := signingIn(t)
+	i.config.MaxActiveSessionsPerSender, i.config.Idle = 2, time.Hour
+	i.service.Room(4)
+	s := i.supervisor()
+	token := func(subject string) string {
+		return issuer.TokenWith(t, map[string]any{"sub": subject, "groups": []string{"aviary-admins"}})
+	}
+	alice, bob := token("alice"), token("bob")
+	agent, _ := s.delegationAgents(alice)
+	begin := func(who, context, text string) (*a2a.Task, *runnertest.Turn) {
+		t.Helper()
+		sent := tell(t, s.remoteAs(agent, who), saying(context, text))
+		given := i.service.TurnWith(t, string(sent.ID))
+		given.Tell("started", started)
+		return sent, given
+	}
+	why := func(who string, task *a2a.Task) (got v1.Queued) {
+		t.Helper()
+		if status, _ := s.requestAs(who, "GET", "/v1/sessions/"+task.ContextID+"/turns/"+string(task.ID)+"/queue", "", &got); status != http.StatusOK {
+			t.Fatal("status", status)
+		}
+		return got
+	}
+	first, running := begin(alice, "", "keep working")
+	shelled, given := begin(alice, "", "leave me files")
+	given.Tell("finished", finished)
+	eventually(t, "the turn ends", func() bool {
+		return task(t, s.remoteAs(agent, alice), shelled.ID).Status.State == a2a.TaskStateCompleted
+	})
+	terminal, answer, err := websocket.Dial(t.Context(), s.api+"/v1/sessions/"+shelled.ContextID+"/exec?command=cat&stdin=true", &websocket.DialOptions{
+		Subprotocols: []string{execProtocol}, HTTPHeader: http.Header{"Authorization": {"Bearer " + alice}},
+	})
+	if err != nil {
+		t.Fatal(answer, err)
+	}
+	defer terminal.CloseNow()
+
+	// Two places are free, but not for a third session of hers.
+	third := tell(t, s.remoteAs(agent, alice), saying("", "one more"))
+	atWork := []v1.ActiveSession{
+		{ID: first.ContextID, AgentID: agent, Space: "default", Title: "keep working", At: []string{v1.AtTurn}},
+		{ID: shelled.ContextID, AgentID: agent, Space: "default", Title: "leave me files", At: []string{v1.AtWorkspace}},
+	}
+	if got := why(alice, third); got.WaitsFor != v1.WaitsForSender || got.Limit != 2 || !reflect.DeepEqual(got.Sessions, atWork) {
+		t.Fatalf("her third session: %+v", got)
+	}
+	if got := why(bob, third); got.WaitsFor != v1.WaitsForSender || got.Limit != 2 || got.Sessions != nil {
+		t.Fatalf("what someone else is told: %+v", got)
+	}
+	if status, _ := s.requestAs(alice, "GET", "/v1/sessions/"+third.ContextID+"/turns/"+string(first.ID)+"/queue", "", nil); status != http.StatusNotFound {
+		t.Fatal("a turn of another session", status)
+	}
+	next := tell(t, s.remoteAs(agent, alice), saying(first.ContextID, "and then"))
+	if got := why(alice, next); got.WaitsFor != v1.WaitsForTurn || got.Sessions != nil {
+		t.Fatalf("behind a turn of its session: %+v", got)
+	}
+	begin(bob, "", "work")
+	_, last := begin(token("cal"), "", "work")
+	full := tell(t, s.remoteAs(agent, token("dan")), saying("", "work"))
+	if got := why(token("dan"), full); got.WaitsFor != v1.WaitsForWorker || got.Limit != 0 {
+		t.Fatalf("with all workers full: %+v", got)
+	}
+	last.Tell("finished", finished)
+	i.service.TurnWith(t, string(full.ID)).Tell("started", started)
+	if got := why(token("dan"), full); !reflect.DeepEqual(got, v1.Queued{}) {
+		t.Fatalf("once it runs: %+v", got)
+	}
+
+	// The place that the terminal gives back is hers.
+	if err := terminal.Close(websocket.StatusNormalClosure, ""); err != nil {
+		t.Fatal(err)
+	}
+	i.service.TurnWith(t, string(third.ID)).Tell("started", started)
+	var refusal v1.Error
+	if status, _ := s.requestAs(alice, "GET", "/v1/sessions/"+shelled.ContextID+"/workspace", "", &refusal); status != http.StatusServiceUnavailable || refusal.Code != "sender_worker_full" {
+		t.Fatalf("the files of a third session: status %d, %+v", status, refusal)
+	}
+	running.Tell("finished", finished)
+	i.service.TurnWith(t, string(next.ID)).Tell("started", started)
 }
 
 func TestSubmissionAcrossSupervisors(t *testing.T) {

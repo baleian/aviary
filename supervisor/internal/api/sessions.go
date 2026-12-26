@@ -635,6 +635,44 @@ func (a *api) listTurns(w http.ResponseWriter, r *http.Request) error {
 	return a.turnPage(w, r, session.ID, before, limit)
 }
 
+// queuedTurn tells what a turn waits for in the queue. The titles of a
+// person's sessions, which can be in other spaces, are for that person only.
+func (a *api) queuedTurn(w http.ResponseWriter, r *http.Request) error {
+	session, err := a.session(r)
+	if err != nil {
+		return err
+	}
+	id, err := pathID(r, "turn")
+	if err != nil {
+		return err
+	}
+	ctx := r.Context()
+	turn, err := a.store.Turn(ctx, id)
+	if err != nil {
+		return err
+	}
+	if turn.SessionID != session.ID {
+		return errNotFound
+	}
+	var shown v1.Queued
+	if turn.State == store.TurnQueued {
+		waiting, err := a.driver.Waits(ctx, turn)
+		if err != nil {
+			return err
+		}
+		shown.WaitsFor, shown.Limit = waiting.For, waiting.Limit
+		if personOf(ctx) == turn.Sender {
+			for _, holder := range waiting.Holders {
+				shown.Sessions = append(shown.Sessions, v1.ActiveSession{
+					ID: holder.ID.String(), AgentID: holder.AgentID.String(), Space: holder.Space, Title: holder.Title, At: holder.By,
+				})
+			}
+		}
+	}
+	respond(w, http.StatusOK, shown)
+	return nil
+}
+
 // sessionEvents streams the session's events, as server-sent events: first
 // the session and its background work as they are, then a session, work or
 // approval event each time that one changes, an output event as work has more

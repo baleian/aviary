@@ -283,8 +283,8 @@ func (s *Store) SessionStats(ctx context.Context, agents []uuid.UUID, scope Stat
 		return stats, tx.Commit(ctx)
 	}
 	// One plan for all values would read every request of the period to find
-	// one person's. Compiling the query takes longer than it saves.
-	if _, err := tx.Exec(ctx, "set local plan_cache_mode = force_custom_plan; set local jit = off"); err != nil {
+	// one person's.
+	if _, err := tx.Exec(ctx, "set local plan_cache_mode = force_custom_plan"); err != nil {
 		return Stats{}, err
 	}
 	until := stats.ObservedAt

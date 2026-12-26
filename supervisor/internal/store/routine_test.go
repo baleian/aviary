@@ -55,7 +55,7 @@ func routine(t *testing.T, st supervisor, session uuid.UUID) {
 	must("StartTurnRecord", err)
 	behind, _, err := st.CreateTurn(ctx, uuid.New(), session, nil, store.Person{}, "", 500)
 	must("CreateTurn", err)
-	_, err = st.NextTurns(ctx, 10)
+	_, err = st.NextTurns(ctx, 10, 0)
 	must("NextTurns", err)
 	_, err = st.ExpireTurns(ctx, time.Hour)
 	must("ExpireTurns", err)

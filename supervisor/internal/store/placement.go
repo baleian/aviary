@@ -11,11 +11,12 @@ import (
 	"aviary/supervisor/internal/store/internal/db"
 )
 
-// ErrWorkerLimit means a different sandbox would take another sender's room.
+// ErrWorkerLimit means the sender's sandboxes hold as many places as they may.
 var ErrWorkerLimit = errors.New("sender has no more worker places")
 
 // ReserveWorkerPlace holds a sandbox's place during placement or restore.
-// A queued turn must still be eligible and unclaimed.
+// A queued turn must still be eligible and unclaimed. A signed-in sender's
+// sandboxes hold up to limit places, or any number if it is zero.
 // A zero token means another operation won that race.
 func (s *Store) ReserveWorkerPlace(ctx context.Context, sender Person, session uuid.UUID, queued *QueuedTurn, limit int, lease time.Duration) (uuid.UUID, error) {
 	return s.reservePlace(ctx, sender, session, queued, "", limit, lease)
@@ -30,14 +31,32 @@ func (s *Store) ReserveWorkspace(ctx context.Context, sender Person, session uui
 	return s.reservePlace(ctx, sender, session, nil, uid, limit, lease)
 }
 
-// HasWorkerRoom reports whether this sender can use a sandbox now.
-// Placement rechecks under the sender lock before granting a reservation.
-func (s *Store) HasWorkerRoom(ctx context.Context, sender Person, session uuid.UUID, limit int) (bool, error) {
-	return hasWorkerRoom(ctx, s.queries, sender, session, limit)
+// PlaceHolder is a session whose work holds a place on the workers.
+type PlaceHolder struct {
+	ID, AgentID uuid.UUID
+	// Space is the name of the agent's space.
+	Space, Title string
+	// By tells what holds it: a turn, background work, or the person's use
+	// of the workspace, as a terminal is.
+	By []string
 }
 
-func hasWorkerRoom(ctx context.Context, q *db.Queries, sender Person, session uuid.UUID, limit int) (bool, error) {
-	return q.HasWorkerRoom(ctx, db.HasWorkerRoomParams{Issuer: sender.Issuer, Subject: sender.Subject, SessionID: session, Places: int32(limit)})
+// PlaceHolders returns the sessions that hold the sender's places.
+func (s *Store) PlaceHolders(ctx context.Context, sender Person) ([]PlaceHolder, error) {
+	rows, err := s.queries.PlaceHolders(ctx, db.PlaceHoldersParams{Issuer: sender.Issuer, Subject: sender.Subject})
+	if err != nil {
+		return nil, err
+	}
+	holders := make([]PlaceHolder, len(rows))
+	for i, row := range rows {
+		holders[i] = PlaceHolder{ID: row.ID, AgentID: row.AgentID, Space: row.Space, Title: row.Title, By: row.HeldBy}
+	}
+	return holders, nil
+}
+
+// HasTurnAhead reports whether an earlier turn of the session has not ended.
+func (s *Store) HasTurnAhead(ctx context.Context, turn Turn) (bool, error) {
+	return s.queries.HasTurnAhead(ctx, db.HasTurnAheadParams{SessionID: turn.SessionID, Seq: int32(turn.Seq)})
 }
 
 func (s *Store) reservePlace(ctx context.Context, sender Person, session uuid.UUID, queued *QueuedTurn, uid string, limit int, lease time.Duration) (uuid.UUID, error) {
@@ -60,11 +79,11 @@ func (s *Store) reservePlace(ctx context.Context, sender Person, session uuid.UU
 	}
 	// Count in a new statement after the previous holder commits. No
 	// database lock or connection is held while waiting for a worker.
-	if !sender.IsZero() {
+	if !sender.IsZero() && limit > 0 {
 		if err := q.LockWorkerPlaces(ctx, db.LockWorkerPlacesParams{Issuer: sender.Issuer, Subject: sender.Subject}); err != nil {
 			return uuid.Nil, err
 		}
-		room, err := hasWorkerRoom(ctx, q, sender, session, limit)
+		room, err := q.HasWorkerRoom(ctx, db.HasWorkerRoomParams{Issuer: sender.Issuer, Subject: sender.Subject, SessionID: session, Places: int32(limit)})
 		if err != nil {
 			return uuid.Nil, err
 		}

@@ -27,6 +27,15 @@ front of anything that people reach:
 Either way, set `supervisor.url` to the address at which clients reach the
 agents, which their Agent Cards name.
 
+With one service token, Aviary sees all users as one sender. Limit each user
+in the application, and change the
+[per-sender limits](../reference/configuration.md#per-sender-limits):
+
+- Set `limits.maxActiveSessionsPerSender` and
+  `limits.maxQueuedTurnsPerSender` to `0`.
+- Raise `limits.storageActionsPerMinute` and `limits.storageBytesPerMinute`
+  for the number of users.
+
 ## Users, teams and projects
 
 Agents, model providers and MCP servers belong to [spaces](./spaces.md) and

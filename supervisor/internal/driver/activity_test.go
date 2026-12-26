@@ -595,9 +595,9 @@ func TestDispatchReusesBackgroundPlace(t *testing.T) {
 	reuse := i.send(d, a, "continue alongside the child")
 	behind := i.send(d, a, "later")
 	for _, id := range []uuid.UUID{b.ID, a.ID} {
-		room, err := i.store.HasWorkerRoom(ctx, a.Owner, id, 1)
-		if err != nil || room != (id == a.ID) {
-			t.Fatal(id, room, err)
+		holders, err := i.store.PlaceHolders(ctx, a.Owner)
+		if err != nil || len(holders) != 1 || (holders[0].ID == id) != (id == a.ID) {
+			t.Fatal(id, holders, err)
 		}
 	}
 	i.start(d)
@@ -753,7 +753,7 @@ func delayedParent(t *testing.T, child bool) {
 	}
 	if child {
 		in := store.Submission{AgentID: agent.ID, Delegation: first.Delegate()}
-		if _, _, _, err := i.store.Submit(ctx, uuid.New(), in, 0); !errors.Is(err, store.ErrDelegation) {
+		if _, _, _, err := i.store.Submit(ctx, uuid.New(), in, store.Limits{}); !errors.Is(err, store.ErrDelegation) {
 			t.Fatalf("accepted a new delegation for A after B exited: %v", err)
 		}
 	}

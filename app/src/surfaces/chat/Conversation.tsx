@@ -331,6 +331,7 @@ export function Conversation() {
       jump(waiting, true);
   });
   const running = pinned ?? shown.find((turn) => turn.state === "running");
+  const next = shown.find((turn) => !ended(turn))?.id;
   const changed = useLastChanged(id, shown);
   const quarantined = shown.some((turn) => turn.execution === "quarantined");
   const busy =
@@ -723,6 +724,7 @@ export function Conversation() {
                   missingEdit={missingEdits.get(turn.id)}
                   onShowEdit={missingEdits.has(turn.id) ? jump : undefined}
                   onMessage={restore}
+                  next={turn.id === next}
                   readying={
                     readying?.turn === turn.id ? readying.state : undefined
                   }

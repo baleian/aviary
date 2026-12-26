@@ -62,7 +62,9 @@ workers:
   resources:
     limits: {cpu: "16", memory: 64Gi}
 limits:
+  maxActiveSessionsPerSender: 7
   maxQueuedTurns: 11
+  maxQueuedTurnsPerSender: 0
   storageActionsPerMinute: 0
   storageBytesPerMinute: 211
   maxRecordBytesPerSender: 223

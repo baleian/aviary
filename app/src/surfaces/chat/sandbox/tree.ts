@@ -54,7 +54,10 @@ export const dragged = "application/x-aviary-entry";
 
 // Why a directory, or what was found, could not be read.
 export function notRead(error: Error): string {
-  return error instanceof ApiError && error.code === "no_room"
+  const code = error instanceof ApiError && error.code;
+  return code === "no_room"
     ? "No worker has room for the sandbox"
-    : `Not read: ${error.message}`;
+    : code === "sender_worker_full"
+      ? "Your other sessions at work use all your places"
+      : `Not read: ${error.message}`;
 }

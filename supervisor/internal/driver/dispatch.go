@@ -73,7 +73,11 @@ func (d *Driver) dispatching(ctx context.Context) {
 // dispatched elsewhere while another sandbox is being prepared.
 func (d *Driver) dispatchAwake(ctx context.Context, current uuid.UUID) []store.QueuedTurn {
 	d.expire(ctx)
-	next, err := d.store.NextTurns(ctx, nextTurns)
+	var places int
+	if total, err := d.sandboxes.WorkerPlaces(ctx, ""); err == nil {
+		places = d.senderPlaces(total)
+	}
+	next, err := d.store.NextTurns(ctx, nextTurns, places)
 	if err != nil {
 		slog.ErrorContext(ctx, "read queued turns", "error", err)
 		return nil
@@ -163,7 +167,6 @@ func (d *Driver) place(ctx context.Context, turn store.QueuedTurn) bool {
 	}
 	setup, cancel := context.WithTimeout(ctx, placing)
 	defer cancel()
-	d.ready(setup, turn.SessionID, turn.TurnID, state)
 	if id == "" {
 		created, createdUID, err := d.create(setup, turn.SessionID, turn.Atespace, turn.Harness, sandbox.Egress{})
 		if err != nil {
@@ -178,7 +181,12 @@ func (d *Driver) place(ctx context.Context, turn store.QueuedTurn) bool {
 	for errors.Is(err, sandbox.ErrNoWorker) && d.makeRoom(ctx) {
 		err = d.wakeUp(ctx, turn.SessionID, id, uid)
 	}
-	return !errors.Is(err, sandbox.ErrNoWorker)
+	if errors.Is(err, sandbox.ErrNoWorker) {
+		return false
+	}
+	// Until here the turn waited for a worker, which can take long.
+	d.ready(ctx, turn.SessionID, turn.TurnID, state)
+	return true
 }
 
 // ready tells the session's clients that its sandbox is readied for the turn

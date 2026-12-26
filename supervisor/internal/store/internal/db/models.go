@@ -121,6 +121,7 @@ type Turn struct {
 	Seq                int32
 	ParentTurnID       *uuid.UUID
 	RootTurnID         *uuid.UUID
+	Depth              int32
 	SenderIssuer       *string
 	SenderSubject      *string
 	State              string

@@ -22,13 +22,13 @@ import (
 func (s *Store) CreateSession(ctx context.Context, agentID, turnID uuid.UUID, message json.RawMessage, maxQueued int, parent *Session, owner Person, name string, files ...uuid.UUID) (Session, Turn, int, error) {
 	return s.Submit(ctx, turnID, Submission{
 		AgentID: agentID, ParentSession: parent, Message: message, Sender: owner, Name: name, Files: files,
-	}, maxQueued)
+	}, Limits{Queued: maxQueued})
 }
 
 // CreateTurn queues the owner's next message and returns the queue size.
-// A zero maxQueued disables both queue limits.
+// A zero maxQueued disables the limit of the queue.
 func (s *Store) CreateTurn(ctx context.Context, id, sessionID uuid.UUID, message json.RawMessage, sender Person, name string, maxQueued int, files ...uuid.UUID) (Turn, int, error) {
-	_, turn, queued, err := s.Submit(ctx, id, Submission{SessionID: sessionID, Message: message, Sender: sender, Name: name, Files: files}, maxQueued)
+	_, turn, queued, err := s.Submit(ctx, id, Submission{SessionID: sessionID, Message: message, Sender: sender, Name: name, Files: files}, Limits{Queued: maxQueued})
 	return turn, queued, err
 }
 
@@ -45,24 +45,46 @@ type Submission struct {
 	Files              []uuid.UUID
 	Message            json.RawMessage
 	Key                []byte
+	// Waiter is the session whose turn waits for the outcome, if one does.
+	Waiter uuid.UUID
 }
 
-// Each delegation reserves a full execution until its final checkpoint.
-// A separate call limit also bounds chains of empty or cancelled turns.
+// Limits are what turns must fit into, for the installation and for each
+// signed-in sender. Zero is no limit.
+type Limits struct {
+	Queued, QueuedPerSender int
+	// Places are the sandboxes that the workers hold at once. Only a
+	// submission that another turn waits for is checked against them.
+	Places, PlacesPerSender int
+}
+
+// What one turn can generate.
 const (
-	MaxTurnEvents  = 32768
-	MaxTurnBytes   = 32 << 20
-	rootGrants     = 8
-	maxDelegations = 64
+	MaxTurnEvents = 32768
+	MaxTurnBytes  = 32 << 20
 )
 
-var ErrDelegation = errors.New("a new delegation requires one active parent with enough remaining budget")
+// A request can have this many delegated turns that have not ended, and go
+// through as many in a row. The latter stops agents that keep calling each
+// other, as a hop limit does.
+const (
+	maxDelegated       = 64
+	maxDelegationDepth = 64
+)
+
+// Refusals of a delegation. An agent reads their texts.
+var (
+	ErrDelegation      = errors.New("only the one turn that is running in a session can start a task; this one has stopped, or background work could have sent the message")
+	ErrDelegated       = errors.New("the request already has 64 tasks that have not ended; wait for one of them, or do the work yourself")
+	ErrDelegationDepth = errors.New("the request has gone through 64 tasks in a row; do the work yourself")
+	ErrDeadlock        = errors.New("the task might never start while this turn waits for it; do the work yourself, or send the message with returnImmediately and end the turn")
+)
 
 var ErrSubmitted = errors.New("message ID already submitted")
 
 // Submit commits the message and its key together with any new session,
 // claimed files and storage charges. A duplicate rolls all of them back.
-func (s *Store) Submit(ctx context.Context, id uuid.UUID, in Submission, maxQueued int) (Session, Turn, int, error) {
+func (s *Store) Submit(ctx context.Context, id uuid.UUID, in Submission, limits Limits) (Session, Turn, int, error) {
 	if err := s.previewTurn(ctx, in.Sender, in.Message); err != nil {
 		return Session{}, Turn{}, 0, err
 	}
@@ -94,7 +116,7 @@ func (s *Store) Submit(ctx context.Context, id uuid.UUID, in Submission, maxQueu
 			return Session{}, Turn{}, 0, ErrNotOwner
 		}
 	}
-	turn, queued, err := s.queue(ctx, queries, id, sessionID, in, maxQueued)
+	turn, queued, err := s.queue(ctx, queries, id, sessionID, in, limits)
 	if err != nil {
 		return Session{}, Turn{}, 0, err
 	}
@@ -147,10 +169,23 @@ func (s *Store) SameMessage(ctx context.Context, id uuid.UUID, message json.RawM
 	return same, err
 }
 
-func (s *Store) queue(ctx context.Context, queries *db.Queries, id, sessionID uuid.UUID, in Submission, maxQueued int) (Turn, int, error) {
+func (s *Store) queue(ctx context.Context, queries *db.Queries, id, sessionID uuid.UUID, in Submission, limits Limits) (Turn, int, error) {
 	params := db.CreateTurnParams{ID: id, SessionID: sessionID, Message: in.Message, SubmissionKey: in.Key}
-	params.ParentTurnID = optionalID(in.Delegation.Parent)
-	params.RootTurnID = optionalID(in.Delegation.Root)
+	delegated := in.Delegation.Parent != uuid.Nil
+	if delegated {
+		depth, err := queries.DelegationDepth(ctx, db.DelegationDepthParams{
+			ParentID: in.Delegation.Parent, RootID: in.Delegation.Root, TargetID: sessionID,
+		})
+		switch {
+		case errors.Is(err, pgx.ErrNoRows):
+			return Turn{}, 0, ErrDelegation
+		case err != nil:
+			return Turn{}, 0, err
+		case depth > maxDelegationDepth:
+			return Turn{}, 0, ErrDelegationDepth
+		}
+		params.ParentTurnID, params.RootTurnID, params.Depth = &in.Delegation.Parent, &in.Delegation.Root, depth
+	}
 	row, err := queries.CreateTurn(ctx, params)
 	switch {
 	case violates(err, "turn_messages_submission"):
@@ -159,19 +194,6 @@ func (s *Store) queue(ctx context.Context, queries *db.Queries, id, sessionID uu
 		return Turn{}, 0, ErrSessionEnded
 	case err != nil:
 		return Turn{}, 0, err
-	}
-	if in.Delegation.Parent != uuid.Nil {
-		n, err := queries.ReserveDelegation(ctx, db.ReserveDelegationParams{
-			ParentID: in.Delegation.Parent, RootID: in.Delegation.Root, TargetID: sessionID,
-			Calls: maxDelegations, Events: MaxTurnEvents, Bytes: MaxTurnBytes,
-			TotalEvents: rootGrants * MaxTurnEvents, TotalBytes: rootGrants * MaxTurnBytes,
-		})
-		if err != nil {
-			return Turn{}, 0, err
-		}
-		if n == 0 {
-			return Turn{}, 0, ErrDelegation
-		}
 	}
 	if files := in.Files; len(files) > 0 {
 		named, err := queries.NameFiles(ctx, db.NameFilesParams{TurnID: &id, Ids: files})
@@ -192,50 +214,89 @@ func (s *Store) queue(ctx context.Context, queries *db.Queries, id, sessionID uu
 	if err != nil {
 		return Turn{}, 0, err
 	}
-	// Only limited submissions need the queue lock. Acquire it together
-	// with the sender account after the session and files are settled.
-	if err := s.allocateTurn(ctx, queries, sender, cost, nil, maxQueued > 0); err != nil {
+	// The sender's account makes counts of one sender exact. What all of
+	// them share needs the queue lock. Acquire both together after the
+	// session and files are settled.
+	if err := s.allocateTurn(ctx, queries, sender, cost, nil, limits.Queued > 0 || delegated); err != nil {
 		return Turn{}, 0, err
 	}
 	// Count in a fresh snapshot after both locks are ours.
-	queued, err := countQueued(ctx, queries, sender, maxQueued)
+	queued, err := countQueued(ctx, queries, sender, limits)
 	if err != nil {
 		return Turn{}, 0, err
+	}
+	if delegated {
+		if err := checkDelegated(ctx, queries, sessionID, in, limits); err != nil {
+			return Turn{}, 0, err
+		}
 	}
 	return turnFrom(db.Turn(row)), queued, nil
 }
 
 // Count the new turn too. Only queued turns occupy a place, so dispatch,
 // cancellation and expiry free it without a separate counter to reconcile.
-func countQueued(ctx context.Context, queries *db.Queries, sender Person, limit int) (int, error) {
-	var total, own int64
-	var reserve int
-	if limit > 1 && !sender.IsZero() {
-		counts, err := queries.CountQueuedTurnsBySender(ctx, db.CountQueuedTurnsBySenderParams{
-			Issuer: sender.Issuer, Subject: sender.Subject,
-		})
-		if err != nil {
-			return 0, err
-		}
-		total, own = counts.Total, counts.BySender
+func countQueued(ctx context.Context, queries *db.Queries, sender Person, limits Limits) (int, error) {
+	counts, err := queries.CountQueuedTurns(ctx, db.CountQueuedTurnsParams{Issuer: sender.Issuer, Subject: sender.Subject})
+	if err != nil {
+		return 0, err
+	}
+	if limits.Queued > 0 && counts.Total > int64(limits.Queued) {
+		return 0, ErrQueueFull
+	}
+	own := limits.QueuedPerSender
+	if own > 0 && limits.Queued > 1 {
 		// Leave one place per 64, rounded up (8 in the default 500).
 		// A single sender cannot borrow these even when alone: queued
 		// turns cannot be evicted when a different sender arrives.
-		reserve = 1 + (limit-1)/64
-	} else {
-		n, err := queries.CountQueuedTurns(ctx)
-		if err != nil {
-			return 0, err
-		}
-		total = n
+		own = min(own, limits.Queued-1-(limits.Queued-1)/64)
 	}
-	if limit > 0 && total > int64(limit) {
-		return 0, ErrQueueFull
-	}
-	if reserve > 0 && own > int64(limit-reserve) {
+	if own > 0 && !sender.IsZero() && counts.BySender > int64(own) {
 		return 0, ErrSenderQueueFull
 	}
-	return int(total), nil
+	return int(counts.Total), nil
+}
+
+// checkDelegated counts the new turn too, under the queue lock.
+func checkDelegated(ctx context.Context, queries *db.Queries, sessionID uuid.UUID, in Submission, limits Limits) error {
+	n, err := queries.CountDelegatedTurns(ctx, in.Delegation.Root)
+	if err != nil {
+		return err
+	}
+	if n > maxDelegated {
+		return ErrDelegated
+	}
+	if in.Waiter != uuid.Nil {
+		starts, err := canStart(ctx, queries, in.Sender, in.Waiter, sessionID, limits)
+		if err != nil {
+			return err
+		}
+		if !starts {
+			return ErrDeadlock
+		}
+	}
+	return nil
+}
+
+// CanStart reports whether a queued turn of the target gets a place at some
+// time although the waiter's turn waits for it. Both are the sender's
+// sessions.
+func (s *Store) CanStart(ctx context.Context, sender Person, waiter, target uuid.UUID, limits Limits) (bool, error) {
+	return canStart(ctx, s.queries, sender, waiter, target, limits)
+}
+
+// One place that is free, or is held by a turn that ends by itself, lets
+// the turns in the queue run one after the other. The place that a session
+// has already lets its own turns do so. None of them starts before a turn
+// of that session that waits for it has ended.
+func canStart(ctx context.Context, queries *db.Queries, sender Person, waiter, target uuid.UUID, limits Limits) (bool, error) {
+	if waiter == target {
+		return false, nil
+	}
+	stuck, err := queries.StuckWorkerPlaces(ctx, db.StuckWorkerPlacesParams{
+		Issuer: sender.Issuer, Subject: sender.Subject, Waiter: waiter, Target: target,
+	})
+	return stuck.TargetGoesOn || stuck.Total < int64(limits.Places) &&
+		(limits.PlacesPerSender == 0 || stuck.BySender < int64(limits.PlacesPerSender)), err
 }
 
 // AgentTurn checks task membership without publishing a status change.
@@ -407,8 +468,10 @@ type QueuedTurn struct {
 
 // NextTurns returns queued turns that are next in their sessions,
 // in rounds by sender. The limit applies separately to awake sandboxes and all others.
-func (s *Store) NextTurns(ctx context.Context, limit int) ([]QueuedTurn, error) {
-	rows, err := s.queries.NextTurns(ctx, int32(limit))
+// It leaves out turns that no place is left for if each signed-in sender may
+// have as many places, or any number if that is zero.
+func (s *Store) NextTurns(ctx context.Context, limit, places int) ([]QueuedTurn, error) {
+	rows, err := s.queries.NextTurns(ctx, db.NextTurnsParams{Max: int32(limit), Places: int32(places)})
 	if err != nil {
 		return nil, err
 	}

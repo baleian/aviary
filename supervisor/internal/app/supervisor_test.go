@@ -117,6 +117,8 @@ func install(t *testing.T, changes ...func(*driver.Config)) *installation {
 		UnnamedFile:     time.Hour,
 		Objects:         kept.Store(t, "s3://aviary/"),
 		Sweep:           50 * time.Millisecond,
+
+		MaxQueuedTurnsPerSender: 100, MaxActiveSessionsPerSender: 10,
 	}
 	for _, change := range changes {
 		change(&config)

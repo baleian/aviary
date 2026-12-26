@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -456,7 +457,7 @@ type Store struct {
 // this build. The Supervisor's tables are in the schema that the connection
 // selects, by default the one named as its user.
 func Open(ctx context.Context, address string) (*Store, error) {
-	connections, err := pgxpool.New(ctx, address)
+	connections, err := connect(ctx, address)
 	if err != nil {
 		return nil, fmt.Errorf("connect to database: %w", err)
 	}
@@ -466,6 +467,20 @@ func Open(ctx context.Context, address string) (*Store, error) {
 	}
 	pool := &pool{connections: connections, access: newAccess(int64(connections.Config().MaxConns))}
 	return &Store{pool: pool, queries: db.New(pool)}, nil
+}
+
+func connect(ctx context.Context, address string) (*pgxpool.Pool, error) {
+	config, err := pgxpool.ParseConfig(address)
+	if err != nil {
+		return nil, err
+	}
+	// PostgreSQL compiles a statement that it expects to be expensive each
+	// time it runs. That can take a second, and none of ours runs so long.
+	config.AfterConnect = func(ctx context.Context, conn *pgx.Conn) error {
+		_, err := conn.Exec(ctx, "set jit = off")
+		return err
+	}
+	return pgxpool.NewWithConfig(ctx, config)
 }
 
 func (s *Store) Close() {

@@ -423,7 +423,8 @@ test("stops a turn, and takes back a message that waits", async () => {
   // The session's sandbox wakes for the turn, and then the turn runs.
   expect(await within(session).findByText("Waking the sandbox")).toBeTruthy();
   await within(session).findByRole("button", { name: "Stop" });
-  // A message to a session whose turn runs waits for that turn.
+  // A message to a session whose turn runs waits for that turn, as the
+  // conversation shows by itself.
   await user.type(field, "둘{Enter}");
   expect(await within(session).findByText("Queued")).toBeTruthy();
   await user.click(within(session).getByRole("button", { name: "Cancel" }));
@@ -431,6 +432,62 @@ test("stops a turn, and takes back a message that waits", async () => {
   await within(session).findByText("Stopped before it began");
   await within(session).findByText("Stopped");
   expect(within(session).queryByRole("button", { name: "Stop" })).toBeNull();
+});
+
+test("tells what a message waits for, with the way to the sessions at work", async () => {
+  const user = userEvent.setup();
+  const flaky = sessions.find((other) => /flaky on CI/.test(other.title))!;
+  const [turn] = turns.get(flaky.id)!;
+  let answer: object | undefined;
+  const { history } = open(`/s/platform/chat/${flaky.id}`, {
+    send: async (input, init) =>
+      answer && new URL(String(input)).pathname.endsWith("/queue")
+        ? Response.json(answer)
+        : exampleFetch(input, init),
+  });
+  const session = await screen.findByRole("region", { name: flaky.title });
+  // Not before it has waited for a while.
+  expect(within(session).getByText("Queued")).toBeTruthy();
+  const listed = await within(session).findByRole(
+    "list",
+    { name: "Your sessions at work" },
+    { timeout: 3000 },
+  );
+  await within(listed).findByText("payments-engineer");
+  const held = within(listed).getAllByRole("link");
+  expect(
+    within(session).getByText(
+      `Queued until one of your ${held.length} sessions at work is done`,
+    ),
+  ).toBeTruthy();
+  const states = held.map((link) => link.textContent);
+  expect(states).toContain(
+    "Count the rate limit for each API keypayments-engineerWorking",
+  );
+  expect(states).toContain(
+    "Add a /healthz probe to the workerbackend-engineerIn background",
+  );
+
+  // It is asked for again while it waits, as once the person is back.
+  const back = () =>
+    act(() => void window.dispatchEvent(new Event("visibilitychange")));
+  answer = { waits_for: "worker" };
+  back();
+  await within(session).findByText("Queued until a worker has room");
+  expect(within(session).queryByRole("list", { name: /at work/ })).toBeNull();
+  answer = { waits_for: "sender", limit: 10 };
+  back();
+  await within(session).findByText(
+    "Queued behind other sessions of its sender",
+  );
+  answer = undefined;
+  back();
+  // One of another space opens there.
+  await user.click(
+    await within(session).findByRole("link", { name: /Count the rate limit/ }),
+  );
+  expect(history.location.pathname).toMatch(/^\/s\/payments\/chat\//);
+  expect(turn!.state).toBe("queued");
 });
 
 test("leaves the person in the field when they send and stop", async () => {

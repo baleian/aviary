@@ -241,7 +241,7 @@ func (s *Store) SaveActivity(ctx context.Context, r Receiver, events []ActivityE
 	if err != nil {
 		return r, err
 	}
-	if _, err = tx.Exec(ctx, `select aviary_release_generation($1, false)`, r.Session); err != nil {
+	if _, err = tx.Exec(ctx, `select aviary_settle_generation($1, false)`, r.Session); err != nil {
 		return r, err
 	}
 	r.CatchingUp = r.Through < required
@@ -333,36 +333,19 @@ func keptOutput(event ActivityEvent, first, truncated bool, g *grant) (json.RawM
 
 // chargeActivity counts what the batch adds to the grant.
 func chargeActivity(ctx context.Context, tx pgx.Tx, session uuid.UUID, g *grant) error {
-	var root uuid.UUID
-	var first bool
-	err := tx.QueryRow(ctx, `insert into session_generation as g(turn_id, session_id, root_id, events, bytes)
-		select id, session_id, coalesce(root_turn_id, id), $3, $4 from turns
+	tag, err := tx.Exec(ctx, `insert into session_generation as g(turn_id, session_id, events, bytes)
+		select id, session_id, $3, $4 from turns
 		where id = $1 and session_id = $2 and execution_id is not null and $3::bigint <= $5 and $4::bigint <= $6
 		on conflict (turn_id) do update set events = g.events+$3, bytes = g.bytes+$4
-		where not g.settled and g.events+$3 <= $5 and g.bytes+$4 <= $6
-		returning root_id, events = $3`, g.turn, session, g.added.Events, g.added.Bytes, MaxTurnEvents, MaxTurnBytes).Scan(&root, &first)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return ErrActivityLimit
-	}
+		where not g.settled and g.events+$3 <= $5 and g.bytes+$4 <= $6`,
+		g.turn, session, g.added.Events, g.added.Bytes, MaxTurnEvents, MaxTurnBytes)
 	if err != nil {
 		return err
 	}
-	if first {
-		// A new root has a foreground grant only while the prompt is open.
-		tag, err := tx.Exec(ctx, `insert into delegation_budgets as b(root_id, calls, outstanding)
-		select $1, 0, case when ended_at is null then 2 else 1 end from turns where id = $6
-		on conflict (root_id) do update set outstanding = b.outstanding+1
-		where b.events+(b.outstanding+b.unconfirmed+1)*$2::bigint <= $4
-		and b.bytes+(b.outstanding+b.unconfirmed+1)*$3::bigint <= $5`,
-			root, MaxTurnEvents, MaxTurnBytes, MaxTurnEvents*rootGrants, MaxTurnBytes*rootGrants, g.turn)
-		if err != nil {
-			return err
-		}
-		if tag.RowsAffected() != 1 {
-			return ErrActivityLimit
-		}
+	if tag.RowsAffected() != 1 {
+		return ErrActivityLimit
 	}
-	_, err = tx.Exec(ctx, `select aviary_output($1, $2, 0)`, g.turn, g.added.Bytes)
+	_, err = tx.Exec(ctx, `select aviary_output($1, $2)`, g.turn, g.added.Bytes)
 	return err
 }
 

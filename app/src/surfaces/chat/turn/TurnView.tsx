@@ -32,6 +32,7 @@ import { GoesOn } from "./FollowUps.tsx";
 import { Foot } from "./Foot.tsx";
 import { Given } from "./Given.tsx";
 import { Plan } from "./Plan.tsx";
+import { Queued } from "./Queued.tsx";
 import { Work } from "./Steps.tsx";
 import { SurfaceCard } from "./SurfaceCard.tsx";
 import { Working } from "./Working.tsx";
@@ -60,6 +61,7 @@ export const TurnView = memo(function TurnView({
   missingEdit,
   onShowEdit,
   onMessage,
+  next = false,
   readying,
   stoppedBy,
   onCancel,
@@ -84,6 +86,8 @@ export const TurnView = memo(function TurnView({
   missingEdit?: Turn;
   onShowEdit?: (id: string) => void;
   onMessage?: (turn: Turn) => void;
+  // No turn of the session is before it in the queue.
+  next?: boolean;
   readying?: "starting" | "waking";
   stoppedBy?: string;
   onCancel?: (turn: string) => void;
@@ -268,6 +272,11 @@ export const TurnView = memo(function TurnView({
         onAnswer={onAnswer && ((option) => onAnswer(turn.id, block.id, option))}
       />
     );
+  const cancel = turn.seq > 0 && onCancel && (
+    <button type="button" onClick={() => onCancel(turn.id)}>
+      Cancel
+    </button>
+  );
   return (
     <article className={styles.turn} data-turn={turn.id}>
       <div
@@ -287,25 +296,29 @@ export const TurnView = memo(function TurnView({
           </div>
         )}
         {input}
-        {turn.state === "queued" && (
-          <span className={styles.under}>
-            <Dot state={readying ? "running" : "queued"} silent={!!readying} />
-            {/* The server has not told the turn of the message yet, or its
-              sandbox is readied for it, or it waits for its turn. */}
-            {turn.seq === 0
-              ? "Sending"
-              : readying === "starting"
-                ? "Starting a sandbox"
-                : readying === "waking"
-                  ? "Waking the sandbox"
-                  : "Queued"}
-            {turn.seq > 0 && onCancel && (
-              <button type="button" onClick={() => onCancel(turn.id)}>
-                Cancel
-              </button>
-            )}
-          </span>
-        )}
+        {turn.state === "queued" &&
+          (next && turn.seq > 0 && !readying ? (
+            <Queued session={session} turn={turn.id}>
+              {cancel}
+            </Queued>
+          ) : (
+            <span className={styles.under}>
+              <Dot
+                state={readying ? "running" : "queued"}
+                silent={!!readying}
+              />
+              {/* The server has not told the turn of the message yet, or its
+                sandbox is readied for it, or it waits for the turn before. */}
+              {turn.seq === 0
+                ? "Sending"
+                : readying === "starting"
+                  ? "Starting a sandbox"
+                  : readying === "waking"
+                    ? "Waking the sandbox"
+                    : "Queued"}
+              {cancel}
+            </span>
+          ))}
         {turn.state !== "queued" && (
           <p className={styles.meta}>
             {turn.seq > 0 && <span>#{turn.seq}</span>}

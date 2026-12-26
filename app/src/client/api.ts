@@ -401,6 +401,27 @@ export interface TurnState {
   parent_turn?: string;
 }
 
+// What a turn in the queue waits for: an earlier turn of its session, one of
+// its sender's sessions that are at work, as many as limit lets be so at
+// once, or a worker with room. A turn that has left the queue waits for
+// nothing. Only the sender is told which sessions.
+export interface Queued {
+  waits_for?: "turn" | "sender" | "worker";
+  limit?: number;
+  sessions?: ActiveSession[];
+}
+
+// A session that is at work, by its agent and that one's space, and what keeps
+// it so: a turn, what goes on beside the turns, or a terminal, a command or a
+// transfer of files that a person has open.
+export interface ActiveSession {
+  id: string;
+  agent_id: string;
+  space: string;
+  title: string;
+  at: ("turn" | "background" | "workspace")[];
+}
+
 // What the agent of a session asked of another over A2A: the turn that its
 // message began, and the session of that turn.
 export interface Call {
@@ -1099,6 +1120,11 @@ export class Api {
     );
     const turn = page.turns.find((turn) => turn.id === id);
     return turn ? addressed(turn, turnPath(session, id)) : null;
+  }
+
+  // What the turn waits for in the queue, as this moment has it.
+  queued(session: string, id: string, signal?: AbortSignal): Promise<Queued> {
+    return this.#get(`${turnPath(session, id)}/queue`, signal);
   }
 
   async items(

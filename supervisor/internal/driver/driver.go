@@ -95,10 +95,14 @@ type Config struct {
 	// MaxQueueWait limits the time a turn may be queued before it expires.
 	// Zero means no limit.
 	MaxQueueWait time.Duration
-	// MaxQueuedTurns limits the number of queued turns. A signed-in sender
-	// can use only part of a queue with room for two or more. Zero means
-	// no limit.
-	MaxQueuedTurns int
+	// MaxQueuedTurns limits the number of queued turns, and
+	// MaxQueuedTurnsPerSender those of one signed-in sender, who then also
+	// leaves a part of the queue to others. Zero means no limit.
+	MaxQueuedTurns, MaxQueuedTurnsPerSender int
+	// MaxActiveSessionsPerSender limits the sandboxes that the work of one
+	// signed-in sender keeps on the workers at once. The sender then also
+	// leaves the last place to others. Zero means no limit.
+	MaxActiveSessionsPerSender int
 	// Storage limits new work by creation rate and retained bytes per sender.
 	Storage store.StorageLimits
 	// MaxMessageBytes limits the size of a request that sends an agent a
@@ -219,7 +223,13 @@ func (d *Driver) Accept(ctx context.Context, in store.Submission) (store.Turn, e
 	if err != nil {
 		return store.Turn{}, err
 	}
-	_, turn, queued, err := d.store.Submit(ctx, id, in, d.config.MaxQueuedTurns)
+	limits := store.Limits{Queued: d.config.MaxQueuedTurns, QueuedPerSender: d.config.MaxQueuedTurnsPerSender}
+	if in.Waiter != uuid.Nil {
+		if limits.Places, limits.PlacesPerSender, err = d.places(ctx, in.Sender, ""); err != nil {
+			return store.Turn{}, err
+		}
+	}
+	_, turn, queued, err := d.store.Submit(ctx, id, in, limits)
 	if err != nil {
 		return store.Turn{}, err
 	}
@@ -239,10 +249,10 @@ func (d *Driver) Accept(ctx context.Context, in store.Submission) (store.Turn, e
 // Refused counts admission failures after checking for an earlier submission.
 func (d *Driver) Refused(err error) {
 	switch {
-	case errors.Is(err, store.ErrDelegation):
+	case errors.Is(err, store.ErrDelegation), errors.Is(err, store.ErrDelegated), errors.Is(err, store.ErrDelegationDepth):
 		d.metrics.Refused(metrics.DelegationLimit)
-	case errors.Is(err, store.ErrWorkerLimit):
-		d.metrics.Refused(metrics.SenderWorkerFull)
+	case errors.Is(err, store.ErrDeadlock):
+		d.metrics.Refused(metrics.DelegationDeadlock)
 	case errors.Is(err, store.ErrStorageFull):
 		d.metrics.Refused(metrics.StorageFull)
 	case errors.Is(err, store.ErrStorageRate):
