@@ -4,6 +4,7 @@ package sandboxtest
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -20,10 +21,10 @@ import (
 	"aviary/supervisor/internal/sandbox/runnertest"
 )
 
-// Service implements driver.Sandboxes in memory. A sandbox is created asleep,
-// as Substrate creates an actor. A sandbox that is put to sleep wakes up with
-// a runner that has no turn, unless KeepProcesses is called, and one that is
-// reverted always does.
+// Service implements driver.Sandboxes in memory, as sandbox.Client does with
+// Substrate: see Contract. A sandbox is created asleep. One that is put to
+// sleep wakes up with a runner that has no turn, unless KeepProcesses is
+// called, and one that is reverted always does.
 type Service struct {
 	*runnertest.Runners
 	// server serves the runner of each sandbox under /{name}/.
@@ -31,8 +32,9 @@ type Service struct {
 
 	mu        sync.Mutex
 	sandboxes map[string]*made
-	// slow keeps woken sandboxes starting.
-	slow bool
+	// slow holds up the calls that wake a sandbox up or put it to sleep until
+	// it is closed, unless it is nil.
+	slow chan struct{}
 	// draining are the sandboxes whose workers go away.
 	draining map[string]bool
 	// room is how many sandboxes the workers hold at once, or 0 for any
@@ -52,11 +54,19 @@ type made struct {
 	state      sandbox.State
 	message    string
 	created    time.Time
-	// woken counts the resumes, and durable the durable suspensions.
-	woken, durable int
+	// woken counts the resumes, durable the durable suspensions, and cut the
+	// calls for either that were cut short.
+	woken, durable, cut int
 	// operating counts operations that will find the sandbox busy.
 	operating int
-	runner    *runnertest.Runner
+	// busy means that a call wakes the sandbox up or puts it to sleep.
+	busy   bool
+	runner *runnertest.Runner
+}
+
+// placed reports whether the sandbox holds a place on a worker.
+func (m *made) placed() bool {
+	return m.state == sandbox.Running || m.state == sandbox.Waking || m.state == sandbox.FallingAsleep
 }
 
 // New returns a Service without sandboxes.
@@ -117,11 +127,6 @@ func (s *Service) Sandbox(_ context.Context, name string) (sandbox.Sandbox, erro
 	if m == nil {
 		return sandbox.Sandbox{}, fmt.Errorf("sandbox %s: %w", name, sandbox.ErrNotFound)
 	}
-	// A starting sandbox becomes ready when it is read, unless slow is set.
-	if m.state == sandbox.Starting && !s.slow {
-		m.version++
-		m.state = sandbox.Running
-	}
 	return s.seen(name, m), nil
 }
 
@@ -176,33 +181,96 @@ func (s *Service) seen(name string, m *made) sandbox.Sandbox {
 	return sandbox.Sandbox{Name: name, UID: m.uid, Version: m.version, LastAssignedGeneration: m.generation, Session: m.request.Session.String(), State: m.state, Message: m.message, Created: m.created}
 }
 
-// Resume wakes the sandbox up. It runs at once unless slow is set, which
-// keeps it starting. A crashed sandbox is not woken up.
-func (s *Service) Resume(_ context.Context, name string) (sandbox.Sandbox, error) {
+// Resume wakes the sandbox up, unless it has crashed. If its worker has begun
+// to go away since an earlier call was cut short, the sandbox crashes.
+func (s *Service) Resume(ctx context.Context, name string) (sandbox.Sandbox, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	m := s.sandboxes[name]
-	switch {
-	case m == nil:
-		return sandbox.Sandbox{}, fmt.Errorf("sandbox %s: %w", name, sandbox.ErrNotFound)
-	case m.state == sandbox.Crashed:
-		return sandbox.Sandbox{}, fmt.Errorf("sandbox %s: %w", name, sandbox.ErrCrashed)
-	case m.state != sandbox.Asleep:
+	if m != nil && m.state == sandbox.Running {
 		return s.seen(name, m), nil
+	}
+	if err := s.take(ctx, name, m); err != nil {
+		return sandbox.Sandbox{}, err
+	}
+	defer func() { m.busy = false }()
+	if m.state == sandbox.FallingAsleep {
+		if err := s.work(ctx, name, m); err != nil {
+			return sandbox.Sandbox{}, err
+		}
+		s.sleep(name, m)
+	}
+	switch {
+	case m.state == sandbox.Waking && s.draining[name]:
+		m.version++
+		m.state, m.message = sandbox.Crashed, "assigned worker is draining"
+		return sandbox.Sandbox{}, fmt.Errorf("sandbox %s: %w", name, sandbox.ErrOperating)
+	case m.state == sandbox.Asleep:
+		if s.room > 0 && s.awake() >= s.room {
+			return sandbox.Sandbox{}, fmt.Errorf("sandbox %s: %w", name, sandbox.ErrNoWorker)
+		}
+		delete(s.draining, name)
+		m.version++
+		m.woken++
+		m.state = sandbox.Waking
+	}
+	if err := s.work(ctx, name, m); err != nil {
+		return sandbox.Sandbox{}, err
+	}
+	m.version++
+	m.state = sandbox.Running
+	return s.seen(name, m), nil
+}
+
+// take claims the sandbox for a call that wakes it up or puts it to sleep.
+// The caller holds mu, here and below.
+func (s *Service) take(ctx context.Context, name string, m *made) error {
+	why := ctx.Err()
+	switch {
+	case why != nil:
+		// Such a call is not even sent.
+	case m == nil:
+		why = sandbox.ErrNotFound
+	case m.busy:
+		why = sandbox.ErrOperating
 	case m.operating > 0:
 		m.operating--
-		return sandbox.Sandbox{}, fmt.Errorf("sandbox %s: %w", name, sandbox.ErrOperating)
-	case s.room > 0 && s.awake() >= s.room:
-		return sandbox.Sandbox{}, fmt.Errorf("sandbox %s: %w", name, sandbox.ErrNoWorker)
+		why = sandbox.ErrOperating
+	case m.state == sandbox.Crashed:
+		why = sandbox.ErrCrashed
+	case m.state == sandbox.Lost:
+		why = errors.New("it is being deleted")
+	default:
+		m.busy = true
+		return nil
 	}
-	delete(s.draining, name)
-	m.version++
-	m.woken++
-	m.state = sandbox.Running
-	if s.slow {
-		m.state = sandbox.Starting
+	return fmt.Errorf("sandbox %s: %w", name, why)
+}
+
+// work takes as long as the service is slow. The sandbox may crash, or be
+// deleted, meanwhile.
+func (s *Service) work(ctx context.Context, name string, m *made) error {
+	slow, state := s.slow, m.state
+	if slow == nil {
+		return nil
 	}
-	return s.seen(name, m), nil
+	s.mu.Unlock()
+	var err error
+	select {
+	case <-slow:
+	case <-ctx.Done():
+		err = ctx.Err()
+	}
+	s.mu.Lock()
+	switch {
+	case err != nil:
+		m.cut++
+	case s.sandboxes[name] != m || m.state != state:
+		err = errors.New("it is no longer there")
+	default:
+		return nil
+	}
+	return fmt.Errorf("sandbox %s: %w", name, err)
 }
 
 // Operate makes the next attempts to wake, suspend or delete the sandbox
@@ -228,12 +296,11 @@ func (s *Service) WorkerPlaces(context.Context, string) (int, error) {
 	return s.room, nil
 }
 
-// awake counts the sandboxes that hold a place on a worker. The caller holds
-// mu.
+// awake counts the sandboxes that hold a place on a worker.
 func (s *Service) awake() int {
 	awake := 0
 	for _, m := range s.sandboxes {
-		if m.state == sandbox.Running || m.state == sandbox.Starting {
+		if m.placed() {
 			awake++
 		}
 	}
@@ -241,20 +308,28 @@ func (s *Service) awake() int {
 }
 
 // Suspend puts the sandbox to sleep, which cuts off the event streams of its
-// runner.
-func (s *Service) Suspend(_ context.Context, name string, durable bool) (sandbox.Sandbox, error) {
+// runner, unless it is still waking up.
+func (s *Service) Suspend(ctx context.Context, name string, durable bool) (sandbox.Sandbox, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	m := s.sandboxes[name]
-	if m == nil {
-		return sandbox.Sandbox{}, sandbox.ErrNotFound
+	if err := s.take(ctx, name, m); err != nil {
+		return sandbox.Sandbox{}, err
 	}
-	if m.operating > 0 {
-		m.operating--
-		return sandbox.Sandbox{}, sandbox.ErrOperating
-	}
-	if m.state == sandbox.Running {
+	defer func() { m.busy = false }()
+	switch m.state {
+	case sandbox.Asleep:
+		return s.seen(name, m), nil
+	case sandbox.Waking:
+		return sandbox.Sandbox{}, fmt.Errorf("sandbox %s: %w", name, sandbox.ErrOperating)
+	case sandbox.Running:
+		m.version++
 		m.generation++
+		m.state = sandbox.FallingAsleep
+		m.runner.Gone()
+	}
+	if err := s.work(ctx, name, m); err != nil {
+		return sandbox.Sandbox{}, err
 	}
 	if durable {
 		m.durable++
@@ -270,6 +345,9 @@ func (s *Service) Revert(_ context.Context, name string) (sandbox.Sandbox, error
 	m := s.sandboxes[name]
 	if m == nil {
 		return sandbox.Sandbox{}, sandbox.ErrNotFound
+	}
+	if m.state == sandbox.Waking || m.state == sandbox.FallingAsleep {
+		return sandbox.Sandbox{}, fmt.Errorf("sandbox %s is not in a state to revert", name)
 	}
 	m.message = ""
 	s.sleep(name, m)
@@ -303,6 +381,9 @@ func (s *Service) Delete(_ context.Context, name, uid string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if m := s.sandboxes[name]; m != nil && (uid == "" || uid == m.uid) {
+		if m.busy && uid != "" {
+			return sandbox.ErrOperating
+		}
 		if m.operating > 0 && uid != "" {
 			m.operating--
 			return sandbox.ErrOperating
@@ -314,13 +395,13 @@ func (s *Service) Delete(_ context.Context, name, uid string) error {
 	return nil
 }
 
-// Draining returns the sandboxes that Drain marked, while they run.
+// Draining returns the sandboxes that Drain marked, while they hold a place.
 func (s *Service) Draining(context.Context, []string) ([]sandbox.Assignment, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var assignments []sandbox.Assignment
 	for name := range s.draining {
-		if m := s.sandboxes[name]; m != nil && m.state == sandbox.Running {
+		if m := s.sandboxes[name]; m != nil && m.placed() {
 			assignments = append(assignments, sandbox.Assignment{Name: name, UID: m.uid})
 		}
 	}
@@ -354,12 +435,17 @@ func (s *Service) Made() map[string]sandbox.Request {
 	return requests
 }
 
-// Slow keeps woken sandboxes starting, as when the worker is slow to restore
-// them. Slow(false) lets them run when they are next read.
+// Slow keeps sandboxes from getting awake, or asleep, until Slow(false).
 func (s *Service) Slow(slow bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.slow = slow
+	switch {
+	case slow && s.slow == nil:
+		s.slow = make(chan struct{})
+	case !slow && s.slow != nil:
+		close(s.slow)
+		s.slow = nil
+	}
 }
 
 // Age makes the sandbox older by the duration.
@@ -435,8 +521,18 @@ func (s *Service) Durable(name string) int {
 	return 0
 }
 
-// State returns the state of the sandbox without reading it, so that a
-// starting sandbox stays starting.
+// Cut returns how many calls to wake the sandbox up, or to put it to sleep,
+// were cut short.
+func (s *Service) Cut(name string) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if m := s.sandboxes[name]; m != nil {
+		return m.cut
+	}
+	return 0
+}
+
+// State returns the state of the sandbox, or "" if there is no such sandbox.
 func (s *Service) State(name string) sandbox.State {
 	s.mu.Lock()
 	defer s.mu.Unlock()

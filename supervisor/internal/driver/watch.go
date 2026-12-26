@@ -7,6 +7,8 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/google/uuid"
+
 	"aviary/supervisor/internal/sandbox"
 	"aviary/supervisor/internal/store"
 )
@@ -38,7 +40,12 @@ func (r *run) limit(config Config) (time.Time, store.Failure) {
 		}
 		if !c.Started && config.MaxStartup > 0 {
 			why := r.holdup
-			if why == "" {
+			switch {
+			case why != "":
+			case r.turn.ExecutionID == uuid.Nil:
+				// No runner was given the turn.
+				why = errNotAwake.Error()
+			default:
 				why = "the harness did not start the turn"
 			}
 			earlier(c.Dispatched.Add(config.MaxStartup), store.Failure{Reason: store.FailureStartup, Message: why})
@@ -159,13 +166,10 @@ var errInterrupted = errors.New("turn command interrupted")
 
 // A single command owns a private copy until it returns. Joining it before
 // the next decision also prevents a late resume from racing a stop. One that
-// hangs ends even if nothing limits the turn, and is tried again.
-func (d *Driver) command(ctx context.Context, r *run, work func(context.Context, *run) error) error {
+// hangs ends after the longest that it may take, even if nothing limits the
+// turn, and is tried again.
+func (d *Driver) command(ctx context.Context, r *run, longest time.Duration, work func(context.Context, *run) error) error {
 	at, _ := r.limit(d.config)
-	longest := d.config.Recovery
-	if r.turn.State == store.TurnRunning {
-		longest = d.config.CancelGrace
-	}
 	cmd, cancel := context.WithDeadline(ctx, sooner(at, time.Now().Add(longest)))
 	defer cancel()
 	if cmd.Err() != nil {
@@ -180,6 +184,7 @@ func (d *Driver) command(ctx context.Context, r *run, work func(context.Context,
 	go func() {
 		result <- work(cmd, &state)
 	}()
+	var err error
 	select {
 	case <-stop:
 		cancel()
@@ -187,14 +192,15 @@ func (d *Driver) command(ctx context.Context, r *run, work func(context.Context,
 		return errInterrupted
 	case <-cmd.Done():
 		<-result
-		return cmd.Err()
-	case err := <-result:
-		if cmd.Err() != nil {
-			return cmd.Err()
-		}
-		*r = state
-		return err
+	case err = <-result:
 	}
+	if cmd.Err() != nil {
+		// What it met until then is still why it took so long.
+		r.holdup = state.holdup
+		return cmd.Err()
+	}
+	*r = state
+	return err
 }
 
 // stallsAt returns when a turn that has gone without progress for so long
@@ -212,7 +218,7 @@ func (d *Driver) stallsAt(stalled time.Duration) time.Time {
 // waits for one that it called is not stalled while that one goes on.
 func (d *Driver) checkProgress(ctx context.Context, r *run, c *connection) error {
 	var status sandbox.ExecutionStatus
-	err := d.command(ctx, r, func(cmd context.Context, state *run) error {
+	err := d.command(ctx, r, d.config.CancelGrace, func(cmd context.Context, state *run) error {
 		var err error
 		status, err = c.runner.Inspect(cmd, state.execution())
 		return err

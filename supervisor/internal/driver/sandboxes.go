@@ -75,7 +75,7 @@ func (d *Driver) compare(ctx context.Context, recorded map[string]store.SandboxS
 
 func (d *Driver) upToDate(row store.SandboxSession, made sandbox.Sandbox) bool {
 	return row.EndedAt == nil && !d.sessionExpired(row.ActiveAt) &&
-		made.UID == row.UID && made.Version <= row.Version && stateOf(made) != ""
+		made.UID == row.UID && made.Version <= row.Version && stateOf(made) != "" && made.State != sandbox.Waking
 }
 
 // A session may have attached its sandbox since the scan. Never reap
@@ -115,11 +115,12 @@ func (d *Driver) evacuate(ctx context.Context) {
 	for _, assignment := range assignments {
 		name := assignment.Name
 		current, err := d.lookupActor(ctx, name, assignment.UID)
-		if err != nil || current.Worker != assignment.Worker || current.State != sandbox.Running {
+		if err != nil || current.Worker != assignment.Worker || current.State != sandbox.Running && current.State != sandbox.FallingAsleep {
 			continue
 		}
 		seen, err := d.sandboxes.Suspend(ctx, name, true)
-		if errors.Is(err, sandbox.ErrNotFound) {
+		if errors.Is(err, sandbox.ErrNotFound) || errors.Is(err, sandbox.ErrOperating) {
+			// It is gone, or the next pass looks at it again.
 			continue
 		}
 		if err != nil {
@@ -154,6 +155,9 @@ func (d *Driver) tend(ctx context.Context, session store.Session, made sandbox.S
 		d.lose(ctx, session)
 	case made.State == sandbox.Crashed:
 		d.recover(ctx, session, made)
+	case made.State == sandbox.Waking:
+		// A restore can take long, and other sandboxes do not wait for it.
+		d.inflight.Go(func() { d.finishWaking(ctx, session, made) })
 	default:
 		d.correct(ctx, session, made)
 	}
@@ -192,6 +196,43 @@ func (d *Driver) canRepair(ctx context.Context, sessionID uuid.UUID) bool {
 		return false
 	}
 	return !busy
+}
+
+// finishWaking goes on with waking the sandbox up. Whoever began that may be
+// gone, as a person who left or a Supervisor that ended, and until it is awake
+// nothing can put it back to sleep.
+func (d *Driver) finishWaking(ctx context.Context, session store.Session, made sandbox.Sandbox) {
+	seen, err := d.lookupActor(ctx, made.Name, session.SandboxUID)
+	if err != nil || seen.State != sandbox.Waking || seen.Version != made.Version {
+		return
+	}
+	switch _, err := d.awaken(ctx, session.ID, seen); {
+	case err == nil:
+		// A queued turn may wait for its place.
+		d.Wake()
+	case !errors.Is(err, sandbox.ErrOperating):
+		slog.WarnContext(ctx, "finish waking a sandbox up", "session", session.ID, "sandbox", made.Name, "error", err)
+	}
+}
+
+// awaken wakes the session's sandbox up, unless it was seen awake, and returns
+// it as it is then. Whatever needs a sandbox awake comes through here. A
+// snapshot can hold a turn that was stopped while it slept, so the runner hears
+// which turns have ended before anything uses the sandbox.
+func (d *Driver) awaken(ctx context.Context, sessionID uuid.UUID, seen sandbox.Sandbox) (sandbox.Sandbox, error) {
+	ctx, done := context.WithTimeout(ctx, d.waking())
+	defer done()
+	name, uid := seen.Name, seen.UID
+	if seen.State != sandbox.Running {
+		var err error
+		if seen, err = d.sandboxes.Resume(ctx, name); err != nil {
+			return sandbox.Sandbox{}, err
+		}
+	}
+	if err := d.recordSandbox(ctx, sessionID, uid, seen); err != nil {
+		return sandbox.Sandbox{}, err
+	}
+	return seen, d.endEarlier(ctx, sessionID, name)
 }
 
 // recover reverts a crashed sandbox so the next turn wakes it at its last snapshot.
@@ -264,7 +305,7 @@ func (d *Driver) lull(ctx context.Context) {
 		switch err := d.suspend(ctx, each.SessionID, each.Sandbox, each.SandboxUID); {
 		case err == nil:
 			slog.InfoContext(ctx, "idle sandbox put to sleep", "session", each.SessionID, "sandbox", each.Sandbox, "idle", each.Idle.String())
-		case !errors.Is(err, sandbox.ErrNotFound) && !errors.Is(err, errNotIdle):
+		case !errors.Is(err, sandbox.ErrNotFound) && !errors.Is(err, errNotIdle) && !errors.Is(err, sandbox.ErrOperating):
 			slog.ErrorContext(ctx, "put idle sandbox to sleep", "session", each.SessionID, "sandbox", each.Sandbox, "error", err)
 		}
 	}
@@ -372,7 +413,7 @@ func stateOf(seen sandbox.Sandbox) string {
 	switch seen.State {
 	case sandbox.Asleep:
 		return store.SandboxAsleep
-	case sandbox.Running, sandbox.Starting:
+	case sandbox.Running, sandbox.Waking, sandbox.FallingAsleep:
 		return store.SandboxAwake
 	}
 	return ""

@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	ateapi "go.ate.dev/substrate/api/ateapi/v1"
@@ -35,6 +36,13 @@ type control struct {
 	updates int
 	// resume is the error of the next resume, if not nil.
 	resume error
+	// slow holds up the calls that wake an actor up or put it to sleep until it
+	// is closed, unless it is nil.
+	slow chan struct{}
+	// moving are the actors that such a call works on.
+	moving map[string]bool
+	// durable is whether the last actor to be put to sleep was so durably.
+	durable bool
 	// busy is the number of deletions that find another operation on their
 	// actor in progress.
 	busy   int
@@ -96,7 +104,7 @@ func (c *control) GetActor(_ context.Context, request *ateapi.GetActorRequest) (
 		return nil, c.getErr
 	}
 	if actor := c.actors[request.GetActor().GetName()]; actor != nil {
-		return actor, nil
+		return proto.CloneOf(actor), nil
 	}
 	return nil, status.Error(codes.NotFound, "no actor")
 }
@@ -128,20 +136,60 @@ func (c *control) ListActors(_ context.Context, request *ateapi.ListActorsReques
 	return &ateapi.ListActorsResponse{Actors: []*ateapi.Actor{c.actors[first]}, NextPageToken: next}, nil
 }
 
-func (c *control) ResumeActor(_ context.Context, request *ateapi.ResumeActorRequest) (*ateapi.ResumeActorResponse, error) {
+func (c *control) ResumeActor(ctx context.Context, request *ateapi.ResumeActorRequest) (*ateapi.ResumeActorResponse, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if err := c.resume; err != nil {
 		c.resume = nil
 		return nil, err
 	}
-	actor := c.actors[request.GetActor().GetName()]
+	actor, err := c.move(ctx, request.GetActor().GetName(),
+		ateapi.ActorState_ACTOR_STATE_SUSPENDED, ateapi.ActorState_ACTOR_STATE_RESUMING, ateapi.ActorState_ACTOR_STATE_RUNNING)
+	return &ateapi.ResumeActorResponse{Actor: actor}, err
+}
+
+func (c *control) SuspendActor(ctx context.Context, request *ateapi.SuspendActorRequest) (*ateapi.SuspendActorResponse, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	actor, err := c.move(ctx, request.GetActor().GetName(),
+		ateapi.ActorState_ACTOR_STATE_RUNNING, ateapi.ActorState_ACTOR_STATE_SUSPENDING, ateapi.ActorState_ACTOR_STATE_SUSPENDED)
+	c.durable = request.GetOptions().GetMode() == ateapi.DurabilityMode_DURABILITY_MODE_SYNCHRONOUS
+	return &ateapi.SuspendActorResponse{Actor: actor}, err
+}
+
+// move takes the actor from a state through another to a third, one call at a
+// time. A call whose context ends leaves the actor on its way, until the same
+// call is made again. The caller holds mu.
+func (c *control) move(ctx context.Context, name string, from, through, to ateapi.ActorState) (*ateapi.Actor, error) {
+	actor := c.actors[name]
 	if actor == nil {
 		return nil, status.Error(codes.NotFound, "no actor")
 	}
-	actor.Status.State = ateapi.ActorState_ACTOR_STATE_RUNNING
+	switch state := actor.GetStatus().GetState(); {
+	case state == to:
+		return proto.CloneOf(actor), nil
+	case c.moving[name]:
+		return nil, status.Error(codes.Aborted, "another operation is in progress for this actor")
+	case state != from && state != through:
+		return nil, status.Errorf(codes.FailedPrecondition, "prerequisite not met for actor (got: %v, want %v)", state, from)
+	}
+	actor.Status.State = through
+	if slow := c.slow; slow != nil {
+		c.moving[name] = true
+		c.mu.Unlock()
+		select {
+		case <-slow:
+		case <-ctx.Done():
+		}
+		c.mu.Lock()
+		delete(c.moving, name)
+		if err := ctx.Err(); err != nil {
+			return nil, status.FromContextError(err).Err()
+		}
+	}
+	actor.Status.State = to
 	actor.Metadata.Version++
-	return &ateapi.ResumeActorResponse{Actor: actor}, nil
+	return proto.CloneOf(actor), nil
 }
 
 func (c *control) DeleteActor(_ context.Context, request *ateapi.DeleteActorRequest) (*ateapi.Actor, error) {
@@ -232,6 +280,7 @@ func served(t *testing.T) (*Client, *control) {
 	api := &control{
 		atespaces: map[string]bool{}, templates: map[string]*ateapi.ActorTemplate{}, actors: map[string]*ateapi.Actor{},
 		policies: map[string]*ateapi.EgressPolicy{}, workers: map[string][]*ateapi.ObjectRef{}, draining: map[string]bool{},
+		moving: map[string]bool{},
 	}
 	server := grpc.NewServer()
 	ateapi.RegisterControlServer(server, api)
@@ -260,6 +309,28 @@ func served(t *testing.T) (*Client, *control) {
 	}
 	c.templates["opencode"] = template
 	return c, api
+}
+
+// Served returns a client of a stand-in for Substrate's API, and what keeps the
+// calls that wake a sandbox up or put it to sleep from getting to their end.
+func Served(t *testing.T) (*Client, func(bool)) {
+	c, api := served(t)
+	return c, func(slow bool) {
+		api.mu.Lock()
+		defer api.mu.Unlock()
+		if slow {
+			api.slow = make(chan struct{})
+			return
+		}
+		// A server notices later than its client that a call was cut short.
+		for len(api.moving) != 0 {
+			api.mu.Unlock()
+			time.Sleep(time.Millisecond)
+			api.mu.Lock()
+		}
+		close(api.slow)
+		api.slow = nil
+	}
 }
 
 // A sandbox is made asleep from the template of its harness, with the egress
@@ -378,8 +449,8 @@ func TestTemplateName(t *testing.T) {
 func TestSandboxStates(t *testing.T) {
 	for state, want := range map[ateapi.ActorState]State{
 		ateapi.ActorState_ACTOR_STATE_RUNNING:    Running,
-		ateapi.ActorState_ACTOR_STATE_RESUMING:   Starting,
-		ateapi.ActorState_ACTOR_STATE_SUSPENDING: Asleep,
+		ateapi.ActorState_ACTOR_STATE_RESUMING:   Waking,
+		ateapi.ActorState_ACTOR_STATE_SUSPENDING: FallingAsleep,
 		ateapi.ActorState_ACTOR_STATE_SUSPENDED:  Asleep,
 		ateapi.ActorState_ACTOR_STATE_CRASHED:    Crashed,
 		ateapi.ActorState_ACTOR_STATE_REVERTING:  Crashed,
@@ -424,6 +495,29 @@ func TestResume(t *testing.T) {
 	}
 	if _, err := c.Resume(ctx, Name(uuid.New())); !errors.Is(err, ErrNotFound) {
 		t.Errorf("Resume of no sandbox = %v, want ErrNotFound", err)
+	}
+}
+
+// Only a durable sleep waits until the snapshot outlives the node.
+func TestSuspend(t *testing.T) {
+	c, api := served(t)
+	ctx := context.Background()
+	session := uuid.New()
+	name := Name(session)
+	if _, err := c.Create(ctx, Request{Session: session, Harness: "opencode"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, durable := range []bool{true, false} {
+		if _, err := c.Resume(ctx, name); err != nil {
+			t.Fatal(err)
+		}
+		if seen, err := c.Suspend(ctx, name, durable); err != nil || seen.State != Asleep || api.durable != durable {
+			t.Errorf("asleep = %+v, %v; durably: %t, want %t", seen, err, api.durable, durable)
+		}
+	}
+	api.actors[name].Status.State = ateapi.ActorState_ACTOR_STATE_CRASHED
+	if _, err := c.Suspend(ctx, name, false); !errors.Is(err, ErrCrashed) {
+		t.Errorf("Suspend of a crashed sandbox = %v, want ErrCrashed", err)
 	}
 }
 

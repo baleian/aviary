@@ -485,6 +485,19 @@ func TestATurnThatDoesNotStartInTimeIsGivenUp(t *testing.T) {
 	}
 }
 
+func TestATurnTellsWhyItsRunnerDidNotPrepareIt(t *testing.T) {
+	i := install(t, func(config *Config) { config.MaxStartup = 500 * time.Millisecond })
+	session := i.idle()
+	way := i.cutOff(session)
+	way.closed.Store(true)
+	driver := New(i.config, way.service, i.store, i.events, metrics.New(nil))
+	i.start(driver)
+	turn := i.send(driver, session, "hello")
+	if ended := i.ended(turn.ID); !failed(ended, store.FailureStartup) || !strings.Contains(ended.Failure.Message, "runner control unavailable") {
+		t.Errorf("ended as %s, failure = %+v", ended.State, ended.Failure)
+	}
+}
+
 // A turn at its limit is told to stop as a person would tell it. Its sandbox
 // lives on with the agent's files, and its record is whole.
 func TestATurnThatRunsForTooLongIsStopped(t *testing.T) {
@@ -984,6 +997,12 @@ func TestASessionThatSleepsIsWokenForItsNextTurn(t *testing.T) {
 }
 
 func TestASandboxThatIsNotWokenInTimeStaysWithItsSession(t *testing.T) {
+	t.Run("woken for dispatch", func(t *testing.T) { checkNotWokenInTime(t, true) })
+	t.Run("woken by its follower", func(t *testing.T) { checkNotWokenInTime(t, false) })
+}
+
+func checkNotWokenInTime(t *testing.T, recorded bool) {
+	t.Parallel()
 	i := install(t, func(config *Config) { config.MaxStartup = time.Second })
 	driver, _ := i.supervisor()
 	session := i.session(store.Agent{})
@@ -995,13 +1014,17 @@ func TestASandboxThatIsNotWokenInTimeStaysWithItsSession(t *testing.T) {
 
 	// The sandbox wakes slowly, as on a worker that is slow to restore it.
 	// The turn never reaches it, so it is kept.
-	if _, err := i.service.Suspend(ctx, given.Sandbox, false); err != nil {
+	if recorded {
+		if err := driver.suspend(ctx, session.ID, given.Sandbox, i.service.UID(given.Sandbox)); err != nil {
+			t.Fatal(err)
+		}
+	} else if _, err := i.service.Suspend(ctx, given.Sandbox, false); err != nil {
 		t.Fatal(err)
 	}
 	i.service.Slow(true)
 	late := i.send(driver, session, "and then")
-	if ended := i.ended(late.ID); !failed(ended, store.FailureStartup) {
-		t.Errorf("ended turn = %+v, failure = %+v", ended, ended.Failure)
+	if ended := i.ended(late.ID); !failed(ended, store.FailureStartup) || ended.Failure.Message != errNotAwake.Error() {
+		t.Errorf("ended as %s, failure = %+v", ended.State, ended.Failure)
 	}
 	if i.sandbox(session) != given.Sandbox || len(i.service.Made()) != 1 {
 		t.Errorf("sandboxes = %v, session sandbox = %q", i.service.Made(), i.sandbox(session))
@@ -1417,6 +1440,8 @@ func TestATurnThatWaitsForAPersonGoesOnWhenItIsToldSomething(t *testing.T) {
 
 func TestASandboxThatItsSessionDoesNotHaveIsDeleted(t *testing.T) {
 	i := install(t)
+	// Before a Supervisor can give them sandboxes of their own.
+	old, recent := i.idle(), i.idle()
 	driver, _ := i.supervisor()
 	session := i.session(store.Agent{})
 	turn := i.send(driver, session, "hello")
@@ -1433,7 +1458,7 @@ func TestASandboxThatItsSessionDoesNotHaveIsDeleted(t *testing.T) {
 		}
 		return sandbox.Name(session)
 	}
-	left, young := stray(i.idle().ID), stray(i.idle().ID)
+	left, young := stray(old.ID), stray(recent.ID)
 	// The sandbox of a session that the store does not know.
 	foreign := stray(uuid.New())
 	for _, name := range []string{given.Sandbox, left, foreign} {

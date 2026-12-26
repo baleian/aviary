@@ -106,7 +106,7 @@ func (r *run) sleepDue(config Config) bool {
 
 func (d *Driver) actOnInput(ctx context.Context, r *run, c *connection, pending []turnrecord.Request) error {
 	if len(pending) != 0 {
-		return d.command(ctx, r, func(cmd context.Context, state *run) error {
+		return d.command(ctx, r, d.config.CancelGrace, func(cmd context.Context, state *run) error {
 			return d.deliver(cmd, state, c.runner, pending)
 		})
 	}
@@ -118,7 +118,7 @@ func (d *Driver) actOnInput(ctx context.Context, r *run, c *connection, pending 
 			return err
 		}
 	}
-	err := d.command(ctx, r, func(cmd context.Context, state *run) error {
+	err := d.command(ctx, r, d.config.CancelGrace, func(cmd context.Context, state *run) error {
 		if err := d.canCommand(cmd, state); err != nil {
 			return err
 		}

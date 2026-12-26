@@ -387,7 +387,7 @@ func (d *Driver) Run(ctx context.Context) {
 	d.lastRenewal.Store(time.Now().UnixNano())
 	every(ctx, d.config.Sweep, d.renew)
 	loops.Wait()
-	// Only dispatch and sweep start followers or background resumes.
+	// Only the loops start followers, or wake sandboxes up beside them.
 	d.inflight.Wait()
 }
 

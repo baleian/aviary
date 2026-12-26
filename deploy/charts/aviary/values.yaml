@@ -204,7 +204,8 @@ limits:
   maxQueueWaitSeconds: 3600
   # Seconds a turn may take after it leaves the queue to reach its harness,
   # including waking the sandbox and pulling the harness image onto the
-  # worker. 0 means no limit.
+  # worker. Waking the sandbox later, such as for an approval, may take as
+  # long, and at least 30 seconds. 0 means no limit.
   maxStartupSeconds: 120
   # Seconds a turn may run after it leaves the queue, not counting the time
   # it waits for a person's answer. Recovery and stop confirmation have

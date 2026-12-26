@@ -66,7 +66,7 @@ func (d *Driver) attempt(ctx context.Context, r *run) (*attachment, error) {
 	}
 	seen, err := d.actor(ctx, r)
 	var fresh bool
-	if !running && err == nil && (seen.State == sandbox.Running || seen.State == sandbox.Asleep) {
+	if !running && err == nil && seen.State != sandbox.Crashed && seen.State != sandbox.Lost {
 		setup, err := json.Marshal([]any{turn.Instructions, set.environment, set.servers, set.surfaces})
 		if err != nil {
 			return nil, err
@@ -136,7 +136,7 @@ func (d *Driver) attempt(ctx context.Context, r *run) (*attachment, error) {
 			return nil, fmt.Errorf("revert the crashed sandbox: %w", err)
 		}
 		return nil, errors.New("the session's sandbox crashed, and was reverted to its last snapshot")
-	case seen.State == sandbox.Asleep:
+	case seen.State != sandbox.Running:
 		// Evacuation can put a Runner to sleep before it confirms a stop.
 		if running && r.awaiting == awaitingUser && !r.cancelled() &&
 			turn.Clock.Deadline == nil && turn.Clock.Replay.Through == 0 {
@@ -160,7 +160,7 @@ func (d *Driver) attempt(ctx context.Context, r *run) (*attachment, error) {
 		if !running {
 			d.ready(ctx, turn.SessionID, turn.ID, events.SandboxWaking)
 		}
-		seen, err = d.sandboxes.Resume(ctx, id)
+		seen, err = d.awaken(ctx, turn.SessionID, seen)
 		switch {
 		case errors.Is(err, sandbox.ErrNoWorker):
 			// The sandbox lost its place after its turn was dispatched, for
@@ -170,27 +170,15 @@ func (d *Driver) attempt(ctx context.Context, r *run) (*attachment, error) {
 			return nil, fmt.Errorf("%w yet", sandbox.ErrNoWorker)
 		case errors.Is(err, sandbox.ErrCrashed):
 			return nil, errors.New("the session's sandbox crashed while it woke up")
+		case errors.Is(err, sandbox.ErrOperating):
+			return nil, errNotAwake
 		case err != nil:
 			return nil, fmt.Errorf("wake sandbox: %w", err)
 		}
-		if seen.UID != r.turn.SandboxUID {
-			return nil, errActorChanged
-		}
-		if seen.State != sandbox.Running {
-			return nil, errors.New("sandbox not ready")
-		}
-		if err := d.endEarlier(ctx, turn.SessionID, id); err != nil {
+	default:
+		if err := d.recordSandbox(ctx, turn.SessionID, r.turn.SandboxUID, seen); err != nil {
 			return nil, err
 		}
-	case seen.State != sandbox.Running:
-		why := "the session's sandbox is not running yet"
-		if seen.Message != "" {
-			why += ": " + seen.Message
-		}
-		return nil, errors.New(why)
-	}
-	if err := d.recordSandbox(ctx, turn.SessionID, r.turn.SandboxUID, seen); err != nil {
-		return nil, err
 	}
 	runner := d.sandboxes.Runner(id)
 	if running {

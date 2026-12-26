@@ -29,14 +29,30 @@ func (d *Driver) startupLimit() time.Duration {
 	return limit
 }
 
-var errActorChanged = errors.New("the session's actor has changed")
+// waking returns how long a sandbox may take to wake up, whatever needs it: as
+// long as a turn may take to start, but no less than a command has. A restore
+// that is cut short begins again.
+func (d *Driver) waking() time.Duration {
+	limit := d.startupLimit()
+	if limit == 0 {
+		limit = d.config.Recovery
+	}
+	return max(limit, d.config.CancelGrace)
+}
+
+var (
+	errActorChanged = errors.New("the session's actor has changed")
+	errNotAwake     = errors.New("the session's sandbox is not running yet")
+)
 
 func (d *Driver) actor(ctx context.Context, r *run) (sandbox.Sandbox, error) {
 	return d.lookupActor(ctx, r.turn.Sandbox, r.turn.SandboxUID)
 }
 
 func (d *Driver) lookupActor(ctx context.Context, name, uid string) (sandbox.Sandbox, error) {
-	seen, err := d.sandboxes.Sandbox(ctx, name)
+	read, done := context.WithTimeout(ctx, storeTimeout)
+	defer done()
+	seen, err := d.sandboxes.Sandbox(read, name)
 	if err != nil {
 		return sandbox.Sandbox{}, err
 	}
@@ -97,6 +113,9 @@ func (d *Driver) prepare(ctx context.Context, r *run, runner *sandbox.Runner, ge
 				return nil, nil
 			}
 		}
+		if ctx.Err() != nil {
+			break
+		}
 		r.holdup = err.Error()
 		select {
 		case <-ctx.Done():
@@ -129,9 +148,7 @@ func (d *Driver) activate(ctx context.Context, r *run, runner *sandbox.Runner, g
 }
 
 // endEarlier has the runner stop what it still runs of the session's turns that
-// have ended. A sandbox can come back from a snapshot in the middle of such a
-// turn, so whoever wakes one tells the runner before anything uses it. The
-// harness then has as long to stop as for any stop.
+// have ended: see awaken. The harness then has as long to stop as for any stop.
 func (d *Driver) endEarlier(ctx context.Context, sessionID uuid.UUID, name string) error {
 	next, err := d.store.FirstUnfinished(ctx, sessionID)
 	if err != nil {

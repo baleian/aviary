@@ -107,32 +107,33 @@ func TestTurnClockWithoutLimits(t *testing.T) {
 			t.Errorf("failure %q, want %q", why.Message, want)
 		}
 	}
-	for _, test := range []struct{ startup, turn, want time.Duration }{
-		{0, 0, 0}, {time.Minute, 0, time.Minute}, {0, time.Hour, time.Hour}, {time.Minute, time.Hour, time.Minute}, {time.Hour, time.Minute, time.Minute},
+	for _, test := range []struct{ startup, turn, want, waking time.Duration }{
+		{0, 0, 0, Recovery}, {time.Minute, 0, time.Minute, time.Minute}, {0, time.Hour, time.Hour, time.Hour},
+		{time.Minute, time.Hour, time.Minute, time.Minute}, {time.Hour, time.Minute, time.Minute, time.Minute},
+		{time.Second, time.Hour, time.Second, CancelGrace},
 	} {
 		d := New(Config{MaxStartup: test.startup, MaxTurn: test.turn}, nil, nil, nil, nil)
 		if got := d.startupLimit(); got != test.want {
 			t.Errorf("startup within %v of a turn of %v: %v, want %v", test.startup, test.turn, got, test.want)
 		}
+		if got := d.waking(); got != test.waking {
+			t.Errorf("waking a sandbox within %v of a turn of %v: %v, want %v", test.startup, test.turn, got, test.waking)
+		}
 	}
 }
 
 func TestCommandEndsWithoutLimits(t *testing.T) {
-	for state, longest := range map[string]time.Duration{store.TurnDispatching: Recovery, store.TurnRunning: CancelGrace} {
-		synctest.Test(t, func(t *testing.T) {
-			d := New(Config{}, nil, nil, nil, nil)
-			r := &run{follower: &follower{}}
-			r.turn.State = state
-			start := time.Now()
-			err := d.command(t.Context(), r, func(ctx context.Context, _ *run) error {
-				<-ctx.Done()
-				return nil
-			})
-			if took := time.Since(start); !errors.Is(err, context.DeadlineExceeded) || took != longest {
-				t.Fatalf("%s: a command that hangs ended with %v after %v, want after %v", state, err, took, longest)
-			}
+	synctest.Test(t, func(t *testing.T) {
+		d := New(Config{}, nil, nil, nil, nil)
+		start := time.Now()
+		err := d.command(t.Context(), &run{follower: &follower{}}, time.Minute, func(ctx context.Context, _ *run) error {
+			<-ctx.Done()
+			return nil
 		})
-	}
+		if took := time.Since(start); !errors.Is(err, context.DeadlineExceeded) || took != time.Minute {
+			t.Fatalf("a command that hangs ended with %v after %v", err, took)
+		}
+	})
 }
 
 func TestCommandJoinsInterruptedWork(t *testing.T) {
@@ -141,7 +142,7 @@ func TestCommandJoinsInterruptedWork(t *testing.T) {
 		r := &run{follower: &follower{stop: make(chan struct{}, 1)}}
 		r.turn.Clock.Dispatched = time.Now()
 		var left atomic.Bool
-		err := d.command(t.Context(), r, func(ctx context.Context, state *run) error {
+		err := d.command(t.Context(), r, time.Minute, func(ctx context.Context, state *run) error {
 			poke(state.follower.stop)
 			<-ctx.Done()
 			state.turn.Sandbox = "late"

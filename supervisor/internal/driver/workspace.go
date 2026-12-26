@@ -87,33 +87,15 @@ func (d *Driver) Workspace(ctx context.Context, sessionID uuid.UUID, sender stor
 func (d *Driver) rise(ctx context.Context, session store.Session) error {
 	return d.patiently(ctx, func() error {
 		for {
-			err := d.awaken(ctx, session)
+			seen, err := d.lookupActor(ctx, session.Sandbox, session.SandboxUID)
+			if err == nil {
+				_, err = d.awaken(ctx, session.ID, seen)
+			}
 			if !errors.Is(err, sandbox.ErrNoWorker) || !d.makeRoom(ctx) {
 				return err
 			}
 		}
 	}, sandbox.ErrNoWorker)
-}
-
-// awaken wakes the session's sandbox, unless it is awake, for something other
-// than its next turn.
-func (d *Driver) awaken(ctx context.Context, session store.Session) error {
-	seen, err := d.lookupActor(ctx, session.Sandbox, session.SandboxUID)
-	if err != nil {
-		return err
-	}
-	if seen.State != sandbox.Running {
-		if seen, err = d.sandboxes.Resume(ctx, session.Sandbox); err != nil {
-			return err
-		}
-	}
-	if seen.State != sandbox.Running {
-		return sandbox.ErrOperating
-	}
-	if err := d.recordSandbox(ctx, session.ID, session.SandboxUID, seen); err != nil {
-		return err
-	}
-	return d.endEarlier(ctx, session.ID, session.Sandbox)
 }
 
 // patiently runs an operation on a sandbox again while another operation on

@@ -120,7 +120,7 @@ func (d *Driver) settleRecovery(ctx context.Context, r *run, rec *turnRecorder) 
 // position, verify it before delivering an answer or suspending the actor.
 func (d *Driver) checkRequests(ctx context.Context, r *run, c *connection, open []turnrecord.Request) (bool, error) {
 	var status sandbox.ExecutionStatus
-	err := d.command(ctx, r, func(cmd context.Context, state *run) error {
+	err := d.command(ctx, r, d.config.CancelGrace, func(cmd context.Context, state *run) error {
 		var err error
 		status, err = c.runner.Inspect(cmd, state.execution())
 		return err

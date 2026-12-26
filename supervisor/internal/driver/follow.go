@@ -125,7 +125,7 @@ func (c *connection) retryLater(d *Driver) {
 // The same path handles initial dispatch, takeover and a broken stream.
 func (d *Driver) connect(ctx context.Context, r *run, c *connection) error {
 	var attached *attachment
-	err := d.command(ctx, r, func(cmd context.Context, state *run) error {
+	err := d.command(ctx, r, d.waking(), func(cmd context.Context, state *run) error {
 		var err error
 		attached, err = d.attempt(cmd, state)
 		return err
@@ -208,7 +208,7 @@ func (d *Driver) track(ctx context.Context, r *run) (*store.Turn, error) {
 			}
 			continue
 		case cancelExecution:
-			err = d.command(ctx, r, func(cmd context.Context, state *run) error {
+			err = d.command(ctx, r, d.config.CancelGrace, func(cmd context.Context, state *run) error {
 				if err := d.canCommand(cmd, state); err != nil {
 					return err
 				}

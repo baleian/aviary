@@ -78,7 +78,7 @@ Each sender can use a [part of it](#per-sender-limits).
 | `limits.maxQueuedTurns` | `500` | Queued turns across all Supervisors. `0`: no limit. |
 | `limits.maxQueuedTurnsPerSender` | `100` | Queued turns of [one signed-in sender](#per-sender-limits). `0`: no limit. |
 | `limits.maxQueueWaitSeconds` | `3600` | Seconds a turn may wait in the queue before it expires, from its message or from when the turns before it in its session ended. `0`: no limit. |
-| `limits.maxStartupSeconds` | `120` | Seconds a turn may take, after it leaves the queue, to reach its harness, including waking its sandbox and pulling the harness image. `0`: no limit. |
+| `limits.maxStartupSeconds` | `120` | Seconds a turn may take, after it leaves the queue, to reach its harness, including waking its sandbox and pulling the harness image. Waking the sandbox later, such as for an approval, may take as long, and at least 30 seconds. `0`: no limit. |
 | `limits.maxTurnSeconds` | `1800` | Seconds from dispatch, including startup and excluding time waiting for a person. Overlapping waits count once. The turn is then [stopped](./api/sessions.md#how-a-turn-stops) and fails with `timed_out`. `0`: no limit. |
 | `limits.maxStallSeconds` | `3600` | Seconds a turn may go [without progress](./api/sessions.md#turns-without-progress). The turn is then stopped and fails with `stalled`. `0`: no limit. |
 | `limits.maxMessageBytes` | `8388608` | Bytes of a request that sends an agent a message, with the files and pictures in it. |

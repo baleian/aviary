@@ -127,25 +127,27 @@ func (d *Driver) patience(cause error) time.Duration {
 }
 
 func (d *Driver) sessionRunner(ctx context.Context, f *follower, r *store.Receiver) (*sandbox.Runner, error) {
-	session, err := d.store.Session(ctx, r.Session)
+	setup, done := context.WithTimeout(ctx, storeTimeout)
+	defer done()
+	session, err := d.store.Session(setup, r.Session)
 	if err != nil || session.EndedAt != nil {
 		return nil, err
 	}
-	if err = d.checkLease(ctx, f); err != nil {
+	if err = d.checkLease(setup, f); err != nil {
 		return nil, err
 	}
-	seen, err := d.lookupActor(ctx, session.Sandbox, session.SandboxUID)
+	seen, err := d.lookupActor(setup, session.Sandbox, session.SandboxUID)
 	if errors.Is(err, sandbox.ErrNotFound) || err == nil && seen.State == sandbox.Lost {
 		return nil, errSandboxGone
 	}
 	if err != nil {
 		return nil, err
 	}
-	if seen.State == sandbox.Asleep && !r.Busy && !r.CatchingUp {
+	if seen.State != sandbox.Running && seen.State != sandbox.Crashed && !r.Busy && !r.CatchingUp {
 		// An evacuation can close the stream before its sleep is recorded.
 		// Nothing is left to recover, and a model wait has its own deadline.
 		if r.RecoverBy != nil {
-			if err = d.store.Recovered(ctx, *r); err != nil {
+			if err = d.store.Recovered(setup, *r); err != nil {
 				return nil, err
 			}
 			r.RecoverBy = nil
@@ -160,20 +162,19 @@ func (d *Driver) sessionRunner(ctx context.Context, f *follower, r *store.Receiv
 	if seen.State == sandbox.Crashed {
 		// What ran there cannot come back, and ends without waiting for the
 		// next look at all sandboxes.
-		d.recover(ctx, session, seen)
-	}
-	if seen.State != sandbox.Asleep && seen.State != sandbox.Running {
+		d.recover(setup, session, seen)
 		return nil, sandbox.ErrOperating
 	}
-	held := ctx
-	if seen.State == sandbox.Asleep {
+	held, stop := context.WithTimeout(ctx, d.waking())
+	defer stop()
+	if seen.State != sandbox.Running {
 		var free func()
-		if held, free, err = d.usePlace(ctx, session.Owner, r.Session, "", true); err != nil {
+		if held, free, err = d.usePlace(held, session.Owner, r.Session, "", true); err != nil {
 			return nil, err
 		}
 		defer free()
 	}
-	err = d.awaken(held, session)
+	_, err = d.awaken(held, session.ID, seen)
 	if errors.Is(err, sandbox.ErrNoWorker) {
 		d.makeRoom(held)
 	}
@@ -189,9 +190,7 @@ func (d *Driver) receiveOnce(ctx context.Context, f *follower, r *store.Receiver
 			return err
 		}
 	}
-	setup, done := context.WithTimeout(ctx, storeTimeout)
-	runner, err := d.sessionRunner(setup, f, r)
-	done()
+	runner, err := d.sessionRunner(ctx, f, r)
 	if err != nil || runner == nil {
 		return err
 	}

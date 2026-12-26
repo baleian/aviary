@@ -242,27 +242,15 @@ func (d *Driver) tellSandbox(ctx context.Context, sessionID, turnID uuid.UUID, s
 func (d *Driver) wakeUp(ctx context.Context, sessionID uuid.UUID, id, uid string) error {
 	check, cancel := context.WithTimeout(ctx, placing)
 	defer cancel()
-	if _, err := d.lookupActor(check, id, uid); err != nil {
+	asleep, err := d.lookupActor(check, id, uid)
+	if err != nil {
 		return err
 	}
 	woken := make(chan error, 1)
 	d.inflight.Go(func() {
-		// Resume includes the restore, which can outlive the placement
-		// check but must still stop on shutdown or a stalled worker.
-		resume, done := context.WithTimeout(ctx, d.startupLimit())
-		defer done()
-		seen, err := d.sandboxes.Resume(resume, id)
-		if err == nil {
-			err = d.recordSandbox(resume, sessionID, uid, seen)
-		}
+		// The restore can outlive the placement check.
+		_, err := d.awaken(ctx, sessionID, asleep)
 		woken <- err
-		if err != nil {
-			return
-		}
-		// The turn can end before it gets to its runner.
-		if err := d.endEarlier(resume, sessionID, id); err != nil {
-			slog.WarnContext(ctx, "tell a woken runner which turns have ended", "session", sessionID, "sandbox", id, "error", err)
-		}
 	})
 	look := time.NewTicker(booking)
 	defer look.Stop()
@@ -277,7 +265,7 @@ func (d *Driver) wakeUp(ctx context.Context, sessionID uuid.UUID, id, uid string
 			var seen sandbox.Sandbox
 			seen, err = d.lookupActor(check, id, uid)
 			if err == nil {
-				if stateOf(seen) == store.SandboxAwake {
+				if seen.State == sandbox.Waking || seen.State == sandbox.Running {
 					return d.recordSandbox(check, sessionID, uid, seen)
 				}
 				continue

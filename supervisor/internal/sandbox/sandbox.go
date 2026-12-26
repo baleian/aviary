@@ -75,11 +75,15 @@ type State string
 const (
 	// Running means that the runner is reachable.
 	Running State = "Running"
-	// Asleep means that the sandbox is suspended, or being suspended. A
-	// suspended sandbox's snapshot holds the session, and it takes no worker.
+	// Asleep means that the sandbox is suspended: its snapshot holds the
+	// session, and it takes no worker.
 	Asleep State = "Asleep"
-	// Starting means that the sandbox is being woken up.
-	Starting State = "Starting"
+	// Waking means that the sandbox is being woken up, and FallingAsleep that
+	// it is being put to sleep. Both take a worker until that is over. If the
+	// call for it was cut short, nothing goes on until such a call is made
+	// again.
+	Waking        State = "Waking"
+	FallingAsleep State = "FallingAsleep"
 	// Crashed means that the sandbox failed or is being reverted. It is
 	// reverted to its last snapshot before it runs again.
 	Crashed State = "Crashed"
@@ -568,12 +572,14 @@ func (c *Client) summary(actor *ateapi.Actor) Sandbox {
 		sandbox.State, sandbox.Message = Lost, "it is being deleted"
 	case state == ateapi.ActorState_ACTOR_STATE_RUNNING:
 		sandbox.State = Running
-	case state == ateapi.ActorState_ACTOR_STATE_SUSPENDED || state == ateapi.ActorState_ACTOR_STATE_SUSPENDING:
+	case state == ateapi.ActorState_ACTOR_STATE_SUSPENDED:
 		sandbox.State = Asleep
+	case state == ateapi.ActorState_ACTOR_STATE_SUSPENDING:
+		sandbox.State = FallingAsleep
 	case state == ateapi.ActorState_ACTOR_STATE_CRASHED || state == ateapi.ActorState_ACTOR_STATE_REVERTING:
 		sandbox.State, sandbox.Message = Crashed, status.GetCrash().GetMessage()
 	default:
-		sandbox.State = Starting
+		sandbox.State = Waking
 	}
 	return sandbox
 }
@@ -602,11 +608,27 @@ func (c *Client) seen(actor *ateapi.Actor) Sandbox {
 	return sandbox
 }
 
+// errFallingAsleep means that the sandbox was being put to sleep when the call
+// for that was cut short, and has to sleep before it can wake up.
+var errFallingAsleep = fmt.Errorf("%w: an earlier one was cut short", ErrOperating)
+
 // Resume wakes the sandbox up on a worker in the pool, and returns once its
 // runner serves. It returns ErrNoWorker if no worker has room for it now,
 // ErrCrashed if it has crashed, and ErrOperating if waking it is aborted, as
-// while another operation on it is in progress.
+// while another operation on it is in progress. It goes on from wherever an
+// earlier Resume or Suspend was cut short. A restore that is cut short begins
+// again, so the context has to leave it enough time.
 func (c *Client) Resume(ctx context.Context, name string) (Sandbox, error) {
+	seen, err := c.resume(ctx, name)
+	if errors.Is(err, errFallingAsleep) {
+		if _, err = c.Suspend(ctx, name, false); err == nil {
+			return c.resume(ctx, name)
+		}
+	}
+	return seen, err
+}
+
+func (c *Client) resume(ctx context.Context, name string) (Sandbox, error) {
 	response, err := c.control.ResumeActor(ctx, &ateapi.ResumeActorRequest{Actor: c.ref(name)})
 	switch status.Code(err) {
 	case codes.OK:
@@ -616,31 +638,49 @@ func (c *Client) Resume(ctx context.Context, name string) (Sandbox, error) {
 	case codes.Aborted:
 		return Sandbox{}, fmt.Errorf("sandbox %s: %w", name, ErrOperating)
 	case codes.FailedPrecondition:
-		if seen, readErr := c.Sandbox(ctx, name); readErr == nil && seen.State == Crashed {
-			return Sandbox{}, fmt.Errorf("sandbox %s: %w: %s", name, ErrCrashed, seen.Message)
-		}
+		return Sandbox{}, c.refused(ctx, name, err)
 	}
 	return Sandbox{}, found(name, err)
+}
+
+// refused tells why Substrate refused to wake the sandbox up or to put it to
+// sleep in its state.
+func (c *Client) refused(ctx context.Context, name string, err error) error {
+	if seen, readErr := c.Sandbox(ctx, name); readErr == nil {
+		switch seen.State {
+		case Crashed:
+			return fmt.Errorf("sandbox %s: %w: %s", name, ErrCrashed, seen.Message)
+		case Waking:
+			return fmt.Errorf("sandbox %s: %w: it is not awake yet", name, ErrOperating)
+		case FallingAsleep:
+			return fmt.Errorf("sandbox %s: %w", name, errFallingAsleep)
+		}
+	}
+	return found(name, err)
 }
 
 // Suspend puts the sandbox to sleep. A durable suspension of a running
 // sandbox returns once the snapshot is in object storage, where it outlives
 // the worker's node. Otherwise the snapshot is uploaded later, and lost if
 // the node goes first. Suspend returns ErrOperating while another operation
-// on the sandbox is in progress.
+// on the sandbox is in progress, and also if its wake-up was cut short, which
+// has to be finished first. It goes on with an earlier Suspend that was cut
+// short, whose snapshot was taken all the same.
 func (c *Client) Suspend(ctx context.Context, name string, durable bool) (Sandbox, error) {
 	mode := ateapi.DurabilityMode_DURABILITY_MODE_ASYNCHRONOUS
 	if durable {
 		mode = ateapi.DurabilityMode_DURABILITY_MODE_SYNCHRONOUS
 	}
 	response, err := c.control.SuspendActor(ctx, &ateapi.SuspendActorRequest{Actor: c.ref(name), Options: &ateapi.SuspendOptions{Mode: mode}})
-	if status.Code(err) == codes.Aborted {
+	switch status.Code(err) {
+	case codes.OK:
+		return c.seen(response.GetActor()), nil
+	case codes.Aborted:
 		return Sandbox{}, fmt.Errorf("sandbox %s: %w", name, ErrOperating)
+	case codes.FailedPrecondition:
+		return Sandbox{}, c.refused(ctx, name, err)
 	}
-	if err != nil {
-		return Sandbox{}, found(name, err)
-	}
-	return c.seen(response.GetActor()), nil
+	return Sandbox{}, found(name, err)
 }
 
 // Revert stops whatever runs in the sandbox, and puts it to sleep at its last

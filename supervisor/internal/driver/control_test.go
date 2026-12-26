@@ -325,7 +325,9 @@ func TestStoppingATurnThatSleeps(t *testing.T) {
 func TestWakingAfterAStoppedTurn(t *testing.T) {
 	stopped := func(t *testing.T) (*installation, *Driver, *store.Session, store.Turn, *runnertest.Turn) {
 		i := install(t, func(c *Config) { c.CancelGrace = time.Minute })
-		driver, _ := i.supervisor()
+		driver := i.driverWithLog(i.log)
+		driver.sandboxes = &egressHeld{Sandboxes: i.service, reached: make(chan struct{}, 1)}
+		i.start(driver)
 		session, turn, given, busy := i.asleep(driver)
 		i.cancel(turn.ID, true)
 		i.ended(turn.ID)
@@ -364,8 +366,8 @@ func TestWakingAfterAStoppedTurn(t *testing.T) {
 				}
 			}
 			// The sandbox is awake then, but the message has not reached its runner.
-			service := &egressHeld{Sandboxes: driver.sandboxes, reached: make(chan struct{}, 1)}
-			driver.sandboxes = service
+			service := driver.sandboxes.(*egressHeld)
+			service.hold.Store(true)
 			next := i.send(driver, session, "next")
 			<-service.reached
 			i.cancel(next.ID, true)
@@ -389,13 +391,17 @@ func TestWakingAfterAStoppedTurn(t *testing.T) {
 	})
 }
 
-// egressHeld never gets to set where a sandbox may connect.
+// egressHeld never gets to set where a sandbox may connect once hold is set.
 type egressHeld struct {
 	Sandboxes
+	hold    atomic.Bool
 	reached chan struct{}
 }
 
-func (s *egressHeld) SetEgress(ctx context.Context, _ string, _ sandbox.Egress) error {
+func (s *egressHeld) SetEgress(ctx context.Context, name string, egress sandbox.Egress) error {
+	if !s.hold.Load() {
+		return s.Sandboxes.SetEgress(ctx, name, egress)
+	}
 	select {
 	case s.reached <- struct{}{}:
 	default:

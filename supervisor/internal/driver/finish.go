@@ -151,12 +151,13 @@ func (d *Driver) stopTarget(ctx context.Context, r *run) (sandbox.Sandbox, error
 		return sandbox.Sandbox{}, err
 	case seen.State == sandbox.Lost, seen.State == sandbox.Crashed:
 		return seen, nil
-	case seen.State == sandbox.Asleep:
+	case seen.State == sandbox.Asleep, seen.State == sandbox.FallingAsleep:
 		// Nothing runs while it sleeps, and whoever wakes it next has the
-		// runner stop what its snapshot kept of the turn: see endEarlier.
+		// runner stop what its snapshot kept of the turn: see awaken.
 		// Suspending it again only waits for one that is still falling asleep.
 		return d.sandboxes.Suspend(ctx, r.turn.Sandbox, false)
 	case seen.State != sandbox.Running:
+		// Its runner can be asked once it is awake: see finishWaking.
 		return sandbox.Sandbox{}, errDisconnected
 	}
 	if err := d.checkLease(ctx, r.follower); err != nil {
