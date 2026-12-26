@@ -5,6 +5,13 @@ import { view } from "./sight.ts";
 // milliseconds: up to thirty times as long while streams keep failing.
 export const again = { ms: 1000 };
 
+// How long to wait after so many failures in a row, give or take half of it:
+// all windows lose their streams at once when a server is replaced, and must
+// not all come back at once.
+export function pause(failed: number): number {
+  return again.ms * Math.min(2 ** failed, 30) * (0.5 + Math.random());
+}
+
 // Follows a stream of the server's events until the signal aborts, while a
 // person can see the window. opened is called each time a stream is open, and
 // told with each event. A stream that ends, as the server ends each after a
@@ -35,7 +42,7 @@ export async function follow<T>(
       if (!seen.aborted) failed++;
     }
     if (seen.aborted) continue;
-    await wait(again.ms * Math.min(2 ** failed, 30), signal);
+    await wait(pause(failed), signal);
   }
 }
 

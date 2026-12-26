@@ -18,6 +18,7 @@ import (
 	v1 "aviary/api/v1"
 	"aviary/supervisor/internal/auth"
 	"aviary/supervisor/internal/events/memory"
+	"aviary/supervisor/internal/metrics"
 	"aviary/supervisor/internal/store"
 	"aviary/supervisor/internal/store/storetest"
 	"aviary/supervisor/internal/turnrecord"
@@ -48,7 +49,7 @@ func TestBodyTransfer(t *testing.T) {
 	t.Parallel()
 	ctx, st, turn, cp := recordedTurnIn(t, storetest.New(t))
 	h := answerHandler(st, memory.New())
-	h.admission = newAdmission(1 << 20)
+	h.admission = newAdmission(1<<20, metrics.New(nil))
 	text := strings.Repeat("🐾", 300000)
 	cp, err := st.SaveTurnCheckpoint(ctx, cp.WriterID, cp, messageProgress(1, "", text))
 	if err != nil {
@@ -170,7 +171,7 @@ func TestBodyDecoded(t *testing.T) {
 	t.Parallel()
 	ctx, st, turn, cp := recordedTurnIn(t, storetest.New(t))
 	h := answerHandler(st, memory.New())
-	h.admission = newAdmission(1 << 20)
+	h.admission = newAdmission(1<<20, metrics.New(nil))
 	const whole, refused, broken = "whole", "refused", "broken off"
 	var files []struct{ want, text string }
 	add := func(want string, texts ...string) {

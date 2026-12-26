@@ -700,6 +700,88 @@ test("stops a request that is no longer wanted", async () => {
   await expect(asked).rejects.toThrow("stopped");
 });
 
+test("uploads a file again until the API takes it, or nobody wants it any more", async () => {
+  vi.useFakeTimers();
+  try {
+    let refused: { code: string; status?: number }[] = [];
+    let tried = 0;
+    const api = new Api("http://api.test", async () => {
+      tried++;
+      const { code, status = 429 } = refused.shift() ?? {};
+      return code
+        ? Response.json({ code, message: "retry later" }, { status })
+        : Response.json({ id: "f", url: "/v1/files/f", name: "a.png" });
+    });
+    const file = new File(["a"], "a.png", { type: "image/png" });
+
+    refused = [
+      { code: "request_busy" },
+      { code: "storage_rate" },
+      { code: "storage_rate" },
+    ];
+    const kept = api.upload("agent", file);
+    await vi.runAllTimersAsync();
+    expect(await kept).toMatchObject({ id: "f" });
+    expect(tried).toBe(4);
+
+    // More room does not come by itself.
+    for (const code of ["storage_full", "file_too_large"]) {
+      refused = [{ code, status: code === "storage_full" ? 429 : 413 }];
+      await expect(api.upload("agent", file)).rejects.toMatchObject({ code });
+    }
+
+    tried = 0;
+    refused = Array.from({ length: 100 }, () => ({ code: "request_busy" }));
+    const stop = new AbortController();
+    const given = api.upload("agent", file, stop.signal);
+    const over = expect(given).rejects.toThrow("removed");
+    await vi.advanceTimersByTimeAsync(59_000);
+    expect(tried).toBe(7);
+    stop.abort(new Error("removed"));
+    await vi.runAllTimersAsync();
+    await over;
+    expect(tried).toBe(7);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("reads anything again when the API has no room, and for no other reason", async () => {
+  vi.useFakeTimers();
+  try {
+    const ref = { turn_id: "t", item: 1, at: "/text", body: "b", end: 1 };
+    // Those that a few are read at once of are read again sooner, and once more.
+    const reads: [tries: number, (api: Api) => Promise<unknown>][] = [
+      [4, (api) => api.spaces()],
+      [4, (api) => api.provider("p")],
+      [4, (api) => api.file("s", "a.txt")],
+      [5, (api) => api.body("/v1/sessions/s/turns/t", ref)],
+      [5, (api) => api.read("/v1/files/f")],
+    ];
+    for (const [tries, read] of reads) {
+      for (const [status, asked] of [
+        [429, tries],
+        [503, 1],
+      ] as const) {
+        const send = vi.fn(async () =>
+          Response.json({ code: "x", message: "later" }, { status }),
+        );
+        const refused = expect(
+          read(new Api("http://api.test", send)),
+        ).rejects.toMatchObject({ status });
+        await vi.runAllTimersAsync();
+        await refused;
+        expect([String(read), send.mock.calls.length]).toEqual([
+          String(read),
+          asked,
+        ]);
+      }
+    }
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 test("reads a few files at once, and again when the API has no room", async () => {
   vi.useFakeTimers();
   try {

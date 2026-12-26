@@ -837,7 +837,9 @@ export function Conversation() {
             atEnd.current = true;
             await talk.send(session.agent_id, id, message);
           }}
-          onAttach={(file) => api.upload(session.agent_id, file)}
+          onAttach={(file, signal) =>
+            api.upload(session.agent_id, file, signal)
+          }
           onStop={stopping}
           lead={<Servers space={space} session={session} agent={agent} />}
         />

@@ -47,9 +47,11 @@ test("follows a stream of events, and opens the next when one has ended", async 
   ]);
 });
 
-test("opens a stream again that was lost, later and later", async () => {
+test("opens a stream again that was lost, later and later, and not when others do", async () => {
   vi.useFakeTimers();
   again.ms = 1000;
+  const chance = vi.spyOn(Math, "random");
+  chance.mockReturnValueOnce(0.5).mockReturnValueOnce(0).mockReturnValueOnce(1);
   const aborter = new AbortController();
   const tried: number[] = [];
   const opened = vi.fn();
@@ -63,9 +65,10 @@ test("opens a stream again that was lost, later and later", async () => {
   );
   await vi.advanceTimersByTimeAsync(60_000);
   vi.useRealTimers();
-  // Twice as long after each failure.
+  chance.mockRestore();
+  // Twice as long after each failure, 2, 4 and 8 seconds, give or take half.
   expect(tried.slice(1).map((at, index) => at - tried[index]!)).toEqual([
-    2000, 4000, 8000,
+    2000, 2000, 12_000,
   ]);
   expect(opened).toHaveBeenCalledTimes(1);
 });

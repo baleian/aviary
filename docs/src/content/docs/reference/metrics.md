@@ -33,6 +33,13 @@ Each Supervisor also serves Go runtime and process metrics.
 | `aviary_approval_wait_seconds` | Histogram | `harness`, `outcome` | Seconds waiting for answers. Overlapping requests count once. The last request determines the option kind, `cancelled` or `other`. Surface answers count as `other`. |
 | `aviary_sandboxes_crashed_total` | Counter | `reason` | Crashed sandboxes that went back to their last snapshot, with or without a turn running: [`out_of_memory`](../operate/troubleshooting.md#turns-fail-with-out_of_memory) or `other`. |
 
+## Requests
+
+| Metric | Type | Labels | |
+| --- | --- | --- | --- |
+| `aviary_open_connections` | Gauge | | Requests that this Supervisor [holds open](./api/overview.md#concurrent-requests): event streams, terminals, file transfers and calls that wait for their task. |
+| `aviary_requests_refused_total` | Counter | | Requests refused with [`request_busy`](./api/overview.md#errors). |
+
 ## State
 
 | Metric | Type | Labels | |

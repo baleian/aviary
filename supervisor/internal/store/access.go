@@ -25,12 +25,17 @@ func newAccess(n int64) access {
 	external := max(1, n-1)
 	ordinary := max(1, n-2)
 	return access{
-		ordinary: capacity.New[source](ordinary, max(1, ordinary-1), 64),
-		external: capacity.New[source](external, max(1, external-1), 64),
+		ordinary: capacity.New[source](ordinary, max(1, ordinary-1), accessLine),
+		external: capacity.New[source](external, max(1, external-1), accessLine),
 	}
 }
 
-const accessWait = 150 * time.Millisecond
+// A burst is late instead of refused: when a Supervisor is replaced, every
+// open stream reads its turn at the same time, and every window its lists.
+const (
+	accessLine = 1024
+	accessWait = 2 * time.Second
+)
 
 // Request reserves one concurrent database operation. Only short checks
 // and actions on existing tasks may use the control reserve.

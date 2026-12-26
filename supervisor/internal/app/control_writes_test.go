@@ -10,8 +10,6 @@ import (
 
 	"github.com/a2aproject/a2a-go/v2/a2a"
 	"github.com/google/uuid"
-
-	"aviary/supervisor/internal/store"
 )
 
 // Match the task body so neither headers nor subscription keepalives
@@ -67,7 +65,8 @@ func checkSlowReplies(t *testing.T, binding a2a.TransportProtocol, operation str
 	s := i.supervisorOn(on)
 	token := issuer.TokenWith(t, map[string]any{"sub": "alice", "groups": []string{"aviary-admins"}})
 	transport := bearing{token, httpClient.Transport}
-	remote := s.remoteVia(s.agentAs(token), binding, transport)
+	agent := s.agentAs(token)
+	remote := s.remoteVia(agent, binding, transport)
 	// The events of the space tell the title of the session, which is how the
 	// message begins. They must not satisfy the test either.
 	text := strings.Repeat("-", 200) + strings.Repeat(writeMarker, 256)
@@ -79,7 +78,7 @@ func checkSlowReplies(t *testing.T, binding a2a.TransportProtocol, operation str
 	}
 	third := tell(t, remote, saying(first.ContextID, text))
 	next := tell(t, remote, saying(first.ContextID, "cancel while writing"))
-	s.fillSubscriptions(transport)
+	s.fillWork(token, agent)
 
 	ctx, cancel := context.WithTimeout(t.Context(), patience)
 	defer cancel()
@@ -143,13 +142,10 @@ func checkSlowReplies(t *testing.T, binding a2a.TransportProtocol, operation str
 			t.Fatalf("approval before write: %v, %v", open, err)
 		}
 	}
-	// Both reply places are occupied. An immediate result
-	// can still be sent, but it must leave one control place.
+	// Results that nobody reads leave the reserve to the next action.
 	cancelSlowly(third)
-	_, err := remote.CancelTask(ctx, &a2a.CancelTaskRequest{ID: next.ID})
-	checkBusyTask(t, err, next.ID)
-	recorded, err := i.store.Turn(ctx, uuid.MustParse(string(next.ID)))
-	if err != nil || recorded.State != store.TurnCancelled {
-		t.Fatalf("cancel during three blocked writes: %s, %v", recorded.State, err)
+	cancelled, err := remote.CancelTask(ctx, &a2a.CancelTaskRequest{ID: next.ID})
+	if err != nil || cancelled.Status.State != a2a.TaskStateCanceled {
+		t.Fatalf("cancel during three blocked writes: %v, %v", cancelled, err)
 	}
 }

@@ -232,7 +232,7 @@ function Start({
           rows={3}
           onSend={send}
           onAttachedChange={setAttached}
-          onAttach={(file) => api.upload(agent.id, file)}
+          onAttach={(file, signal) => api.upload(agent.id, file, signal)}
           lead={<Environment agent={agent} space={space} />}
           offers={agent.examples}
         />

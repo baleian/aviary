@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	v1 "aviary/api/v1"
@@ -64,6 +65,8 @@ type caller struct {
 	delegation store.Delegation
 	person     *auth.Caller
 	admin      bool
+	// busy is set if the request found no place.
+	busy atomic.Bool
 }
 
 // kind names the caller's kind, as GET /v1/me and the log tell it.
@@ -131,6 +134,9 @@ func (a *api) logged(next http.Handler) http.Handler {
 		}
 		if who.session != nil {
 			attributes = append(attributes, "session", who.session.ID, "root", who.session.RootID())
+		}
+		if who.busy.Load() {
+			a.metrics.Busy()
 		}
 		slog.InfoContext(r.Context(), "request", attributes...)
 	})

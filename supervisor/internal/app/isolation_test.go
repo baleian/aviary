@@ -1,8 +1,11 @@
 package app
 
 import (
+	"bufio"
 	"context"
 	"errors"
+	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -156,25 +159,97 @@ func checkBusyTask(t *testing.T, err error, id a2a.TaskID) {
 	}
 }
 
-func (s *supervisor) fillSubscriptions(transport bearing) {
+// subscribe opens so many streams of the events at the path.
+func (s *supervisor) subscribe(token, path string, count int) {
 	t := s.t
 	t.Helper()
-	for j := range 33 {
-		req, _ := http.NewRequestWithContext(t.Context(), "GET", s.api+"/v1/spaces/default/events", nil)
-		resp, err := transport.RoundTrip(req)
+	for j := range count {
+		req, _ := http.NewRequestWithContext(t.Context(), "GET", s.api+path, nil)
+		req.Header.Set("A2A-Version", "1.0")
+		resp, err := bearing{token, httpClient.Transport}.RoundTrip(req)
 		if err != nil {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { resp.Body.Close() })
-		if j < 32 && resp.StatusCode != http.StatusOK || j == 32 && resp.StatusCode != http.StatusTooManyRequests {
-			t.Fatalf("subscription %d: %s", j, resp.Status)
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("subscription %d to %s: %s", j, path, resp.Status)
 		}
 	}
 }
 
-// An open subscription needs a connection, but must leave a way to
-// answer or stop a task even if the same caller owns every subscription.
-func TestControlDuringSubscriptions(t *testing.T) {
+// fillWork takes every place at work of the caller, with messages of which
+// nothing comes after the server has begun to read them, until free is called.
+func (s *supervisor) fillWork(token, agent string) (free func()) {
+	t := s.t
+	t.Helper()
+	var held []net.Conn
+	for range 32 {
+		conn, err := net.Dial("tcp", strings.TrimPrefix(s.api, "http://"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { conn.Close() })
+		held = append(held, conn)
+		fmt.Fprintf(conn, "POST /a2a/agents/%s HTTP/1.1\r\nHost: aviary\r\nAuthorization: Bearer %s\r\nContent-Type: application/json\r\nContent-Length: 100\r\nExpect: 100-continue\r\n\r\n", agent, token)
+		if line, err := bufio.NewReader(conn).ReadString('\n'); err != nil || !strings.Contains(line, "100 Continue") {
+			t.Fatalf("the server did not begin to read: %q, %v", line, err)
+		}
+	}
+	if status, _ := s.requestAs(token, "GET", "/v1/me", "", nil); status != http.StatusTooManyRequests {
+		t.Fatalf("a request with every place at work taken: %d", status)
+	}
+	return func() {
+		for _, conn := range held {
+			conn.Close()
+		}
+	}
+}
+
+// The windows that people keep open take no place of the requests at work.
+func TestReadDuringSubscriptions(t *testing.T) {
+	t.Parallel()
+	i, issuer := signingIn(t)
+	s := i.supervisor()
+	alice := issuer.TokenWith(t, map[string]any{"sub": "alice", "groups": []string{"aviary-admins"}})
+	agent := s.agentAs(alice)
+	remote := s.remoteAs(agent, alice)
+	watched := tell(t, remote, saying("", "work"))
+	i.service.Turn(t).Tell("started", started)
+	// More of each kind than there are places.
+	s.subscribe(alice, "/v1/spaces/default/events", 35)
+	s.subscribe(alice, "/v1/sessions/"+watched.ContextID+"/events", 35)
+	s.subscribe(alice, "/a2a/agents/"+agent+"/tasks/"+string(watched.ID)+":subscribe", 35)
+	var waiting []func() *a2a.Task
+	var runners []*runnertest.Turn
+	for range 40 {
+		done := sending(t, remote, saying("", "work"))
+		waiting = append(waiting, done)
+	}
+	for range waiting {
+		runner := i.service.Turn(t)
+		runner.Tell("started", started)
+		runners = append(runners, runner)
+	}
+	if status, _ := s.requestAs(alice, "GET", "/v1/agents", "", nil); status != http.StatusOK {
+		t.Errorf("a page of the same person: %d", status)
+	}
+	if !s.exposes("aviary_open_connections 145", "aviary_requests_refused_total 0") {
+		t.Error("the metrics tell of other connections")
+	}
+	for _, runner := range runners {
+		runner.Tell("finished", finished)
+	}
+	for _, done := range waiting {
+		if got := done(); got.Status.State != a2a.TaskStateCompleted {
+			t.Fatal(got.Status)
+		}
+	}
+	eventually(t, "the calls are over", func() bool { return s.exposes("aviary_open_connections 105") })
+}
+
+// Whatever keeps every place at work of a caller must leave a way to answer
+// or stop a task.
+func TestControlDuringWork(t *testing.T) {
 	for _, binding := range bindings {
 		t.Run(string(binding), func(t *testing.T) {
 			t.Parallel()
@@ -191,13 +266,15 @@ func TestControlDuringSubscriptions(t *testing.T) {
 			stopping := i.service.TurnWith(t, string(running.ID))
 			stopping.Tell("started", started)
 			queued := tell(t, remote, saying(head.ContextID, "cancel"))
-			s.fillSubscriptions(transport)
+			free := s.fillWork(token, agent)
 			if _, err := rpc.GetTask(t.Context(), &a2a.GetTaskRequest{ID: head.ID}); codeOf(err) != "request_busy" {
 				t.Errorf("read in control reserve: %v", err)
 			}
 			if _, err := remote.SendMessage(t.Context(), &a2a.SendMessageRequest{Message: saying(head.ContextID, "new"), Config: &a2a.SendMessageConfig{ReturnImmediately: true}}); codeOf(err) != "request_busy" {
 				t.Errorf("new turn in control reserve: %v", err)
 			}
+			// These two, and one before them.
+			eventually(t, "the refusals count", func() bool { return s.exposes("aviary_requests_refused_total 3") })
 			answer := answering(t, head, "1", "once")
 			stream := receiving(t, remote.SendStreamingMessage(t.Context(), &a2a.SendMessageRequest{Message: answer}))
 			if got := expect[*a2a.Task](stream); got.ID != head.ID || got.Status.State != a2a.TaskStateWorking {
@@ -209,18 +286,25 @@ func TestControlDuringSubscriptions(t *testing.T) {
 			done := sending(t, remote, answering(t, other, "1", "once"))
 			waiting.Answered(t)
 			// Neither the stream nor the blocking send can finish yet.
+			start := time.Now()
 			cancelled, err := remote.CancelTask(t.Context(), &a2a.CancelTaskRequest{ID: queued.ID})
-			if err != nil || cancelled.Status.State != a2a.TaskStateCanceled {
-				t.Errorf("cancel during both waits: %v, %v", cancelled, err)
+			if err != nil || cancelled.Status.State != a2a.TaskStateCanceled || time.Since(start) > time.Second {
+				t.Errorf("cancel during both waits: %v, %v after %v", cancelled, err, time.Since(start))
 			}
-			// A third wait cannot fit, but the stop must still reach the runner.
-			ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
-			defer cancel()
-			_, err = remote.CancelTask(ctx, &a2a.CancelTaskRequest{ID: running.ID})
-			checkBusyTask(t, err, running.ID)
+			// A third one waits too, until the harness has stopped.
+			stopped := make(chan error, 1)
+			go func() {
+				got, err := remote.CancelTask(t.Context(), &a2a.CancelTaskRequest{ID: running.ID})
+				if err == nil && got.Status.State != a2a.TaskStateCanceled {
+					err = fmt.Errorf("the task is %s", got.Status.State)
+				}
+				stopped <- err
+			}()
 			stopping.Stopped(t)
 			stopping.Tell("finished", map[string]string{"stop_reason": "cancelled"})
-			eventually(t, "cancelled task recorded", func() bool { return i.recorded(running.ID) })
+			if err := <-stopped; err != nil {
+				t.Errorf("stop during both waits: %v", err)
+			}
 			open, err := i.store.OpenTurnRequests(t.Context(), uuid.MustParse(string(head.ID)))
 			if err != nil || len(open) != 1 || open[0].AnswerMessageID != string(answer.ID) {
 				t.Fatalf("stored answer: %+v, %v", open, err)
@@ -240,8 +324,48 @@ func TestControlDuringSubscriptions(t *testing.T) {
 			if got := done(); got.Status.State != a2a.TaskStateCompleted || said(got) != "done" {
 				t.Fatal(got)
 			}
+			// A new message that stands in line is taken once there is a place.
+			time.AfterFunc(200*time.Millisecond, free)
+			start = time.Now()
+			late := &a2a.SendMessageRequest{Message: saying("", "late"), Config: &a2a.SendMessageConfig{ReturnImmediately: true}}
+			if _, err := remote.SendMessage(t.Context(), late); err != nil || time.Since(start) < 100*time.Millisecond {
+				t.Errorf("a new message in line: %v after %v", err, time.Since(start))
+			}
 		})
 	}
+}
+
+// A caller who has every connection open is refused more, but no request that
+// needs none. What a call was for takes effect, and the error names the task.
+func TestFullConnections(t *testing.T) {
+	t.Parallel()
+	i, issuer := signingIn(t)
+	s := i.supervisor()
+	alice := issuer.TokenWith(t, map[string]any{"sub": "alice", "groups": []string{"aviary-admins"}})
+	bob := issuer.TokenWith(t, map[string]any{"sub": "bob", "groups": []string{"aviary-admins"}})
+	agent := s.agentAs(alice)
+	remote := s.remoteAs(agent, alice)
+	running := tell(t, remote, saying("", "stop me"))
+	stopping := i.service.TurnWith(t, string(running.ID))
+	stopping.Tell("started", started)
+	const events = "/v1/spaces/default/events"
+	s.subscribe(alice, events, 512)
+	if status, _ := s.requestAs(alice, "GET", events, "", nil); status != http.StatusTooManyRequests {
+		t.Errorf("one more stream: %d", status)
+	}
+	for _, err := range remote.SubscribeToTask(t.Context(), &a2a.SubscribeToTaskRequest{ID: running.ID}) {
+		if codeOf(err) != "request_busy" {
+			t.Errorf("one more task: %v", err)
+		}
+	}
+	if status, _ := s.requestAs(alice, "GET", "/v1/agents", "", nil); status != http.StatusOK {
+		t.Errorf("a page: %d", status)
+	}
+	_, err := remote.CancelTask(t.Context(), &a2a.CancelTaskRequest{ID: running.ID})
+	checkBusyTask(t, err, running.ID)
+	stopping.Stopped(t)
+	stopping.Tell("finished", map[string]string{"stop_reason": "cancelled"})
+	s.subscribe(bob, events, 1)
 }
 
 // Stop an actual PUT after storage has received the bytes. Losing its
@@ -251,6 +375,7 @@ func TestReadDuringUpload(t *testing.T) {
 	i, issuer := signingIn(t)
 	i.store = i.smallPool("uploads")
 	i.config.UnnamedFile = time.Second
+	i.config.MaxFileBytes = 8 << 20
 	put, resume := make(chan struct{}), make(chan struct{})
 	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPut {
@@ -272,7 +397,7 @@ func TestReadDuringUpload(t *testing.T) {
 	}
 	alice, bob := token("alice"), token("bob")
 	agent := s.agentAs(alice)
-	req, err := http.NewRequestWithContext(t.Context(), "POST", s.api+"/v1/agents/"+agent+"/files?name=note", strings.NewReader("hello"))
+	req, err := http.NewRequestWithContext(t.Context(), "POST", s.api+"/v1/agents/"+agent+"/files?name=note", strings.NewReader(strings.Repeat("a", 8<<20)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -311,7 +436,10 @@ func TestReadDuringUpload(t *testing.T) {
 			t.Errorf("providers for %s during PUT: %d", user, status)
 		}
 	}
-	if _, err := s.sendAs(alice, agent, saying("", "while uploading")); err != nil {
+	if !s.exposes("aviary_open_connections 1") {
+		t.Error("the upload does not count as a connection")
+	}
+	if _, err := s.sendAs(alice, agent, saying("", strings.Repeat("while uploading ", 5000))); err != nil {
 		t.Errorf("send during PUT: %v", err)
 	}
 	release()

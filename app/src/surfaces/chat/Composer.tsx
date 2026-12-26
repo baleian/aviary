@@ -43,7 +43,7 @@ export function Composer({
   recipient?: string;
   onSend: (message: Sent) => Promise<void>;
   onStop?: () => void;
-  onAttach: (file: File) => Promise<Uploaded>;
+  onAttach: (file: File, signal: AbortSignal) => Promise<Uploaded>;
   onAttachedChange?: (attached: boolean) => void;
   lead?: ReactNode;
   rows?: number;

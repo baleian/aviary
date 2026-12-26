@@ -71,6 +71,10 @@ func (a *api) exec(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
+	// The sandbox may have to wake up first.
+	if err := a.stayOpen(ctx); err != nil {
+		return err
+	}
 	workspace, err := a.driver.Workspace(ctx, session.ID, personOf(ctx))
 	switch {
 	case errors.Is(err, driver.ErrNoSandbox):

@@ -547,7 +547,10 @@ func serveOn(ctx context.Context, stop context.CancelCauseFunc, on ports, st *st
 		}
 		return vault.Store{}, false
 	})
-	handler, waitChanges := api.New(ctx, st, ev, dr, address, callers, api.Secrets{Keys: keys, Stores: stores}, reach)
+	// Clients of agents are answered until the handover is over.
+	serving, drain := context.WithCancel(context.Background())
+	defer drain()
+	handler, waitChanges := api.New(ctx, serving, st, ev, dr, address, callers, api.Secrets{Keys: keys, Stores: stores}, reach, m)
 	apiServer := newHTTPServer(handler)
 	// The egress gateway asks on a port of its own. A peer that disappears
 	// does not close its connections, so the server sends keepalive pings
@@ -596,14 +599,17 @@ func serveOn(ctx context.Context, stop context.CancelCauseFunc, on ports, st *st
 	case <-ctx.Done():
 	}
 	slog.Info("stopping")
-	// Keep serving during a planned handover. A failed listener instead
-	// starts the drain immediately.
+	// Keep serving during a planned handover, but have clients that keep their
+	// connections open others, to the Supervisors that stay. A failed listener
+	// instead starts the drain immediately.
+	apiServer.SetKeepAlivesEnabled(false)
 	if err == nil {
 		select {
 		case <-time.After(handover):
 		case err = <-failed:
 		}
 	}
+	drain()
 	stopping, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
 	defer cancel()
 	var gatewayErr error

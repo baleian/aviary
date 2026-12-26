@@ -261,6 +261,26 @@ func (s *supervisor) request(method, path, body string, into any) int {
 	return response.StatusCode
 }
 
+// exposes reports whether the Supervisor's metrics have each of the lines.
+func (s *supervisor) exposes(lines ...string) bool {
+	s.t.Helper()
+	response, err := httpClient.Get(s.metrics + "/metrics")
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	defer response.Body.Close()
+	told, err := io.ReadAll(response.Body)
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	for _, line := range lines {
+		if !strings.Contains(string(told), "\n"+line+"\n") {
+			return false
+		}
+	}
+	return true
+}
+
 // refusal is the body of a response that refuses a request.
 type refusal struct {
 	Code, Message string

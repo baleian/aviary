@@ -5,6 +5,8 @@ import type { Store } from "../../platform/platform.ts";
 export interface Attached {
   key: number;
   file: File;
+  // Ends the upload, which goes on for as long as the server has no room.
+  stop: () => void;
   kept?: Uploaded;
   refused?: string;
 }
@@ -49,6 +51,8 @@ export interface Draft {
   subscribe: (listener: () => void) => () => void;
   update: (change: (now: Input) => Input) => void;
   send: (submit: (message: Sent) => Promise<void>) => Promise<void>;
+  // The composer is gone. Its files go too, unless it can come back to them.
+  leave: () => void;
 }
 
 // A send belongs to the tab. While it awaits a response, a returning
@@ -68,6 +72,8 @@ export function draftsFor(store: Store) {
 
     function replace(next: Input) {
       const { text, recipient, notice, earlier } = next;
+      for (const one of input.attached)
+        if (!next.attached.some(({ key }) => key === one.key)) one.stop();
       if (
         text !== input.text ||
         recipient !== input.recipient ||
@@ -118,7 +124,11 @@ export function draftsFor(store: Store) {
           }
         } finally {
           if (--outstanding === 0) sending.delete(name);
+          if (listeners.size === 0) draft.leave();
         }
+      },
+      leave() {
+        if (outstanding === 0) replace({ ...input, attached: [] });
       },
     };
     return draft;

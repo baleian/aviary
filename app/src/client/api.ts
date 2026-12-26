@@ -1265,26 +1265,38 @@ export class Api {
   }
 
   // Keeps the file for a message to the agent to name. The API refuses a
-  // file that is larger than the installation allows.
+  // file that is larger than the installation allows. While it has too much
+  // to do, or the person has sent it a lot at once, the file goes again.
   async upload(
     agent: string,
     file: File,
     signal?: AbortSignal,
   ): Promise<Uploaded> {
     const query = new URLSearchParams({ name: file.name });
-    const response = await this.#ask(
-      `/v1/agents/${encodeURIComponent(agent)}/files?${query}`,
-      {
-        method: "POST",
-        headers: {
-          accept: "application/json",
-          "content-type": file.type || "application/octet-stream",
-        },
-        body: file,
-        signal,
-      },
-    );
-    return (await response.json()) as Uploaded;
+    for (let pause = 1000; ; pause = Math.min(2 * pause, 15_000)) {
+      signal?.throwIfAborted();
+      try {
+        const response = await this.#ask(
+          `/v1/agents/${encodeURIComponent(agent)}/files?${query}`,
+          {
+            method: "POST",
+            headers: {
+              accept: "application/json",
+              "content-type": file.type || "application/octet-stream",
+            },
+            body: file,
+            signal,
+          },
+        );
+        return (await response.json()) as Uploaded;
+      } catch (error) {
+        const later =
+          error instanceof ApiError &&
+          ["request_busy", "storage_rate"].includes(error.code);
+        if (!later) throw error;
+      }
+      await new Promise((resolve) => setTimeout(resolve, pause));
+    }
   }
 
   // The bytes of a file that a message or an event names by the URL, or with
@@ -1332,10 +1344,8 @@ export class Api {
     signal?: AbortSignal,
   ): Promise<Read & { version?: string }> {
     const query = new URLSearchParams({ path });
-    return this.#bytes(
-      `${workspaceOf(session)}/content?${query}`,
-      first,
-      signal,
+    return this.#patiently(() =>
+      this.#bytes(`${workspaceOf(session)}/content?${query}`, first, signal),
     );
   }
 
@@ -1600,20 +1610,28 @@ export class Api {
     })();
   }
 
-  // Reads a file of a conversation when few enough others are read. The API
-  // is asked again if it has no room, as when other windows read too.
-  #file<T>(read: () => Promise<T>): Promise<T> {
-    return this.#few(async () => {
-      for (let wait = 200; ; wait *= 2) {
-        try {
-          return await read();
-        } catch (error) {
-          const busy = error instanceof ApiError && error.status === 429;
-          if (!busy || wait > 2000) throw error;
-        }
-        await new Promise((resolve) => setTimeout(resolve, wait));
+  // Reads, and again after each of the pauses, in milliseconds, if the API has
+  // no room, as when many windows read at once. Nobody else tries a read again
+  // for that.
+  async #patiently<T>(
+    read: () => Promise<T>,
+    pauses = [1000, 2000, 4000],
+  ): Promise<T> {
+    for (const pause of pauses) {
+      try {
+        return await read();
+      } catch (error) {
+        if (!(error instanceof ApiError && error.status === 429)) throw error;
       }
-    });
+      await new Promise((resolve) => setTimeout(resolve, pause));
+    }
+    return read();
+  }
+
+  // Reads a file of a conversation when few enough others are read. Those that
+  // other windows read are over soon.
+  #file<T>(read: () => Promise<T>): Promise<T> {
+    return this.#few(() => this.#patiently(read, [200, 400, 800, 1600]));
   }
 
   // Sends the request, and resolves with the answer if the API took it.
@@ -1652,23 +1670,21 @@ export class Api {
   }
 
   async #get<T>(path: string, signal?: AbortSignal): Promise<T> {
-    const response = await this.#ask(path, {
-      headers: { accept: "application/json" },
-      signal,
-    });
-    return (await response.json()) as T;
+    return (await this.#read<T>(path, signal)).value;
   }
 
   // Reads what is at the path, with the version that the answer names.
-  async #read<T>(path: string, signal?: AbortSignal): Promise<Versioned<T>> {
-    const response = await this.#ask(path, {
-      headers: { accept: "application/json" },
-      signal,
+  #read<T>(path: string, signal?: AbortSignal): Promise<Versioned<T>> {
+    return this.#patiently(async () => {
+      const response = await this.#ask(path, {
+        headers: { accept: "application/json" },
+        signal,
+      });
+      return {
+        value: (await response.json()) as T,
+        version: response.headers.get("etag") ?? undefined,
+      };
     });
-    return {
-      value: (await response.json()) as T,
-      version: response.headers.get("etag") ?? undefined,
-    };
   }
 
   // Sends a request that changes something, and resolves with the answer,

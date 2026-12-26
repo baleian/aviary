@@ -75,14 +75,26 @@ func Open(address string) (events.Log, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &log{client: client}, nil
+	// The buffers of a connection take a megabyte otherwise.
+	options.ReadBufferEachConn, options.WriteBufferEachConn, options.RingScaleEachConn = 16<<10, 4<<10, 4
+	options.BlockingPoolCleanup = time.Minute
+	waiting, err := valkey.NewClient(options)
+	if err != nil {
+		client.Close()
+		return nil, err
+	}
+	return &log{client: client, waiting: waiting}, nil
 }
 
 type log struct {
 	client valkey.Client
+	// waiting has the reads that wait for events. Each of them takes a
+	// connection for itself, and there is one for every stream that is open.
+	waiting valkey.Client
 }
 
 func (l *log) Close() {
+	l.waiting.Close()
 	l.client.Close()
 }
 
@@ -114,7 +126,7 @@ func (l *log) Read(ctx context.Context, turnID uuid.UUID, after string, wait tim
 	if wait > 0 {
 		// BLOCK counts whole milliseconds, and BLOCK 0 blocks indefinitely.
 		block := max(wait.Milliseconds(), 1)
-		streams, err := l.client.Do(ctx, l.client.B().Xread().Count(waitBatch).Block(block).
+		streams, err := l.waiting.Do(ctx, l.waiting.B().Xread().Count(waitBatch).Block(block).
 			Streams().Key(key(turnID)).Id(after).Build()).AsXRead()
 		if err != nil && !valkey.IsValkeyNil(err) {
 			return nil, err

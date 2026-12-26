@@ -28,7 +28,8 @@ export function App({
       terminals.closeAll();
       void router.invalidate();
     });
-    // A request that fails shows at once, with a way to try again.
+    // A request that fails shows at once, with a way to try again. What the
+    // server had no room for, api has read again by then.
     const queryClient = new QueryClient({
       defaultOptions: { queries: { retry: false } },
     });

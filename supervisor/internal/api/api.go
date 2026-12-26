@@ -27,6 +27,7 @@ import (
 	"aviary/supervisor/internal/capacity"
 	"aviary/supervisor/internal/driver"
 	"aviary/supervisor/internal/events"
+	"aviary/supervisor/internal/metrics"
 	"aviary/supervisor/internal/secret"
 	"aviary/supervisor/internal/store"
 	"aviary/supervisor/internal/vault"
@@ -111,12 +112,14 @@ var (
 // address is where clients reach the API, such as
 // https://aviary.example.com, or empty: the API then names the address at
 // which each request reached it. callers says how the API knows who calls
-// it, secrets what it keeps secrets with, and reach sends the Supervisor's
-// own requests to the model providers and the MCP servers.
-func New(ctx context.Context, st *store.Store, ev *events.Streams, dr *driver.Driver, address string, callers Callers, secrets Secrets,
-	reach *http.Client) (http.Handler, func()) {
+// it, secrets what it keeps secrets with, reach sends the Supervisor's own
+// requests to the model providers and the MCP servers, and m counts the
+// connections that stay open. When ctx ends, whoever waits for a task is
+// answered, and when serving ends, nothing more is sent to clients of agents.
+func New(ctx, serving context.Context, st *store.Store, ev *events.Streams, dr *driver.Driver, address string, callers Callers, secrets Secrets,
+	reach *http.Client, m *metrics.Metrics) (http.Handler, func()) {
 	a := &api{
-		admission: newAdmission(dr.MaxMessageBytes()), responses: newTaskResponses(ctx),
+		admission: newAdmission(dr.MaxMessageBytes(), m), responses: newTaskResponses(serving),
 		store: st, events: ev, driver: dr, address: address, callers: callers, secrets: secrets, reach: reach, closing: ctx.Done(),
 		watching: newWatching()}
 	var changes sync.WaitGroup
@@ -228,6 +231,7 @@ func (h handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case errors.As(err, &failure):
 	case errors.Is(err, capacity.ErrBusy):
+		callerOf(r.Context()).busy.Store(true)
 		failure = errRequestBusy
 	case errors.Is(err, errTaskBusy):
 		failure = refusal(http.StatusTooManyRequests, "task_response_busy", "task history is busy, retry later")

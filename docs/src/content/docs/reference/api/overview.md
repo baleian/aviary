@@ -113,14 +113,19 @@ lack permission to change it receive `403 forbidden`.
 
 ## Concurrent requests
 
-Each Supervisor handles up to 64 concurrent requests and up to 32 per
+Each Supervisor works on up to 64 requests at once, and up to 32 per
 signed-in caller. An agent calling on someone's behalf shares that
-caller's limit. The Supervisor reserves extra capacity for A2A answers
-and cancellations.
+caller's limit. Further requests wait a few seconds for their turn and are
+then refused with `429 request_busy`. A2A cancellations do not wait in this
+line, and neither do answers of up to 64 KiB.
 
-Open event streams count until they close. Each range request counts
-as a separate download. Large request bodies, history pages and downloads
-can reach their own limits sooner.
+Requests that stay open count apart from those: event streams, terminals,
+file transfers and A2A calls that wait for their task. Each Supervisor
+holds up to 1,024, and up to 512 per signed-in caller. Beyond that it
+refuses them without a wait.
+
+Each range request counts as a separate download. Large request bodies,
+history pages and downloads can reach their own limits sooner.
 
 ## Errors
 

@@ -402,8 +402,8 @@ func TestTurnReadStop(t *testing.T) {
 		t.Fatal(err)
 	}
 	check(v1.ExecutionQuarantined, a2a.TaskStateWorking)
-	if current, err := h.until(ctx, turn, true); err != nil || !current.Quarantined {
-		t.Fatal(current, err)
+	if task, err := h.await(ctx, turn, true, nil); err != nil || task.Status.State != a2a.TaskStateWorking {
+		t.Fatal(task, err)
 	}
 }
 

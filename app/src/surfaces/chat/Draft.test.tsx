@@ -249,6 +249,72 @@ test("a removed upload finishing during a send cannot change its draft", async (
   expect(chat.queryByRole("list", { name: "Attached" })).toBeNull();
 });
 
+test("stops the upload of a file that is removed, or left behind", async () => {
+  const user = userEvent.setup();
+  const uploads = new Map<string, AbortSignal>();
+  const send: Fetch = async (input, init) => {
+    const name = new URL(String(input)).searchParams.get("name");
+    if (!name) return exampleFetch(input, init);
+    uploads.set(name, init!.signal!);
+    return Response.json(
+      { code: "request_busy", message: "retry later" },
+      { status: 429 },
+    );
+  };
+  open(conversation, { send });
+  const chat = within(
+    await screen.findByRole("region", { name: "점심 메뉴 추천" }),
+  );
+  await user.upload(chat.getByLabelText("Files to attach"), [
+    new File(["a"], "removed.txt"),
+    new File(["b"], "left.txt"),
+  ]);
+  expect(await chat.findAllByText("Uploading")).toHaveLength(2);
+  const stopped = () =>
+    [...uploads].filter(([, signal]) => signal.aborted).map(([name]) => name);
+  expect([...uploads.keys()]).toEqual(["removed.txt", "left.txt"]);
+  expect(stopped()).toEqual([]);
+  await user.click(chat.getByRole("button", { name: "Remove removed.txt" }));
+  expect(stopped()).toEqual(["removed.txt"]);
+  await switchSession(user, "other");
+  expect(stopped()).toEqual(["removed.txt", "left.txt"]);
+});
+
+test("goes on with an upload while a message is on its way, and stops it if nobody comes back", async () => {
+  const user = userEvent.setup();
+  const request = hold();
+  let upload: AbortSignal | undefined;
+  const send: Fetch = async (input, init) => {
+    if (String(input).endsWith("/files?name=next.txt")) {
+      upload = init!.signal!;
+      return Response.json(
+        { code: "request_busy", message: "retry later" },
+        { status: 429 },
+      );
+    }
+    if (!String(input).endsWith("/message:stream"))
+      return exampleFetch(input, init);
+    await request.pending;
+    throw new TypeError("lost");
+  };
+  open(conversation, { send });
+  const chat = await screen.findByRole("region", { name: "점심 메뉴 추천" });
+  await user.type(within(chat).getByRole("textbox"), "A{Enter}");
+  await within(chat).findByText("Sending");
+  await user.upload(
+    within(chat).getByLabelText("Files to attach"),
+    new File(["b"], "next.txt"),
+  );
+  await switchSession(user, "other");
+  await switchSession(user, "back");
+  const attached = await screen.findByRole("list", { name: "Attached" });
+  expect(within(attached).getByText("Uploading")).toBeTruthy();
+  expect(upload!.aborted).toBe(false);
+  await switchSession(user, "other");
+  request.release();
+  await waitFor(() => expect(upload!.aborted).toBe(true));
+});
+
 async function switchSession(
   user: ReturnType<typeof userEvent.setup>,
   to: "other" | "back",

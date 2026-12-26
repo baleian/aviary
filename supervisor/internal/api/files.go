@@ -83,6 +83,11 @@ func (a *api) uploadFile(w http.ResponseWriter, r *http.Request) error {
 	if name == "" {
 		return invalid("name must be the name of the file")
 	}
+	// The body passes through.
+	if err := a.stayOpen(ctx); err != nil {
+		return err
+	}
+	finishBody(ctx)
 	file, err := a.driver.CreateFile(ctx, agent, name, mediaType(r.Header.Get("Content-Type")), r.ContentLength, personOf(ctx))
 	switch {
 	case errors.Is(err, driver.ErrLengthRequired):

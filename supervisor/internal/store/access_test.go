@@ -3,6 +3,8 @@ package store
 import (
 	"context"
 	"errors"
+	"fmt"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -51,6 +53,26 @@ func TestRequestCapacity(t *testing.T) {
 		defer request(a, true)()
 		refused(a, true)
 		defer request(b, true)()
+	})
+}
+
+// Every window reads its lists at the same time, and every stream its turn.
+func TestRequestBurst(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := &Store{access: newAccess(4)}
+		var reads sync.WaitGroup
+		for n := range 400 {
+			reads.Go(func() {
+				done, err := s.Request(t.Context(), Person{"one", fmt.Sprint(n % 4)}, false)
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				time.Sleep(8 * time.Millisecond)
+				done()
+			})
+		}
+		reads.Wait()
 	})
 }
 

@@ -55,6 +55,15 @@ disruption budget of one unavailable Supervisor. Leave room for one
 extra pod during rolling updates. The new pod must pass the
 [readiness check](../reference/api/overview.md) before an old one stops.
 
+Each Supervisor holds up to 1,024
+[open requests](../reference/api/overview.md#concurrent-requests). A window
+of the app takes two, and a third while its turn runs. Allow about 150 KiB
+of memory for each. Each stream of a session or a task also takes a
+connection to Valkey or Redis.
+
+Each Supervisor opens as many connections to PostgreSQL as its node has
+CPUs, and at least four.
+
 Allow memory for the largest task a client reads. A single response can
 include the same text in history, artifacts and activity. On cgroup v2,
 the Supervisor sets Go's soft memory limit to two thirds of the container

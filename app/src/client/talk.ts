@@ -6,7 +6,7 @@ import {
   type Told,
 } from "./a2a.ts";
 import { type Turn, turnPath } from "./api.ts";
-import { again, wait } from "./events.ts";
+import { pause, wait } from "./events.ts";
 import { Sight, view } from "./sight.ts";
 import { after, ended } from "./turn.ts";
 
@@ -249,7 +249,7 @@ export class Talk {
       }
       failed = turn ? 0 : failed + 1;
       if (turn && seen.aborted) continue;
-      await wait(again.ms * Math.min(2 ** failed, 30));
+      await wait(pause(failed));
     }
     if (!current()) return;
     const refreshed = await this.#read(session).then(

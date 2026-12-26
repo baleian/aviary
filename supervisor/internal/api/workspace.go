@@ -339,6 +339,10 @@ func (a *api) writeWorkspaceFile(w http.ResponseWriter, r *http.Request) error {
 	case size > a.driver.MaxFileBytes():
 		return errFileTooLarge
 	}
+	if err := a.stayOpen(r.Context()); err != nil {
+		return err
+	}
+	finishBody(r.Context())
 	workspace, err := a.workspaceOf(r, session)
 	if err != nil {
 		return err

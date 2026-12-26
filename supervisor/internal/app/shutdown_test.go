@@ -234,6 +234,57 @@ func TestHTTPShutdownWaitsForHandlers(t *testing.T) {
 	}
 }
 
+// A Supervisor that is told to stop answers whoever waits for a task, and
+// goes on serving agents until others have taken over.
+func TestAgentsDuringHandover(t *testing.T) {
+	usual := handover
+	handover = 3 * time.Second
+	defer func() { handover = usual }()
+	i := install(t)
+	s := i.supervisor()
+	agent := s.agent()
+	remote := s.remote(agent, a2a.TransportProtocolHTTPJSON)
+	waiting := sending(t, remote, saying("", "wait for me"))
+	i.service.Turn(t).Tell("started", started)
+	asked, _ := s.approval(remote, "ask me")
+	running := tell(t, remote, saying("", "stop me"))
+	i.service.TurnWith(t, string(running.ID)).Tell("started", started)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		s.stop()
+	}()
+	if got := waiting(); got.Status.State != a2a.TaskStateWorking {
+		t.Errorf("a call that waited: %s", got.Status.State)
+	}
+	if response, err := httpClient.Get(s.api + "/healthz"); err != nil || !response.Close {
+		t.Errorf("a connection goes on: %+v, %v", response, err)
+	}
+	if got := task(t, remote, running.ID); got.Status.State != a2a.TaskStateWorking {
+		t.Errorf("a task: %s", got.Status.State)
+	}
+	if got := tell(t, remote, saying("", "one more")); got.Status.State != a2a.TaskStateSubmitted {
+		t.Errorf("a new message: %s", got.Status.State)
+	}
+	result, err := remote.SendMessage(t.Context(), &a2a.SendMessageRequest{Message: answering(t, asked, "1", "once")})
+	if err != nil || result.(*a2a.Task).Status.State != a2a.TaskStateWorking {
+		t.Errorf("an answer: %v, %v", result, err)
+	}
+	if got, err := remote.CancelTask(t.Context(), &a2a.CancelTaskRequest{ID: running.ID}); err != nil || got.ID != running.ID {
+		t.Errorf("a cancellation: %v, %v", got, err)
+	}
+	stream := receiving(t, remote.SubscribeToTask(t.Context(), &a2a.SubscribeToTaskRequest{ID: running.ID}))
+	if got := expect[*a2a.Task](stream); got.ID != running.ID {
+		t.Errorf("a stream: %v", got)
+	}
+	select {
+	case <-done:
+		t.Error("the handover was over before the requests")
+	default:
+	}
+	<-done
+}
+
 type waitingGateway struct {
 	extprocv3.UnimplementedExternalProcessorServer
 	ready chan struct{}

@@ -176,13 +176,11 @@ func (h a2aHandler) SendMessage(ctx context.Context, request *a2a.SendMessageReq
 		return nil, err
 	}
 	wait = wait && again == nil
-	if err := h.reserveReply(ctx, turn.ID, wait); err != nil {
+	if err := h.connectFor(ctx, turn.ID, wait); err != nil {
 		return nil, err
 	}
 	if wait {
-		if turn, err = h.until(ctx, turn, true); err != nil {
-			return nil, err
-		}
+		return h.await(ctx, turn, true, historyLength(request))
 	}
 	task, _, err := h.snapshot(ctx, turn, historyLength(request))
 	if err == nil {
@@ -218,7 +216,7 @@ func (h a2aHandler) SendStreamingMessage(ctx context.Context, request *a2a.SendM
 			yield(nil, err)
 			return
 		}
-		if err := h.reserveReply(ctx, turn.ID, again == nil); err != nil {
+		if err := h.connectFor(ctx, turn.ID, again == nil); err != nil {
 			yield(nil, err)
 			return
 		}
@@ -725,13 +723,11 @@ func (h a2aHandler) CancelTask(ctx context.Context, request *a2a.CancelTaskReque
 	if turn.EndedAt != nil && turn.State != store.TurnCancelled {
 		return nil, coded(a2a.ErrTaskNotCancelable, "the task has ended", "turn_ended")
 	}
-	if err := h.reserveReply(ctx, turn.ID, turn.EndedAt == nil); err != nil {
+	if err := h.connectFor(ctx, turn.ID, turn.EndedAt == nil); err != nil {
 		return nil, err
 	}
 	if turn.EndedAt == nil {
-		if turn, err = h.until(ctx, turn, false); err != nil {
-			return nil, err
-		}
+		return h.await(ctx, turn, false, nil)
 	}
 	task, _, err := h.snapshot(ctx, turn, nil)
 	return task, err
@@ -749,14 +745,17 @@ func (h a2aHandler) SubscribeToTask(ctx context.Context, request *a2a.SubscribeT
 		}
 		turn, _, err := h.turnOf(ctx, request.ID)
 		release()
-		switch {
-		case err != nil:
-			yield(nil, err)
-		case turn.EndedAt != nil:
-			yield(nil, errTaskEnded)
-		default:
-			h.stream(ctx, turn, nil, nil, yield)
+		if err == nil && turn.EndedAt != nil {
+			err = errTaskEnded
 		}
+		if err == nil {
+			err = refusedBusy(ctx, h.connect(ctx))
+		}
+		if err != nil {
+			yield(nil, err)
+			return
+		}
+		h.stream(ctx, turn, nil, nil, yield)
 	}
 }
 

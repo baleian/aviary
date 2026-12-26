@@ -31,6 +31,8 @@ type Metrics struct {
 	refused  *prometheus.CounterVec
 	approved *prometheus.HistogramVec
 	crashed  *prometheus.CounterVec
+	open     prometheus.Gauge
+	busy     prometheus.Counter
 }
 
 // Reasons for Refused.
@@ -114,9 +116,17 @@ func New(harnesses []string) *Metrics {
 			Name: "aviary_sandboxes_crashed_total",
 			Help: "Number of crashed sandboxes that went back to their last snapshot, by reason: out_of_memory, or other.",
 		}, []string{"reason"}),
+		open: prometheus.NewGauge(prometheus.GaugeOpts{
+			Name: "aviary_open_connections",
+			Help: "Number of event streams, terminals, file transfers and calls waiting for their task that this Supervisor holds open.",
+		}),
+		busy: prometheus.NewCounter(prometheus.CounterOpts{
+			Name: "aviary_requests_refused_total",
+			Help: "Number of requests that this Supervisor refused with request_busy.",
+		}),
 	}
 	m.registry.MustRegister(
-		m.queue, m.followed, m.ended, m.waited, m.startup, m.ran, m.events, m.bytes, m.tokens, m.refused, m.approved, m.crashed,
+		m.queue, m.followed, m.ended, m.waited, m.startup, m.ran, m.events, m.bytes, m.tokens, m.refused, m.approved, m.crashed, m.open, m.busy,
 		collectors.NewGoCollector(),
 		collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}),
 	)
@@ -229,6 +239,18 @@ func (m *Metrics) Approved(harness, outcome string, waited time.Duration) {
 		outcome = "other"
 	}
 	m.approved.WithLabelValues(harness, outcome).Observe(waited.Seconds())
+}
+
+// Opened counts a connection that stays open, until the returned function is
+// called.
+func (m *Metrics) Opened() (closed func()) {
+	m.open.Inc()
+	return m.open.Dec
+}
+
+// Busy counts a request that found no place.
+func (m *Metrics) Busy() {
+	m.busy.Inc()
 }
 
 // Refused records that a message was not accepted as a turn.

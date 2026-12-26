@@ -16,6 +16,7 @@ import (
 	v1 "aviary/api/v1"
 	"aviary/supervisor/internal/capacity"
 	"aviary/supervisor/internal/events/memory"
+	"aviary/supervisor/internal/metrics"
 	"aviary/supervisor/internal/store"
 	"aviary/supervisor/internal/store/storetest"
 )
@@ -102,8 +103,7 @@ func TestWorkBodyStalled(t *testing.T) {
 		from generate_series(0::bigint, octet_length($3::bytea) - 1, 65536) n
 		cross join lateral (select substring($3::bytea from n::integer + 1 for 65536)) f(part)`, turn.SessionID, stream, []byte(encoded))
 	h := answerHandler(st, memory.New())
-	h.admission = newAdmission(1 << 20)
-	alice := store.Person{Issuer: "test", Subject: "alice"}
+	h.admission = newAdmission(1<<20, metrics.New(nil))
 	req := httptest.NewRequestWithContext(fromPerson(ctx, alice), "GET", fmt.Sprintf("/?end=%d&decode=base64", len(encoded)), nil)
 	for name, value := range map[string]string{"session": turn.SessionID.String(), "work": work.String(), "body": "2"} {
 		req.SetPathValue(name, value)

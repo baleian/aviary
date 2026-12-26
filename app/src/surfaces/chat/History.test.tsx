@@ -129,6 +129,29 @@ test.each(["message", "tool_call"] as const)(
   },
 );
 
+test("reads the rest of a turn by itself once the server has room", async () => {
+  let asked = 0;
+  open(path, {
+    send: async (input, init) => {
+      const { pathname } = new URL(String(input));
+      const said = (text: string): Item => ({ type: "message", text });
+      if (pathname.endsWith("/turns"))
+        return Response.json({
+          turns: [{ ...turn(1, [said("The beginning.")]), next_item: 1 }],
+        });
+      if (!pathname.endsWith("/items")) return exampleFetch(input, init);
+      return ++asked === 1
+        ? Response.json(
+            { code: "request_busy", message: "retry later" },
+            { status: 429 },
+          )
+        : Response.json({ revision: 4, items: [said("The rest.")] });
+    },
+  });
+  await screen.findByText("The rest.", {}, { timeout: 3000 });
+  expect(asked).toBe(2);
+});
+
 const form = (id: string, value: string) =>
   surface(
     id,

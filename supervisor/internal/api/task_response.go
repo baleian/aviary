@@ -26,16 +26,21 @@ const (
 	taskPage     = (8 << 20) / taskBytes
 	pageWait     = 150 * time.Millisecond
 	pageTimeout  = 30 * time.Second
+	// retryRead is how long a call that waits for its task leaves alone what
+	// it could not read, and retryFor how long it puts up with that.
+	retryRead = time.Second
+	retryFor  = time.Minute
 )
 
 // Session and A2A previews share the same per-caller and process limits.
 type taskResponses struct {
-	pages    *capacity.Limit[store.Person]
-	stopping context.Context
+	pages *capacity.Limit[store.Person]
+	// serving ends when no more is sent, whether a client reads or not.
+	serving context.Context
 }
 
-func newTaskResponses(stopping context.Context) *taskResponses {
-	return &taskResponses{pages: capacity.New[store.Person](2*historyBytes, historyBytes, 8), stopping: stopping}
+func newTaskResponses(serving context.Context) *taskResponses {
+	return &taskResponses{pages: capacity.New[store.Person](2*historyBytes, historyBytes, 8), serving: serving}
 }
 
 type taskResponseKey struct{}
@@ -53,13 +58,46 @@ type taskResponse struct {
 	// The SDK can send a keepalive while the first page is being prepared.
 	pageDeadline  atomic.Pointer[time.Time]
 	writing, data bool
+	// begun is set once a call that waits has sent its status, and broken if
+	// it then had to tell an error.
+	begun, broken bool
+}
+
+func responseOf(ctx context.Context) *taskResponse {
+	response, _ := ctx.Value(taskResponseKey{}).(*taskResponse)
+	return response
+}
+
+// alive writes a blank line, which may stand before a JSON value. Whatever is
+// in between would close a connection on which nothing passes, and a client
+// that went away shows: the request's context ends. The status goes ahead of
+// the first line.
+func (r *taskResponse) alive() {
+	if r == nil {
+		return
+	}
+	if r.Header().Get("Content-Type") == "" {
+		r.Header().Set("Content-Type", "application/json")
+	}
+	r.begun = true
+	if _, err := r.Write([]byte("\n")); err == nil {
+		r.Flush()
+	}
+}
+
+func (r *taskResponse) WriteHeader(status int) {
+	if r.begun {
+		r.broken = status != http.StatusOK
+		return
+	}
+	r.ResponseWriter.WriteHeader(status)
 }
 
 func (q *taskResponses) wrap(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		parent, cancel := context.WithCancel(r.Context())
 		defer cancel()
-		stop := context.AfterFunc(q.stopping, cancel)
+		stop := context.AfterFunc(q.serving, cancel)
 		defer stop()
 		// A cancelled request can still be blocked writing to a slow peer.
 		stopped := make(chan struct{})
@@ -76,10 +114,17 @@ func (q *taskResponses) wrap(next http.Handler) http.Handler {
 		defer response.release(true)
 		ctx := context.WithValue(parent, taskResponseKey{}, response)
 		next.ServeHTTP(response, r.WithContext(ctx))
+		if response.broken {
+			// Cut it off, so that the error does not pass for a task.
+			panic(http.ErrAbortHandler)
+		}
 	})
 }
 
 func (r *taskResponse) Write(b []byte) (int, error) {
+	if r.broken {
+		return len(b), nil
+	}
 	// One budget covers id, data and the flush. Time waiting for the
 	// next event does not count against the next write.
 	if !r.writing {
@@ -124,7 +169,11 @@ func (r *taskResponse) deadline(at time.Time) {
 	}
 }
 
+// release gives up the room for a page, and its deadline.
 func (r *taskResponse) release(closed bool) {
+	if r == nil {
+		return
+	}
 	r.initial.Lock()
 	defer r.initial.Unlock()
 	r.closed = closed
@@ -180,7 +229,7 @@ func (a *api) history(ctx context.Context, session uuid.UUID, query store.Histor
 		query.Limit = min(query.Limit, taskPage)
 		perTask = taskBytes
 	}
-	response, _ := ctx.Value(taskResponseKey{}).(*taskResponse)
+	response := responseOf(ctx)
 	ctx, cancel := response.beginPage(ctx)
 	defer cancel()
 	read := func() (historyPage, error) {

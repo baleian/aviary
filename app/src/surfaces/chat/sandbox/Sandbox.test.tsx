@@ -762,6 +762,40 @@ test("says why a session has no files to show", async () => {
   expect(within(files).queryByRole("button", { name: "Refresh" })).toBeNull();
 });
 
+test("lists and finds files by itself once the server has room", async () => {
+  const user = userEvent.setup();
+  const refused = new Set<string>();
+  open("/s/platform/chat/new", {
+    send: async (input, init) => {
+      const { pathname } = new URL(String(input));
+      const what = /\/workspace(\/search)?$/.exec(pathname)?.[0];
+      if (!what || refused.has(what)) return exampleFetch(input, init);
+      refused.add(what);
+      return Response.json(
+        { code: "request_busy", message: "retry later" },
+        { status: 429 },
+      );
+    },
+  });
+  await user.click(await screen.findByRole("link", { name: /웹훅 발송/ }));
+  const chat = await screen.findByRole("region", {
+    name: "웹훅 발송에 재시도와 백오프 넣기",
+  });
+  await user.click(within(chat).getByRole("button", { name: "Files" }));
+  const files = within(await screen.findByRole("region", { name: "Files" }));
+  await files.findByTitle("README.md", {}, { timeout: 3000 });
+  await user.type(
+    files.getByRole("textbox", { name: "Find a file" }),
+    "case-0201",
+  );
+  await files.findByRole(
+    "button",
+    { name: /^case-0201\.json/ },
+    { timeout: 3000 },
+  );
+  expect([...refused]).toEqual(["/workspace", "/workspace/search"]);
+});
+
 test("reveals the active file beyond the first page of a folder", async () => {
   const user = userEvent.setup();
   open("/s/platform/chat/new");

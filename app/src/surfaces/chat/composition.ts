@@ -1,4 +1,4 @@
-import { useLayoutEffect, useSyncExternalStore } from "react";
+import { useEffect, useLayoutEffect, useSyncExternalStore } from "react";
 import type { Sent } from "../../client/a2a.ts";
 import type { Uploaded } from "../../client/api.ts";
 import type { Attached, Draft } from "./drafts.ts";
@@ -11,7 +11,7 @@ let attachedSoFar = 0;
 export function useComposition(
   draft: Draft,
   recipient: string | undefined,
-  upload: (file: File) => Promise<Uploaded>,
+  upload: (file: File, signal: AbortSignal) => Promise<Uploaded>,
   onSend: (message: Sent) => Promise<void>,
 ) {
   const { text, attached, notice, earlier } = useSyncExternalStore(
@@ -30,6 +30,7 @@ export function useComposition(
         recipient,
       }));
   }, [draft, recipient]);
+  useEffect(() => draft.leave, [draft]);
 
   const attach = (files: Iterable<File>) => {
     for (const file of files) {
@@ -41,12 +42,14 @@ export function useComposition(
             one.key === key ? { ...one, ...what } : one,
           ),
         }));
+      const uploading = new AbortController();
+      const stop = () => uploading.abort();
       draft.update((now) => ({
         text: now.text,
         recipient,
-        attached: [...now.attached, { key, file }],
+        attached: [...now.attached, { key, file, stop }],
       }));
-      upload(file).then(
+      upload(file, uploading.signal).then(
         (kept) => became({ kept }),
         (error: unknown) =>
           became({

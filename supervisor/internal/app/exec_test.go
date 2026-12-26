@@ -125,6 +125,9 @@ func TestRunningCommandsInASandbox(t *testing.T) {
 		t.Fatal(err)
 	}
 	eventually(t, "the sandbox is used", func() bool { return !s.idleSandboxes()[id] })
+	if !s.exposes("aviary_open_connections 1") {
+		t.Error("the command does not count as a connection")
+	}
 	writeTo(t, cat, 0, "to do")
 	writeTo(t, cat, 255, "\x00")
 	if got := read(t, cat); got.output != "to do" || got.closed.Code != websocket.StatusNormalClosure {

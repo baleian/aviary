@@ -79,6 +79,12 @@ on which it waits.
   ends, needs input or enters quarantine. Set `configuration.returnImmediately`
   to get the task on acceptance. A Supervisor shutting down can return
   the current task while the turn is still running.
+- **While the call waits**, it sends a blank line every 15 seconds, which
+  keeps the connection open and which JSON parsers skip. The status `200`
+  goes with the first. If the connection then closes without a task, the
+  turn goes on: the same message with the same `messageId` returns its
+  task, to read or [subscribe](#subscribe-to-a-task) to.
+  [`CancelTask`](#cancel-a-task) waits in the same way.
 
 ### Send a message for a stream
 

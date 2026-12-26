@@ -267,6 +267,26 @@ test("says that the installation is not reached, and tries again", async () => {
   expect(await screen.findByRole("button", { name: "Ada Kim" })).toBeTruthy();
 });
 
+test("reads again what the server had no room for, and shows any other failure at once", async () => {
+  const asked: string[] = [];
+  const send: Fetch = async (input, init) => {
+    const { pathname } = new URL(String(input));
+    const failure = { "/v1/spaces": 429, "/v1/agents": 503 }[pathname];
+    if (!failure || asked.includes(pathname)) return exampleFetch(input, init);
+    asked.push(pathname);
+    return Response.json(
+      { code: "request_busy", message: "retry later" },
+      { status: failure },
+    );
+  };
+  open("/s/default/agents", { send });
+  // The page needs the spaces, which come a second later by themselves.
+  expect(
+    await screen.findByText("Could not load the agents", {}, { timeout: 3000 }),
+  ).toBeTruthy();
+  expect(asked).toEqual(["/v1/spaces", "/v1/agents"]);
+});
+
 test("sets how the app looks, which the device keeps", async () => {
   const user = userEvent.setup();
   const on = device();
